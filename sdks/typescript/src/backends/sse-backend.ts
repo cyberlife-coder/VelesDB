@@ -11,7 +11,8 @@
 import type { StreamTraverseRequest, TraverseStreamEvent } from '../types';
 import { VelesDBError, ConnectionError } from '../types';
 import { collectionPath, safeJsonParse } from './shared';
-import { parseRestPointId } from './crud-backend';
+import { parsePointId } from './point-id';
+import { arrayField, countField, idField, notAnAnswer, numberField } from './response-fields';
 import { extractErrorPayload, mapStatusToErrorCode } from './rest-http';
 
 /** Transport fields needed to open an SSE stream via `fetch`. */
@@ -24,7 +25,7 @@ export interface SseTransport {
 /** Query-string wire shape of `StreamTraverseParams`. */
 function streamTraverseQuery(request: StreamTraverseRequest): string {
   const params = new URLSearchParams();
-  params.set('start_node', String(parseRestPointId(request.startNode)));
+  params.set('start_node', String(parsePointId(request.startNode, 'Start node ID')));
   params.set('algorithm', request.algorithm ?? 'bfs');
   if (request.maxDepth !== undefined) params.set('max_depth', String(request.maxDepth));
   if (request.limit !== undefined) params.set('limit', String(request.limit));
@@ -35,10 +36,6 @@ function streamTraverseQuery(request: StreamTraverseRequest): string {
 }
 
 /** Coerce a wire value to number when it is one, else keep the raw value. */
-function asNumber(value: unknown): number {
-  return typeof value === 'number' ? value : Number(value);
-}
-
 /** Tolerant JSON parse that returns the raw string's fields or a stub. */
 function safeJsonParseLike(data: string): Record<string, unknown> {
   try {
@@ -55,23 +52,25 @@ function safeJsonParseLike(data: string): Record<string, unknown> {
 /** One SSE event name → how to build its typed payload from the `data:` JSON. */
 type EventBuilder = (payload: Record<string, unknown>, data: string) => TraverseStreamEvent;
 
+// Each event is read field by field (`response-fields.ts`): one that does not
+// carry what it reports is refused, never yielded with a default in its place.
 const EVENT_BUILDERS: Record<string, EventBuilder> = {
   node: (p) => ({
     type: 'node',
-    id: (p.id as string | number) ?? 0,
-    depth: asNumber(p.depth),
-    path: Array.isArray(p.path) ? (p.path as Array<string | number>) : [],
+    id: idField(p, 'id', 'a traversal node event'),
+    depth: countField(p, 'depth', 'a traversal node event'),
+    path: arrayField<string | number>(p, 'path', 'a traversal node event'),
   }),
   stats: (p) => ({
     type: 'stats',
-    nodesVisited: asNumber(p.nodes_visited),
-    elapsedMs: asNumber(p.elapsed_ms),
+    nodesVisited: countField(p, 'nodes_visited', 'a traversal stats event'),
+    elapsedMs: numberField(p, 'elapsed_ms', 'a traversal stats event'),
   }),
   done: (p) => ({
     type: 'done',
-    totalNodes: asNumber(p.total_nodes),
-    maxDepthReached: asNumber(p.max_depth_reached),
-    elapsedMs: asNumber(p.elapsed_ms),
+    totalNodes: countField(p, 'total_nodes', 'the end of a traversal'),
+    maxDepthReached: countField(p, 'max_depth_reached', 'the end of a traversal'),
+    elapsedMs: numberField(p, 'elapsed_ms', 'the end of a traversal'),
   }),
   error: (p, data) => ({ type: 'error', message: String(p.error ?? data) }),
 };
@@ -202,6 +201,27 @@ async function readWithin(
   }
 }
 
+/**
+ * Yield the events of `events`, then refuse a stream that ended without the
+ * event the server always sends last: `done`, or `error` when the traversal
+ * failed. A body that is not a stream at all (a proxy's page, an empty body)
+ * carries no event, and is refused rather than read as a traversal that
+ * found nothing.
+ */
+async function* untilTheLastEvent(
+  events: AsyncIterable<TraverseStreamEvent>,
+  collection: string
+): AsyncIterable<TraverseStreamEvent> {
+  let last: TraverseStreamEvent['type'] | undefined;
+  for await (const event of events) {
+    last = event.type;
+    yield event;
+  }
+  if (last !== 'done' && last !== 'error') {
+    notAnAnswer(`the traversal of collection '${collection}'`, 'ended without its done event');
+  }
+}
+
 /** Read the response body as SSE frames (events separated by a blank line) and yield them. */
 async function* readStreamEvents(
   response: Response,
@@ -238,7 +258,8 @@ async function* readStreamEvents(
  *
  * The HTTP status is checked first: a 4xx/5xx throws the typed error. An
  * `error` SSE event (the server sends it alone when the traversal worker
- * fails) is yielded as data, not thrown.
+ * fails) is yielded as data, not thrown. A stream that ends without a `done`
+ * or `error` event throws `INVALID_RESPONSE` after the events it carried.
  *
  * `transport.timeout` bounds the wait for the response headers, then each
  * wait for the next body chunk — never the whole stream, which lasts as long
@@ -263,7 +284,7 @@ export async function* streamTraverse(
     } finally {
       clearTimeout(connectTimeoutId);
     }
-    yield* readStreamEvents(response, controller, transport.timeout);
+    yield* untilTheLastEvent(readStreamEvents(response, controller, transport.timeout), collection);
   } finally {
     // Cancel the in-flight body when the consumer stops early (a `break` out
     // of `for await` runs this finally): without it the reader and the HTTP

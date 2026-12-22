@@ -128,6 +128,7 @@ import {
   vacuumCollection as _vacuumCollection, compactCollection as _compactCollection,
   reorderForLocality as _reorderForLocality, collectionDiagnostics as _collectionDiagnostics,
 } from './maintenance-backend';
+import { answerOf } from './response-fields';
 import { streamTraverse as _streamTraverse } from './sse-backend';
 import { query as _query, queryExplain as _queryExplain, collectionSanity as _collectionSanity } from './query-backend';
 import { scroll as _scroll } from './scroll-backend';
@@ -163,6 +164,9 @@ export class RestBackend implements IVelesDBBackend {
     try {
       const response = await request<{ status: string }>(this.httpConfig, 'GET', '/health');
       if (response.error) { throw new Error(response.error.message); }
+      // A 200 that is not the server's `{ status, version }` (a proxy's page)
+      // is not a VelesDB server.
+      answerOf(response.data, 'the health check', { status: 'text' });
       this._initialized = true;
     } catch (error) {
       throw new ConnectionError(
@@ -203,9 +207,9 @@ export class RestBackend implements IVelesDBBackend {
   async removeEdge(c: string, id: GraphNodeId): Promise<boolean> { this.ensureInitialized(); return _removeEdge(buildBaseTransport(this.httpConfig), c, id); }
   async getEdgeCount(c: string): Promise<number> { this.ensureInitialized(); return _getEdgeCount(buildBaseTransport(this.httpConfig), c); }
   async listNodes(c: string): Promise<ListNodesResponse> { this.ensureInitialized(); return _listNodes(buildBaseTransport(this.httpConfig), c); }
-  async getNodeEdges(c: string, id: number, o?: GetNodeEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return _getNodeEdges(buildBaseTransport(this.httpConfig), c, id, o); }
-  async getNodePayload(c: string, id: number): Promise<NodePayloadResponse> { this.ensureInitialized(); return _getNodePayload(buildBaseTransport(this.httpConfig), c, id); }
-  async upsertNodePayload(c: string, id: number, p: Record<string, unknown>): Promise<void> { this.ensureInitialized(); return _upsertNodePayload(buildBaseTransport(this.httpConfig), c, id, p); }
+  async getNodeEdges(c: string, id: GraphNodeId, o?: GetNodeEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return _getNodeEdges(buildBaseTransport(this.httpConfig), c, id, o); }
+  async getNodePayload(c: string, id: GraphNodeId): Promise<NodePayloadResponse> { this.ensureInitialized(); return _getNodePayload(buildBaseTransport(this.httpConfig), c, id); }
+  async upsertNodePayload(c: string, id: GraphNodeId, p: Record<string, unknown>): Promise<void> { this.ensureInitialized(); return _upsertNodePayload(buildBaseTransport(this.httpConfig), c, id, p); }
   async graphSearch(c: string, r: GraphSearchReq): Promise<GraphSearchResponse> { this.ensureInitialized(); return _graphSearch(buildBaseTransport(this.httpConfig), c, r); }
   async relate(c: string, req: RelateRequest): Promise<RelateResponse> { this.ensureInitialized(); return _relate(buildCrudTransport(this.httpConfig), c, req); }
   async unrelate(c: string, edgeId: GraphNodeId): Promise<boolean> { this.ensureInitialized(); return _unrelate(buildCrudTransport(this.httpConfig), c, edgeId); }
@@ -236,7 +240,7 @@ export class RestBackend implements IVelesDBBackend {
   async getEdges(c: string, o?: GetEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return _getEdges(buildCrudTransport(this.httpConfig), c, o); }
   async traverseGraph(c: string, r: TraverseRequest): Promise<TraverseResponse> { this.ensureInitialized(); return _traverseGraph(buildCrudTransport(this.httpConfig), c, r); }
   async traverseParallel(c: string, r: TraverseParallelRequest): Promise<TraverseResponse> { this.ensureInitialized(); return _traverseParallel(buildCrudTransport(this.httpConfig), c, r); }
-  async getNodeDegree(c: string, id: number): Promise<DegreeResponse> { this.ensureInitialized(); return _getNodeDegree(buildCrudTransport(this.httpConfig), c, id); }
+  async getNodeDegree(c: string, id: GraphNodeId): Promise<DegreeResponse> { this.ensureInitialized(); return _getNodeDegree(buildCrudTransport(this.httpConfig), c, id); }
   async createGraphCollection(n: string, c?: GraphCollectionConfig): Promise<void> { this.ensureInitialized(); return _createGraphCollection(buildCrudTransport(this.httpConfig), n, c); }
 
   // Index

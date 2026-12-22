@@ -3,7 +3,96 @@
 from __future__ import annotations
 
 import json
+import time
+import warnings
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+from velesdb_common.arguments import require_count
+from velesdb_common.ids import U64_MAX
+from velesdb_common.numeric import integer
+from velesdb_common.security import SecurityError, validate_weight
+
+#: A Unix second stays below this for three thousand years; a stored stamp
+#: at or above it was written in milliseconds.
+MILLISECOND_STAMPS_FROM = 10**11
+
+
+def memory_count(name: str, value: Any) -> int:
+    """A memory's result count (``top_k``, ``k``, ``limit``, ``window``), read.
+
+    The one reading of every count a memory method takes: a whole number
+    (a ``bool`` or a ``float`` is not one) in ``[1, 2**64 - 1]``, the
+    engine's ``usize``, which answers up to what the memory holds. A search's
+    ``k`` cap (``validate_k``, 10 000) is not a memory's.
+
+    Raises:
+        velesdb_common.security.SecurityError: naming the argument.
+    """
+    return integer(
+        name, value, minimum=1, maximum=U64_MAX, wrong_type=SecurityError, wrong_value=SecurityError
+    )
+
+
+def memory_confidence(name: str, value: Any) -> float:
+    """A confidence (``confidence``, ``min_confidence``), read.
+
+    A finite real number in ``[0.0, 1.0]`` (a ``bool`` is not one; numpy's
+    are): the engine's confidence scale.
+
+    Raises:
+        velesdb_common.security.SecurityError: naming the argument.
+    """
+    return validate_weight(value, name)
+
+
+def memory_id(name: str, value: Any) -> int:
+    """A fact's or a procedure's numeric id (``fact_id``, ``name_or_id``), read.
+
+    The engine keeps a memory id as a ``u64``: a whole number (a ``bool`` or
+    a ``float`` is not one) in ``[0, 2**64 - 1]``. Read here so ``True`` is
+    not stored as id 1, and ``-1`` is refused by name rather than by the
+    engine's unnamed ``OverflowError``.
+
+    Raises:
+        TypeError: ``value`` is not of an integral type.
+        ValueError: outside ``[0, 2**64 - 1]``; names the argument.
+    """
+    return require_count(name, value, minimum=0, maximum=U64_MAX)
+
+
+def refuse_unkept_metadata(method: str, kept: str, metadata: Any) -> None:
+    """Refuse a ``metadata`` argument the engine has no room to keep.
+
+    ``velesdb``'s semantic and procedural memories store a fixed record (a
+    fact's id, text and embedding; a procedure's id, name, steps, embedding
+    and confidence). A method that takes ``metadata`` for interface parity
+    calls this first, so a metadata that would be dropped is refused before
+    anything is stored; ``None`` and ``{}`` drop nothing and pass.
+
+    Args:
+        method: The refusing method, as the message names it.
+        kept: What the engine keeps, as the message names it.
+        metadata: The caller's argument.
+
+    Raises:
+        ValueError: ``metadata`` is neither ``None`` nor an empty mapping;
+            the message says which: a mapping with entries would be
+            dropped, anything else is no metadata at all.
+    """
+    if metadata is None or (isinstance(metadata, Mapping) and not metadata):
+        return
+    if not isinstance(metadata, Mapping):
+        raise ValueError(
+            f"{method}(metadata=...) takes None or a dict, got "
+            f"{type(metadata).__name__}; velesdb keeps {kept} and no metadata, "
+            "so leave metadata out."
+        )
+    raise ValueError(
+        f"{method}(metadata=...) is refused: velesdb keeps {kept} and no "
+        "metadata, so it would be dropped. Leave metadata out, or keep it "
+        "yourself under the id."
+    )
 
 
 def store_procedure(
@@ -33,8 +122,10 @@ def store_procedure(
         The new ``id_counter`` value (caller should save it back to ``self``).
 
     Raises:
-        ValueError: If ``name`` or ``steps`` is empty.
+        ValueError: If ``name`` or ``steps`` is empty, or ``confidence`` is
+            not a number in ``[0.0, 1.0]`` (:func:`memory_confidence`).
     """
+    confidence = memory_confidence("confidence", confidence)
     if not name:
         raise ValueError("Procedure name must not be empty")
     if not steps:
@@ -104,9 +195,11 @@ def resolve_procedure_id(
     Raises:
         KeyError: If ``name_or_id`` is a name that was not learned in this
             session.
+        ValueError: A numeric id outside ``[0, 2**64 - 1]``
+            (:func:`memory_id`).
     """
     if isinstance(name_or_id, int) and not isinstance(name_or_id, bool):
-        return name_or_id
+        return memory_id("name_or_id", name_or_id)
     if name_or_id not in name_to_id:
         raise KeyError(
             f"Unknown procedure '{name_or_id}'. Call learn() first, or pass "
@@ -137,6 +230,67 @@ def parse_event_entry(description: str) -> Tuple[str, str]:
     if not isinstance(data, dict):
         return "human", description
     return data.get("role", "human"), data.get("content", description)
+
+
+def newest_event_timestamp(episodic: Any) -> int:
+    """Return the newest timestamp an episodic store holds, ``0`` when empty.
+
+    This is the value to hand to :func:`next_event_timestamp` for the first
+    event written after reading the store, so that it sorts after
+    everything already there.
+
+    The store is the database's: ``episodic.recent`` cannot be scoped to
+    one writer's events, so every chat or episodic memory opened on a
+    database shares this clock, and an event another writer stamped in the
+    future moves it there.
+
+    Args:
+        episodic: The ``episodic`` store of a ``velesdb`` agent memory.
+    """
+    newest = episodic.recent(limit=1)
+    return newest[0]["timestamp"] if newest else 0
+
+
+def open_event_clock(episodic: Any) -> int:
+    """Return where the event clock of a store being opened starts.
+
+    That is :func:`newest_event_timestamp`. A store whose newest stamp is in
+    milliseconds (written by
+    ``langchain-velesdb`` before its chat memory stamped in seconds) is
+    reported with one ``UserWarning``: it keeps its order, since the clock
+    continues its series, but its events are never old enough for
+    ``AgentMemory.auto_expire`` to consolidate.
+
+    Args:
+        episodic: The ``episodic`` store of a ``velesdb`` agent memory.
+    """
+    last = newest_event_timestamp(episodic)
+    if last >= MILLISECOND_STAMPS_FROM:
+        warnings.warn(
+            "This episodic store is stamped in milliseconds; new events "
+            "continue its series to keep their order, and none of them is "
+            "consolidated by auto_expire, which reads Unix seconds. Start a "
+            "new store to get timestamps in seconds.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return last
+
+
+def next_event_timestamp(last: int) -> int:
+    """Return the timestamp of the next episodic event, in Unix seconds.
+
+    ``AgentMemory.auto_expire`` compares an event's timestamp with the
+    current Unix second to decide which episodes are old enough to
+    consolidate, so that is the unit an event is stamped in.
+
+    The stamp is the wall clock, unless ``last`` — the previous stamp, or
+    :func:`newest_event_timestamp` for the first event — has already reached it:
+    then it is ``last + 1``. Each event has its own second and none sorts
+    before an earlier one, at the price of a burst running ahead of the
+    wall clock by one second per event until the wall clock catches up.
+    """
+    return max(int(time.time()), last + 1)
 
 
 def chronological(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

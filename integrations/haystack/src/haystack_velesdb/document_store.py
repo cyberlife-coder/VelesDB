@@ -6,28 +6,52 @@ as the vector backend in any Haystack 2.x indexing or retrieval pipeline.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Callable, Dict, List, Optional
 
 from haystack import default_from_dict, default_to_dict
 from haystack.dataclasses import Document
-from haystack.document_stores.errors import DuplicateDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 
 import velesdb
-from velesdb_common.collection_admin import CollectionAdminMixin
-from velesdb_common.fusion import build_fusion_strategy
-from velesdb_common.ids import stable_hash_id
+from haystack_velesdb.document_fields import (
+    BLOB_FIELD,
+    blob_from_payload,
+    embedding_of,
+    fill_embeddings,
+    sparse_field,
+    sparse_vector_of,
+)
+from haystack_velesdb.filters import InvalidFilterError, translate_filters
+from haystack_velesdb.writes import (
+    RESERVED_PAYLOAD_KEYS,
+    batch_under_policy,
+    build_int_id_map,
+    build_sparse_by_id,
+    documents_to_points,
+    flush_stream_batches,
+    refuse_before_writing,
+    require_documents,
+    resolve_survivors_for_policy,
+    row_writer,
+)
+from velesdb_common.arguments import require_count
+from velesdb_common.collection_admin import CollectionAdminMixin, Setting
+from velesdb_common.database import open_database
+from velesdb_common.fusion import optional_fusion_strategy
+from velesdb_common.filters import fields_read
+from velesdb_common.ids import point_id, refuse_filtered_ids_without_field, stored_id
 from velesdb_common.scores import (
     fused_higher_is_better,
     score_to_similarity,
     to_similarity,
 )
 from velesdb_common.security import (
-    ALLOWED_CONDITION_TYPES,
     validate_collection_name,
+    validate_dimension,
     validate_metric,
-    validate_named_sparse_vector,
     validate_path,
+    validate_sparse_vector,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,213 +61,27 @@ __all__ = ["VelesDBDocumentStore"]
 _DEFAULT_COLLECTION = "haystack_documents"
 _DEFAULT_DIMENSION = 768
 _DEFAULT_METRIC = "cosine"
-_DEFAULT_SCROLL_LIMIT = 10_000
-# Reserved keys stored by this integration in the VelesDB payload.
-_RESERVED_PAYLOAD_KEYS = frozenset({"_doc_id", "content"})
+#: The divisor Haystack's stores apply to an inner product before ``expit``
+#: (``haystack.document_stores.in_memory``): the same raw score reads the
+#: same scaled score here as there.
+DOT_PRODUCT_SCALING_FACTOR = 100
 
-# Haystack 2.x comparison operator (string) -> VelesDB Condition type tag.
-# Reference: https://docs.haystack.deepset.ai/docs/metadata-filtering
-_HAYSTACK_COMPARISON_TO_VELES: Dict[str, str] = {
-    "==": "eq",
-    "!=": "neq",
-    ">": "gt",
-    ">=": "gte",
-    "<": "lt",
-    "<=": "lte",
-    "in": "in",
-    # `not in` is handled specially: wrapped in a top-level NOT around an `in`.
+
+def _scaled_dot(sim: float) -> float:
+    """``expit(sim / DOT_PRODUCT_SCALING_FACTOR)``, without overflow."""
+    scaled = sim / DOT_PRODUCT_SCALING_FACTOR
+    if scaled >= 0.0:
+        return 1.0 / (1.0 + math.exp(-scaled))
+    grown = math.exp(scaled)
+    return grown / (1.0 + grown)
+
+
+#: metric -> the ``scale_score`` function of the similarities that are not
+#: already in ``[0, 1]``. A distance goes through ``score_to_similarity``.
+_SCALED_BY_METRIC: Dict[str, Callable[[float], float]] = {
+    "cosine": lambda raw: (raw + 1.0) / 2.0,
+    "dot": _scaled_dot,
 }
-
-# Haystack 2.x logical operator -> VelesDB Condition type tag.
-_HAYSTACK_LOGIC_TO_VELES: Dict[str, str] = {
-    "AND": "and",
-    "OR": "or",
-    "NOT": "not",
-}
-
-# The TARGET tags are not re-listed as free literals: every value in both
-# maps must be a member of ``ALLOWED_CONDITION_TYPES`` (single-sourced from
-# velesdb-core through ``velesdb_common``), which this import-time guard
-# enforces so the maps cannot drift from the engine's vocabulary — the same
-# guard ``llamaindex_velesdb.filter_ops`` already carries (#2095 item B).
-_UNKNOWN_CONDITION_TYPES = (
-    set(_HAYSTACK_COMPARISON_TO_VELES.values())
-    | set(_HAYSTACK_LOGIC_TO_VELES.values())
-) - ALLOWED_CONDITION_TYPES
-if _UNKNOWN_CONDITION_TYPES:
-    raise RuntimeError(
-        "haystack_velesdb emits condition types unknown to velesdb-core: "
-        f"{sorted(_UNKNOWN_CONDITION_TYPES)}"
-    )
-
-
-def _strip_meta_prefix(field: str) -> str:
-    """Drop the leading ``meta.`` namespace from a Haystack field path.
-
-    Haystack stores user-supplied metadata under ``Document.meta`` and exposes
-    it through the filter API as ``meta.<key>``. VelesDB stores the same data
-    flat in the payload (alongside the reserved ``_doc_id`` and ``content``
-    keys), so the prefix must be stripped before the filter can match.
-    """
-    if field.startswith("meta."):
-        return field[len("meta."):]
-    return field
-
-
-def _translate_logical(operator: str, filters: Dict[str, Any]) -> Dict[str, Any]:
-    """Translate a Haystack ``AND`` / ``OR`` / ``NOT`` combinator node.
-
-    ``NOT`` is special: Haystack wraps ``conditions`` (list) just like AND/OR,
-    but VelesDB ``Not`` wraps a single ``condition``. Reject anything other
-    than a one-element list — Haystack itself rejects multi-element NOT.
-    """
-    veles_op = _HAYSTACK_LOGIC_TO_VELES[operator]
-    conditions = filters.get("conditions") or []
-    if veles_op == "not":
-        if len(conditions) != 1:
-            raise ValueError(
-                "Haystack NOT must wrap exactly one condition; got "
-                f"{len(conditions)}"
-            )
-        return {"type": "not", "condition": _translate_condition(conditions[0])}
-    if not conditions:
-        raise ValueError(
-            f"Haystack {operator} requires non-empty 'conditions' list"
-        )
-    return {
-        "type": veles_op,
-        "conditions": [_translate_condition(c) for c in conditions],
-    }
-
-
-def _translate_comparison(operator: str, filters: Dict[str, Any]) -> Dict[str, Any]:
-    """Translate a Haystack comparison leaf (``field``/``operator``/``value``)."""
-    field = filters.get("field")
-    if not isinstance(field, str) or not field:
-        raise ValueError(
-            f"Haystack comparison '{operator}' requires non-empty 'field'"
-        )
-    veles_field = _strip_meta_prefix(field)
-    if operator == "in":
-        values = filters.get("value")
-        if not isinstance(values, list):
-            raise ValueError(
-                "Haystack 'in' operator requires 'value' to be a list"
-            )
-        return {"type": "in", "field": veles_field, "values": values}
-    return {
-        "type": _HAYSTACK_COMPARISON_TO_VELES[operator],
-        "field": veles_field,
-        "value": filters.get("value"),
-    }
-
-
-def _translate_not_in(filters: Dict[str, Any]) -> Dict[str, Any]:
-    """Translate a Haystack ``not in`` leaf to VelesDB ``Not(In(...))``."""
-    field = filters.get("field")
-    if not isinstance(field, str) or not field:
-        raise ValueError("Haystack 'not in' requires non-empty 'field'")
-    values = filters.get("value")
-    if not isinstance(values, list):
-        raise ValueError("Haystack 'not in' requires 'value' to be a list")
-    return {
-        "type": "not",
-        "condition": {
-            "type": "in",
-            "field": _strip_meta_prefix(field),
-            "values": values,
-        },
-    }
-
-
-def _translate_condition(filters: Dict[str, Any]) -> Dict[str, Any]:
-    """Recursive helper: translate ANY Haystack filter node to a VelesDB
-    ``Condition`` shape. The top-level :func:`_translate_haystack_filter`
-    wraps the result in ``{"condition": ...}`` to produce a complete
-    VelesDB ``Filter`` object.
-    """
-    if not isinstance(filters, dict):
-        raise ValueError(
-            f"Haystack filter must be a dict, got {type(filters).__name__}"
-        )
-    operator = filters.get("operator")
-    if operator in _HAYSTACK_LOGIC_TO_VELES:
-        return _translate_logical(operator, filters)
-    if operator in _HAYSTACK_COMPARISON_TO_VELES:
-        return _translate_comparison(operator, filters)
-    if operator == "not in":
-        return _translate_not_in(filters)
-    supported = sorted(
-        set(_HAYSTACK_COMPARISON_TO_VELES)
-        | set(_HAYSTACK_LOGIC_TO_VELES)
-        | {"not in"}
-    )
-    raise NotImplementedError(
-        f"Unsupported Haystack filter operator: {operator!r}. Supported: {supported}"
-    )
-
-
-def _translate_haystack_filter(
-    filters: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
-    """Translate a Haystack 2.x filter dict to the VelesDB ``Filter`` JSON shape.
-
-    Haystack 2.x uses two interchangeable filter shapes:
-
-    1. Comparison leaf — ``{"field": "meta.x", "operator": "==", "value": v}``
-    2. Logical combinator — ``{"operator": "AND", "conditions": [<leaf>, ...]}``
-
-    VelesDB tags every node with a ``type`` discriminator and uses lowercase
-    snake_case operator names (``eq``, ``and``, ``in``, ...). The ``meta.``
-    namespace prefix is stripped because the DocumentStore stores metadata
-    flat in the VelesDB payload. The full ``Filter`` JSON object always wraps
-    the translated condition tree under a top-level ``"condition"`` key:
-
-        Haystack:  {"field": "meta.x", "operator": "==", "value": 1}
-        VelesDB:   {"condition": {"type": "eq", "field": "x", "value": 1}}
-
-    Returns ``None`` when *filters* is ``None`` (pass-through), so callers can
-    forward the result directly to ``Collection.scroll(filter=...)``.
-
-    Raises:
-        NotImplementedError: When the filter contains an operator VelesDB
-            does not support (e.g. a misspelled operator).
-        ValueError: When the filter dict is structurally invalid (missing
-            required keys, conditions list empty for a logical combinator).
-    """
-    if filters is None:
-        return None
-    return {"condition": _translate_condition(filters)}
-
-
-def _doc_to_point(doc: Document, sparse_vector: Optional[dict] = None) -> dict:
-    """Convert a Haystack Document to a VelesDB point dict.
-
-    Reserved payload keys (``_doc_id``, ``content``) are always written from
-    the document's canonical fields, not from ``doc.meta``.  Any meta entry
-    that shares a reserved name is silently dropped from the payload to
-    prevent round-trip corruption.
-
-    When *sparse_vector* is given (a flat ``dict[int, float]`` or a named
-    ``dict[str, dict[int, float]]`` mapping) it is attached so the upsert
-    creates the matching sparse index for hybrid retrieval.
-    """
-    payload: dict = {}
-    # Merge meta first; reserved keys are excluded so they cannot
-    # clobber the canonical doc identity written below.
-    if doc.meta:
-        for k, v in doc.meta.items():
-            if k not in _RESERVED_PAYLOAD_KEYS:
-                payload[k] = v
-    payload["_doc_id"] = doc.id
-    if doc.content is not None:
-        payload["content"] = doc.content
-    point: dict = {"id": stable_hash_id(doc.id), "payload": payload}
-    if doc.embedding is not None:
-        point["vector"] = list(doc.embedding)
-    if sparse_vector is not None:
-        point["sparse_vector"] = sparse_vector
-    return point
 
 
 def _doc_score(
@@ -257,9 +95,11 @@ def _doc_score(
 
     A fused score (``higher_is_better`` given, as core states it for the
     strategy and metric) is always made higher-is-closer: Haystack ranks and
-    joins documents by descending score. A plain search score is scaled when
-    *scale_score* is set: cosine from ``[-1, 1]`` to ``[0, 1]``, a euclidean
-    or hamming distance ``d`` to ``1 / (1 + d)``, dot and Jaccard unchanged.
+    joins documents by descending score. A plain search score is scaled to
+    ``[0, 1]`` when *scale_score* is set, each metric by a function that
+    keeps the order: cosine from ``[-1, 1]`` linearly, a euclidean or hamming
+    distance ``d`` to ``1 / (1 + d)``, an inner product ``sim`` to
+    ``expit(sim / 100)`` as Haystack's own stores do, Jaccard as it is.
     """
     if raw is None:
         return None
@@ -267,9 +107,8 @@ def _doc_score(
         return to_similarity(raw, higher_is_better)
     if not scale_score:
         return raw
-    if metric == "cosine":
-        return (raw + 1.0) / 2.0
-    return score_to_similarity(metric, raw)
+    scale = _SCALED_BY_METRIC.get(metric)
+    return scale(raw) if scale is not None else score_to_similarity(metric, raw)
 
 
 def _result_to_doc(
@@ -278,228 +117,55 @@ def _result_to_doc(
     scale_score: bool = False,
     metric: str = "cosine",
     higher_is_better: Optional[bool] = None,
+    embedding: Optional[List[float]] = None,
 ) -> Document:
     """Convert a VelesDB search or scroll result to a Haystack Document.
 
-    Requires ``_doc_id`` to be present in the payload. Points written by
-    :meth:`VelesDBDocumentStore.write_documents` always carry that key, so
-    a missing ``_doc_id`` means the underlying VelesDB collection was
-    populated by a different code path (raw ``col.upsert``, migration
-    scripts, mixed tooling). Falling back to the stringified integer ID
-    would silently corrupt :meth:`delete_documents`: the integer-as-string
-    re-hashes through SHA-256 to a *different* integer, so the delete
-    would no-op without raising. We fail fast instead.
+    *embedding* is the document's, when the caller read it (a search result
+    carries no vector); the ``blob`` is decoded from the payload.
 
-    Raises:
-        ValueError: When ``_doc_id`` is missing from the payload.
+    The document id is the payload's ``_doc_id``, which every point written
+    by :meth:`VelesDBDocumentStore.write_documents` carries. A point without
+    it was written by another path (the binding's ``upsert``, a REST client,
+    a migration): its id is the decimal of its point id, the string
+    :func:`velesdb_common.ids.point_id` reads back as that same point, so
+    :meth:`delete_documents` and a rewrite reach it.
     """
-    payload = result.get("payload", {})
-    doc_id = payload.get("_doc_id")
-    if doc_id is None:
-        raise ValueError(
-            f"VelesDB point id={result.get('id')} has no '_doc_id' field in "
-            "its payload. VelesDBDocumentStore requires every point in the "
-            "underlying collection to be written via write_documents(); "
-            "points populated by raw col.upsert() or external migration "
-            "scripts cannot be round-tripped because the stringified "
-            "integer ID would re-hash to a different integer and break "
-            "delete_documents()."
-        )
+    payload = result.get("payload") or {}
+    doc_id = stored_id(result, "_doc_id")
     content = payload.get("content")
-    meta = {k: v for k, v in payload.items() if k not in _RESERVED_PAYLOAD_KEYS}
+    meta = {k: v for k, v in payload.items() if k not in RESERVED_PAYLOAD_KEYS}
     score = _doc_score(
         result.get("score"),
         scale_score=scale_score,
         metric=metric,
         higher_is_better=higher_is_better,
     )
-    return Document(id=doc_id, content=content, meta=meta, score=score)
+    return Document(
+        id=doc_id,
+        content=content,
+        meta=meta,
+        score=score,
+        embedding=embedding,
+        blob=blob_from_payload(payload.get(BLOB_FIELD)),
+        **sparse_field(result),
+    )
 
 
-def _build_int_id_map(documents: List[Document]) -> Dict[int, str]:
-    """Map every document's integer ID back to its string ID, raising on
-    in-batch SHA-256 collisions.
+def _refuse_unselectable(collection: Any, veles_filter: Optional[dict]) -> None:
+    """Refuse a filter on ``id`` that a point without ``_doc_id`` would make wrong.
 
-    Two distinct string IDs that hash to the same 63-bit integer would
-    silently overwrite each other on upsert. This helper is the first
-    line of defence: it detects collisions inside a single
-    ``write_documents`` batch before any state hits the collection.
+    Such a point is read under its point id (:func:`_result_to_doc`); a
+    filter on ``id`` reads the payload's ``_doc_id`` and cannot see it
+    (:func:`velesdb_common.ids.refuse_filtered_ids_without_field`). The
+    refusal is Haystack's ``FilterError`` (an ``InvalidFilterError``).
     """
-    int_id_map: Dict[int, str] = {}
-    for doc in documents:
-        iid = stable_hash_id(doc.id)
-        if iid in int_id_map and int_id_map[iid] != doc.id:
-            raise ValueError(
-                f"SHA-256 collision in write batch: '{int_id_map[iid]}' and "
-                f"'{doc.id}' map to the same integer ID {iid}. "
-                "Rename one of the documents."
-            )
-        int_id_map[iid] = doc.id
-    return int_id_map
-
-
-def _enforce_fail_policy(col: Any, int_id_map: Dict[int, str]) -> None:
-    """For ``DuplicatePolicy.FAIL``, raise if any incoming integer ID
-    already exists in the collection, or if a stored point points to a
-    different string ID (cross-store SHA-256 collision).
-
-    Uses point-by-point ``col.get(int_ids)`` — O(batch_size) — instead of
-    a full scroll, so collections larger than ``scroll_limit`` are still
-    correctly enforced.
-    """
-    existing_points: List[Any] = col.get(list(int_id_map.keys()))
-    conflicts: List[str] = []
-    for point in existing_points:
-        if point is None:
-            continue
-        iid = point["id"]
-        existing_str = point.get("payload", {}).get("_doc_id", str(iid))
-        str_id = int_id_map[iid]
-        if existing_str != str_id:
-            raise ValueError(
-                f"SHA-256 collision on write: incoming document '{str_id}' "
-                f"maps to the same integer ID {iid} as existing document "
-                f"'{existing_str}'. Rename one of the documents."
-            )
-        conflicts.append(str_id)
-    if conflicts:
-        raise DuplicateDocumentError(
-            f"Documents already exist (policy=FAIL): {conflicts}"
-        )
-
-
-def _filter_skip_policy(
-    col: Any, int_id_map: Dict[int, str], documents: List[Document]
-) -> List[Document]:
-    """For ``DuplicatePolicy.SKIP``: return only the documents whose
-    integer ID does not already exist in the collection.
-
-    Uses point-by-point ``col.get(int_ids)`` — same O(batch_size) shape as
-    :func:`_enforce_fail_policy` — so collections larger than
-    ``scroll_limit`` are still correctly handled.
-    """
-    existing_points: List[Any] = col.get(list(int_id_map.keys()))
-    existing_int_ids: set[int] = {
-        point["id"] for point in existing_points if point is not None
-    }
-    if not existing_int_ids:
-        return documents
-    str_to_int = {v: k for k, v in int_id_map.items()}
-    return [doc for doc in documents if str_to_int[doc.id] not in existing_int_ids]
-
-
-def _build_sparse_by_id(
-    documents: List[Document],
-    sparse_vectors: Optional[List[dict]],
-) -> Dict[str, dict]:
-    """Map each document id to its validated sparse vector.
-
-    Keying by document id (rather than list position) keeps the sparse
-    vectors aligned with their documents even when ``DuplicatePolicy.SKIP``
-    drops a subset before upsert. Each entry is validated as a flat
-    ``dict[int, float]`` or a named ``dict[str, dict[int, float]]`` mapping.
-    """
-    if sparse_vectors is None:
-        return {}
-    sparse_by_id: Dict[str, dict] = {}
-    for idx, doc in enumerate(documents):
-        if idx >= len(sparse_vectors):
-            break
-        sparse_by_id[doc.id] = validate_named_sparse_vector(sparse_vectors[idx])
-    return sparse_by_id
-
-
-def _documents_to_points(
-    documents: List[Document],
-    sparse_by_id: Optional[Dict[str, dict]] = None,
-    *,
-    vectors_required: bool,
-) -> List[dict]:
-    """Convert each document to its VelesDB point dict.
-
-    When the collection stores vectors (*vectors_required*), every one of its
-    rows stores one: a document without an embedding (``None`` or empty) is
-    refused here, before anything is written, with a ``ValueError`` naming
-    it — core would refuse the whole batch (``VELES-016``). A metadata-only
-    collection takes documents without one.
-
-    *sparse_by_id* (when given) maps document ids to their sparse vector dict;
-    each is attached to its point so the upsert creates the corresponding
-    sparse index.
-    """
-    if vectors_required:
-        missing = [doc.id for doc in documents if not _has_embedding(doc)]
-        if missing:
-            raise ValueError(
-                f"{len(missing)} document(s) have no embedding, and every document "
-                "of a vector collection needs one; nothing was written. Embed them "
-                f"first, or write them to a metadata-only collection: {missing[:10]}"
-            )
-    sparse_by_id = sparse_by_id or {}
-    return [
-        _doc_to_point(doc, sparse_vector=sparse_by_id.get(doc.id)) for doc in documents
-    ]
-
-
-def _has_embedding(doc: Document) -> bool:
-    """Whether *doc* carries a non-empty embedding."""
-    return doc.embedding is not None and len(doc.embedding) > 0
-
-
-def _resolve_survivors_for_policy(
-    col: Any,
-    documents: List[Document],
-    int_id_map: Dict[int, str],
-    policy: DuplicatePolicy,
-) -> Optional[List[Document]]:
-    """Apply *policy* to *documents* against the collection's existing points.
-
-    Shared by :meth:`VelesDBDocumentStore.write_documents` and
-    :meth:`VelesDBDocumentStore.write_documents_streaming` — both need the
-    exact same FAIL/SKIP/NONE·OVERWRITE resolution before choosing how to
-    send the surviving points (single ``upsert`` vs. batched
-    ``stream_insert``).
-
-    Returns:
-        The list of documents to write, or ``None`` when ``policy`` is
-        ``SKIP`` and every incoming document already exists (caller should
-        return 0 without touching the collection).
-    """
-    if policy == DuplicatePolicy.FAIL:
-        _enforce_fail_policy(col, int_id_map)
-        return documents
-    if policy == DuplicatePolicy.SKIP:
-        survivors = _filter_skip_policy(col, int_id_map, documents)
-        return survivors or None
-    return documents
-
-
-def _row_writer(collection: Any, *, streaming: bool) -> Callable[[List[dict]], Any]:
-    """The binding call that stores *collection*'s rows.
-
-    A metadata-only collection stores payload rows, which the vector write
-    paths do not take: its rows go through ``upsert_metadata`` whichever
-    method wrote them. A vector collection's rows go through
-    ``stream_insert`` when *streaming*, else ``upsert``.
-    """
-    if collection.is_metadata_only():
-        return collection.upsert_metadata
-    return collection.stream_insert if streaming else collection.upsert
-
-
-def _flush_stream_batches(
-    write: Callable[[List[dict]], Any], points: List[dict], batch_size: int
-) -> None:
-    """Send *points* in batches of *batch_size* through *write*.
-
-    Mirrors ``langchain_velesdb.point_builder.flush_stream_batches`` and
-    ``llamaindex_velesdb.node_builder.flush_in_batches`` — kept local (rather
-    than imported cross-package) so this MIT-licensed integration does not
-    take on a dependency on the sibling LangChain/LlamaIndex distributions.
-    Only calls the ``velesdb`` binding; no core logic.
-    """
-    for start in range(0, len(points), batch_size):
-        write(points[start : start + batch_size])
+    if "_doc_id" not in fields_read(veles_filter):
+        return
+    try:
+        refuse_filtered_ids_without_field(collection, "_doc_id")
+    except ValueError as error:
+        raise InvalidFilterError(str(error)) from error
 
 
 class VelesDBDocumentStore(CollectionAdminMixin):
@@ -515,8 +181,11 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         embedding_dim: Dimensionality of the embedding vectors.
         metric: Distance metric: ``"cosine"``, ``"euclidean"``, ``"dot"``,
             ``"hamming"``, or ``"jaccard"``.
-        scroll_limit: Maximum documents returned by :meth:`filter_documents`.
-            Increase this value when your collection exceeds 10 000 documents.
+        scroll_limit: An optional cap on what :meth:`filter_documents`
+            returns. ``None`` (the default) is no cap: every matching
+            document is returned. A filter that matches more documents than
+            the cap raises a ``RuntimeError`` naming it — a cap never cuts
+            the answer short in silence.
     """
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -525,15 +194,16 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         collection_name: str = _DEFAULT_COLLECTION,
         embedding_dim: int = _DEFAULT_DIMENSION,
         metric: str = _DEFAULT_METRIC,
-        scroll_limit: int = _DEFAULT_SCROLL_LIMIT,
+        scroll_limit: Optional[int] = None,
     ) -> None:
         self._path = validate_path(path)
         self._collection_name = validate_collection_name(collection_name)
-        self._embedding_dim = embedding_dim
+        self._embedding_dim = validate_dimension(embedding_dim, name="embedding_dim")
         self._metric = validate_metric(metric)
-        self._scroll_limit = scroll_limit
+        self._scroll_limit = None if scroll_limit is None else require_count("scroll_limit", scroll_limit)
         self._db: Optional[Any] = None
         self._collection: Optional[Any] = None
+        self._streaming: Optional[dict] = None
 
     # ------------------------------------------------------------------
     # Internal connection management
@@ -547,30 +217,37 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     def _get_db(self) -> Any:
         """Return the VelesDB database handle, opening it as needed.
 
+        The handle is the process's one handle on the path
+        (:func:`velesdb_common.database.open_database`): two stores on one
+        path — an indexing and a query pipeline, a store per collection —
+        share it.
+
         Required by ``CollectionAdminMixin`` (``get_stats``/``analyze``/
         ``train_pq``/``create_metadata_collection`` all go through this).
         """
         if self._db is None:
-            self._db = velesdb.Database(self._path)
+            self._db = open_database(self._path)
         return self._db
 
+    def _persisted_settings(self) -> List[Setting]:
+        """The settings a stored collection must have for this store."""
+        return [("metric", "metric", self._metric), ("dimension", "embedding_dim", self._embedding_dim)]
+
     def _get_collection(self) -> Any:
-        """Return the VelesDB collection, opening or creating it as needed."""
-        db = self._get_db()
-        if self._collection is None:
-            col: Optional[Any] = None
-            try:
-                col = db.get_collection(self._collection_name)
-            except KeyError:
-                pass
-            if col is None:
-                col = db.create_collection(
-                    self._collection_name,
-                    dimension=self._embedding_dim,
-                    metric=self._metric,
-                )
-            self._collection = col
-        return self._collection
+        """The collection a write goes to: the stored one, or a new one.
+
+        Only the write paths call this. A read goes through
+        ``_open_existing_collection`` and creates nothing.
+        """
+        collection = self._open_existing_collection()
+        if collection is None:
+            collection = self._get_db().create_collection(
+                self._collection_name,
+                dimension=self._embedding_dim,
+                metric=self._metric,
+            )
+            self._bind(collection)
+        return collection
 
     # ------------------------------------------------------------------
     # DocumentStore protocol
@@ -578,7 +255,10 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
     def count_documents(self) -> int:
         """Return the total number of documents in the store."""
-        result = self._get_collection().count()
+        collection = self._open_existing_collection()
+        if collection is None:
+            return 0
+        result = collection.count()
         return result if isinstance(result, int) else 0
 
     def filter_documents(
@@ -587,6 +267,11 @@ class VelesDBDocumentStore(CollectionAdminMixin):
     ) -> List[Document]:
         """Return documents matching *filters*, or all documents when *None*.
 
+        Each comes back with its content, meta, ``blob`` and ``embedding``
+        (as Haystack's own stores return it here). Its ``sparse_embedding``
+        comes back only from a binding that returns sparse vectors, which
+        no ``velesdb`` release does yet: ``None`` until then.
+
         *filters* must follow the standard Haystack 2.x filter dict shape
         (see https://docs.haystack.deepset.ai/docs/metadata-filtering).
         It is translated to the VelesDB native filter format before being
@@ -594,26 +279,36 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         used by Haystack is stripped because this DocumentStore stores
         metadata flat in the VelesDB payload.
 
-        The real SDK returns ``Iterator[List[Dict]]`` and has no ``limit``
-        kwarg, so we drive the iterator ourselves and stop once
-        ``self._scroll_limit`` documents have been collected. Increase
-        ``scroll_limit`` on the constructor for collections larger than
-        the default 10 000.
+        Every matching document is returned: the binding's scroll is paged
+        through to its end. With a ``scroll_limit``, a filter that matches
+        more documents than it raises instead of returning the first ones.
 
         Raises:
+            RuntimeError: When more documents match than ``scroll_limit``;
+                the message names the cap.
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
             ValueError: When *filters* is structurally malformed.
         """
-        veles_filter = _translate_haystack_filter(filters)
-        col = self._get_collection()
+        veles_filter = translate_filters(filters)
+        col = self._open_existing_collection()
         documents: List[Document] = []
+        if col is None:
+            return documents
+        _refuse_unselectable(col, veles_filter)
         for batch in col.scroll(filter=veles_filter):
-            for raw in batch:
-                if len(documents) >= self._scroll_limit:
-                    return documents
-                documents.append(_result_to_doc(raw))
+            documents.extend(_result_to_doc(raw, embedding=embedding_of(raw)) for raw in batch)
+            self._refuse_past_the_cap(len(documents))
         return documents
+
+    def _refuse_past_the_cap(self, count: int) -> None:
+        """Raise when *count* matching documents exceed ``scroll_limit``."""
+        if self._scroll_limit is not None and count > self._scroll_limit:
+            raise RuntimeError(
+                f"filter_documents matched more than scroll_limit={self._scroll_limit} "
+                "documents, and a cap does not cut the answer short: narrow the "
+                "filters, or build the store with a larger scroll_limit (None: no cap)"
+            )
 
     def write_documents(
         self,
@@ -636,6 +331,11 @@ class VelesDBDocumentStore(CollectionAdminMixin):
           incoming document already exists. Prefer ``OVERWRITE`` or
           ``NONE`` for large batches to avoid the pre-scan cost.
 
+        An id given twice in *documents* follows the same policy: ``FAIL``
+        refuses the batch, ``SKIP`` keeps the first, ``OVERWRITE`` and
+        ``NONE`` the last. The count returned is the number of documents
+        stored.
+
         Args:
             documents: Documents to write.
             policy: Duplicate-handling policy (see above).
@@ -648,25 +348,35 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
-                one document already exists in the store.
-            ValueError: When a SHA-256 hash collision is detected — two
-                distinct string IDs that map to the same integer ID — or
-                when a document has no embedding and the collection stores
-                vectors (nothing is written then).
+                one document already exists in the store, or is given twice.
+            ValueError: When *policy* is not a ``DuplicatePolicy``, when two
+                distinct ids of the batch map to the same point id (any
+                policy; across writes only ``FAIL`` detects it — ``SKIP``
+                keeps the stored document, ``NONE`` / ``OVERWRITE`` replace
+                it; see the README's note on id collisions), when a
+                document has no embedding and the collection stores
+                vectors, when one carries a vector (dense or sparse) and the
+                collection is metadata-only, or when a ``meta`` key is a
+                payload field the store writes itself (nothing is written then).
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was: what can be checked is
+        checked before the collection is created, and a collection this call
+        created is dropped again when the engine refuses the write (a value
+        that is not finite, for instance). A stored collection is never dropped.
         """
+        require_documents(documents)
         if not documents:
             return 0
-        sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
-        int_id_map = _build_int_id_map(documents)
-        col = self._get_collection()
-        survivors = _resolve_survivors_for_policy(col, documents, int_id_map, policy)
-        if survivors is None:
-            return 0
-        points = _documents_to_points(
-            survivors, sparse_by_id, vectors_required=not col.is_metadata_only()
-        )
-        result = _row_writer(col, streaming=False)(points)
-        return result if isinstance(result, int) else len(points)
+        documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
+        sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
+
+        def send(col: Any, points: List[dict]) -> int:
+            result = row_writer(col, streaming=False)(points)
+            return result if isinstance(result, int) else len(points)
+
+        return self._write_under_policy(documents, sparse_by_id, policy, send, streaming=False)
 
     def stream_insert(
         self,
@@ -677,7 +387,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Sends every point through ``Collection.stream_insert`` in a single
         call (a metadata-only collection's rows go through
-        ``upsert_metadata``, see :func:`_row_writer`). Unlike :meth:`write_documents`, this bypasses the
+        ``upsert_metadata``, see :func:`row_writer`). Unlike :meth:`write_documents`, this bypasses the
         ``DuplicatePolicy`` checks (streaming is an append-only bulk-loading
         path) — pre-dedupe on the caller side if that matters. For very
         large batches where the bounded streaming channel's backpressure
@@ -698,17 +408,23 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Raises:
             ValueError: When a document has no embedding and the collection
-                stores vectors (nothing is written then).
+                stores vectors, or carries a vector and the collection is
+                metadata-only (nothing is written then).
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was (see :meth:`write_documents`).
         """
+        require_documents(documents)
         if not documents:
             return 0
-        sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
-        col = self._get_collection()
-        points = _documents_to_points(
-            documents, sparse_by_id, vectors_required=not col.is_metadata_only()
-        )
-        _row_writer(col, streaming=True)(points)
-        return len(points)
+        sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
+
+        def send(col: Any, points: List[dict]) -> int:
+            row_writer(col, streaming=True)(points)
+            return len(points)
+
+        return self._write(documents, sparse_by_id, send, streaming=True)
 
     def write_documents_streaming(
         self,
@@ -738,34 +454,91 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Raises:
             DuplicateDocumentError: When *policy* is ``FAIL`` and at least
-                one document already exists in the store.
-            ValueError: When a SHA-256 hash collision is detected, or when a
-                document has no embedding and the collection stores vectors
+                one document already exists in the store, or is given twice.
+            ValueError: When *policy* is not a ``DuplicatePolicy``, when two
+                distinct ids of the batch map to the same point id (across
+                writes only ``FAIL`` detects it, as in :meth:`write_documents`), or when a
+                document has no embedding and the collection stores vectors,
+                or carries a vector and the collection is metadata-only, or
+                ``batch_size`` is below 1 — before anything is created
                 (nothing is written then).
+            TypeError: When ``batch_size`` is not an integer.
+            velesdb.DimensionMismatchError: When an embedding is not of the
+                collection's length (nothing is written then).
+
+        A refused write leaves the database as it was (see :meth:`write_documents`).
         """
+        require_documents(documents)
+        require_count("batch_size", batch_size)
         if not documents:
             return 0
-        sparse_by_id = _build_sparse_by_id(documents, sparse_vectors)
-        int_id_map = _build_int_id_map(documents)
-        col = self._get_collection()
-        survivors = _resolve_survivors_for_policy(col, documents, int_id_map, policy)
-        if survivors is None:
-            return 0
-        points = _documents_to_points(
-            survivors, sparse_by_id, vectors_required=not col.is_metadata_only()
+        documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
+        sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
+
+        def send(col: Any, points: List[dict]) -> int:
+            flush_stream_batches(row_writer(col, streaming=True), points, batch_size)
+            return len(points)
+
+        return self._write_under_policy(documents, sparse_by_id, policy, send, streaming=True)
+
+    def _write_under_policy(  # pylint: disable=too-many-arguments
+        self,
+        documents: List[Document],
+        sparse_by_id: Dict[str, dict],
+        policy: DuplicatePolicy,
+        send: Callable[[Any, List[dict]], int],
+        *,
+        streaming: bool,
+    ) -> int:
+        """Write the *documents* *policy* keeps through *send*, as :meth:`_write` does.
+
+        A stored collection's documents are read first: what it cannot store
+        is asked of the documents this call writes, so one ``SKIP`` leaves
+        where it is cannot fail the batch, and ``FAIL`` names the duplicate.
+        """
+        int_id_map = build_int_id_map(documents)
+        stored = self._open_existing_collection()
+        kept = documents if stored is None else resolve_survivors_for_policy(
+            stored, documents, int_id_map, policy
         )
-        _flush_stream_batches(_row_writer(col, streaming=True), points, batch_size)
-        return len(points)
+        return self._write(kept, sparse_by_id, send, streaming=streaming) if kept else 0
+
+    def _write(
+        self,
+        documents: List[Document],
+        sparse_by_id: Dict[str, dict],
+        send: Callable[[Any, List[dict]], int],
+        *,
+        streaming: bool,
+    ) -> int:
+        """Send the points of *documents*, checked first and undone if refused.
+
+        What the store or the collection cannot keep is refused before the
+        collection is created (:func:`~haystack_velesdb.writes.refuse_before_writing`).
+        When the engine refuses the write of a collection this call created,
+        that collection is dropped again; a stored one is never dropped.
+        """
+        name = self._collection_name
+        stored = self._open_existing_collection()
+        refuse_before_writing(stored, documents, dimension=self._embedding_dim, collection_name=name)
+        collection = self._get_collection()
+        try:
+            points = documents_to_points(documents, sparse_by_id, collection=collection, collection_name=name)
+            return send(self._with_streaming(collection) if streaming else collection, points)
+        except BaseException:
+            if stored is None:
+                self.delete_collection()
+            raise
 
     def delete_documents(
         self,
         document_ids: Optional[List[str]] = None,
     ) -> None:
         """Delete documents identified by their Haystack string IDs."""
-        if not document_ids:
+        collection = self._open_existing_collection() if document_ids else None
+        if collection is None:
             return
-        int_ids = [stable_hash_id(did) for did in document_ids]
-        self._get_collection().delete(int_ids)
+        collection.delete([point_id(did) for did in document_ids])
 
     def flush(self) -> None:
         """Flush pending changes to disk.
@@ -779,8 +552,9 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         the streaming channel may only become visible to reads after that
         interval elapses.
         """
-        if self._collection is not None:
-            self._collection.flush()
+        collection = self._open_existing_collection()
+        if collection is not None:
+            collection.flush()
 
     def embedding_retrieval(
         self,
@@ -791,6 +565,7 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         scale_score: bool = True,
         fusion: Optional[str] = None,
         fusion_params: Optional[dict] = None,
+        return_embedding: bool = False,
     ) -> List[Document]:
         """Return the *top_k* documents most similar to *query_embedding*.
 
@@ -800,68 +575,177 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             filters: Optional Haystack 2.x filter dict to restrict the search
                 space. Translated to VelesDB native shape before being
                 forwarded; ``meta.<key>`` is stripped to ``<key>``.
-            scale_score: When ``True``, scores are higher-is-closer: cosine
-                normalised from ``[-1, 1]`` to ``[0, 1]``, a ``euclidean`` or
-                ``hamming`` distance ``d`` mapped to ``1 / (1 + d)``, dot and
-                Jaccard unchanged. When ``False``, raw scores are returned. A
-                fused (``fusion``) score is never rescaled, but a distance it
-                keeps (``average``, ``maximum`` or ``weighted`` over a distance
-                metric) is mapped to ``1 / (1 + d)`` either way.
+            scale_score: When ``True``, scores are in ``[0, 1]`` and
+                higher-is-closer: cosine normalised from ``[-1, 1]``, a
+                ``euclidean`` or ``hamming`` distance ``d`` mapped to
+                ``1 / (1 + d)``, an inner product ``sim`` (``dot``) to
+                ``expit(sim / 100)`` as Haystack's own stores scale it, Jaccard
+                unchanged. When ``False``, raw scores are returned. A fused
+                (``fusion``) score is the engine's and is not scaled to
+                ``[0, 1]``; a distance it keeps (``average``, ``maximum`` or
+                ``weighted`` over a distance metric) is mapped to
+                ``1 / (1 + d)`` either way, so it is higher-is-closer too.
             fusion: Optional fusion strategy name applied to the ranking —
                 one of ``"average"``, ``"maximum"``, ``"rrf"``, ``"weighted_rrf"``,
                 ``"weighted"``, ``"relative_score"`` / ``"rsf"``. When set,
                 the query is ranked through the chosen
                 :class:`velesdb.FusionStrategy`, which changes the result
                 ordering relative to the default dense ranking. ``filters``
-                are not supported together with ``fusion``.
-            fusion_params: Optional parameters for *fusion* (see
-                :func:`velesdb_common.fusion.build_fusion_strategy`).
+                restrict a fused search as they do a dense one.
+            fusion_params: Optional parameters for *fusion*, only the keys
+                that strategy reads (see
+                :func:`velesdb_common.fusion.build_fusion_strategy`); refused
+                without *fusion*.
+            return_embedding: Whether each document comes back with its
+                ``embedding`` (Haystack's convention, off by default as in
+                its own stores). A search result carries none: the vectors
+                are fetched by id, one more call.
 
         Raises:
             NotImplementedError: When *filters* uses an operator VelesDB
                 does not support.
-            ValueError: When *filters* is structurally malformed, or when
-                *filters* is combined with *fusion*.
+            ValueError: When *filters* is structurally malformed, *top_k*
+                is negative, or *fusion_params* holds a key the strategy does
+                not read or comes without *fusion*.
         """
-        if fusion is not None:
-            return self._fusion_retrieval(
-                query_embedding, top_k, filters, fusion, fusion_params
+        strategy = optional_fusion_strategy(fusion, fusion_params)
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            if strategy is not None:
+                return self._fusion_retrieval(query_embedding, top_k, veles_filter, fusion, strategy)
+            options = velesdb.SearchOptions(vector=query_embedding, k=top_k, filter=veles_filter)
+            return [
+                _result_to_doc(r, scale_score=scale_score, metric=self._metric)
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def sparse_embedding_retrieval(  # pylint: disable=too-many-arguments
+        self,
+        query_sparse_embedding: Any,
+        *,
+        top_k: int = 10,
+        filters: Optional[Dict[str, Any]] = None,
+        scale_score: bool = False,
+        return_embedding: bool = False,
+        sparse_index_name: Optional[str] = None,
+    ) -> List[Document]:
+        """Return the *top_k* documents whose sparse vectors best match the query.
+
+        Reads the sparse index a document's ``sparse_embedding`` (or a flat
+        ``sparse_vectors`` entry) is written to, or the named one
+        *sparse_index_name* names. The score is the sparse inner product;
+        *scale_score* maps it to ``[0, 1]`` as Haystack's stores map an inner
+        product ``sim`` (``expit(sim / 100)``). *filters* restrict the search where
+        the engine filters a sparse-only search (velesdb 8.2.0 refuses them
+        with a ``ValueError``). *return_embedding* as in
+        :meth:`embedding_retrieval`.
+
+        Raises:
+            ValueError: When *top_k* is negative, the query is not a valid
+                sparse vector, or *filters* is malformed.
+        """
+        sparse = validate_sparse_vector(sparse_vector_of(query_sparse_embedding))
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            options = velesdb.SearchOptions(
+                sparse_vector=sparse, k=top_k, filter=veles_filter, sparse_index_name=sparse_index_name
             )
-        veles_filter = _translate_haystack_filter(filters)
-        results: List[dict] = self._get_collection().search_request(
-            velesdb.SearchOptions(
+            return [
+                _result_to_doc(r, scale_score=scale_score, metric="dot")
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def hybrid_retrieval(  # pylint: disable=too-many-arguments
+        self,
+        query_embedding: List[float],
+        query_sparse_embedding: Any,
+        *,
+        top_k: int = 10,
+        filters: Optional[Dict[str, Any]] = None,
+        return_embedding: bool = False,
+        sparse_index_name: Optional[str] = None,
+    ) -> List[Document]:
+        """Return the *top_k* documents of the dense and the sparse ranking, fused.
+
+        One engine search over both vectors: the engine ranks the documents
+        by *query_embedding* and by *query_sparse_embedding* (the sparse
+        index of :meth:`sparse_embedding_retrieval`) and fuses the two
+        rankings by reciprocal rank fusion with k = 60, the engine's default.
+        The engine has other strategies for a dense-and-sparse search; this
+        store does not expose the choice, so no fusion parameter is taken.
+        The score is the fused one,
+        higher for a closer document; it is not scaled. *filters* restrict
+        both rankings; *return_embedding* as in :meth:`embedding_retrieval`.
+
+        Raises:
+            ValueError: When *top_k* is negative, the sparse query is not a
+                valid sparse vector, or *filters* is malformed.
+        """
+        sparse = validate_sparse_vector(sparse_vector_of(query_sparse_embedding))
+
+        def search(collection: Any, veles_filter: Optional[dict]) -> List[Document]:
+            options = velesdb.SearchOptions(
                 vector=query_embedding,
+                sparse_vector=sparse,
                 k=top_k,
                 filter=veles_filter,
+                sparse_index_name=sparse_index_name,
             )
-        )
-        return [_result_to_doc(r, scale_score=scale_score, metric=self._metric) for r in results]
+            return [
+                _result_to_doc(r, metric=self._metric, higher_is_better=True)
+                for r in collection.search_request(options)
+            ]
+
+        return self._retrieve(top_k, filters, return_embedding, search)
+
+    def _retrieve(
+        self,
+        top_k: int,
+        filters: Optional[Dict[str, Any]],
+        return_embedding: bool,
+        search: Callable[[Any, Optional[dict]], List[Document]],
+    ) -> List[Document]:
+        """What the retrieval methods share around their *search*.
+
+        *top_k* is checked and *filters* translated before anything is read;
+        a store with no collection finds nothing; the documents get their
+        embeddings when *return_embedding* is set.
+        """
+        require_count("top_k", top_k, minimum=0)
+        veles_filter = translate_filters(filters)
+        collection = self._open_existing_collection()
+        if collection is None:
+            return []
+        _refuse_unselectable(collection, veles_filter)
+        documents = search(collection, veles_filter)
+        return fill_embeddings(collection, documents) if return_embedding else documents
 
     def _fusion_retrieval(
         self,
         query_embedding: List[float],
         top_k: int,
-        filters: Optional[Dict[str, Any]],
+        veles_filter: Optional[Dict[str, Any]],
         fusion: str,
-        fusion_params: Optional[dict],
+        strategy: Any,
     ) -> List[Document]:
-        """Rank a single query through a :class:`velesdb.FusionStrategy`.
+        """Rank a single query through *strategy*, the strategy *fusion* names.
 
         Delegates to ``Collection.multi_query_search`` with a one-element
         query list so the chosen strategy decides the fused scores. The
-        shared :func:`velesdb_common.fusion.build_fusion_strategy` builder is
-        reused (same as the LangChain and LlamaIndex integrations).
+        strategy comes from :func:`velesdb_common.fusion.optional_fusion_strategy`
+        (the builder the LangChain and LlamaIndex integrations use).
+        *veles_filter* is the translated filter, or ``None``.
         """
-        if filters is not None:
-            raise ValueError(
-                "fusion cannot be combined with filters; apply filters in a "
-                "separate dense embedding_retrieval call or omit fusion."
-            )
-        strategy = build_fusion_strategy(fusion, fusion_params)
-        results: List[dict] = self._get_collection().multi_query_search(
+        collection = self._open_existing_collection()
+        results: List[dict] = collection.multi_query_search(
             vectors=[query_embedding],
             top_k=top_k,
             fusion=strategy,
+            filter=veles_filter,
         )
         # Fused scores are strategy-derived, not metric similarities: no
         # cosine rescaling, but a score-space strategy over a distance metric

@@ -22,6 +22,7 @@ import { normalizeFilter } from '../filter';
 import { VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, toNumberArray } from './shared';
+import { arrayField } from './response-fields';
 import { searchQualityToMode } from '../search-quality';
 
 /** Batch search response structure (mirrors rest.ts private type). */
@@ -125,7 +126,7 @@ export async function search(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 export async function searchBatch(
@@ -144,7 +145,10 @@ export async function searchBatch(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results.map((r) => r.results) ?? [];
+  const what = `the batch search of collection '${collection}'`;
+  return arrayField<{ results: SearchResult[] }>(response.data, 'results', what).map((r) =>
+    arrayField<SearchResult>(r, 'results', what)
+  );
 }
 
 export async function textSearch(
@@ -165,7 +169,7 @@ export async function textSearch(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 export async function hybridSearch(
@@ -195,7 +199,7 @@ export async function hybridSearch(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 /**
@@ -268,7 +272,7 @@ export async function multiQuerySearch(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 /**
@@ -296,7 +300,7 @@ export async function multiQuerySearchIds(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 /** Search a named sparse index, optionally combined with a dense vector. */
@@ -325,7 +329,7 @@ export async function sparseSearchNamed(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }
 
 export async function searchIds(
@@ -344,5 +348,5 @@ export async function searchIds(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return response.data?.results ?? [];
+  return arrayField(response.data, 'results', `the search of collection '${collection}'`);
 }

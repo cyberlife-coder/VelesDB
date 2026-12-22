@@ -1,10 +1,17 @@
 """Maximal marginal relevance (MMR) and by-vector search operations.
 
 Implements the standard MMR selection in pure Python (no numpy dependency):
-candidates are greedily picked by ``lambda_mult * sim(query, candidate)
+candidates are greedily picked by ``lambda_mult * relevance(candidate)
 - (1 - lambda_mult) * max(sim(candidate, selected))`` until *k* documents
-are selected. Candidate vectors are fetched from VelesDB via
-``collection.get`` after the initial dense search.
+are selected.
+
+The relevance of a candidate is the score the engine ranked it with, read
+higher-is-closer through :mod:`velesdb_common.scores` — never recomputed
+here, so MMR ranks by the collection's metric and ``lambda_mult=1`` is the
+plain similarity search. The redundancy between two candidates is the same
+similarity: the collection's metric applied to their stored vectors (fetched
+via ``collection.get`` after the initial dense search), read through the same
+transform, so the two terms ``lambda_mult`` weighs are on one scale.
 """
 
 from __future__ import annotations
@@ -14,7 +21,10 @@ from typing import Any, List, Optional, Sequence
 
 from langchain_core.documents import Document  # nosemgrep: ai.python.detect-langchain.detect-langchain  # this package IS the LangChain connector
 
-from langchain_velesdb.security import validate_k, validate_text
+from velesdb_common.arguments import refuse_unknown_kwargs, require_one_per_item
+from velesdb_common.scores import metric_higher_is_better, pair_similarity, to_similarity
+
+from langchain_velesdb.security import validate_k, validate_text, validate_weight
 
 
 def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -36,6 +46,7 @@ def _best_mmr_candidate(
     query_sims: List[float],
     selected: List[int],
     lambda_mult: float,
+    metric: str,
 ) -> Optional[int]:
     """Return the index of the unselected candidate with the best MMR score."""
     best_idx: Optional[int] = None
@@ -44,7 +55,7 @@ def _best_mmr_candidate(
         if i in selected:
             continue
         redundancy = max(
-            (cosine_similarity(candidate, candidates[j]) for j in selected),
+            (pair_similarity(metric, candidate, candidates[j]) for j in selected),
             default=0.0,
         )
         score = lambda_mult * query_sims[i] - (1.0 - lambda_mult) * redundancy
@@ -55,31 +66,43 @@ def _best_mmr_candidate(
 
 
 def mmr_select(
-    query_embedding: Sequence[float],
+    relevances: Sequence[float],
     candidate_embeddings: List[Sequence[float]],
     k: int,
     lambda_mult: float = 0.5,
+    metric: str = "cosine",
 ) -> List[int]:
     """Return candidate indices selected by maximal marginal relevance.
 
     Args:
-        query_embedding: Dense query vector.
+        relevances: The relevance of each candidate to the query, higher
+            is closer — one per candidate.
         candidate_embeddings: Candidate vectors, in retrieval order.
         k: Maximum number of candidates to select.
         lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
             relevance, 0 means maximum diversity.
+        metric: The collection's metric. The redundancy between two
+            candidates is this metric's score of their vectors, read
+            higher-is-closer like the relevances, which must come from a
+            search under the same metric.
 
     Returns:
         List of selected indices into *candidate_embeddings*, in
         selection order.
+
+    Raises:
+        ValueError: If there is not one relevance per candidate, or
+            ``lambda_mult`` is not a number in ``[0, 1]``.
     """
+    validate_weight(lambda_mult, "lambda_mult")
+    require_one_per_item("candidate", len(candidate_embeddings), relevances=relevances)
     if k <= 0 or not candidate_embeddings:
         return []
-    query_sims = [cosine_similarity(query_embedding, c) for c in candidate_embeddings]
+    query_sims = list(relevances)
     selected: List[int] = []
     while len(selected) < min(k, len(candidate_embeddings)):
         best_idx = _best_mmr_candidate(
-            candidate_embeddings, query_sims, selected, lambda_mult
+            candidate_embeddings, query_sims, selected, lambda_mult, metric
         )
         if best_idx is None:
             break
@@ -91,7 +114,7 @@ class MMRSearchMixin:
     """Mixin providing by-vector and MMR search for VelesDBVectorStore.
 
     Expects the host class to provide ``self._embedding``,
-    ``self._collection``, ``self._run_vector_search(...)`` and
+    ``self._open_existing_collection()``, ``self._run_vector_search(...)`` and
     ``self._to_document(result)``.
     """
 
@@ -108,11 +131,12 @@ class MMRSearchMixin:
             embedding: Dense query vector.
             k: Number of results to return. Defaults to 4.
             filter: Optional metadata filter dict (VelesDB filter format).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents most similar to the embedding.
         """
+        refuse_unknown_kwargs("similarity_search_by_vector", kwargs)
         validate_k(k)
         results = self._run_vector_search(list(embedding), k, filter=filter)
         return [self._to_document(result) for result in results]
@@ -138,17 +162,20 @@ class MMRSearchMixin:
                 Defaults to 20.
             lambda_mult: Diversity factor in ``[0, 1]`` — 1 means pure
                 relevance, 0 means maximum diversity. Defaults to 0.5.
+                Anything else (a bool, NaN, a string) is a ``ValueError``.
             filter: Optional metadata filter dict (VelesDB filter format).
-            **kwargs: Additional arguments.
+            **kwargs: None is read; any keyword is a ``TypeError``.
 
         Returns:
             List of Documents selected by maximal marginal relevance.
         """
+        refuse_unknown_kwargs("max_marginal_relevance_search", kwargs)
         validate_text(query)
+        validate_weight(lambda_mult, "lambda_mult")
         query_embedding = self._embedding.embed_query(query)
         return self.max_marginal_relevance_search_by_vector(
             query_embedding, k=k, fetch_k=fetch_k,
-            lambda_mult=lambda_mult, filter=filter, **kwargs,
+            lambda_mult=lambda_mult, filter=filter,
         )
 
     def max_marginal_relevance_search_by_vector(
@@ -168,19 +195,28 @@ class MMRSearchMixin:
         Returns:
             List of Documents selected by maximal marginal relevance.
         """
+        refuse_unknown_kwargs("max_marginal_relevance_search_by_vector", kwargs)
         validate_k(k)
         validate_k(fetch_k, "fetch_k")
+        validate_weight(lambda_mult, "lambda_mult")
         results = self._run_vector_search(list(embedding), fetch_k, filter=filter)
         candidates = self._candidates_with_vectors(results)
+        higher_is_better = metric_higher_is_better(self._metric)
         selected = mmr_select(
-            embedding, [vector for _, vector in candidates], k, lambda_mult
+            [to_similarity(result["score"], higher_is_better) for result, _ in candidates],
+            [vector for _, vector in candidates],
+            k,
+            lambda_mult,
+            metric=self._metric,
         )
         return [self._to_document(candidates[i][0]) for i in selected]
 
     def _candidates_with_vectors(self, results: List[dict]) -> List[tuple]:
         """Pair search results with their stored vectors (skips missing)."""
+        if not results:
+            return []
         ids = [result["id"] for result in results]
-        points = self._collection.get(ids)
+        points = self._open_existing_collection().get(ids)
         vectors_by_id = {
             point["id"]: point["vector"] for point in points if point is not None
         }

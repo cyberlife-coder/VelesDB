@@ -120,7 +120,7 @@ def test_allowed_metrics_exact_set():
 # ---------------------------------------------------------------------------
 
 def test_allowed_metrics_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.DISTANCE_METRICS)
     if ALLOWED_METRICS != binding:
         raise AssertionError(
@@ -129,7 +129,7 @@ def test_allowed_metrics_equals_binding_exactly():
 
 
 def test_allowed_storage_modes_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.STORAGE_MODES)
     if ALLOWED_STORAGE_MODES != binding:
         raise AssertionError(
@@ -151,7 +151,7 @@ def test_allowed_condition_types_exact_set():
 
 
 def test_allowed_condition_types_equals_binding_exactly():
-    velesdb = pytest.importorskip("velesdb")
+    import velesdb
     binding = frozenset(velesdb.CONDITION_TYPES)
     if ALLOWED_CONDITION_TYPES != binding:
         raise AssertionError(
@@ -298,13 +298,6 @@ def test_validate_named_sparse_vector_empty_dict_is_flat():
     assert validate_named_sparse_vector({}) == {}
 
 
-_requires_core_quality_parser = pytest.mark.skipif(
-    security._core_validate_search_quality is None,
-    reason="installed velesdb predates velesdb.validate_search_quality",
-)
-
-
-@_requires_core_quality_parser
 class TestSearchQualityIsCoresGrammar:
     """search_quality is checked by velesdb-core's parser, through the
     binding, so it accepts and refuses exactly what a search does (#2275)."""
@@ -337,12 +330,7 @@ class TestSearchQualityIsCoresGrammar:
         assert "5000" in str(ours.value)
 
 
-def test_search_quality_without_the_core_parser_is_left_to_the_binding(monkeypatch):
-    """A wheel older than velesdb.validate_search_quality: no local grammar
-    stands in for core's, the type is still checked, and the binding refuses
-    a bad mode at search time."""
-    monkeypatch.setattr(security, "_core_validate_search_quality", None)
-    assert validate_search_quality("Custom:8") == "custom:8"
+def test_search_quality_type_is_checked_before_core_reads_it():
     with pytest.raises(SecurityError, match="must be a string"):
         validate_search_quality(42)
 
@@ -360,3 +348,81 @@ def test_collection_name_matches_the_core_validator():
         validate_collection_name("con")
     with pytest.raises(SecurityError, match="cannot be empty"):
         validate_collection_name("")
+
+
+# --- metric names: core's grammar, through the binding -----------------------
+# ``validate_metric`` compared the lowercased name with the canonical list,
+# so it refused every alias core reads ("l2", "ip", "inner", "dotproduct"):
+# a collection the binding creates for ``metric="l2"`` could not be opened
+# through an adapter with the same argument.
+
+@pytest.mark.parametrize(
+    "name, canonical",
+    [("cosine", "cosine"), ("COSINE", "cosine"), ("l2", "euclidean"), ("L2", "euclidean"),
+     ("ip", "dot"), ("inner", "dot"), ("dotproduct", "dot"), ("Hamming", "hamming"),
+     ("jaccard", "jaccard")],
+)
+def test_a_metric_alias_core_reads_is_its_canonical_name(name, canonical):
+    import velesdb
+
+    assert velesdb.metric_normalize(name) == canonical
+    assert security.validate_metric(name) == canonical
+
+
+@pytest.mark.parametrize("name", ["manhattan", "cos", "", "l3"])
+def test_a_metric_core_does_not_know_is_refused(name):
+    with pytest.raises(SecurityError, match="Invalid metric"):
+        security.validate_metric(name)
+
+
+def test_every_canonical_metric_is_accepted_and_nothing_is_listed_twice():
+    import velesdb
+
+    for name in velesdb.DISTANCE_METRICS:
+        assert security.validate_metric(name) == name
+    assert not hasattr(security, "METRIC_ALIASES")
+
+
+@pytest.mark.parametrize("metric", [None, 7, ["cosine"]])
+def test_a_metric_that_is_not_a_string_is_refused_before_core_reads_it(metric):
+    with pytest.raises(SecurityError, match="must be a string"):
+        security.validate_metric(metric)
+
+
+# --- a name is the whole string ---------------------------------------------
+# ``re.match(r"^...$")`` lets a trailing newline through: ``$`` matches before
+# it. ``"docs\n"`` was a valid collection name and ``"col\n"`` a valid column.
+
+@pytest.mark.parametrize("name", ["docs\n", "docs\r\n", "a\nb"])
+def test_a_collection_name_with_a_line_end_is_refused(name):
+    with pytest.raises(SecurityError):
+        security.validate_collection_name(name)
+
+
+@pytest.mark.parametrize("name", ["col\n", "a.b\n"])
+def test_a_column_name_with_a_line_end_is_refused(name):
+    with pytest.raises(SecurityError):
+        security.validate_column_name(name)
+
+
+def test_validate_weight_refuses_nan():
+    """NaN compares false to both bounds; it was accepted as a weight."""
+    with pytest.raises(SecurityError, match="lambda_mult"):
+        validate_weight(float("nan"), "lambda_mult")
+
+
+def test_validate_weight_names_the_parameter_for_a_bool():
+    with pytest.raises(SecurityError, match="lambda_mult must be a number, not bool"):
+        validate_weight(True, "lambda_mult")
+
+
+@pytest.mark.parametrize("dimension", [True, 2.0, "4", 0, 65_537])
+def test_validate_dimension_names_the_argument_it_reads(dimension):
+    # A store's ``embedding_dim`` and a memory's ``dimension`` are refused
+    # under the name the caller wrote.
+    with pytest.raises(SecurityError, match="embedding_dim"):
+        security.validate_dimension(dimension, name="embedding_dim")
+
+
+def test_validate_dimension_keeps_a_dimension_in_range():
+    assert security.validate_dimension(4, name="embedding_dim") == 4

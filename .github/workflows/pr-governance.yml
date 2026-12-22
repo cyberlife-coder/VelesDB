@@ -120,15 +120,33 @@ jobs:
           git fetch origin "${BASE_REF}"
           python3 scripts/check-ai-attribution.py "origin/${BASE_REF}..HEAD"
 
-      - name: Reject an AI-attributed pull request title or body
+      # Read from the API, not from the event payload: the payload is frozen
+      # when the event happens and a re-run replays it, so a title or body
+      # fixed since was refused again for ever and the whole CI run was lost
+      # (tooling appends a footer to the body on publish, so this is the
+      # common case). A read that fails, or an answer without a title and a
+      # body, fails the job: `body` is null when the author wrote none, which
+      # is not the same as absent.
+      #
+      # Both are attacker-controlled text. They go from the API to a FILE and
+      # are never interpolated: `${{ }}` inside a `run:` block is a
+      # script-injection vector. The token stays in this step, which runs no
+      # code of the branch. `pull-requests: read` is all it needs, granted
+      # above and by ci.yml's caller job; a fork's pull request keeps it, as
+      # its token only loses what writes.
+      - name: Read the pull request title and body as they are now
         if: ${{ github.event_name == 'pull_request' }}
         env:
-          # Via env, never interpolated into the script below: a title and a
-          # body are attacker-controlled text, and `${{ }}` inside a `run:`
-          # block is a script-injection vector. The guard then reads each as a
-          # FILE, so the text never becomes a shell argument either.
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          jq -er '.title | strings' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-title.txt"
+          jq -er 'if has("body") then .body // "" else error("no body in the answer") end' \
+            "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/pr-body.md"
+
+      - name: Reject an AI-attributed pull request title or body
+        if: ${{ github.event_name == 'pull_request' }}
         run: |
           # Commits were the only surface the rule was enforced on, and the
           # body is the one it loses on by default: tooling appends a
@@ -136,8 +154,6 @@ jobs:
           # violating CLAUDE.md #5 with every commit in it clean. The title is
           # named by the rule too and was equally unguarded. Same guard, same
           # pattern list for both — a second list would drift.
-          printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           python3 scripts/check-ai-attribution.py \
             --text "$RUNNER_TEMP/pr-title.txt" --surface "pull request title"
           python3 scripts/check-ai-attribution.py \

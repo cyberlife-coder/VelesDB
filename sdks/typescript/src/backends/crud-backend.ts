@@ -10,7 +10,6 @@ import type {
   CollectionConfig,
   Collection,
   VectorDocument,
-  RestPointId,
   SparseVector,
 } from '../types';
 import { ValidationError, ConnectionError, VelesDBError } from '../types';
@@ -24,6 +23,8 @@ import {
   safeJsonParse,
 } from './shared';
 import { PointNotFoundError } from '../errors';
+import { parsePointId } from './point-id';
+import { answerOf, arrayField, booleanField, countField, notAnAnswer } from './response-fields';
 
 /** Minimal transport interface for CRUD operations. */
 export type CrudTransport = BaseTransport;
@@ -46,60 +47,6 @@ export interface RawBulkTransport {
 const RAW_BULK_HEADER_LEN = 16;
 const RAW_BULK_MAGIC = [0x56, 0x52, 0x42, 0x31]; // "VRB1"
 const RAW_BULK_ID_WIDTH = 8; // u64
-
-/** Largest value a u64 point id can take (`u64::MAX`). */
-const U64_MAX = 18446744073709551615n;
-
-/**
- * Coerce a decimal-string id for the shared gate in {@link parseRestPointId}.
- *
- * Only a plain run of digits is accepted — no sign, whitespace, decimal
- * point, exponent, or hex — so '' / '  ' / '1e3' / '0x10' map to `NaN`
- * (rejected by the caller) instead of silently coercing (`Number('')` would
- * otherwise become 0). Digit-strings within the JS safe-integer range become
- * numbers; digit-strings in (2^53-1, u64::MAX] are returned verbatim so the
- * exact decimal value survives the JavaScript boundary without precision
- * loss. Digit-strings above `u64::MAX` map to `NaN` (rejected).
- */
-function coerceDecimalStringId(id: string): number | string {
-  if (!/^\d+$/.test(id)) return NaN;
-  const big = BigInt(id);
-  if (big > U64_MAX) return NaN;
-  return big > BigInt(Number.MAX_SAFE_INTEGER) ? id : Number(id);
-}
-
-/**
- * Single validation gate for REST point ids — used by the CRUD/streaming
- * backends, the client layer (`validateRestPointId`) and the agent-memory
- * helpers.
- *
- * Numeric ids must be non-negative integers within the JS safe-integer range.
- * Decimal-string ids (e.g. the u64-safe strings returned by the agent-memory
- * record/learn helpers) are coerced to numbers when exactly representable and
- * kept as verbatim strings above 2^53-1: since #1004 the server deserialises
- * point ids in request bodies from either JSON numbers or strings, and path
- * params (`/points/{id}`) parse the full u64 range, so every id that
- * `storeFact` / `recordEvent` / `learnProcedure` accepts round-trips through
- * `get` / `delete` symmetrically.
- */
-export function parseRestPointId(id: string | number): RestPointId {
-  const coerced = typeof id === 'string' ? coerceDecimalStringId(id) : id;
-  if (typeof coerced === 'string') {
-    // Precision-critical decimal string — keep it verbatim on the wire.
-    return coerced;
-  }
-  if (
-    !Number.isFinite(coerced) ||
-    coerced < 0 ||
-    !Number.isInteger(coerced) ||
-    coerced > Number.MAX_SAFE_INTEGER
-  ) {
-    throw new ValidationError(
-      `REST backend requires numeric u64-compatible IDs: a non-negative integer in the JS safe integer range (0..${Number.MAX_SAFE_INTEGER}) or a decimal string up to u64::MAX (${U64_MAX}). Received: ${String(id)}`
-    );
-  }
-  return coerced;
-}
 
 export function sparseVectorToRestFormat(sv: SparseVector): Record<string, number> {
   const result: Record<string, number> = {};
@@ -223,7 +170,30 @@ export async function getCollection(
   if (returnNullOnNotFound(response)) {
     return null;
   }
-  return response.data ? mapCollectionWire(response.data) : null;
+  return mapCollectionWire(
+    answerOf<CollectionWire>(response.data, `collection '${name}'`, {
+      name: 'text',
+      dimension: 'count',
+      metric: 'text',
+      point_count: 'count',
+    })
+  );
+}
+
+/**
+ * The name of one entry of `GET /collections`: a string, or an object's
+ * `name`. Anything else refuses the answer (`INVALID_RESPONSE`) rather than
+ * being dropped, which read a body that is no list of names as "no
+ * collections".
+ */
+function collectionName(entry: unknown): string {
+  const name = typeof entry === 'string'
+    ? entry
+    : (entry as { name?: unknown } | null | undefined)?.name;
+  if (typeof name !== 'string') {
+    notAnAnswer('the list of collections', `carries an entry that is no collection name: ${JSON.stringify(entry)}`);
+  }
+  return name;
 }
 
 export async function listCollections(
@@ -240,10 +210,8 @@ export async function listCollections(
     '/collections'
   );
   throwOnError(response);
-  const entries = response.data?.collections ?? [];
-  const names = entries
-    .map((e) => (typeof e === 'string' ? e : (e as { name?: unknown })?.name))
-    .filter((n): n is string => typeof n === 'string');
+  const entries = arrayField<unknown>(response.data, 'collections', 'the list of collections');
+  const names = entries.map(collectionName);
   const collections = await Promise.all(
     names.map((n) => getCollection(transport, n))
   );
@@ -260,7 +228,7 @@ export async function listCollections(
  */
 function docToPointWire(doc: VectorDocument): Record<string, unknown> {
   const point: Record<string, unknown> = {
-    id: parseRestPointId(doc.id),
+    id: parsePointId(doc.id),
     vector: toNumberArray(doc.vector),
     payload: doc.payload,
   };
@@ -316,7 +284,7 @@ export async function deletePoint(
   collection: string,
   id: string | number
 ): Promise<boolean> {
-  const restId = parseRestPointId(id);
+  const restId = parsePointId(id);
   const response = await transport.requestJson<{ message: string; id: string }>(
     'DELETE',
     `${collectionPath(collection)}/points/${encodeURIComponent(String(restId))}`
@@ -331,14 +299,14 @@ export async function bulkDeletePoints(
 ): Promise<number> {
   // Server route POST /collections/{name}/points/delete accepts ids as decimal
   // strings (safe for u64 > 2^53) and returns { deleted_count }.
-  const restIds = ids.map((id) => String(parseRestPointId(id)));
+  const restIds = ids.map((id) => String(parsePointId(id)));
   const response = await transport.requestJson<{ deleted_count?: number }>(
     'POST',
     `${collectionPath(collection)}/points/delete`,
     { ids: restIds }
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.deleted_count ?? 0;
+  return countField(response.data, 'deleted_count', `the points deleted from collection '${collection}'`);
 }
 
 export async function get(
@@ -346,7 +314,7 @@ export async function get(
   collection: string,
   id: string | number
 ): Promise<VectorDocument | null> {
-  const restId = parseRestPointId(id);
+  const restId = parsePointId(id);
   const response = await transport.requestJson<VectorDocument>(
     'GET',
     `${collectionPath(collection)}/points/${encodeURIComponent(String(restId))}`
@@ -356,7 +324,10 @@ export async function get(
   if (isAddressedResourceAbsent(response, PointNotFoundError)) {
     return null;
   }
-  return response.data ?? null;
+  return answerOf<VectorDocument>(response.data, `point ${String(id)} of collection '${collection}'`, {
+    id: 'id',
+    vector: 'list',
+  });
 }
 
 export async function isEmpty(
@@ -368,7 +339,7 @@ export async function isEmpty(
     `${collectionPath(collection)}/empty`
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.is_empty ?? true;
+  return booleanField(response.data, 'is_empty', `whether collection '${collection}' is empty`);
 }
 
 export async function flush(
@@ -483,7 +454,7 @@ export async function upsertBatchRaw(
 
 /** Coerce a doc id to a plain number, rejecting precision-critical strings. */
 function coerceNumericId(id: string | number): number {
-  const parsed = parseRestPointId(id);
+  const parsed = parsePointId(id);
   if (typeof parsed === 'string') {
     throw new ValidationError(
       `upsertBatchRaw requires ids in the JS safe integer range; received: ${parsed}`
@@ -532,7 +503,7 @@ async function parseRawBulkResponse(response: Response): Promise<number> {
     const message = typeof data.error === 'string' ? data.error : `HTTP ${response.status}`;
     throw new VelesDBError(message, code);
   }
-  return typeof data.count === 'number' ? data.count : 0;
+  return countField(data, 'count', 'the raw bulk upsert');
 }
 
 /** Normalise a caught raw-bulk error to a typed VelesDB error. */

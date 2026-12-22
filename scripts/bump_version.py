@@ -44,6 +44,7 @@ TARGETS: "list[tuple[str, str]]" = [
     ("integrations/langchain/pyproject.toml", "pip_common_floor"),
     ("integrations/llamaindex/pyproject.toml", "pip_common_floor"),
     ("integrations/haystack/pyproject.toml", "pip_common_floor"),
+    ("integrations/langgraph/pyproject.toml", "pip_common_floor"),
     ("integrations/haystack/src/haystack_velesdb/__init__.py", "py_init_version"),
     ("examples/wasm-browser-demo/index.html", "wasm_cdn_url"),
     ("docs/guides/CONFIGURATION.md", "doc_toml_header"),

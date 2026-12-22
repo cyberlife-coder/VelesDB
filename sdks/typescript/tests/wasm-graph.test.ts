@@ -162,12 +162,13 @@ describe('WASM backend graph operations through the WasmDatabase edge API', () =
     expect(db.removeEdge).toHaveBeenCalledWith('docs', hashed);
   });
 
-  it('when an id is not a non-negative integer, then the call is BAD_REQUEST, never a hashed id', async () => {
+  it('when an id is not a u64, then the id gate refuses it as on REST, never a hashed id', async () => {
     const backend = await backendWithDocs();
 
-    await expectCode(backend.addEdge('docs', { id: 'doc-a', source: 1, target: 2, label: 'R' }), 'BAD_REQUEST');
-    await expectCode(backend.addEdge('docs', { id: 1, source: -1, target: 2, label: 'R' }), 'BAD_REQUEST');
-    await expectCode(backend.removeEdge('docs', 1.5), 'BAD_REQUEST');
+    await expectCode(backend.addEdge('docs', { id: 'doc-a', source: 1, target: 2, label: 'R' }), 'VALIDATION_ERROR');
+    await expectCode(backend.addEdge('docs', { id: 1, source: -1, target: 2, label: 'R' }), 'VALIDATION_ERROR');
+    await expectCode(backend.addEdge('docs', { id: 1, source: 1, target: ' 2 ', label: 'R' }), 'VALIDATION_ERROR');
+    await expectCode(backend.removeEdge('docs', 1.5), 'VALIDATION_ERROR');
     expect(MockWasmDatabase.last!.addEdge).not.toHaveBeenCalled();
   });
 

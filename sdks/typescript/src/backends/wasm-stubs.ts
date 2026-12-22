@@ -13,6 +13,7 @@ import type {
   AddEdgeRequest,
   GetEdgesOptions,
   GraphEdge,
+  GraphNodeId,
   TraverseRequest,
   TraverseParallelRequest,
   TraverseResponse,
@@ -106,7 +107,7 @@ export async function wasmTraverseParallel(
 }
 
 export async function wasmGetNodeDegree(
-  _collection: string, _nodeId: number
+  _collection: string, _nodeId: GraphNodeId
 ): Promise<DegreeResponse> {
   wasmNotSupported('Graph degree query');
 }

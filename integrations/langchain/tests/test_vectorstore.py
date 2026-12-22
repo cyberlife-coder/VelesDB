@@ -10,14 +10,10 @@ from typing import List
 
 import pytest
 
-# Skip if dependencies not available
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.documents import Document
-    from langchain_core.embeddings import Embeddings
-    from velesdb_common.ids import stable_hash_id as _stable_hash_id
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from velesdb_common.ids import stable_hash_id as _stable_hash_id
 
 
 class FakeEmbeddings(Embeddings):
@@ -247,6 +243,9 @@ class TestVelesDBVectorStore:
             def upsert(self, points):
                 captured_points.extend(points)
 
+        # No collection is stored: the write path asks, and must not open
+        # a database at the unused path to find out.
+        vectorstore._open_existing_collection = lambda: None  # type: ignore[method-assign]
         vectorstore._get_collection = lambda _dimension: DummyCollection()  # type: ignore[method-assign]
         result_ids = vectorstore.add_texts(["hello"], ids=["doc://custom"])
 
@@ -382,16 +381,14 @@ class TestVelesDBVectorStoreAdvanced:
             assert isinstance(score, float)
 
     def test_text_search_on_uninitialized_collection(self, temp_db_path, embeddings):
-        """Test text search raises error on uninitialized collection."""
+        """A text search on a store with no collection finds nothing, like every search."""
         vectorstore = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="test_text_empty",
         )
 
-        # Should raise ValueError since collection not initialized
-        with pytest.raises(ValueError, match="Collection not initialized"):
-            vectorstore.text_search("query", k=2)
+        assert vectorstore.text_search("query", k=2) == []
 
 
 class TestVelesDBVectorStoreBatch:
@@ -530,7 +527,7 @@ class TestVelesDBVectorStoreBatch:
         )
 
         # VelesQL query
-        results = vectorstore.query("SELECT * FROM vectors WHERE category = 'tech' LIMIT 5")
+        results = vectorstore.query("SELECT * FROM test_velesql WHERE category = 'tech' LIMIT 5")
 
         assert isinstance(results, list)
         assert len(results) >= 1
@@ -803,23 +800,20 @@ class TestV15Features:
         assert isinstance(ids[0], str)
 
     def test_similarity_search_with_sparse_vector_kwarg(self, temp_db_path, embeddings):
-        """Test similarity_search accepts sparse_vector kwarg."""
+        """similarity_search fuses the dense and the sparse ranking."""
         vectorstore = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="test_sparse_search",
         )
 
-        vectorstore.add_texts(["Hello world", "Sparse test"])
-
-        # Should run without error -- hybrid dense+sparse via RRF
-        results = vectorstore.similarity_search(
-            "test", k=2, sparse_vector={0: 1.0},
+        vectorstore.add_texts(
+            ["Hello world", "Sparse test"], sparse_vectors=[{0: 1.0}, {3: 1.0}]
         )
 
-        assert isinstance(results, list)
-        assert len(results) >= 1  # dense fallback returns matching nodes
-        assert all(isinstance(doc, Document) for doc in results)
+        results = vectorstore.similarity_search("test", k=2, sparse_vector={0: 1.0})
+
+        assert sorted(doc.page_content for doc in results) == ["Hello world", "Sparse test"]
 
     def test_add_texts_with_named_sparse_vectors(self, temp_db_path, embeddings):
         """add_texts accepts named sparse vectors (dict[str, dict[int, float]]),
@@ -893,7 +887,10 @@ class TestV15Features:
             def stream_insert(self, points):
                 inserted_points.extend(points)
 
-        vectorstore._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A stored collection: whether it streams is the engine's to judge.
+        stored = _MockCollection()
+        vectorstore._open_existing_collection = lambda: stored  # type: ignore[method-assign]
+        vectorstore._get_collection = lambda _dim: stored  # type: ignore[method-assign]
         count = vectorstore.stream_insert(["hello", "world"])
 
         assert count == 2
@@ -1066,7 +1063,9 @@ class TestSearchQualityLangChain:
                 calls.append({"quality": quality, "top_k": top_k})
                 return [{"payload": {"text": "hello"}, "score": 0.9}]
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         results = store.similarity_search("test query", k=5)
 
         assert len(calls) == 1
@@ -1093,7 +1092,9 @@ class TestSearchQualityLangChain:
             def search_request(self, opts):
                 return self.search(opts.vector, top_k=opts.k)
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         results = store.similarity_search("test query", k=3)
 
         assert len(calls) == 1
@@ -1116,7 +1117,9 @@ class TestSearchQualityLangChain:
                 calls.append(quality)
                 return []
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A search reads the bound collection: it never goes through the
+        # create-on-write path, so the stand-in is bound, not created.
+        store._collection = _MockCollection()
         store.similarity_search_with_score("query", k=4, search_quality="perfect")
 
         assert calls == ["perfect"]

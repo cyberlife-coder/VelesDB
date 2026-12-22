@@ -89,3 +89,23 @@ def test_chronological_does_not_mutate_input():
     src = [{"id": 2, "timestamp": 2}, {"id": 1, "timestamp": 1}]
     chronological(src)
     assert [e["id"] for e in src] == [2, 1]
+
+
+@pytest.mark.parametrize("value", [1, 10_001, 2**64 - 1])
+def test_a_memory_count_reaches_the_engine_s_usize(value):
+    """Review r4 L2: ``validate_k``'s 10 000 search cap is not a memory's."""
+    from velesdb_common.memory import memory_count
+
+    assert memory_count("limit", value) == value
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [(0, "limit must be at least 1"), (2**64, "limit must be at most 18446744073709551615"), (True, "limit must be an integer")],
+)
+def test_a_memory_count_outside_the_engine_s_usize_is_refused_by_name(value, message):
+    from velesdb_common.memory import memory_count
+    from velesdb_common.security import SecurityError
+
+    with pytest.raises(SecurityError, match=message):
+        memory_count("limit", value)

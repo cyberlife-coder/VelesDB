@@ -13,12 +13,9 @@ import tempfile
 
 import pytest
 
-try:
-    from llama_index.core.schema import TextNode
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llamaindex_velesdb.scroll_ops import _scroll_one_batch
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from llama_index.core.schema import TextNode
+from llamaindex_velesdb import VelesDBVectorStore
+from llamaindex_velesdb.scroll_ops import _scroll_one_batch
 
 
 def _make_nodes(n: int, dim: int = 4) -> list:

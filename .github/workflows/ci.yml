@@ -2070,37 +2070,42 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-integ-py-cargo-${{ hashFiles('Cargo.lock') }}
 
-      # Build velesdb-python from source via PEP 517 (pip invokes maturin
-      # through pyproject.toml's `build-backend = "maturin"`). pip activates
-      # the running Python interpreter as the build target automatically,
-      # which is the only path that has worked end-to-end for pyo3 in this
-      # workflow (raw `maturin build` and `PyO3/maturin-action` both fail
-      # with "abi3-py3* feature must be specified", even with PYO3_PYTHON
-      # set explicitly — see hotfix log #649-#655).
-      - name: Build & install velesdb-python from source
+      # Build the velesdb-python wheel from source via PEP 517 (pip invokes
+      # maturin through pyproject.toml's `build-backend = "maturin"`). pip
+      # activates the running Python interpreter as the build target
+      # automatically, which is the only path that has worked end-to-end for
+      # pyo3 in this workflow (raw `maturin build` and `PyO3/maturin-action`
+      # both fail with "abi3-py3* feature must be specified", even with
+      # PYO3_PYTHON set explicitly — see hotfix log #649-#655).
+      #
+      # A wheel, not an install: every package below runs in an environment
+      # of its own, and each of them installs this one file.
+      - name: Build the velesdb-python wheel from source
         if: needs.code-changed.outputs.relevant == 'true'
         run: |
-          # PEP 517 default build (debug profile). MATURIN_PEP517_ARGS=--release
-          # was rejected because the flag was forwarded to ALL maturin
-          # subcommands including `pep517 write-dist-info` which does not
-          # accept it. Debug build is acceptable for the integration test
-          # suite; test datasets are small enough that performance overhead
-          # is not measurable on the bench.
+          # PEP 517 default build. MATURIN_PEP517_ARGS=--release was rejected
+          # because the flag was forwarded to ALL maturin subcommands
+          # including `pep517 write-dist-info` which does not accept it.
           pip install --upgrade pip maturin
-          pip install ./crates/velesdb-python --force-reinstall
-
-      - name: Install velesdb-common (local shared package)
-        if: needs.code-changed.outputs.relevant == 'true'
-        run: pip install -e integrations/common
+          pip wheel ./crates/velesdb-python --no-deps --wheel-dir "$RUNNER_TEMP/velesdb-wheel"
+          wheel="$(ls "$RUNNER_TEMP"/velesdb-wheel/velesdb-*.whl)"
+          test -f "$wheel"
+          echo "VELESDB_WHEEL=$wheel" >> "$GITHUB_ENV"
 
       # All RAG/agent framework connectors are installed and tested from
       # source. Until 2026-06 only LlamaIndex ran here — the LangChain
       # suite was never executed in CI and rotted to 21 failures.
-      - name: Install & Test LangChain integration
+      #
+      # scripts/run-integration-suite.py owns the recipe, for this job and
+      # for the propagation guard: one new environment per package, the
+      # wheel built above, velesdb-common and the package resolved in ONE
+      # `pip install`, `pip check`, the installed wheel asserted, then the
+      # suite. The packages used to be installed one after the other into
+      # this job's interpreter, so every suite after the first ran on what
+      # the later installs had left of the earlier ones.
+      - name: Test LangChain integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/langchain[dev]"
-          python -m pytest integrations/langchain/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py langchain --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
       # llama-index-core's sentence splitter reads NLTK `stopwords` and
       # `punkt_tab`, by default from the cache it ships inside site-packages
@@ -2109,51 +2114,34 @@ jobs:
       # account can write to, and on the runner that cache fails the check:
       # test_quickstart_e2e then died on "Resource 'stopwords' not found ...
       # Refused, writable by other accounts" on every PR, with no change in
-      # the repository. NLTK_DATA, which llama-index-core prefers over its
-      # bundled cache, points at a 0700 directory instead, and the data is
-      # downloaded into it here -- the remedy NLTK's own message gives --
-      # so a failure names NLTK instead of a test.
-      - name: Provision NLTK data in a private directory
+      # the repository. The script points NLTK_DATA, which llama-index-core
+      # prefers over its bundled cache, at a directory of its own next to
+      # the environment and downloads the data into it before the suite --
+      # the remedy NLTK's own message gives -- so a failure names NLTK
+      # instead of a test.
+      - name: Test LlamaIndex integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          install -d -m 0700 "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        run: python scripts/run-integration-suite.py llamaindex --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
-      - name: Install & Test LlamaIndex integration
+      - name: Test Haystack integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/llamaindex[dev]"
-          python - <<'PY'
-          import os
-          import nltk
+        run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
-          data_dir = os.environ["NLTK_DATA"]
-          for package, resource in (("stopwords", "corpora/stopwords"),
-                                    ("punkt_tab", "tokenizers/punkt_tab")):
-              if not nltk.download(package, download_dir=data_dir, quiet=True,
-                                   raise_on_error=True):
-                  raise SystemExit(f"nltk could not provision {package} into {data_dir}")
-              nltk.data.find(resource, paths=[data_dir])
-          PY
-          python -m pytest integrations/llamaindex/tests/ -v --tb=short
-
-      - name: Install & Test Haystack integration
+      - name: Test LangGraph integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/haystack[dev]"
-          python -m pytest integrations/haystack/tests/ -v --tb=short
-
-      - name: Install & Test LangGraph integration
-        if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/langgraph[dev]"
-          python -m pytest integrations/langgraph/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py langgraph --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
       # velesdb-common's own suite. No job ran it before #2275, so its
       # mirror of core's ef_search bounds could drift with CI green.
-      - name: Test velesdb-common (shared package)
+      - name: Test velesdb-common (shared package), in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: python -m pytest integrations/common/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py common --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
+
+      # What a user who combines the adapters gets: the five packages in one
+      # environment, without the `dev` extras, resolved together and checked.
+      - name: The five packages install together (pip check)
+        if: needs.code-changed.outputs.relevant == 'true'
+        run: python scripts/run-integration-suite.py --together --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL"
 
   # ===========================================================================
   # Python SDK Tests — velesdb-python (PyO3) binding functional suite.
@@ -2995,7 +2983,8 @@ jobs:
   #
   # `permissions:` is explicit because a called workflow cannot exceed its
   # caller: ci.yml grants `contents: read` at the top level, and
-  # pr-governance.yml declares `pull-requests: read` too.
+  # pr-governance.yml needs `pull-requests: read` too, to read the title and
+  # body as they are when it runs.
   #
   # Deliberately carries NO retarget guard, for the same class of reason
   # mcp-doc-contract does not: the guard admits `edited` only when the base
@@ -3098,20 +3087,21 @@ jobs:
                 exit 0
               fi
               if [ "${active:-0}" -eq 0 ]; then
-                # "Re-run CI" was this message's advice and it does not work.
+                # "Re-run CI" was this message's advice and it is not enough.
                 # Branch protection evaluates EVERY check-run carrying the
                 # required name on a commit, not the most recent one, so the
                 # failure this step is about to record keeps the pull request
                 # BLOCKED even after a green re-run lands beside it. Measured on
                 # #2243: two `CI Success` check-runs on one SHA, 23:18 failure
                 # and 23:54 success, `mergeStateStatus: BLOCKED` with no red
-                # check visible to `gh pr checks`. A new commit is the way out.
-                echo "::error::no successful CI run exists for $HEAD_SHA (last verdict: ${verdict:-none}). This run skipped every gate because it was triggered by a description edit, so it has nothing to report. Push a new commit -- re-running is not enough, because this failed check-run stays on $HEAD_SHA and branch protection reads all of them."
+                # check visible to `gh pr checks`. What clears it is a new
+                # commit, or this run's own job re-run once the other is green.
+                echo "::error::no successful CI run exists for $HEAD_SHA (last verdict: ${verdict:-none}). This run skipped every gate because it was triggered by a description edit, so it has nothing to report. Push a new commit, or once a CI run of $HEAD_SHA is green re-run this run too -- re-running only the other one is not enough, because this failed check-run stays on $HEAD_SHA and branch protection reads all of them."
                 exit 1
               fi
             fi
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::still waiting on the real CI run for $HEAD_SHA after 2 hours; refusing to report a verdict this run did not establish. Push a new commit: this failed check-run stays on the commit and branch protection reads all of them, so a re-run alone will not unblock it."
+              echo "::error::still waiting on the real CI run for $HEAD_SHA after 2 hours; refusing to report a verdict this run did not establish. Push a new commit, or once that run is green re-run this run too: this failed check-run stays on the commit and branch protection reads all of them, so the other run alone will not unblock it."
               exit 1
             fi
             sleep 30
