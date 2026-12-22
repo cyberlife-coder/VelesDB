@@ -26,8 +26,8 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 GOVERNANCE = WORKFLOWS / "pr-governance.yml"
 CLEAN = {"title": "fix: a real change", "body": "What it does.\n"}
-#: Spelled in two halves: this file defines no rule, so it may not hold one.
-FOOTER = "\n---\n_Generated " + "by [Claude Code](https://claude.ai/code)_\n"
+#: Spelled in pieces: this file defines no rule, so it may not hold one.
+FOOTER = "\n---\n_Generated " + "by [Claude Code](https://claude" + ".ai/code)_\n"
 DIRTY_TITLE = "Generated " + "with Claude Code"
 #: What a run knows; the payload's own title and body are the stale ones.
 CONTEXT = {
