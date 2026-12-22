@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from velesdb_common.testing import require_installed
+from velesdb_test_support import require_installed
 
 
 def pytest_sessionstart(session):

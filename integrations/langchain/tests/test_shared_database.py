@@ -7,7 +7,7 @@ collection, or a memory beside the store — failed with ``[VELES-031]``.
 
 from __future__ import annotations
 
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 from .conftest import HashEmbeddings
 

@@ -85,7 +85,7 @@ def test_a_quality_is_applied_to_a_filtered_query(sparse_store, monkeypatch):
 
     assert sorted(result.ids) == ["beta", "delta"]
     assert asked[0]["search_quality"] == "accurate"
-    assert asked[0]["filter"] is not None
+    assert asked[0]["metadata_filter"] is not None
 
 
 def test_the_stores_default_quality_is_applied_to_a_filtered_query(make_store, monkeypatch):

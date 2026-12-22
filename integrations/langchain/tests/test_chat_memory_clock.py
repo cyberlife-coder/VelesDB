@@ -12,7 +12,7 @@ import time
 import warnings
 
 import pytest
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 import velesdb
 require_extra("langchain", "dev")

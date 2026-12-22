@@ -10,7 +10,6 @@ package declares (``scripts/run-integration-suite.py`` installs them and
 says so in ``VELESDB_SUITE_EXTRAS``, comma-separated). A test that needs an
 extra's package must not skip there: a skip would hide it from CI while the
 run passes. Elsewhere (an environment built without the extra) it skips.
-Nothing here is imported by the adapters at run time.
 """
 
 from __future__ import annotations

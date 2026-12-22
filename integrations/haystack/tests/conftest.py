@@ -8,7 +8,7 @@ from typing import List
 
 import pytest
 
-from velesdb_common.testing import require_installed
+from velesdb_test_support import require_installed
 
 DIMENSION = 8
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 
 import pytest
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 require_extra("langchain", "dev")
 

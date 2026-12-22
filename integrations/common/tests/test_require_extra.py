@@ -6,7 +6,7 @@ conftest read it, for its memory tests. ``test_graph_rest_answer.py`` kept
 ``pytest.importorskip("requests")``: with the ``rest`` extra installed and
 ``requests`` failing to import, the REST answer tests were skipped in CI
 and the run passed. Every such import now goes through
-``velesdb_common.testing.require_extra``: a failure where the extra is
+``velesdb_test_support.require_extra``: a failure where the extra is
 declared, a skip elsewhere (a bare environment without the extra).
 """
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 TESTS = Path(__file__).resolve().parent
 

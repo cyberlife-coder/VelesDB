@@ -180,7 +180,7 @@ class SearchOpsMixin:
         # engine failure propagates instead of a dense-only answer.
         results, fused = vector_search(
             collection, embedding, query.similarity_top_k,
-            filter=core_filter,
+            metadata_filter=core_filter,
             search_quality=quality,
             sparse_vector=sparse_vector,
             sparse_index_name=options.get("sparse_index_name"),

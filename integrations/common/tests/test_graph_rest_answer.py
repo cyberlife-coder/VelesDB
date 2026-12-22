@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from velesdb_common.graph import parse_graph_traverse_results, traverse_graph_rest
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 requests = require_extra("requests", "rest")
 

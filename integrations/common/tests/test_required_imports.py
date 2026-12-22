@@ -2,7 +2,7 @@
 
 The guarantee that a missing one fails the suite is the presence check
 every package's conftest runs at session start
-(``velesdb_common.testing.require_installed``, ``test_required_presence``);
+(``velesdb_test_support.require_installed``, ``test_required_presence``);
 this reads the tests for the skip spellings it knows, so that a test reads
 as what it needs.
 
@@ -11,7 +11,7 @@ Every package's suite runs with its own dependencies installed
 of them does not import (``pytest.importorskip("haystack.components")``,
 or ``try: import langchain_velesdb ... except ImportError: pytest.skip``)
 turns a broken install into a green run with nothing tested. Only an
-extra's package may be missing, and ``velesdb_common.testing.require_extra``
+extra's package may be missing, and ``velesdb_test_support.require_extra``
 decides that. This reads every package's tests, in every directory, and the
 ``pyproject.toml`` of the package and of every dependency built in this
 repository: ``velesdb`` requires ``numpy``, so a test cannot skip without it.
@@ -44,6 +44,7 @@ else:  # pragma: no cover - the 3.10 floor reads it with the same parser
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 INTEGRATIONS = REPOSITORY / "integrations"
+DECIDES = INTEGRATIONS / "common/tests/support/velesdb_test_support.py"
 PACKAGES = sorted(path.parent.name for path in INTEGRATIONS.glob("*/pyproject.toml"))
 #: The module a distribution installs, where its name does not say it.
 MODULES = {"haystack-ai": "haystack", "llama-index-core": "llama_index"}
@@ -170,8 +171,9 @@ def _skips(tree: ast.AST) -> Iterator[Tuple[int, str]]:
 
 
 def _test_modules(tests: Path) -> List[Path]:
-    """Every Python file under ``tests``, in every directory below it."""
-    return sorted(tests.rglob("*.py"))
+    """Every Python file under ``tests``, in every directory below it, but
+    the one that decides the skips (``require_extra``)."""
+    return sorted(path for path in tests.rglob("*.py") if path != DECIDES)
 
 
 def _offences(package: str) -> List[Tuple[str, int, str]]:

@@ -72,7 +72,7 @@ def test_a_plain_search_returns_the_metrics_own_scores(dense):
 
 
 def test_a_filter_is_applied(dense):
-    results, fused = vector_search(dense, VECTOR, 6, filter=EVEN)
+    results, fused = vector_search(dense, VECTOR, 6, metadata_filter=EVEN)
 
     assert (_ids(results), fused) == ([2, 4, 6], False)
 
@@ -85,7 +85,7 @@ def test_a_quality_is_applied(dense):
 
 
 def test_a_quality_is_applied_next_to_a_filter(dense):
-    results, _ = vector_search(dense, VECTOR, 6, filter=EVEN, search_quality="accurate")
+    results, _ = vector_search(dense, VECTOR, 6, metadata_filter=EVEN, search_quality="accurate")
 
     assert _ids(results) == [2, 4, 6]
     assert dense.calls == [
@@ -98,7 +98,7 @@ def test_a_quality_is_applied_next_to_a_filter(dense):
 
 @pytest.mark.parametrize("filter", [None, EVEN])
 def test_an_ef_search_is_applied_with_or_without_a_filter(dense, filter):
-    results, _ = vector_search(dense, VECTOR, 6, filter=filter, ef_search=64)
+    results, _ = vector_search(dense, VECTOR, 6, metadata_filter=filter, ef_search=64)
 
     assert _ids(results) == ([2, 4, 6] if filter else [1, 2, 3, 4, 5, 6])
     (name, kwargs), = dense.calls
@@ -114,7 +114,7 @@ def test_a_sparse_vector_fuses_the_two_rankings(sparse):
 
 
 def test_a_sparse_search_keeps_its_filter(sparse):
-    results, fused = vector_search(sparse, VECTOR, 6, sparse_vector={4: 1.0}, filter=EVEN)
+    results, fused = vector_search(sparse, VECTOR, 6, sparse_vector={4: 1.0}, metadata_filter=EVEN)
 
     assert fused is True
     assert sorted(_ids(results)) == [2, 4, 6]

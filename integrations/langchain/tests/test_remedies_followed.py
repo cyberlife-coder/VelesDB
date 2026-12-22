@@ -1,7 +1,7 @@
 """Every refusal's remedy, followed as written, gives what the method promised.
 
 The cases are generated: every read method of the store × every statement
-shape of :data:`velesdb_common.testing_remedies.SHAPES` (the 33 reviewed
+shape of :data:`velesdb_test_remedies.SHAPES` (the 33 reviewed
 shapes and those that reach the remaining remedies), on the installed
 ``velesdb`` and on one whose parse lists the collections a statement reads
 (a double that lists ``docs``: no released ``velesdb`` has
@@ -9,7 +9,7 @@ shapes and those that reach the remaining remedies), on the installed
 are followed on the installed one only). Each
 refusal's remedy is read back by the one table that words them
 (``statements.CHANGES``) and followed, step after step, to the answers it
-gives (:class:`~velesdb_common.testing_remedies.Follower`). A remedy that
+gives (:class:`~velesdb_test_remedies.Follower`). A remedy that
 reads as no key of that table, a key with no way to follow it, a key no
 case reaches, a remedy that leads to a parse error, and a refusal still
 standing after five steps each fail.
@@ -40,7 +40,7 @@ from typing import Dict
 import pytest
 
 from velesdb_common.statements import CHANGES, NO_PLAN
-from velesdb_common.testing_remedies import (
+from velesdb_test_remedies import (
     FOLLOW,
     REACHED,
     SHAPES_ON,
@@ -155,7 +155,7 @@ def test_a_collection_parameter_is_followed_to_the_rows_of_the_collection_it_nam
 def test_the_check_reads_the_rows_not_the_store_the_trail_ends_on(followed, answers_aggregates):
     """The check of a ``_collection`` trail reads its rows, not the store
     it ended on: the trail handed ``other``, which ended on ``other``'s
-    store, is named by :func:`~velesdb_common.testing_remedies.problem`
+    store, is named by :func:`~velesdb_test_remedies.problem`
     once its answer holds ``docs``' rows, both collections' or none."""
     outcomes, _reached, query = followed("installed")
     [own], [param] = outcomes["Pown", "query"], outcomes["Pparam", "query"]

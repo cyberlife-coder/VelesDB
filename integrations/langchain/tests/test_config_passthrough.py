@@ -13,7 +13,7 @@ from typing import Any, List, Tuple
 import pytest
 
 import velesdb
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 # The memory classes need classic LangChain, which the dev extra brings.
 require_extra("langchain", "dev")

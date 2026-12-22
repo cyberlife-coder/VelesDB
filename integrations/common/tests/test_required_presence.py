@@ -2,7 +2,7 @@
 
 ``test_required_imports`` reads the tests for the spellings of a skip; it
 cannot see a spelling it does not know. The guarantee is presence: every
-package's ``conftest.py`` calls ``velesdb_common.testing.require_installed``
+package's ``conftest.py`` calls ``velesdb_test_support.require_installed``
 in ``pytest_sessionstart``, which imports every distribution the package
 requires, transitively from the installed metadata (the extras a
 requirement asks for followed, the others left out, markers evaluated), and stops the session naming each one that is missing
@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from velesdb_common import testing
-from velesdb_common.testing import require_installed
+import velesdb_test_support
+from velesdb_test_support import require_installed
 
 
 def _dist(site: Path, name: str, requires=(), modules=None, body: str = "") -> None:
@@ -154,7 +154,7 @@ def test_a_namespace_package_imports_its_portion(tmp_path, site):
 
 
 def test_a_project_of_this_repository_run_from_source_is_read_from_its_pyproject():
-    common = Path(testing.__file__).resolve().parents[2] / "pyproject.toml"
+    common = Path(velesdb_test_support.__file__).resolve().parents[2] / "pyproject.toml"
 
     assert {"velesdb", "numpy"} <= set(require_installed(common))
 

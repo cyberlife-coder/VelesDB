@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from velesdb_common.arguments import require_count, validate_score_threshold
-from velesdb_common.numeric import U32_MAX
+from velesdb_common.numeric import U32_MAX, integer
 from velesdb_common.database import keep_database_for, open_database
 from velesdb_common.security import validate_collection_name, validate_k, validate_timeout
 
@@ -188,23 +188,19 @@ def parse_graph_traverse_results(response: Any) -> List[Tuple[int, int]]:
 
 
 _DIGITS = re.compile(r"[0-9]+")
-_U64_END = 2**64
+_U64_MAX = 2**64 - 1
 
 
 def _u64(value: Any) -> int:
     """A node id as the server sends it: a ``u64``, as an integer or digits."""
     if isinstance(value, str) and _DIGITS.fullmatch(value):
         value = int(value)
-    if type(value) is not int or not 0 <= value < _U64_END:  # bool is not an id
-        raise ValueError(f"not a node id: {value!r}")
-    return value
+    return integer("target_id", value, minimum=0, maximum=_U64_MAX)
 
 
 def _hops(value: Any) -> int:
     """A traversal depth: a non-negative integer, never a bool or a float."""
-    if type(value) is not int or value < 0:
-        raise ValueError(f"not a depth: {value!r}")
-    return value
+    return integer("depth", value, minimum=0)
 
 
 def _not_a_traversal(body: Any) -> str:

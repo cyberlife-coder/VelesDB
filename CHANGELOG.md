@@ -509,7 +509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extras its environment holds (`VELESDB_SUITE_EXTRAS`), and a test that
   needs an extra's package refuses to run there, instead of skipping, when
   that package does not import: every such import goes through
-  `velesdb_common.testing.require_extra(module, extra)`, which fails with
+  the suites' own `require_extra(module, extra)`
+  (`integrations/common/tests/support/`, which `integrations/pytest.ini`
+  puts on every suite's path; no wheel ships it), which fails with
   a `pytest.UsageError` where the extra is declared and skips elsewhere.
   That covers the LangChain memory tests (classic `langchain`, which its
   `dev` extra declares: a CI leg that lost it would have passed with them
@@ -521,7 +523,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connector itself, `velesdb`, `numpy`, `haystack-ai`, `langchain-core`,
   `llama-index-core`) turned a broken install into a green run with the
   module unrun. Every package's `tests/conftest.py` now checks presence in
-  `pytest_sessionstart` (`velesdb_common.testing.require_installed`): every
+  `pytest_sessionstart` (`require_installed`, beside `require_extra`): every
   distribution the package requires, read from its `pyproject.toml` and
   then transitively from the installed metadata (the extras a requirement
   asks for followed — `sqlalchemy[asyncio]` brings `greenlet` — the others

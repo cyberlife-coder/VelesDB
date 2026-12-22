@@ -9,7 +9,7 @@ from typing import Any, List, Optional
 import pytest
 from llama_index.core.schema import TextNode
 
-from velesdb_common.testing import require_installed
+from velesdb_test_support import require_installed
 
 DIMENSION = 8
 

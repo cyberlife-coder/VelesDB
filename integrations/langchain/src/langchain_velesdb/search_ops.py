@@ -98,22 +98,21 @@ class SearchOpsMixin(MMRSearchMixin, MultiQueryOpsMixin):
             k: Number of results to return.
             ids_only: If True, return only IDs and scores (``filter`` is the
                 one option read then).
-            **options: The keyword options of ``vector_search``.
+            **options: The keyword options of ``vector_search``, its
+                ``metadata_filter`` as ``filter``.
 
         Returns:
             The result dicts, and whether their scores are fused dense+sparse
             scores (higher-is-better under every metric) rather than the
             metric's own.
         """
-        options["filter"] = given_filter(options.get("filter"))
+        metadata_filter = given_filter(options.pop("filter", None))
         collection = self._open_existing_collection()
         if collection is None:
             return [], False
         if ids_only:
-            return self._run_ids_search(
-                collection, query_embedding, k, options.get("filter")
-            ), False
-        return vector_search(collection, query_embedding, k, **options)
+            return self._run_ids_search(collection, query_embedding, k, metadata_filter), False
+        return vector_search(collection, query_embedding, k, metadata_filter=metadata_filter, **options)
 
     def _run_ids_search(
         self,

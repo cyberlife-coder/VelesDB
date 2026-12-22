@@ -1,6 +1,6 @@
 """Tests for VelesDB LangChain Memory integration (EPIC-010/US-006)."""
 
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 import tempfile
 
 import velesdb  # noqa: F401

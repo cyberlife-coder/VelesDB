@@ -45,13 +45,13 @@ def _sparse_search(
     k: int,
     sparse_vector: dict,
     sparse_index_name: Optional[str],
-    filter: Optional[dict],
+    metadata_filter: Optional[dict],
 ) -> List[dict]:
     options: dict = {"vector": vector, "sparse_vector": sparse_vector, "k": k}
     if sparse_index_name is not None:
         options["sparse_index_name"] = sparse_index_name
-    if filter is not None:
-        options["filter"] = filter
+    if metadata_filter is not None:
+        options["filter"] = metadata_filter
     return collection.search_request(SearchOptions(**options))
 
 
@@ -59,23 +59,23 @@ def _dense_search(
     collection: Any,
     vector: List[float],
     k: int,
-    filter: Optional[dict],
+    metadata_filter: Optional[dict],
     ef_search: Optional[int],
     search_quality: Optional[str],
 ) -> List[dict]:
     tuned = search_quality is not None or ef_search is not None
-    if tuned and filter is not None:
+    if tuned and metadata_filter is not None:
         # The filtered leaf honours both, and resolves an explicit ef_search
         # over a preset as the unfiltered calls below do.
         return collection.search_with_quality_and_filter(
-            vector, top_k=k, filter=filter, ef_search=ef_search, quality=search_quality
+            vector, top_k=k, filter=metadata_filter, ef_search=ef_search, quality=search_quality
         )
     if ef_search is not None:
         return collection.search_with_ef(vector, top_k=k, ef_search=ef_search)
     if search_quality is not None:
         return collection.search_with_quality(vector, quality=search_quality, top_k=k)
-    if filter is not None:
-        return collection.search_with_filter(vector, top_k=k, filter=filter)
+    if metadata_filter is not None:
+        return collection.search_with_filter(vector, top_k=k, filter=metadata_filter)
     return collection.search_request(SearchOptions(vector=vector, k=k))
 
 
@@ -106,7 +106,7 @@ def vector_search(
     vector: List[float],
     k: int,
     *,
-    filter: Optional[dict] = None,
+    metadata_filter: Optional[dict] = None,
     ef_search: Optional[int] = None,
     search_quality: Optional[str] = None,
     sparse_vector: Optional[dict] = None,
@@ -131,7 +131,7 @@ def vector_search(
     )
     if sparse_vector is not None:
         results = _sparse_search(
-            collection, vector, k, sparse_vector, sparse_index_name, filter
+            collection, vector, k, sparse_vector, sparse_index_name, metadata_filter
         )
         return results, True
-    return _dense_search(collection, vector, k, filter, ef_search, search_quality), False
+    return _dense_search(collection, vector, k, metadata_filter, ef_search, search_quality), False

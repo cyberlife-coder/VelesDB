@@ -9,7 +9,7 @@ database was reopened, and each stamped from its own clock (review r2 M2).
 import tempfile
 
 import pytest
-from velesdb_common.testing import require_extra
+from velesdb_test_support import require_extra
 
 import velesdb  # noqa: F401
 require_extra("langchain.memory.chat_memory", "dev")

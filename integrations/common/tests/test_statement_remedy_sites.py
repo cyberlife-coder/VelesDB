@@ -252,7 +252,6 @@ def test_database_execute_query_is_worded_in_one_place():
     sites = {
         (path.name, name)
         for path in sorted(COMMON.glob("*.py"))
-        if path.name != "testing_remedies.py"  # it follows remedies, and words none
         for name, text in _strings(path)
         if "execute_query" in text
     }
@@ -273,9 +272,8 @@ def _wording(path: Path) -> set:
 
 def test_no_module_but_the_owner_words_a_change_of_the_table():
     sources = sorted(path for path in COMMON.parents[2].glob("*/src/**/*.py") if path.name != "statements.py")
-    followers = {"testing_remedies.py"}  # it reads remedies back, and words none
 
-    sites = set().union(*(_wording(path) for path in sources if path.name not in followers))
+    sites = set().union(*(_wording(path) for path in sources))
 
     assert sources and sites == set(), sites
 
@@ -352,7 +350,7 @@ def test_the_collection_parameter_is_remedied_by_one_change_chosen_by_the_name(p
     "remedy", ["remove the '--' comment", "run the statement through Database.execute_query"], ids=["comment", "engine"]
 )
 def test_the_follower_reads_a_remedy_as_one_change_and_nothing_after_it(remedy):
-    from velesdb_common.testing_remedies import read_remedy
+    from velesdb_test_remedies import read_remedy
 
     assert read_remedy(f"query() refused it: {remedy}").key in ("comment", "engine")
     with pytest.raises(AssertionError, match="not one change"):

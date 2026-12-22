@@ -19,8 +19,7 @@ the parameter. Either way the rows it ends with must be the named
 collection's, read off each row's ``src`` (:func:`problem`).
 Every remedy is one change, with no
 alternative after it: :func:`read_remedy` reads exactly one key, so a
-remedy with another change after it fails. Nothing here is imported by the
-adapters at run time.
+remedy with another change after it fails.
 """
 
 from __future__ import annotations
@@ -32,9 +31,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest import mock
 
-from . import statements
-from .aggregates import is_aggregate_row
-from .statements import CHANGES, NO_PLAN
+from velesdb_common import statements
+from velesdb_common.aggregates import is_aggregate_row
+from velesdb_common.statements import CHANGES, NO_PLAN
 
 __all__ = [
     "FOLLOW", "OTHER", "PARAM_SHAPES", "REACHED", "SHAPES", "SHAPES_ON", "Follower", "ListsOnly", "Outcome", "Remedy",
