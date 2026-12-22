@@ -11,7 +11,7 @@
 //!   from the snapshot equals the live, locked list once the writers are
 //!   quiescent, and a search returns the same answer with or without it.
 
-use super::super::csr_adjacency::{CsrProbe, CSR_REBUILD_DIRTY_DIVISOR};
+use super::super::csr_adjacency::{CsrProbe, CSR_REBUILD_DIRTY_DIVISOR, CSR_REBUILD_MIN_DIRTY};
 use super::super::distance::CpuDistance;
 use super::super::layer::NodeId;
 use super::NativeHnsw;
@@ -62,15 +62,20 @@ fn unrefreshed_graph(nodes: u64) -> NativeHnsw<CpuDistance> {
     hnsw
 }
 
-/// At most `1 / CSR_REBUILD_DIRTY_DIVISOR` of the populated nodes go to the
-/// lock path right after a refresh.
+/// Right after a refresh, fewer nodes go to the lock path than the rebuild
+/// threshold: `live / CSR_REBUILD_DIRTY_DIVISOR`, floored at
+/// `CSR_REBUILD_MIN_DIRTY` — so at most an eighth of the populated nodes
+/// once the eighth is past the floor. Below it, the floor bounds them.
 fn assert_mostly_served(probe: &CsrProbe, context: &str) {
     let divisor = CSR_REBUILD_DIRTY_DIVISOR as usize;
+    let floor = CSR_REBUILD_MIN_DIRTY as usize;
     let (served, populated) = (probe.served, probe.populated);
     assert!(populated > 0, "{context}: no populated node");
+    let threshold = (probe.live / divisor).max(floor);
     assert!(
-        served * divisor >= populated * (divisor - 1),
-        "{context}: only {served} of {populated} nodes served from the snapshot"
+        populated - served < threshold,
+        "{context}: only {served} of {populated} nodes served from the snapshot, \
+         under a rebuild threshold of {threshold}"
     );
 }
 

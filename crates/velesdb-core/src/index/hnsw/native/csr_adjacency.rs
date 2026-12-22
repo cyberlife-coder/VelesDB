@@ -42,12 +42,14 @@
 //! nodes dirtied since the last build reach a fixed fraction of the *live*
 //! nodes ([`CSR_REBUILD_DIRTY_DIVISOR`], floored by [`CSR_REBUILD_MIN_DIRTY`]):
 //! the slots up to the highest one ever given a non-empty list, never the
-//! capacity the base layer is presized to. Liveness follows content, not
-//! calls: a write that leaves an empty list empty changes nothing and
-//! stamps nothing. A build copies exactly the live slots, so each published
-//! O(live + E) rebuild is preceded by Ω(live) distinct dirtied nodes and the
-//! published rebuild work stays linear in them — Overmars's global
-//! rebuilding (see `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end
+//! capacity the base layer is presized to. Freshness and liveness follow
+//! content, not calls: a write that leaves a list as it was stamps and
+//! dirties nothing, and only a non-empty list makes its node live. A build
+//! copies exactly the live slots, so each published O(live + E) rebuild is
+//! preceded by Ω(live) dirty marks — a node's first write in an epoch, at
+//! most one per node per epoch — and the published rebuild work stays
+//! linear in them: Overmars's global rebuilding (see
+//! `docs/decisions/hnsw-csr-amortized-rebuild.md`). The end
 //! of `insert_batch_parallel` applies the same threshold, so a bulk load
 //! publishes its snapshot there and a small batch into a large graph pays
 //! nothing.
@@ -278,6 +280,8 @@ pub(crate) struct CsrProbe {
     pub(crate) stamp_chunks: usize,
     /// Neighbor ids over every list.
     pub(crate) edges: usize,
+    /// Dirty marks counted toward the next build: what the threshold reads.
+    pub(crate) dirty: u64,
 }
 
 /// The counters behind [`CsrStats`]: atomics, so a write under its list
@@ -636,6 +640,7 @@ impl CsrState {
                 .filter(|c| c.get().is_some())
                 .count(),
             edges: lengths.iter().sum(),
+            dirty: self.dirty_nodes.load(Ordering::Relaxed),
         }
     }
 

@@ -191,10 +191,41 @@ fn a_presized_load_stamps_only_the_nodes_it_fills() {
         };
         layer.set_neighbors(node, list);
     }
-    layer.with_neighbors_mut(capacity - 1, |_| ());
+    layer.update_neighbors(capacity - 1, |_| false);
 
     let probe = layer.csr_probe();
     assert_eq!(probe.live, real, "empty slots became live");
     assert_eq!(probe.stats.writes, real as u64, "empty slots were stamped");
     assert_eq!(probe.stamp_chunks, real.div_ceil(1_024));
+}
+
+#[test]
+fn a_write_that_leaves_a_list_unchanged_keeps_its_node_served() {
+    let nodes = 16;
+    let layer = base_ring(nodes);
+    let before = layer.csr_probe();
+    // The same list set again, and an edge already present linked again.
+    layer.set_neighbors(3, vec![4]);
+    layer.update_neighbors(5, |list| {
+        if list.contains(&6) {
+            return false;
+        }
+        list.push(6);
+        true
+    });
+
+    let after = layer.csr_probe();
+    assert_eq!(
+        after.served, nodes,
+        "a no-op write sent its node to the lock"
+    );
+    assert_eq!(after.dirty, before.dirty, "a no-op write dirtied its node");
+    assert_eq!(after.stats.writes, before.stats.writes);
+
+    layer.set_neighbors(3, vec![4, 5]);
+    assert_eq!(
+        layer.csr_probe().served,
+        nodes - 1,
+        "a real write was not stamped"
+    );
 }

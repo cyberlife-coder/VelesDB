@@ -969,8 +969,10 @@ store, it has no dirty flag: freshness is judged per node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
-  *while holding that list's write lock*. A write that leaves an empty list
-  empty stamps nothing, and only a non-empty list makes its node live.
+  *while holding that list's write lock*. A write that leaves the list as it
+  was stamps and dirties nothing (`Layer::with_neighbors_mut` takes the
+  writer's report of whether it changed the list), and only a non-empty list
+  makes its node live.
 - **Build**: takes the non-blocking build lock, opens a fresh epoch — every
   attempt, published or abandoned, opens its own — **before** reading any list,
   copies the live nodes' lists with `try_read` (any contention abandons the

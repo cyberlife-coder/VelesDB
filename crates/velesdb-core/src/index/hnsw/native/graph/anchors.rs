@@ -88,27 +88,18 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ) -> bool {
         let mut owner = parent;
         for depth in 0..=MAX_ANCHOR_DESCENT {
+            // Reports whether the list changed: an edge already held, or a
+            // descent, stamps nothing.
             let placement = base.with_neighbors_mut(owner, |list| {
-                if !list.contains(&child) {
-                    if list.len() >= self.max_connections_0 {
-                        match self.farthest_unprotected(owner, list, vectors, base) {
-                            Some(evict) => {
-                                list.swap_remove(evict);
-                            }
-                            None if depth < MAX_ANCHOR_DESCENT => {
-                                if let Some(next) =
-                                    Self::spread_protected_child(owner, list, child, base)
-                                {
-                                    return Placement::Descend(next);
-                                }
-                            }
-                            None => {}
-                        }
+                let added = !list.contains(&child);
+                if added {
+                    if let Some(next) = self.make_room(owner, list, child, depth, vectors, base) {
+                        return (Placement::Descend(next), false);
                     }
                     list.push(child);
                 }
                 base.set_anchor(child, owner);
-                Placement::Linked
+                (Placement::Linked, added)
             });
             match placement {
                 Some(Placement::Linked) => return true,
@@ -117,6 +108,35 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             }
         }
         false
+    }
+
+    /// Makes room for `child` in `owner`'s `list` once it is full: evicts
+    /// the farthest entry not anchored to `owner`, or, when every entry is
+    /// protected and the descent at `depth` may go on, leaves the list as it
+    /// is and returns the protected child to descend to. Past the last level
+    /// it evicts nothing, and the list grows by one.
+    fn make_room(
+        &self,
+        owner: NodeId,
+        list: &mut Vec<NodeId>,
+        child: NodeId,
+        depth: usize,
+        vectors: &ContiguousVectors,
+        base: &Layer,
+    ) -> Option<NodeId> {
+        if list.len() < self.max_connections_0 {
+            return None;
+        }
+        match self.farthest_unprotected(owner, list, vectors, base) {
+            Some(evict) => {
+                list.swap_remove(evict);
+                None
+            }
+            None if depth < MAX_ANCHOR_DESCENT => {
+                Self::spread_protected_child(owner, list, child, base)
+            }
+            None => None,
+        }
     }
 
     /// The entry of `owner`'s list anchored to `owner` where

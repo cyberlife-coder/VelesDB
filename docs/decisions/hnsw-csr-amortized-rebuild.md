@@ -8,8 +8,9 @@ reach a fixed fraction of the live nodes — the slots up to the highest one
 holding a non-empty list, not the capacity the base layer is presized to, nor
 the slots a load or an insert merely touched. Whether a read may use the
 snapshot is decided node by node, by an epoch stamp each write leaves on its
-node under that node's list lock; a write that leaves an empty list empty
-leaves no stamp.
+node under that node's list lock; a write that leaves its list as it was — an
+empty slot touched, an edge already present, an eviction that kept the list —
+leaves no stamp and dirties nothing.
 
 **Why.** #2674 rebuilt the whole snapshot — O(N + E) — whenever a reader found
 64 or more writes pending, and an insert is such a reader: its own traversal
@@ -93,12 +94,13 @@ inserts perform no rebuild; with a search after every insert the rebuild work
 stays under the bound above, per dirty mark and counting every attempt;
 snapshot reads equal the locked lists under interleaved and concurrent
 inserts and searches, and after a reorder; a graph presized for 100 000 or
-2 000 000 nodes keeps at least seven eighths of its populated nodes on the
-snapshot. `index/hnsw/index/csr_refresh_tests.rs` pins the refresh at
-the end of every batch, at each search entry and on load; that a reloaded
-presized index derives `live`, its stamps and its first build from its real
-nodes; and that read-only searches after an ingest raced by a searcher serve
-seven eighths of the nodes. `index/hnsw/native/csr_adjacency_tests.rs`
+2 000 000 nodes keeps all but fewer than the rebuild threshold of its
+populated nodes on the snapshot. `index/hnsw/index/csr_refresh_tests.rs`
+pins the refresh at the end of every batch, at each search entry and on
+load; that a reloaded presized index derives `live`, its stamps and its
+first build from its real nodes; and that read-only searches after an ingest
+raced by a searcher serve seven eighths of the nodes.
+`index/hnsw/native/csr_adjacency_tests.rs`
 replays the publish race step by step, pins that nodes written after an
 abandoned attempt are served by the next one, and pins the retry, overflow
 and reset paths.

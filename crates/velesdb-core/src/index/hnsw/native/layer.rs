@@ -148,21 +148,22 @@ impl Layer {
     pub(crate) fn set_neighbors(&self, node_id: NodeId, neighbors: Vec<NodeId>) {
         if node_id < self.neighbors.len() {
             let mut guard = self.neighbors[node_id].write();
-            let was_empty = guard.is_empty();
+            let changed = *guard != neighbors;
             *guard = neighbors;
-            self.stamp_write(node_id, was_empty, &guard);
+            self.stamp_write(node_id, changed, &guard);
             drop(guard);
         }
     }
 
     /// Stamps a write to `node_id`'s list, now `list`, under its write
-    /// lock. Liveness follows content: a list that was empty and stays
-    /// empty — a presized slot a load or an insert touched without linking
-    /// — is not a write any snapshot could miss, so it neither stamps nor
-    /// makes the node live.
+    /// lock. Freshness and liveness follow content, not calls: a write that
+    /// left the list as it was — a presized slot a load touched without
+    /// linking, an edge already present, an eviction that kept the list —
+    /// is not a write any snapshot could miss, so it neither stamps nor
+    /// dirties the node; only a non-empty list makes it live.
     #[inline]
-    fn stamp_write(&self, node_id: NodeId, was_empty: bool, list: &[NodeId]) {
-        if !(was_empty && list.is_empty()) {
+    fn stamp_write(&self, node_id: NodeId, changed: bool, list: &[NodeId]) {
+        if changed {
             self.csr.mark_written(node_id, !list.is_empty());
         }
     }
@@ -218,22 +219,44 @@ impl Layer {
     }
 
     /// Mutates the neighbors for a node in-place under a single write lock.
+    /// `f` returns its result and whether it changed the list: only a
+    /// change is stamped, so a write that kept the list keeps its node
+    /// served from the snapshot. Debug builds check the report.
     #[inline]
     pub(crate) fn with_neighbors_mut<R>(
         &self,
         node_id: NodeId,
-        f: impl FnOnce(&mut Vec<NodeId>) -> R,
+        f: impl FnOnce(&mut Vec<NodeId>) -> (R, bool),
     ) -> Option<R> {
         if node_id < self.neighbors.len() {
             let mut guard = self.neighbors[node_id].write();
-            let was_empty = guard.is_empty();
-            let result = f(&mut guard);
-            self.stamp_write(node_id, was_empty, &guard);
+            #[cfg(debug_assertions)]
+            let before = guard.clone();
+            let (result, changed) = f(&mut guard);
+            #[cfg(debug_assertions)]
+            debug_assert!(changed || *guard == before, "an unreported change");
+            self.stamp_write(node_id, changed, &guard);
             drop(guard);
             Some(result)
         } else {
             None
         }
+    }
+
+    /// [`Self::with_neighbors_mut`] for a writer whose only result is
+    /// whether it changed the list; returns that report (`false` for a node
+    /// out of range).
+    #[inline]
+    pub(crate) fn update_neighbors(
+        &self,
+        node_id: NodeId,
+        f: impl FnOnce(&mut Vec<NodeId>) -> bool,
+    ) -> bool {
+        self.with_neighbors_mut(node_id, |list| {
+            let changed = f(list);
+            (changed, changed)
+        })
+        .unwrap_or(false)
     }
 
     /// Remaps all neighbor IDs using the provided old-to-new mapping.

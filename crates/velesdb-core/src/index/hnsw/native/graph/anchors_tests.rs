@@ -246,7 +246,11 @@ fn a_loaded_graph_anchors_a_node_nothing_reached() {
     let lost = if entry_point == 500 { 501 } else { 500 };
     let layers = g.layers.read();
     for node in 0..vectors.len() {
-        let _ = layers[0].with_neighbors_mut(node, |list| list.retain(|&n| n != lost));
+        layers[0].update_neighbors(node, |list| {
+            let len = list.len();
+            list.retain(|&n| n != lost);
+            list.len() != len
+        });
     }
     drop(layers);
     assert_eq!(
@@ -278,7 +282,11 @@ fn a_node_no_neighbour_can_anchor_is_linked_from_the_entry_point() {
         .expect("test: a node other than the entry point");
     let layers = g.layers.read();
     let base = &layers[0];
-    let _ = base.with_neighbors_mut(node, |list| list.retain(|&n| n != entry_point));
+    base.update_neighbors(node, |list| {
+        let len = list.len();
+        list.retain(|&n| n != entry_point);
+        list.len() != len
+    });
     for neighbour in base.get_neighbors(node) {
         base.clear_anchor(neighbour);
     }
