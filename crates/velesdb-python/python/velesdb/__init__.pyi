@@ -1862,8 +1862,10 @@ class StreamingConfig:
 
     Args:
         max_depth: Maximum traversal depth (default: 3)
-        max_visited: Visited-set memory bound, and the result cap when
-            ``limit`` is unset (default: 10000)
+        max_visited: The result cap when ``limit`` is unset (default: 10000).
+            For ``traverse_bfs_streaming`` it is also the size of the visited
+            set core tracks before it deduplicates on its parent map alone;
+            it bounds no memory.
         relationship_types: Optional filter by relationship types
         limit: Result cap (default: None = ``max_visited``)
         deadline_ms: Wall-clock budget in milliseconds; when it expires the

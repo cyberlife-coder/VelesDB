@@ -207,6 +207,11 @@ pub(super) struct BfsState {
 /// Walks the parent chain `target -> parent -> ... -> source` collecting edge IDs,
 /// then reverses to produce source-to-target order.  Returns an empty `Vec` if
 /// `target == source` (the traversal root has no parent entry).
+///
+/// A parent map built by a traversal is a tree rooted at `source`, so a path
+/// has at most one edge per entry. The walk stops there: a map broken into a
+/// cycle yields a wrong, bounded path instead of a loop that allocates until
+/// the process runs out of memory.
 #[must_use]
 pub(super) fn reconstruct_path(
     target: u64,
@@ -215,14 +220,13 @@ pub(super) fn reconstruct_path(
 ) -> Vec<u64> {
     let mut path = Vec::new();
     let mut current = target;
-    while current != source {
-        if let Some(&(parent, edge_id)) = parent_map.get(&current) {
-            path.push(edge_id);
-            current = parent;
-        } else {
-            // Unreachable in a correctly-built parent_map; defensive break.
+    while current != source && path.len() < parent_map.len() {
+        // A missing entry is unreachable in a correctly-built map.
+        let Some(&(parent, edge_id)) = parent_map.get(&current) else {
             break;
-        }
+        };
+        path.push(edge_id);
+        current = parent;
     }
     path.reverse();
     path

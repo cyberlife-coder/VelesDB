@@ -389,8 +389,11 @@ fn overflow_on_a_cycle_terminates_with_one_result_per_node() {
         .with_deadline(Instant::now() + Duration::from_secs(5));
 
     let mut iter = BfsIterator::new(&store, 1, config);
+    // Capped: a re-parented node would come back at every depth, so a broken
+    // dedup fails the assertion below instead of running on.
     let reached: Vec<(u64, u32, Vec<u64>)> = iter
         .by_ref()
+        .take(16)
         .map(|r| (r.target_id, r.depth, r.path))
         .collect();
 
