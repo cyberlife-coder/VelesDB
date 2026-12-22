@@ -180,7 +180,7 @@ await db.init();
 // Embed first so the collection dimension matches the model output.
 const vectors = await embedder.embed(['hello world', 'vector search']);
 await db.createCollection('docs', { dimension: embedder.dimension, metric: 'cosine' });
-await db.upsertBatch('docs', vectors.map((vector, i) => ({ id: `doc-${i}`, vector })));
+await db.upsertBatch('docs', vectors.map((vector, i) => ({ id: i, vector })));
 
 const [query] = await embedder.embed(['greeting']);
 const results = await db.search('docs', query, { k: 5 });
