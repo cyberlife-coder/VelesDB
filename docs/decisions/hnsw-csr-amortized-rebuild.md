@@ -77,10 +77,16 @@ list lock after the build had opened that epoch and released the list.
 **What it costs.** Four bytes per live base-layer node for the stamp,
 allocated by chunk on a chunk's first write — a chunk no non-empty list ever
 reached is never allocated — and one atomic load per expanded node on the read
-path. A read-mostly graph reads at most an eighth of its nodes through their
-locks once a refresh has rebuilt; after a contended attempt, the backoff can
-let that reach a quarter for a bounded number of refreshes. An insert-only
-run reads its new nodes through their locks, as every read did before #2674.
+path. A read-mostly graph reads fewer nodes through their locks than the
+rebuild threshold once a refresh has rebuilt: at most an eighth of them, or,
+below `8 * CSR_REBUILD_MIN_DIRTY` live nodes, fewer than that floor.
+Contention widens that until a build publishes: each consecutive contended
+attempt lets up to another eighth of the nodes be dirtied before the next
+one, so under persistent contention the unserved fraction keeps growing with
+the writes. Reads stay correct throughout — an unserved node is read through
+its lock — and once contention ends, the next attempt runs within the backoff
+window and serves them again. An insert-only run reads its new nodes through
+their locks, as every read did before #2674.
 
 **Evidence.** `index/hnsw/native/graph/csr_freshness_tests.rs`: sequential
 inserts perform no rebuild; with a search after every insert the rebuild work
