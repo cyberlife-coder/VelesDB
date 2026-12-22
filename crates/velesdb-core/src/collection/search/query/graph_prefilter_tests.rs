@@ -238,3 +238,29 @@ fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outsid
             .collect::<Vec<_>>()
     );
 }
+
+/// Anchors scored exactly rank a score tie by ascending id: 300 rows over
+/// three vectors, interleaved, come back vector by vector, each group in the
+/// order of its ids, so every page of them is a window of that one order.
+#[test]
+fn exactly_scored_anchors_break_a_tie_by_ascending_id() {
+    let (_dir, collection) = setup_collection(2);
+    let vectors = [[1.0, 0.0], [0.6, 0.8], [0.0, 1.0]];
+    let nearness = |id: u64| usize::try_from(id % 3).expect("test: below 3");
+    collection
+        .upsert((0..300).map(|id| Point::new(id, vectors[nearness(id)].to_vec(), None)))
+        .expect("test: upsert");
+    let anchors: HashSet<u64> = (0..300).collect();
+    let mut expected: Vec<u64> = (0..300).collect();
+    expected.sort_by_key(|&id| (nearness(id), id));
+
+    for limit in [7, 150, 300] {
+        let ranked: Vec<u64> = collection
+            .search_near_with_anchor_ids(&vectors[0], &anchors, None, limit)
+            .expect("test: anchored search")
+            .iter()
+            .map(|row| row.point.id)
+            .collect();
+        assert_eq!(ranked, expected[..limit]);
+    }
+}
