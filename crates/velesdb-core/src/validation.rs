@@ -86,18 +86,27 @@ pub fn validate_vector_is_finite(vector: &[f32]) -> Result<()> {
 /// sparse WAL declares a frame from `indices.len()` and writes one pair per
 /// zipped element: an unpaired index makes the frame shorter than it says,
 /// and replay reads the next frame's bytes as this one's.
+/// [`SparseVector::try_from_parallel`](crate::sparse_index::SparseVector::try_from_parallel)
+/// refuses the same input with the same error, so every surface that pairs
+/// two arrays answers alike.
 ///
 /// # Errors
 ///
 /// Returns [`crate::error::Error::InvalidVector`] with both lengths.
 pub fn validate_sparse_vector_is_paired(vector: &crate::sparse_index::SparseVector) -> Result<()> {
-    if vector.indices.len() == vector.values.len() {
+    validate_sparse_parts_are_paired(&vector.indices, &vector.values)
+}
+
+/// The pairing rule of [`validate_sparse_vector_is_paired`], on the two
+/// arrays before they make a sparse vector.
+pub(crate) fn validate_sparse_parts_are_paired(indices: &[u32], values: &[f32]) -> Result<()> {
+    if indices.len() == values.len() {
         return Ok(());
     }
     Err(Error::InvalidVector(format!(
         "sparse vector has {} indices but {} values",
-        vector.indices.len(),
-        vector.values.len()
+        indices.len(),
+        values.len()
     )))
 }
 

@@ -159,14 +159,14 @@ impl SparseVectorInput {
     /// NNZ exceeding [`MAX_SPARSE_NNZ`], or dict keys that cannot be parsed as `u32`.
     pub fn into_sparse_vector(self) -> Result<crate::sparse_index::SparseVector, String> {
         match self {
-            Self::Parallel { indices, values } => Self::convert_parallel(indices, values),
+            Self::Parallel { indices, values } => Self::convert_parallel(&indices, &values),
             Self::Dict(map) => Self::convert_dict(map),
         }
     }
 
     fn convert_parallel(
-        indices: Vec<u32>,
-        values: Vec<f32>,
+        indices: &[u32],
+        values: &[f32],
     ) -> Result<crate::sparse_index::SparseVector, String> {
         if indices.len() > MAX_SPARSE_NNZ {
             return Err(format!(
@@ -174,22 +174,8 @@ impl SparseVectorInput {
                 indices.len()
             ));
         }
-        if indices.len() != values.len() {
-            return Err(format!(
-                "Sparse vector indices/values length mismatch: {} indices vs {} values",
-                indices.len(),
-                values.len()
-            ));
-        }
-        for (i, &v) in values.iter().enumerate() {
-            if !v.is_finite() {
-                return Err(format!(
-                    "Sparse vector value at index {i} is not finite: {v}"
-                ));
-            }
-        }
-        let pairs: Vec<(u32, f32)> = indices.into_iter().zip(values).collect();
-        Ok(crate::sparse_index::SparseVector::new(pairs))
+        crate::sparse_index::SparseVector::try_from_parallel(indices, values)
+            .map_err(|e| e.to_string())
     }
 
     fn convert_dict(

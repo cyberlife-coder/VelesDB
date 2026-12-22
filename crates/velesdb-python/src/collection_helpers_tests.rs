@@ -93,3 +93,27 @@ fn test_multimodel_dict_reports_only_the_tagged_component_scores() {
             .is_none());
     });
 }
+
+/// A one-row sparse matrix whose stored column indices and weights differ in
+/// length is refused with core's error, not zipped to the shorter one.
+#[test]
+fn test_scipy_sparse_query_with_unpaired_arrays_is_refused() {
+    pyo3::Python::initialize();
+    Python::attach(|py| {
+        // Duck-typed like scipy: `tocoo()` with `shape`, `col` and `data`.
+        let code = c"type('M', (), {'tocoo': lambda self: type('C', (), {\
+            'shape': (1, 4), \
+            'col': type('A', (), {'tolist': lambda self: [1, 2, 3]})(), \
+            'data': type('A', (), {'tolist': lambda self: [0.5]})()})()})()";
+        let matrix = py
+            .eval(code, None, None)
+            .expect("test: build the fake")
+            .unbind();
+        let err = parse_sparse_vector(py, &matrix).expect_err("three columns, one weight");
+        assert!(
+            err.to_string()
+                .contains("sparse vector has 3 indices but 1 values"),
+            "{err}"
+        );
+    });
+}

@@ -74,6 +74,31 @@ impl SparseVector {
         Self { indices, values }
     }
 
+    /// Constructs a `SparseVector` from parallel `indices` and `values`, the
+    /// shape every binding and request body carries: the one check of that
+    /// shape, so every surface refuses the same input with the same error.
+    ///
+    /// The pairs are then normalized as by [`Self::new`] (sorted, repeated
+    /// indices summed, zero weights dropped).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::InvalidVector`] when the two arrays
+    /// differ in length, or when a weight — after repeated indices are
+    /// summed — is not finite.
+    pub fn try_from_parallel(indices: &[u32], values: &[f32]) -> crate::error::Result<Self> {
+        crate::validation::validate_sparse_parts_are_paired(indices, values)?;
+        let vector = Self::new(
+            indices
+                .iter()
+                .copied()
+                .zip(values.iter().copied())
+                .collect(),
+        );
+        crate::validation::validate_sparse_vector_is_finite(&vector)?;
+        Ok(vector)
+    }
+
     /// Constructs a `SparseVector` from pre-sorted, unique, nonzero arrays.
     ///
     /// # Safety (debug-only)
