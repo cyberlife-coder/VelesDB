@@ -28,7 +28,10 @@ edit that breaks such a page must not be docs-only, or it is the one edit that
 skips its test. `pages_read` lists the files of `docs/` the sources of
 `crates/` name, and the filter, run as bash runs it, must answer `true` to
 each. It reads the two ways the sources name one: a string literal that is
-the whole path, and `docs_dir.join("<file>")`. Not held here:
+the whole path, and `docs_dir.join("<file>")`. A file renamed away is one the
+diff must still name: `git diff` prints a rename as its new name alone unless
+told not to, and every step of `ci.yml` that decides from the paths of a diff
+whether a job runs is told. Not held here:
 `velesql_doc_samples.rs` walks all of `docs/` for its `sql` fences, and a
 filter that answered for every page would no longer be one.
 """
@@ -36,8 +39,10 @@ filter that answered for every page would no longer be one.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -55,8 +60,11 @@ FILTER_JOB = "code-changed"
 JOB_IF_RE = re.compile(r"^ {4}if:\s*(.+)$", re.MULTILINE)
 
 #: How a Rust source names a file of `docs/` it reads. A message that quotes a path holds more than the path.
-WHOLE_PATH_RE = re.compile(r'"(?:\.\./)*(docs/[\w./-]+\.\w+)"')
+WHOLE_PATH_RE = re.compile(r'"/?(?:\.\./)*(docs/[\w./-]+\.\w+)"')
 DOCS_DIR_RE = re.compile(r'\bdocs_dir\.join\("([\w./-]+)"\)')
+
+#: A step that decides from the paths of a diff. One that lists the files to check (`--diff-filter=d`) wants the new names.
+PATHS_OF_A_DIFF_RE = re.compile(r'git diff (?!.*--diff-filter=d)[^"\n]*--name-only[^"\n]*"\$BASE_SHA" "\$\{\{ github\.sha \}\}"')
 
 
 def pages_read(source: str) -> "set[str]":
@@ -76,6 +84,28 @@ def filter_answer(workflow_text: str, changed: str) -> str:
     script = f'f="$1"; relevant=false\ncase "$f" in{arms}esac\necho "$relevant"\n'
     done = subprocess.run(["bash", "-c", script, "filter", changed], capture_output=True, text=True, check=True)
     return done.stdout.strip()
+
+
+def paths_of_a_rename(command: str) -> "set[str]":
+    """What ``command``, a `git diff` of a workflow, prints for a commit that only renames `docs/OLD.md` to `docs/NEW.md`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def git(*argv: str) -> str:
+            identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+            return subprocess.run(["git", *identity, *argv], cwd=tmp, capture_output=True, text=True, check=True).stdout
+
+        git("init", "-q")
+        old = Path(tmp, "docs", "OLD.md")
+        old.parent.mkdir()
+        old.write_text("a page\n" * 20, encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD").strip()
+        git("mv", "docs/OLD.md", "docs/NEW.md")
+        git("commit", "-qm", "rename")
+        script = command.replace("${{ github.sha }}", "HEAD")
+        done = subprocess.run(["bash", "-c", script], cwd=tmp, env={**os.environ, "BASE_SHA": base},
+                              capture_output=True, text=True, check=True)
+        return set(done.stdout.split())
 
 
 def on_the_way(steps: "list[str]", script: str) -> "list[str]":
@@ -146,6 +176,7 @@ class PagesReadTests(unittest.TestCase):
             ('include_str!("../../../docs/STORAGE_FORMAT.md")', "docs/STORAGE_FORMAT.md"),
             ('root().join("../../docs/guides/A.md")', "docs/guides/A.md"),
             ('repo_file("docs/guides/A.md")', "docs/guides/A.md"),
+            ('concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/reference/a.json")', "docs/reference/a.json"),
             ('docs_dir.join("openapi.yaml")', "docs/openapi.yaml"),
         ):
             with self.subTest(source=source):
@@ -191,6 +222,13 @@ class DocsOnlyReachTests(unittest.TestCase):
             with self.subTest(page=page):
                 self.assertTrue((gates.REPO_ROOT / page).is_file(), f"{source} names a page that is not there")
                 self.assertEqual(filter_answer(text, page), "true", f"docs-only to ci.yml, and {source} reads it")
+
+    def test_a_file_renamed_away_is_among_the_paths_every_filter_reads(self) -> None:
+        commands = PATHS_OF_A_DIFF_RE.findall(gates.CI_WORKFLOW.read_text(encoding="utf-8"))
+        self.assertEqual(len(commands), 3, "the docs-only, node and perf filters")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(paths_of_a_rename(command), {"docs/OLD.md", "docs/NEW.md"})
 
     def test_the_stamp_guard_is_given_the_base_of_the_diff(self) -> None:
         # One call, both passes: without `--base` only the structural one runs.
