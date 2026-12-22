@@ -115,17 +115,36 @@ fn insert_edge_refuses_an_endpoint_that_is_no_node() {
     execute(&mut db, edge, None).expect("test: both endpoints are nodes");
 }
 
+/// Core's rows, in core's order: by name, whatever the creation order.
 #[test]
-fn show_collections_answers_cores_row() {
+fn show_collections_answers_cores_rows() {
     let mut db = DatabaseInner::new();
-    db.create_collection("vecs", 4, "cosine")
-        .expect("test: vecs");
+    let mut names = [
+        "kiwi", "apple", "plum", "fig", "lime", "pear", "date", "nut",
+    ];
+    for name in names {
+        db.create_collection(name, 4, "cosine")
+            .expect("test: create");
+    }
+    db.create_metadata_collection("meta").expect("test: meta");
     let shown = execute(&mut db, "SHOW COLLECTIONS", None).expect("test: show");
-    let row: serde_json::Value =
-        serde_json::from_str(shown.rows_ref()[0].data_json_ref()).expect("test: row");
+    let rows: Vec<(u64, serde_json::Value)> = shown
+        .rows_ref()
+        .iter()
+        .map(|row| {
+            let data = serde_json::from_str(row.data_json_ref()).expect("test: row");
+            (row.id(), data)
+        })
+        .collect();
+    let held = names
+        .iter()
+        .map(|name| ((*name).to_string(), "vector"))
+        .chain([("meta".to_string(), "metadata")]);
+    assert_eq!(rows, velesdb_core::velesql::show_collections_rows(held));
+    names.sort_unstable();
     assert_eq!(
-        row,
-        velesdb_core::velesql::show_collections_row("vecs", "vector")
+        rows[0],
+        (0, serde_json::json!({"name": names[0], "type": "vector"}))
     );
 }
 

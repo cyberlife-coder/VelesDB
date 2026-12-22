@@ -63,7 +63,8 @@ pub struct QueryResultRow {
 
 #[wasm_bindgen]
 impl QueryResultRow {
-    /// Point ID (0 for non-point results such as `SHOW COLLECTIONS`).
+    /// Point ID; for a row that is no point, its position in `SHOW
+    /// COLLECTIONS`, else 0.
     #[wasm_bindgen(getter)]
     pub fn id(&self) -> u64 {
         self.id
@@ -156,7 +157,8 @@ impl QueryResultRow {
         })
     }
 
-    /// This row with `id` set: a MATCH row's walk target.
+    /// This row with `id` set: a MATCH row's walk target, a `SHOW
+    /// COLLECTIONS` row's position.
     #[must_use]
     pub(crate) fn with_id(mut self, id: u64) -> Self {
         self.id = id;

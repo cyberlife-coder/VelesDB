@@ -66,8 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate decides elsewhere, without asking it; and VelesQL `INSERT EDGE`
   stored an edge whose source or target was no node, which core and the
   WASM `addEdge` refuse. It was so in 8.2.0. After: the row is core's
-  (`velesql::show_collections_row`, additive), `{"name", "type"}`, and
-  `INSERT EDGE` refuses a missing endpoint with `VELES-022`, as core.
+  (`velesql::show_collections_rows`, additive), `{"name", "type"}`, the
+  rows sorted by name with their position as `id`, and `INSERT EDGE`
+  refuses a missing endpoint with `VELES-022`, as core.
   Migration: read a collection's dimension with `DESCRIBE COLLECTION`;
   write the nodes (`INSERT` into the collection, or `INSERT NODE`) before
   the edges that join them.

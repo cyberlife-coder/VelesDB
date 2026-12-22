@@ -123,7 +123,7 @@ pub use read_access::{GateRead, ReadAccess};
 mod read_collections;
 pub(crate) use read_collections::ReadSite;
 mod show_collections;
-pub use show_collections::show_collections_row;
+pub use show_collections::show_collections_rows;
 mod truncate_row;
 pub use truncate_row::truncate_row;
 mod score_context;

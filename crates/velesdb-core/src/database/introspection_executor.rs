@@ -28,7 +28,7 @@ impl Database {
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         match stmt {
-            IntrospectionStatement::ShowCollections => self.execute_show_collections(),
+            IntrospectionStatement::ShowCollections => Ok(self.show_collections()),
             IntrospectionStatement::DescribeCollection(desc) => {
                 self.execute_describe_collection(&desc.name)
             }
@@ -38,25 +38,17 @@ impl Database {
         }
     }
 
-    /// Executes `SHOW COLLECTIONS` -- lists all collections with their types.
-    ///
-    /// Returns one `SearchResult` per collection, with payload containing
-    /// `name` and `type` fields.
-    ///
-    /// Returns `Result` for `execute_introspection()` uniformity even though
-    /// this particular variant never fails.
-    #[allow(clippy::unnecessary_wraps)]
-    fn execute_show_collections(&self) -> Result<Vec<SearchResult>> {
-        let names = self.list_collections();
-        let results = names
+    /// Executes `SHOW COLLECTIONS` -- lists all collections with their types
+    /// ([`crate::velesql::show_collections_rows`]).
+    fn show_collections(&self) -> Vec<SearchResult> {
+        let held = self.list_collections().into_iter().map(|name| {
+            let kind = self.resolve_collection_type(&name).unwrap_or("unknown");
+            (name, kind)
+        });
+        crate::velesql::show_collections_rows(held)
             .into_iter()
-            .enumerate()
-            .map(|(idx, name)| {
-                let coll_type = self.resolve_collection_type(&name).unwrap_or("unknown");
-                build_show_result(idx, &name, coll_type)
-            })
-            .collect();
-        Ok(results)
+            .map(|(id, row)| SearchResult::new(crate::Point::metadata_only(id, row), 0.0))
+            .collect()
     }
 
     /// Determines the type string for a named collection.
@@ -120,17 +112,6 @@ impl Database {
         );
         Ok(vec![result])
     }
-}
-
-/// Builds a `SearchResult` for a single collection in SHOW COLLECTIONS output.
-fn build_show_result(idx: usize, name: &str, coll_type: &str) -> SearchResult {
-    let payload = crate::velesql::show_collections_row(name, coll_type);
-
-    #[allow(clippy::cast_possible_truncation)]
-    // Reason: collection count will never exceed u64::MAX in practice.
-    let id = idx as u64;
-
-    SearchResult::new(crate::Point::metadata_only(id, payload), 0.0)
 }
 
 /// Builds the describe payload for a collection, including type-specific metadata.
