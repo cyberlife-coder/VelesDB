@@ -6,7 +6,7 @@ Extracted from ``vectorstore.py`` to keep each file under the 500 NLOC limit.
 from __future__ import annotations
 
 import logging
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from llama_index.core.schema import TextNode
 
@@ -17,11 +17,24 @@ from velesdb_common.scroll import scroll_one_batch as _scroll_one_batch
 
 logger = logging.getLogger(__name__)
 
+_FILTERED_READ_BATCH = 1000
+
+
+def iter_points(collection: object, core_filter: Optional[dict]) -> Iterator[dict]:
+    """Every stored point ``core_filter`` selects (all of them for ``None``)."""
+    cursor: Optional[int] = None
+    while True:
+        batch, cursor = _scroll_one_batch(collection, cursor, _FILTERED_READ_BATCH, core_filter)
+        yield from batch
+        if cursor is None or not batch:
+            return
+
 
 class ScrollOpsMixin:
     """Mixin that adds cursor-paginated ``scroll()`` to the vector store.
 
-    Depends on ``self._collection`` being a ``velesdb.Collection`` or ``None``
+    Depends on ``self._open_existing_collection()`` returning the stored
+    ``velesdb.Collection`` or ``None``
     and on ``self._node_from_result()`` accepting a raw VelesDB result dict.
     """
 
@@ -55,11 +68,10 @@ class ScrollOpsMixin:
             *next_cursor* is an ``int`` to pass on the next call, or ``None``
             when the collection is exhausted.
         """
-        if self._collection is None:  # type: ignore[attr-defined]
+        collection = self._open_existing_collection()  # type: ignore[attr-defined]
+        if collection is None:
             return [], None
-        raw_batch, next_cursor = _scroll_one_batch(
-            self._collection, cursor, batch_size  # type: ignore[attr-defined]
-        )
+        raw_batch, next_cursor = _scroll_one_batch(collection, cursor, batch_size)
         nodes: List[TextNode] = [
             self._node_from_result(pt)  # type: ignore[attr-defined]
             for pt in raw_batch

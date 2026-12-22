@@ -10,10 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
-pytest.importorskip("velesdb")
-pytest.importorskip("llamaindex_velesdb")
+import velesdb  # noqa: F401
+import llamaindex_velesdb  # noqa: F401
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "python" / "graphrag_llamaindex.py"
 

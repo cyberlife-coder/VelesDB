@@ -22,6 +22,7 @@ import type {
   AddEdgeRequest,
   GetEdgesOptions,
   GraphEdge,
+  GraphNodeId,
   TraverseRequest,
   TraverseParallelRequest,
   TraverseResponse,
@@ -522,7 +523,7 @@ export class WasmBackend implements IVelesDBBackend {
   async getEdges(c: string, o?: GetEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return this.graph ? this.graph.getEdges(c, o) : wasmGetEdges(c, o); }
   async traverseGraph(c: string, r: TraverseRequest): Promise<TraverseResponse> { this.ensureInitialized(); return wasmTraverseGraph(c, r); }
   async traverseParallel(c: string, r: TraverseParallelRequest): Promise<TraverseResponse> { this.ensureInitialized(); return wasmTraverseParallel(c, r); }
-  async getNodeDegree(c: string, n: number): Promise<DegreeResponse> { this.ensureInitialized(); return wasmGetNodeDegree(c, n); }
+  async getNodeDegree(c: string, n: GraphNodeId): Promise<DegreeResponse> { this.ensureInitialized(); return wasmGetNodeDegree(c, n); }
   async trainPq(c: string, o?: PqTrainOptions): Promise<string> { this.ensureInitialized(); return wasmTrainPq(c, o); }
   async enableStreaming(c: string, cfg?: import('../types').StreamingConfig): Promise<void> { this.ensureInitialized(); return wasmEnableStreaming(c, cfg); }
   async streamInsert(c: string, d: VectorDocument[]): Promise<void> { this.ensureInitialized(); return wasmStreamInsert(c, d); }
@@ -551,9 +552,9 @@ export class WasmBackend implements IVelesDBBackend {
   async removeEdge(c: string, id: import('../types').GraphNodeId): Promise<boolean> { this.ensureInitialized(); return this.graph ? this.graph.removeEdge(c, id) : wasmRemoveEdge(c, id); }
   async getEdgeCount(c: string): Promise<number> { this.ensureInitialized(); return this.graph ? this.graph.edgeCount(c) : wasmGetEdgeCount(c); }
   async listNodes(c: string): Promise<import('../types').ListNodesResponse> { this.ensureInitialized(); return wasmListNodes(c); }
-  async getNodeEdges(c: string, id: number, o?: import('../types').GetNodeEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return wasmGetNodeEdges(c, id, o); }
-  async getNodePayload(c: string, id: number): Promise<import('../types').NodePayloadResponse> { this.ensureInitialized(); return wasmGetNodePayload(c, id); }
-  async upsertNodePayload(c: string, id: number, p: Record<string, unknown>): Promise<void> { this.ensureInitialized(); return wasmUpsertNodePayload(c, id, p); }
+  async getNodeEdges(c: string, id: GraphNodeId, o?: import('../types').GetNodeEdgesOptions): Promise<GraphEdge[]> { this.ensureInitialized(); return wasmGetNodeEdges(c, id, o); }
+  async getNodePayload(c: string, id: GraphNodeId): Promise<import('../types').NodePayloadResponse> { this.ensureInitialized(); return wasmGetNodePayload(c, id); }
+  async upsertNodePayload(c: string, id: GraphNodeId, p: Record<string, unknown>): Promise<void> { this.ensureInitialized(); return wasmUpsertNodePayload(c, id, p); }
   async graphSearch(c: string, r: import('../types').GraphSearchRequest): Promise<import('../types').GraphSearchResponse> { this.ensureInitialized(); return wasmGraphSearch(c, r); }
   async sparseSearchNamed(c: string, q: import('../types').SparseVector, idx: string, o?: import('../types').SparseSearchNamedOptions): Promise<import('../types').SearchResult[]> { this.ensureInitialized(); return wasmSparseSearchNamed(c, q, idx, o); }
   async relate(c: string, req: import('../types').RelateRequest): Promise<import('../types').RelateResponse> { this.ensureInitialized(); return wasmRelate(c, req); }

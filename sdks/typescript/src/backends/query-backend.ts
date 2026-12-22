@@ -18,6 +18,7 @@ import type {
 } from '../types';
 import type { BaseTransport, TransportResponse } from './shared';
 import { throwOnError, collectionPath } from './shared';
+import { answerOf, type WireKind } from './response-fields';
 
 /** REST API shape for EXPLAIN responses. */
 export interface QueryExplainApiResponse {
@@ -115,40 +116,66 @@ export function isLikelyDdlOrMutationQuery(queryString: string): boolean {
     || /^\s*SELECT\s+EDGES\b/i.test(queryString);
 }
 
-/** Wrap the raw `result` payload of an `/aggregate` answer. */
-function aggregationResponse(rawData: Record<string, unknown>): QueryApiResponse {
+/** The server's `AggregationResponse` (`velesdb_core::api_types`): every field is always written. */
+interface AggregationWire {
+  result: Record<string, unknown> | unknown[];
+  timing_ms: number;
+  meta: { velesql_contract_version: string; count: number };
+}
+
+/** Each field of an `/aggregate` answer `query()` returns, with its wire kind. */
+const AGGREGATION_FIELDS: Readonly<Record<string, WireKind>> = {
+  result: 'object or list',
+  timing_ms: 'number',
+  'meta.velesql_contract_version': 'text',
+  'meta.count': 'count',
+};
+
+/**
+ * An `/aggregate` answer: its `result` (one row's object, or a list of
+ * groups), its duration and its `meta`. The server counts no scanned node
+ * for an aggregation, so its stats carry none.
+ */
+function aggregationResponse(rawData: Record<string, unknown> | undefined): QueryApiResponse {
+  const data = answerOf<AggregationWire>(rawData, 'the aggregation', AGGREGATION_FIELDS);
   return {
-    result: rawData.result as Record<string, unknown> | unknown[],
-    stats: {
-      executionTimeMs: (rawData.timing_ms as number | undefined) ?? 0,
-      strategy: 'aggregation',
-      scannedNodes: 0,
-    },
+    result: data.result,
+    stats: { executionTimeMs: data.timing_ms, strategy: 'aggregation' },
+    meta: { velesqlContractVersion: data.meta.velesql_contract_version, count: data.meta.count },
   };
 }
 
-/** Map the `meta` section of a `/query` response (`QueryResponseMeta`), when present. */
-function queryMeta(rawData: Record<string, unknown> | undefined): QueryResponseMeta | undefined {
-  const meta = rawData?.meta;
-  if (meta == null) return undefined;
-  const m = meta as Record<string, unknown>;
-  return {
-    velesqlContractVersion: m.velesql_contract_version as string,
-    count: m.count as number,
-  };
+/** The server's `QueryResponse` (`velesdb_core::api_types`): every field is always written. */
+interface SelectWire {
+  results: Record<string, unknown>[];
+  timing_ms: number;
+  rows_returned: number;
+  took_ms: number;
+  meta: { velesql_contract_version: string; count: number };
 }
+
+/** Each field of a `/query` answer `query()` returns, with its wire kind. */
+const SELECT_FIELDS: Readonly<Record<string, WireKind>> = {
+  results: 'list',
+  timing_ms: 'number',
+  rows_returned: 'count',
+  took_ms: 'count',
+  'meta.velesql_contract_version': 'text',
+  'meta.count': 'count',
+};
 
 /** Project the rows of a `/query` answer — shape depends on the SELECT clause. */
 function selectResponse(rawData: Record<string, unknown> | undefined): QueryApiResponse {
+  const data = answerOf<SelectWire>(rawData, 'the query', SELECT_FIELDS);
+  const meta: QueryResponseMeta = {
+    velesqlContractVersion: data.meta.velesql_contract_version,
+    count: data.meta.count,
+  };
   return {
-    results: (rawData?.results ?? []) as Record<string, unknown>[],
-    stats: {
-      executionTimeMs: (rawData?.timing_ms as number | undefined) ?? 0,
-      strategy: 'select',
-      scannedNodes: (rawData?.rows_returned as number | undefined) ?? 0,
-    },
-    tookMs: (rawData?.took_ms as number | undefined) ?? undefined,
-    meta: queryMeta(rawData),
+    results: data.results,
+    stats: { executionTimeMs: data.timing_ms, strategy: 'select', scannedNodes: data.rows_returned },
+    tookMs: data.took_ms,
+    meta,
   };
 }
 
@@ -165,7 +192,7 @@ async function postQuery(
   queryString: string,
   params: Record<string, unknown> | undefined,
   useAggregate: boolean
-): Promise<TransportResponse<Record<string, unknown>>> {
+): Promise<{ response: TransportResponse<Record<string, unknown>>; aggregated: boolean }> {
   const body = {
     query: queryString,
     params: params ?? {},
@@ -182,8 +209,9 @@ async function postQuery(
       '/query',
       body
     );
+    return { response, aggregated: false };
   }
-  return response;
+  return { response, aggregated: useAggregate };
 }
 
 export async function query(
@@ -200,17 +228,20 @@ export async function query(
   // refusal as the query's error.
   const useAggregate =
     !isLikelyDdlOrMutationQuery(queryString) && isLikelyAggregationQuery(queryString);
-  const response = await postQuery(transport, collection, queryString, params, useAggregate);
+  const { response, aggregated } = await postQuery(transport, collection, queryString, params, useAggregate);
 
   throwOnError(response, `Collection '${collection}'`);
 
+  // An aggregation's answer is read by its own spec, whichever field is
+  // missing: `/aggregate` only answers aggregations, and `/query` answers
+  // one with its `result`.
   const rawData = response.data; // Record<string, unknown> | undefined
-  if (rawData != null && Object.prototype.hasOwnProperty.call(rawData, 'result')) {
+  if (aggregated || (rawData != null && Object.prototype.hasOwnProperty.call(rawData, 'result'))) {
     return aggregationResponse(rawData);
   }
-  // v3.0.0: Results are projected rows — `took_ms` (whole-ms compat helper)
-  // and `meta` are forwarded too — they are part of the server's
-  // QueryResponse and were previously dropped.
+  // v3.0.0: Results are projected rows. `took_ms` (whole-ms compat helper)
+  // and `meta` are read too, by the same answer spec as the rows: the
+  // server's QueryResponse always writes them.
   return selectResponse(rawData);
 }
 
@@ -301,6 +332,27 @@ function mapExplainData(data: QueryExplainApiResponse): ExplainResponse {
   };
 }
 
+/** The fields of an EXPLAIN answer the SDK returns as required values. */
+const EXPLAIN_FIELDS: Readonly<Record<string, WireKind>> = {
+  query: 'text',
+  query_type: 'text',
+  collection: 'text',
+  plan: 'list',
+  'estimated_cost.uses_index': 'flag',
+  'estimated_cost.index_name': 'text or null',
+  'estimated_cost.selectivity': 'number',
+  'estimated_cost.complexity': 'text',
+  'features.has_vector_search': 'flag',
+  'features.has_filter': 'flag',
+  'features.has_order_by': 'flag',
+  'features.has_group_by': 'flag',
+  'features.has_aggregation': 'flag',
+  'features.has_join': 'flag',
+  'features.has_fusion': 'flag',
+  'features.limit': 'count or null',
+  'features.offset': 'count or null',
+};
+
 export async function queryExplain(
   transport: QueryTransport,
   queryString: string,
@@ -323,8 +375,27 @@ export async function queryExplain(
 
   throwOnError(response);
 
-  return mapExplainData(response.data!);
+  return mapExplainData(
+    answerOf<QueryExplainApiResponse>(response.data, 'the query plan', EXPLAIN_FIELDS)
+  );
 }
+
+/** The fields of a sanity answer the SDK returns as required values. */
+const SANITY_FIELDS: Readonly<Record<string, WireKind>> = {
+  collection: 'text',
+  dimension: 'count',
+  metric: 'text',
+  point_count: 'count',
+  is_empty: 'flag',
+  'checks.has_vectors': 'flag',
+  'checks.search_ready': 'flag',
+  'checks.dimension_configured': 'flag',
+  'diagnostics.search_requests_total': 'count',
+  'diagnostics.dimension_mismatch_total': 'count',
+  'diagnostics.empty_search_results_total': 'count',
+  'diagnostics.filter_parse_errors_total': 'count',
+  hints: 'list',
+};
 
 export async function collectionSanity(
   transport: QueryTransport,
@@ -337,7 +408,7 @@ export async function collectionSanity(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  const data = response.data!;
+  const data = answerOf<CollectionSanityApiResponse>(response.data, `the sanity check of collection '${collection}'`, SANITY_FIELDS);
   return {
     collection: data.collection,
     dimension: data.dimension,
@@ -355,6 +426,6 @@ export async function collectionSanity(
       emptySearchResultsTotal: data.diagnostics.empty_search_results_total,
       filterParseErrorsTotal: data.diagnostics.filter_parse_errors_total,
     },
-    hints: data.hints ?? [],
+    hints: data.hints,
   };
 }

@@ -1,6 +1,23 @@
+# `cargo lint` is the first workspace clippy sweep of the `lint` job of ci.yml
+# (the second one drops `gpu` and adds `internal-bench`), and `cargo test-all`
+# the workspace test run of the contract, single-threaded, the two binding
+# crates left out. Neither passes `--all-features`: the workspace has features
+# CI never enables together (AGENTS.md, method 10).
+# scripts/tests/test_local_command_contract.py holds both to the workflows.
 [alias]
-lint = "clippy --all-targets --all-features -- -D warnings"
-test-all = "test --all-features"
+lint = "clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve --exclude velesdb-python -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc"
+test-all = "test --workspace --features persistence,gpu,update-check --exclude velesdb-python --exclude velesdb-node -- --test-threads=1"
+
+# Every process cargo runs (a test or bench binary, and each child it starts,
+# `cargo run` too) gets VELESDB_NO_UPDATE_CHECK=1, forced over the caller's
+# environment: `velesdb` and `velesdb-server` send an update check to
+# velesdb.com when they start, in CI too (CI only marks the payload), and a
+# test never reaches the network. One owner, whatever the shape of the launch. The update-check
+# wiring tests turn the check on for their own child, against a loopback
+# endpoint they serve (`isolate` in update_check_support). A built binary is
+# unchanged. scripts/tests/test_binary_tests_stay_offline.py holds this entry.
+[env]
+VELESDB_NO_UPDATE_CHECK = { value = "1", force = true }
 
 # =============================================================================
 # Multi-Architecture Build Configuration (SOTA 2026)

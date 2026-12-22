@@ -1,16 +1,30 @@
 # VelesDB — Cargo Make Tasks
 # Usage: cargo make <task>
 #
-# Source of truth for the invocations below: CONTRIBUTING.md §"Pre-Push Validation"
-# and QUALITY_BAR.md §"Pre-release final checklist". Keep aligned with those files
-# if either is changed.
+# The clippy and test invocations below are the ones the workflows run, and
+# scripts/tests/test_local_command_contract.py fails when they drift: the two
+# clippy tasks are the two workspace sweeps of the `lint` job of ci.yml, and
+# the test task leaves out the crates the workflows' own workspace test runs
+# leave out. CONTRIBUTING.md §"Pre-Push Validation" and QUALITY_BAR.md
+# §"Pre-release final checklist" print the same commands.
+#
+# `cargo make ci` is not the required check: it runs the tasks it depends on
+# below, a subset of the jobs `CI Success` needs in ci.yml.
 
 [env]
-# Shared across clippy + test; keep one definition to prevent drift.
+# The features of the workspace test run.
 WORKSPACE_FEATURES = "persistence,gpu,update-check"
-# velesdb-python has special build constraints — exclude from workspace-level
-# clippy/test (mirrors CONTRIBUTING.md §"Pre-Push Validation").
+# The features of the two clippy sweeps of the `lint` job: the first with
+# `gpu`, the second without it and with `internal-bench`.
+CLIPPY_FEATURES = "persistence,gpu,update-check,openapi,test-fault-injection,serve"
+CLIPPY_NO_GPU_FEATURES = "persistence,update-check,internal-bench"
+# velesdb-python links against a host interpreter: left out of every
+# workspace-level clippy and test run, and linted and tested by its own steps
+# in CI.
 EXCLUDED_CRATE = "velesdb-python"
+# velesdb-node is linted with the rest; a workspace test run leaves it out as
+# the workflows do, and `cargo test -p velesdb-node --lib` runs its unit tests.
+TEST_EXCLUDED_CRATE = "velesdb-node"
 # Features used by the velesdb-core-only iteration tasks.
 CORE_FEATURES = "persistence"
 
@@ -20,32 +34,51 @@ command = "cargo"
 args = ["fmt", "--all"]
 
 [tasks.fmt-check]
-description = "Check formatting (CI-equivalent)"
+description = "Check formatting, without rewriting (the `cargo fmt` step of the lint job)"
 command = "cargo"
 args = ["fmt", "--all", "--", "--check"]
 
 [tasks.clippy]
-description = "Strict workspace lint — mirrors CI (pedantic, -D warnings, velesdb-python excluded)"
+description = "First strict clippy sweep of the lint job (gpu on; pedantic, -D warnings, velesdb-python excluded)"
 command = "cargo"
 args = [
     "clippy",
     "--workspace",
     "--all-targets",
-    "--features", "${WORKSPACE_FEATURES}",
+    "--features", "${CLIPPY_FEATURES}",
     "--exclude", "${EXCLUDED_CRATE}",
     "--",
     "-D", "warnings",
     "-D", "clippy::pedantic",
+    "-A", "clippy::missing_errors_doc",
+    "-A", "clippy::missing_panics_doc",
+]
+
+[tasks.clippy-no-gpu]
+description = "Second strict clippy sweep of the lint job (gpu off, internal-bench on; same lint flags)"
+command = "cargo"
+args = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--features", "${CLIPPY_NO_GPU_FEATURES}",
+    "--exclude", "${EXCLUDED_CRATE}",
+    "--",
+    "-D", "warnings",
+    "-D", "clippy::pedantic",
+    "-A", "clippy::missing_errors_doc",
+    "-A", "clippy::missing_panics_doc",
 ]
 
 [tasks.test]
-description = "Workspace tests, single-threaded (file-system isolation — MANDATORY per CONTRIBUTING.md)"
+description = "Workspace tests, single-threaded (the suites share filesystem state); the two binding crates are left out"
 command = "cargo"
 args = [
     "test",
     "--workspace",
     "--features", "${WORKSPACE_FEATURES}",
     "--exclude", "${EXCLUDED_CRATE}",
+    "--exclude", "${TEST_EXCLUDED_CRATE}",
     "--",
     "--test-threads=1",
 ]
@@ -56,33 +89,33 @@ command = "cargo"
 args = ["test", "-p", "velesdb-core", "--features", "${CORE_FEATURES}", "--", "--test-threads=1"]
 
 [tasks.test-recall]
-description = "Recall@10 gate (Gate 1 of QUALITY_BAR.md) — required if search path was touched"
+description = "The test_recall suites of velesdb-core (the command under Gate 1 of QUALITY_BAR.md) — run it when the search path was touched"
 command = "cargo"
 args = ["test", "-p", "velesdb-core", "--features", "${CORE_FEATURES}", "test_recall", "--", "--test-threads=1"]
 
 [tasks.feature-gates-default]
-description = "Sanity: workspace builds with --no-default-features"
+description = "Sanity: the default members (core, server, cli, memory) check with --no-default-features"
 command = "cargo"
 args = ["check", "--no-default-features"]
 
 [tasks.feature-gates-wasm]
-description = "Sanity: velesdb-wasm builds for wasm32-unknown-unknown with --no-default-features"
+description = "Sanity: velesdb-wasm checks for wasm32-unknown-unknown with --no-default-features"
 command = "cargo"
 args = ["check", "-p", "velesdb-wasm", "--no-default-features", "--target", "wasm32-unknown-unknown"]
 
 [tasks.feature-gates]
-description = "Feature-gate sanity: no-default-features build + wasm32 target check"
+description = "Feature-gate sanity: the no-default-features check + the wasm32 target check"
 dependencies = ["feature-gates-default", "feature-gates-wasm"]
 
 [tasks.audit]
-description = "RUSTSEC advisory check"
+description = "RUSTSEC advisory check (cargo audit; the security job of CI runs cargo deny)"
 command = "cargo"
 args = ["audit"]
 
 [tasks.check]
-description = "Local validation: fmt-check + clippy + test (mirrors CI strictness)"
-dependencies = ["fmt-check", "clippy", "test"]
+description = "Local validation: fmt-check, both clippy sweeps, test"
+dependencies = ["fmt-check", "clippy", "clippy-no-gpu", "test"]
 
 [tasks.ci]
-description = "Full local-CI gate (mirrors GitHub Actions pre-merge)"
-dependencies = ["fmt-check", "clippy", "test", "feature-gates", "audit"]
+description = "check, plus feature-gates and audit — a subset of the jobs CI Success needs, not a replay of it"
+dependencies = ["fmt-check", "clippy", "clippy-no-gpu", "test", "feature-gates", "audit"]

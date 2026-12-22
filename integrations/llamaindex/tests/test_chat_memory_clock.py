@@ -1,0 +1,116 @@
+"""The chat memory's clock, against the real engine.
+
+A turn is stamped in Unix seconds, one second per message at least, and the
+clock starts at the newest stamp the store holds — so a memory reopened or
+cleared after a burst continues after it instead of replaying its next turn
+in the middle.
+"""
+
+from __future__ import annotations
+
+import gc
+import time
+import warnings
+
+import pytest
+import velesdb
+
+from llamaindex_velesdb import VelesDBChatMemory
+
+
+def _turn(memory: VelesDBChatMemory, n: int) -> None:
+    memory.save_context({"input": f"question {n}"}, {"output": f"answer {n}"})
+
+
+def _lines(memory: VelesDBChatMemory) -> list:
+    return memory.load_memory_variables({})["history"].split("\n")
+
+
+def _expected(*turns: int) -> list:
+    return [line for n in turns for line in (f"Human: question {n}", f"AI: answer {n}")]
+
+
+def _stamps(memory: VelesDBChatMemory) -> list:
+    return sorted(e["timestamp"] for e in memory._memory.episodic.recent(limit=50))
+
+
+def test_a_turn_is_stamped_in_unix_seconds(tmp_path):
+    memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+    before = int(time.time())
+
+    _turn(memory, 1)
+
+    human, ai = _stamps(memory)
+    assert before <= human <= int(time.time()) + 1
+    assert ai == human + 1
+
+
+def test_a_burst_gets_one_second_per_message(tmp_path):
+    memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+
+    for n in range(3):
+        _turn(memory, n)
+
+    stamps = _stamps(memory)
+    assert [s - stamps[0] for s in stamps] == [0, 1, 2, 3, 4, 5]
+    assert _lines(memory) == _expected(0, 1, 2)
+
+
+def test_a_reopened_memory_continues_after_a_burst(tmp_path):
+    memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+    for n in range(3):
+        _turn(memory, n)
+    del memory
+    gc.collect()  # release the database lock before reopening
+
+    reopened = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+    _turn(reopened, 3)
+
+    assert _lines(reopened) == _expected(0, 1, 2, 3)
+
+
+def test_a_cleared_memory_continues_after_a_burst(tmp_path):
+    memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+    for n in range(3):
+        _turn(memory, n)
+
+    memory.clear()  # resets the in-process state; the stored turns stay
+    _turn(memory, 3)
+
+    assert _lines(memory) == _expected(0, 1, 2, 3)
+
+
+def _millisecond_store(path: str) -> int:
+    """A store whose two turns were stamped in milliseconds; its newest stamp."""
+    db = velesdb.Database(path)
+    episodic = db.agent_memory(dimension=4).episodic
+    newest = int(time.time() * 1000)
+    episodic.record(1, '{"role": "human", "content": "question 0"}', newest - 1)
+    episodic.record(2, '{"role": "ai", "content": "answer 0"}', newest)
+    del episodic, db
+    gc.collect()
+    return newest
+
+
+def test_a_store_stamped_in_milliseconds_keeps_its_order(tmp_path):
+    newest = _millisecond_store(str(tmp_path))
+
+    with pytest.warns(UserWarning, match="milliseconds") as caught:
+        memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+        _turn(memory, 1)
+        _turn(memory, 2)
+
+    assert len(caught) == 1
+    assert _lines(memory) == _expected(0, 1, 2)
+    assert _stamps(memory)[-4:] == [newest + 1, newest + 2, newest + 3, newest + 4]
+
+
+def test_a_store_in_seconds_opens_without_a_warning(tmp_path):
+    memory = VelesDBChatMemory(db_path=str(tmp_path), dimension=4)
+    _turn(memory, 0)
+    del memory
+    gc.collect()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        VelesDBChatMemory(db_path=str(tmp_path), dimension=4)

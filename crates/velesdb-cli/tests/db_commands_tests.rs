@@ -8,11 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+mod common;
+
 fn velesdb() -> Command {
-    let mut cmd = Command::cargo_bin("velesdb").unwrap();
-    cmd.env_remove("VELESDB_CONFIG")
-        .env("VELESDB_NO_UPDATE_CHECK", "1");
-    cmd
+    common::velesdb()
 }
 
 /// A database with one vector collection (`docs`, one point) and one

@@ -62,14 +62,18 @@ on:
     # PR #2118, opened against a feature branch and retargeted here.
     #
     # `edited` also fires on every title and body edit, which must NOT cost a
-    # full CI run — so every job in this workflow carries a guard admitting
-    # `edited` only when `changes.base` is present. `ci-success` carries it
-    # too, and that is load-bearing: it asserts `result == 'success'` for each
-    # of its needs, so leaving it unguarded while its needs skipped would turn
-    # every title edit red. All jobs skipping together yields a `skipped`
-    # check-run, which branch protection accepts.
+    # full CI run — so every job in this workflow but three carries a guard
+    # admitting `edited` only when `changes.base` is present. The three say
+    # why where they are defined: `mcp-doc-contract` (it runs the guards' own
+    # self-tests), `pr-governance` (the title and body are its input) and
+    # `ci-success`. That last one used to carry the guard, and a `skipped`
+    # required check is one branch protection accepts: the PR read clean with
+    # no gate having run on its head commit (#2232). It now runs always and,
+    # on such an edit, reports the verdict of the run that did the work for
+    # the same commit instead of reading needs that skipped.
     #
-    # Pinned by scripts/tests/test_ci_gate_reachability.py.
+    # Pinned by scripts/tests/test_ci_gate_reachability.py
+    # (`RETARGET_GUARD_EXEMPT` lists the three).
     types: [opened, synchronize, reopened, ready_for_review, edited]
   # Manual trigger so coverage can be refreshed on demand (e.g. after a
   # config-only commit to main that skipped the path-filtered CI, leaving the
@@ -87,7 +91,7 @@ on:
 # #1465's hole (a required check that does not reflect any actual work) reached
 # through a far more common door than the retarget `edited` was added for. Hit
 # in production on PR #2125: run 4312 (`synchronize`) was cancelled 28s in by
-# run 4313 (`edited`, a body edit), which skipped all 27 guarded jobs.
+# run 4313 (`edited`, a body edit), which skipped every guarded job.
 #
 # Keeping the predicate character-identical to the job guard is deliberate —
 # two spellings of "this run is a no-op" is how the two drift apart and the
@@ -144,7 +148,8 @@ jobs:
   # minute instead of a full build: it diffs base..head and reports
   # `relevant=false` when every changed file is docs-only (a root-level
   # *.md/*.txt, any AGENTS.md, or anything under docs/ except docs/reference/,
-  # which the push trigger treats as CI-relevant). Heavy jobs `needs:` it and AND its
+  # which the push trigger treats as CI-relevant, and the pages a heavy job
+  # replays or tests). Heavy jobs `needs:` it and AND its
   # output into every step-level `if:`, then no-op in success — never via a
   # job-level `if:`, which would report `skipped` and break the ci-success
   # chain that demands `success` (#2232). Fail-safe direction: any diff
@@ -193,7 +198,9 @@ jobs:
                  "validating full history instead of the pushed range."
             BASE_SHA="$(git rev-list --max-parents=0 HEAD)"
           fi
-          if ! git diff --name-only "$BASE_SHA" "${{ github.sha }}" > /tmp/velesdb-changed-files.txt; then
+          # `--no-renames`: a rename is otherwise printed as its new name alone,
+          # and the path that left, code or a page a test reads, goes unseen.
+          if ! git diff --no-renames --name-only "$BASE_SHA" "${{ github.sha }}" > /tmp/velesdb-changed-files.txt; then
             echo "::warning::git diff failed — assuming code changed (fail toward running CI)."
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -202,6 +209,22 @@ jobs:
           while IFS= read -r f; do
             case "$f" in
               docs/reference/*) relevant=true ;;   # push paths treat these as CI-relevant
+              # A page the `server` leg of `test` replays against the binary it
+              # builds (scripts/replay-doc-commands.py, PAGES) is not docs-only:
+              # the change that breaks it would be the one that skips its replay.
+              # Held to PAGES by scripts/tests/test_replay_doc_commands.py.
+              docs/guides/SERVER_REST_TOUR.md) relevant=true ;;
+              docs/guides/SEARCH_MODES.md) relevant=true ;;
+              # A page a Rust test reads is not docs-only either: the tests run
+              # in the heavy jobs. The list is what the sources of crates/ name,
+              # held to them by scripts/tests/test_docs_only_reach.py.
+              docs/STORAGE_FORMAT.md) relevant=true ;;
+              docs/VELESQL_SPEC.md) relevant=true ;;
+              docs/guides/CORE_SPARSE_AND_FUSION.md) relevant=true ;;
+              docs/guides/MIGRATE_SOURCES.md) relevant=true ;;
+              docs/guides/USE_CASES.md) relevant=true ;;
+              docs/openapi.json) relevant=true ;;
+              docs/openapi.yaml) relevant=true ;;
               docs/*) ;;                            # other docs are docs-only
               AGENTS.md|*/AGENTS.md) ;;             # agent instructions are never compiled — docs-only anywhere
               *.md|*.txt)
@@ -230,8 +253,12 @@ jobs:
     needs: [code-changed]
 
     steps:
+      # No docs-only condition on this checkout, unlike every heavy step
+      # below: the version and back-merge guards of this job judge pages
+      # (stamp lines, SECURITY.md, ROADMAP.md, CHANGELOG.md), so they run on a
+      # docs-only pull request too and need the tree. Pinned by
+      # scripts/tests/test_docs_only_reach.py.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.code-changed.outputs.relevant == 'true'
         with:
           # Full history: a shallow (depth-1) PR checkout only fetches the
           # merge commit itself, not the base commit `git diff` needs. Two
@@ -526,10 +553,11 @@ jobs:
             --features persistence,gpu,update-check \
             -- -A warnings -D clippy::undocumented_unsafe_blocks
 
-      # The verifier's own suite, in this required job rather than only via
-      # gate-contracts.yml's `unittest discover`: that workflow is not in
-      # `CI Success`'s needs, so a suite reached only from there is a suite
-      # whose red does not block a merge.
+      # The verifier's own suite, named in this job as well as reached by
+      # gate-contracts.yml's `unittest discover`. That workflow is called from
+      # ci.yml and `CI Success` reads its result, so the discover blocks a
+      # merge too; naming the suite here costs seconds and survives someone
+      # narrowing the discover.
       - name: SAFETY-template verifier self-test
         if: needs.code-changed.outputs.relevant == 'true'
         run: python3 -m unittest scripts.tests.test_verify_unsafe_safety_template
@@ -714,8 +742,10 @@ jobs:
       # policed manifest was invisible until tagging. Running the same checker
       # at PR time surfaces the drift in the PR that introduces it (<5s, pure
       # python, no build needed).
+      # Runs on a docs-only diff as well: SECURITY.md's supported row and
+      # ROADMAP.md's `covers vX.Y.Z` are among what it reads, and both are
+      # root pages the path filter calls docs-only.
       - name: Verify version sync across policed manifests (REL-07, PR-time)
-        if: needs.code-changed.outputs.relevant == 'true'
         run: python3 scripts/check-version-sync.py
 
       # #2751: release-only zones stay single-sourced so the next
@@ -724,8 +754,11 @@ jobs:
       # release script on main; a PR may not create or edit them. The pub
       # parity guard compares against origin/main (fetch-depth: 0), so a
       # semver hotfix merged on main but not forward-ported fails here.
+      # Runs on a docs-only diff as well: a stamp line and a released
+      # CHANGELOG section live in exactly the files that filter sets aside,
+      # and under the condition these guards ran on every pull request but
+      # the ones that edit only what they read.
       - name: Back-merge conflict guards (#2751)
-        if: needs.code-changed.outputs.relevant == 'true'
         run: |
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             BASE_SHA="${{ github.event.pull_request.base.sha }}"
@@ -942,7 +975,7 @@ jobs:
         env:
           RUST_TEST_THREADS: 1
 
-      # The workspace run above excludes velesdb-python, and until this step
+      # No leg of the matrix above names velesdb-python, and until this step
       # existed NO workflow ran its Rust tests: they could not even link. The
       # crate is a `cdylib` whose pyo3 carried `extension-module` unconditionally,
       # which tells PyO3 to leave the libpython symbols unresolved — right for a
@@ -985,6 +1018,33 @@ jobs:
         run: |
           cargo build -p velesdb-memory
           python3 crates/velesdb-memory/examples/context_savings/real_measures/mcp_e2e.py
+
+      # The REST tour, run top to bottom: every curl command of the pages
+      # listed in scripts/replay-doc-commands.py, in page order, against the
+      # server this leg has just compiled and tested, on an empty data
+      # directory. A command that does not answer the status its page
+      # announces fails the leg. `cargo build` with the leg's own features
+      # reuses the test compile above; the update check is off so the step
+      # makes no outbound request.
+      - name: Replay the REST tour against this checkout's server
+        if: needs.code-changed.outputs.relevant == 'true' && (matrix.leg == 'server')
+        run: |
+          cargo build -p velesdb-server --features ${{ matrix.feat }}
+          data="$(mktemp -d)"
+          VELESDB_NO_UPDATE_CHECK=1 target/debug/velesdb-server --host 127.0.0.1 --port 18080 --data-dir "$data" > "$data/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -q --noproxy '*' --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
+            if ! kill -0 "$server" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if ! curl -q --noproxy '*' --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
+            echo "::error::velesdb-server did not answer /v1/health within 60 s; its log follows"
+            cat "$data/server.log"
+            exit 1
+          fi
+          python3 scripts/replay-doc-commands.py --server http://127.0.0.1:18080
 
       # The fast hook harness also runs in mcp-doc-contract without a Rust
       # toolchain. This second invocation owns the real wire check: it points
@@ -1564,9 +1624,9 @@ jobs:
       # (full/sq8/binary/pq/rabitq) and metric, through core's exact and
       # default search entry points. The core side needs core's `persistence`
       # feature, enabled by a native-only dev-dependency of velesdb-wasm.
-      # Already covered transitively by `cargo test --workspace` in the Tests
-      # job; named explicitly here for a dedicated, visible signal on the
-      # WASM-specific job.
+      # Already covered by the `rest` leg of the Tests job, which names
+      # velesdb-wasm; named explicitly here for a dedicated, visible signal on
+      # the WASM-specific job.
       - name: Run WASM↔core quantization parity tests (host)
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo test -p velesdb-wasm --lib quantization_parity_tests
@@ -2055,37 +2115,42 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-integ-py-cargo-${{ hashFiles('Cargo.lock') }}
 
-      # Build velesdb-python from source via PEP 517 (pip invokes maturin
-      # through pyproject.toml's `build-backend = "maturin"`). pip activates
-      # the running Python interpreter as the build target automatically,
-      # which is the only path that has worked end-to-end for pyo3 in this
-      # workflow (raw `maturin build` and `PyO3/maturin-action` both fail
-      # with "abi3-py3* feature must be specified", even with PYO3_PYTHON
-      # set explicitly — see hotfix log #649-#655).
-      - name: Build & install velesdb-python from source
+      # Build the velesdb-python wheel from source via PEP 517 (pip invokes
+      # maturin through pyproject.toml's `build-backend = "maturin"`). pip
+      # activates the running Python interpreter as the build target
+      # automatically, which is the only path that has worked end-to-end for
+      # pyo3 in this workflow (raw `maturin build` and `PyO3/maturin-action`
+      # both fail with "abi3-py3* feature must be specified", even with
+      # PYO3_PYTHON set explicitly — see hotfix log #649-#655).
+      #
+      # A wheel, not an install: every package below runs in an environment
+      # of its own, and each of them installs this one file.
+      - name: Build the velesdb-python wheel from source
         if: needs.code-changed.outputs.relevant == 'true'
         run: |
-          # PEP 517 default build (debug profile). MATURIN_PEP517_ARGS=--release
-          # was rejected because the flag was forwarded to ALL maturin
-          # subcommands including `pep517 write-dist-info` which does not
-          # accept it. Debug build is acceptable for the integration test
-          # suite; test datasets are small enough that performance overhead
-          # is not measurable on the bench.
+          # PEP 517 default build. MATURIN_PEP517_ARGS=--release was rejected
+          # because the flag was forwarded to ALL maturin subcommands
+          # including `pep517 write-dist-info` which does not accept it.
           pip install --upgrade pip maturin
-          pip install ./crates/velesdb-python --force-reinstall
-
-      - name: Install velesdb-common (local shared package)
-        if: needs.code-changed.outputs.relevant == 'true'
-        run: pip install -e integrations/common
+          pip wheel ./crates/velesdb-python --no-deps --wheel-dir "$RUNNER_TEMP/velesdb-wheel"
+          wheel="$(ls "$RUNNER_TEMP"/velesdb-wheel/velesdb-*.whl)"
+          test -f "$wheel"
+          echo "VELESDB_WHEEL=$wheel" >> "$GITHUB_ENV"
 
       # All RAG/agent framework connectors are installed and tested from
       # source. Until 2026-06 only LlamaIndex ran here — the LangChain
       # suite was never executed in CI and rotted to 21 failures.
-      - name: Install & Test LangChain integration
+      #
+      # scripts/run-integration-suite.py owns the recipe, for this job and
+      # for the propagation guard: one new environment per package, the
+      # wheel built above, velesdb-common and the package resolved in ONE
+      # `pip install`, `pip check`, the installed wheel asserted, then the
+      # suite. The packages used to be installed one after the other into
+      # this job's interpreter, so every suite after the first ran on what
+      # the later installs had left of the earlier ones.
+      - name: Test LangChain integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/langchain[dev]"
-          python -m pytest integrations/langchain/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py langchain --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
       # llama-index-core's sentence splitter reads NLTK `stopwords` and
       # `punkt_tab`, by default from the cache it ships inside site-packages
@@ -2094,51 +2159,34 @@ jobs:
       # account can write to, and on the runner that cache fails the check:
       # test_quickstart_e2e then died on "Resource 'stopwords' not found ...
       # Refused, writable by other accounts" on every PR, with no change in
-      # the repository. NLTK_DATA, which llama-index-core prefers over its
-      # bundled cache, points at a 0700 directory instead, and the data is
-      # downloaded into it here -- the remedy NLTK's own message gives --
-      # so a failure names NLTK instead of a test.
-      - name: Provision NLTK data in a private directory
+      # the repository. The script points NLTK_DATA, which llama-index-core
+      # prefers over its bundled cache, at a directory of its own next to
+      # the environment and downloads the data into it before the suite --
+      # the remedy NLTK's own message gives -- so a failure names NLTK
+      # instead of a test.
+      - name: Test LlamaIndex integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          install -d -m 0700 "$RUNNER_TEMP/nltk_data"
-          echo "NLTK_DATA=$RUNNER_TEMP/nltk_data" >> "$GITHUB_ENV"
+        run: python scripts/run-integration-suite.py llamaindex --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
-      - name: Install & Test LlamaIndex integration
+      - name: Test Haystack integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/llamaindex[dev]"
-          python - <<'PY'
-          import os
-          import nltk
+        run: python scripts/run-integration-suite.py haystack --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
-          data_dir = os.environ["NLTK_DATA"]
-          for package, resource in (("stopwords", "corpora/stopwords"),
-                                    ("punkt_tab", "tokenizers/punkt_tab")):
-              if not nltk.download(package, download_dir=data_dir, quiet=True,
-                                   raise_on_error=True):
-                  raise SystemExit(f"nltk could not provision {package} into {data_dir}")
-              nltk.data.find(resource, paths=[data_dir])
-          PY
-          python -m pytest integrations/llamaindex/tests/ -v --tb=short
-
-      - name: Install & Test Haystack integration
+      - name: Test LangGraph integration, in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/haystack[dev]"
-          python -m pytest integrations/haystack/tests/ -v --tb=short
-
-      - name: Install & Test LangGraph integration
-        if: needs.code-changed.outputs.relevant == 'true'
-        run: |
-          pip install -e "integrations/langgraph[dev]"
-          python -m pytest integrations/langgraph/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py langgraph --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
 
       # velesdb-common's own suite. No job ran it before #2275, so its
       # mirror of core's ef_search bounds could drift with CI green.
-      - name: Test velesdb-common (shared package)
+      - name: Test velesdb-common (shared package), in its own environment
         if: needs.code-changed.outputs.relevant == 'true'
-        run: python -m pytest integrations/common/tests/ -v --tb=short
+        run: python scripts/run-integration-suite.py common --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL" -- -v --tb=short
+
+      # What a user who combines the adapters gets: the five packages in one
+      # environment, without the `dev` extras, resolved together and checked.
+      - name: The five packages install together (pip check)
+        if: needs.code-changed.outputs.relevant == 'true'
+        run: python scripts/run-integration-suite.py --together --envs "$RUNNER_TEMP/integration-envs" --binding "$VELESDB_WHEEL"
 
   # ===========================================================================
   # Python SDK Tests — velesdb-python (PyO3) binding functional suite.
@@ -2209,7 +2257,7 @@ jobs:
 
   # Builds the napi addon and runs its Node test suite on PRs (gates CI Success)
   # so binding regressions are caught before merge. velesdb-node is a cdylib
-  # excluded from `cargo test --workspace`, so this is its ONLY functional gate.
+  # no leg of the `test` matrix names, so this is its ONLY functional gate.
 
       - name: Skipped — docs-only diff
         if: needs.code-changed.outputs.relevant != 'true'
@@ -2269,9 +2317,10 @@ jobs:
       # including new ones like skills-sync.spec.mjs — is picked up automatically;
       # see package.json's "test" script for the single source of truth on the glob.
       - name: Run the crate's own Rust unit tests (error mapping, task trampoline)
-        # The cdylib is outside `cargo test --workspace`'s default members.
-        # napi's `dyn-symbols` feature lets its test binary link on every
-        # platform (Node-API resolves at runtime), so these run here.
+        # The cdylib is not a default member of the workspace and no leg of
+        # the `test` matrix names it. napi's `dyn-symbols` feature lets its
+        # test binary link on every platform (Node-API resolves at runtime),
+        # so these run here.
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo test -p velesdb-node --lib -- --test-threads=1
 
@@ -2373,7 +2422,7 @@ jobs:
                  "validating full history instead of the pushed range."
             BASE_SHA="$(git rev-list --max-parents=0 HEAD)"
           fi
-          if git diff --name-only "$BASE_SHA" "${{ github.sha }}" | grep -q '^crates/velesdb-node/'; then
+          if git diff --no-renames --name-only "$BASE_SHA" "${{ github.sha }}" | grep -q '^crates/velesdb-node/'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "crates/velesdb-node/** changed — Windows leg will build."
           else
@@ -2842,7 +2891,7 @@ jobs:
                  "validating full history instead of the pushed range."
             BASE_SHA="$(git rev-list --max-parents=0 HEAD)"
           fi
-          if git diff --name-only "$BASE_SHA" "${{ github.sha }}" | grep -qE '^crates/velesdb-core/src/(index|simd_native|quantization|fusion|wal|storage)/|^crates/velesdb-python/|^benchmarks/velesdb_benchmark\.py$|^\.github/workflows/ci\.yml$'; then
+          if git diff --no-renames --name-only "$BASE_SHA" "${{ github.sha }}" | grep -qE '^crates/velesdb-core/src/(index|simd_native|quantization|fusion|wal|storage)/|^crates/velesdb-python/|^benchmarks/velesdb_benchmark\.py$|^\.github/workflows/ci\.yml$'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "search hot path changed — perf gate will run."
           else
@@ -2980,7 +3029,8 @@ jobs:
   #
   # `permissions:` is explicit because a called workflow cannot exceed its
   # caller: ci.yml grants `contents: read` at the top level, and
-  # pr-governance.yml declares `pull-requests: read` too.
+  # pr-governance.yml needs `pull-requests: read` too, to read the title and
+  # body as they are when it runs.
   #
   # Deliberately carries NO retarget guard, for the same class of reason
   # mcp-doc-contract does not: the guard admits `edited` only when the base
@@ -2991,12 +3041,14 @@ jobs:
   # survived its first edit, and it was caught by hand rather than by this gate.
   #
   # What this buys and what it does not. It SURFACES a violation on a body
-  # edit; it does not BLOCK one, because `CI Success` — the only required check
-  # on develop and main — keeps its own retarget guard and stays skipped on such
-  # an edit. Making it block would mean running the required gate with most of
-  # its needs skipped, i.e. rewriting the chain's `== "success"` contract, which
-  # is a larger decision than this defect warrants. The next push re-runs
-  # everything and blocks normally.
+  # edit; it does not BLOCK one, because on such an edit `CI Success` — the
+  # only required check on develop and main — does not read its needs: it
+  # reports the verdict of the run that did the work for the same commit (the
+  # mirror step below). Making it block would mean running the required gate
+  # with most of its needs skipped, i.e. rewriting the chain's `== "success"`
+  # contract, which is a larger decision than this defect warrants. The next
+  # push, or a re-run of the run that did the work, reads the text as it is
+  # then and blocks normally.
   #
   # The cost is one cheap job (checkout + Python, no toolchain) per body edit —
   # cheap to RUN, but not necessarily quick to REPORT. An `edited` run joins
@@ -3050,9 +3102,10 @@ jobs:
       # The mirror step reads sibling runs of this same workflow.
       actions: read
     steps:
-      # A run triggered by a title or body edit skips all 27 gate jobs (each
-      # carries the guard this one dropped), so their results say nothing. Take
-      # the verdict from the run that did the work instead.
+      # A run triggered by a title or body edit skips every gate job that
+      # carries the guard this one dropped — all of its needs but
+      # `mcp-doc-contract` and `pr-governance` — so their results say nothing.
+      # Take the verdict from the run that did the work instead.
       #
       # If this `if` does not fire when expected, the chain below runs against
       # skipped needs and fails: loud and closed, never green-on-nothing.
@@ -3083,20 +3136,21 @@ jobs:
                 exit 0
               fi
               if [ "${active:-0}" -eq 0 ]; then
-                # "Re-run CI" was this message's advice and it does not work.
+                # "Re-run CI" was this message's advice and it is not enough.
                 # Branch protection evaluates EVERY check-run carrying the
                 # required name on a commit, not the most recent one, so the
                 # failure this step is about to record keeps the pull request
                 # BLOCKED even after a green re-run lands beside it. Measured on
                 # #2243: two `CI Success` check-runs on one SHA, 23:18 failure
                 # and 23:54 success, `mergeStateStatus: BLOCKED` with no red
-                # check visible to `gh pr checks`. A new commit is the way out.
-                echo "::error::no successful CI run exists for $HEAD_SHA (last verdict: ${verdict:-none}). This run skipped every gate because it was triggered by a description edit, so it has nothing to report. Push a new commit -- re-running is not enough, because this failed check-run stays on $HEAD_SHA and branch protection reads all of them."
+                # check visible to `gh pr checks`. What clears it is a new
+                # commit, or this run's own job re-run once the other is green.
+                echo "::error::no successful CI run exists for $HEAD_SHA (last verdict: ${verdict:-none}). This run skipped every gate because it was triggered by a description edit, so it has nothing to report. Push a new commit, or once a CI run of $HEAD_SHA is green re-run this run too -- re-running only the other one is not enough, because this failed check-run stays on $HEAD_SHA and branch protection reads all of them."
                 exit 1
               fi
             fi
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::still waiting on the real CI run for $HEAD_SHA after 2 hours; refusing to report a verdict this run did not establish. Push a new commit: this failed check-run stays on the commit and branch protection reads all of them, so a re-run alone will not unblock it."
+              echo "::error::still waiting on the real CI run for $HEAD_SHA after 2 hours; refusing to report a verdict this run did not establish. Push a new commit, or once that run is green re-run this run too: this failed check-run stays on the commit and branch protection reads all of them, so the other run alone will not unblock it."
               exit 1
             fi
             sleep 30

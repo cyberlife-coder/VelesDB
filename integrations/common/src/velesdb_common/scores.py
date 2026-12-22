@@ -13,27 +13,24 @@ well as the metric: core's ``FusionStrategy::fused_direction``, read through
 normalised (relative score) fusions are higher-is-better under every metric;
 average, maximum and weighted keep a distance metric's units.
 
-A wheel older than the binding exports (velesdb < 8.0.0) falls back to the
-literal sets below so this package still imports and ranks correctly; the
-drift guards in ``tests/test_scores.py`` assert they equal the binding
-whenever the binding provides the functions.
+Neither is restated here: this package keeps no table of directions.
+
+What core does not expose is the score of one stored vector against another,
+which MMR needs for the redundancy between two candidates.
+:func:`pair_score` computes it with the formula core ranks with, metric by
+metric, and the tests pin each formula against the score a real collection
+returns for the same pair, so MMR's relevance and redundancy are one
+similarity on one scale.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, Callable, Dict, Sequence
 
-_FALLBACK_HIGHER_IS_BETTER = frozenset({"cosine", "dot", "jaccard"})
+from velesdb_common._binding import binding_names
 
-# The strategies whose fused scores stay in the branches' units, by the names
-# the literal fusion dispatch of an older wheel accepts
-# (``velesdb_common.fusion._literal_fusion_strategy``).
-_FALLBACK_SCORE_SPACE_FUSIONS = frozenset({"average", "maximum", "weighted"})
-
-try:
-    from velesdb import metric_higher_is_better as _core_higher_is_better
-except ImportError:
-    _core_higher_is_better = None
+(_core_higher_is_better,) = binding_names("metric_higher_is_better")
 
 
 def metric_higher_is_better(metric: str) -> bool:
@@ -42,9 +39,7 @@ def metric_higher_is_better(metric: str) -> bool:
     Raises:
         ValueError: from the binding, for a metric core does not know.
     """
-    if _core_higher_is_better is not None:
-        return _core_higher_is_better(metric)
-    return metric.lower() in _FALLBACK_HIGHER_IS_BETTER
+    return _core_higher_is_better(metric)
 
 
 def fused_higher_is_better(strategy: Any, fusion: str, metric: str) -> bool:
@@ -55,17 +50,13 @@ def fused_higher_is_better(strategy: Any, fusion: str, metric: str) -> bool:
 
     Args:
         strategy: The ``velesdb.FusionStrategy`` the search ran with.
-        fusion: The name it was built from; read only by the fallback for a
-            wheel whose ``FusionStrategy`` cannot answer.
+        fusion: The name it was built from. Not read: the strategy answers.
         metric: The collection's distance metric.
 
     Raises:
         ValueError: from the binding, for a metric core does not know.
     """
-    from_core = getattr(strategy, "fused_higher_is_better", None)
-    if from_core is not None:
-        return from_core(metric)
-    return fusion not in _FALLBACK_SCORE_SPACE_FUSIONS or metric_higher_is_better(metric)
+    return strategy.fused_higher_is_better(metric)
 
 
 def to_similarity(score: float, higher_is_better: bool) -> float:
@@ -94,9 +85,66 @@ def score_to_similarity(metric: str, score: float) -> float:
     return to_similarity(score, metric_higher_is_better(metric))
 
 
+def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return _dot(a, b) / norms if norms else 0.0
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _euclidean(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def _hamming(a: Sequence[float], b: Sequence[float]) -> float:
+    # Core reads a component as a set bit above 0.5.
+    return float(sum((x > 0.5) != (y > 0.5) for x, y in zip(a, b)))
+
+
+def _jaccard(a: Sequence[float], b: Sequence[float]) -> float:
+    union = sum(max(x, y) for x, y in zip(a, b))
+    return sum(min(x, y) for x, y in zip(a, b)) / union if union else 1.0
+
+
+_PAIR_SCORES: Dict[str, Callable[[Sequence[float], Sequence[float]], float]] = {
+    "cosine": _cosine,
+    "dot": _dot,
+    "euclidean": _euclidean,
+    "hamming": _hamming,
+    "jaccard": _jaccard,
+}
+
+
+def pair_score(metric: str, a: Sequence[float], b: Sequence[float]) -> float:
+    """The score a ``metric`` search for ``a`` gives the stored vector ``b``.
+
+    The raw score, in the metric's own direction: read it higher-is-closer
+    with :func:`score_to_similarity`, or use :func:`pair_similarity`.
+
+    Raises:
+        ValueError: for a metric this module has no formula for.
+    """
+    formula = _PAIR_SCORES.get(metric)
+    if formula is None:
+        raise ValueError(
+            f"No pair score for metric {metric!r}: known metrics are "
+            f"{sorted(_PAIR_SCORES)}"
+        )
+    return formula(a, b)
+
+
+def pair_similarity(metric: str, a: Sequence[float], b: Sequence[float]) -> float:
+    """:func:`pair_score` read higher-is-closer, like a search score."""
+    return score_to_similarity(metric, pair_score(metric, a, b))
+
+
 __all__ = [
     "fused_higher_is_better",
     "metric_higher_is_better",
+    "pair_score",
+    "pair_similarity",
     "score_to_similarity",
     "to_similarity",
 ]

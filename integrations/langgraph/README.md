@@ -32,8 +32,8 @@ agent = create_react_agent(llm, make_memory_tools("./agent_memory"))
 | Tool                   | What it does |
 |------------------------|--------------|
 | `remember`             | store a fact (optionally with `links`, `metadata`, `ttl_seconds`), return its id |
-| `recall`               | semantic (vector) recall — no metadata |
-| `recall_where`         | filtered recall (metadata `[field, op, value]` triples) **with metadata attached**, e.g. the auto `_veles_date` stamp |
+| `recall`               | semantic (vector) recall; each hit carries its metadata, the auto `_veles_date` stamp included |
+| `recall_where`         | the same recall, filtered on metadata (`[field, op, value]` triples) |
 | `recall_fused`         | fused vector + graph recall; pass `date_field="_veles_date"` for a dated timeline |
 | `relate`               | link two memories with a typed edge |
 | `forget`               | delete a memory by id (`True` if it existed, `False` if it was already gone) |
@@ -96,42 +96,25 @@ tools["recall_fused"].invoke({"query": "what changed this week", "date_field": "
 # -> {"memories": [...], "dated_context": "...", "now": "..."}
 ```
 
+**One database directory, one process.** Within a process, every set of tools built by `make_memory_tools(path)`
+on the same `path` shares one `MemoryService` (`velesdb_common.database`, which this package depends on):
+two agents in one program read and write the same memory. A LangChain, LlamaIndex or Haystack
+store cannot open the tools' directory too, nor the tools a store's: the binding builds a
+`MemoryService` on its own handle, so the second one raises a `ValueError` that says so — give
+each its own directory. Across processes the engine's lock
+remains — a second process that opens the directory gets
+`[VELES-031] Database is already opened by another process`; serve several
+processes from one `velesdb-server` instead.
+
 ## Compatibility
 
-This package declares a floor of `velesdb>=5.0.0` — the release that
-carries the `load_working_context` `{found, working, other_sessions}`
-envelope this toolkit relays, plus `feedback`, `save_working_context` and
-the automatic `_veles_date` metadata stamp. The floor moved from 3.12.0
-with the 5.0.0 train, exactly as the changelog mandated: it could not be
-raised in advance because the version that carries the envelope did not
-exist yet. The call-time detection below remains as a net for an
-environment that pins an older wheel by hand, e.g.:
-
-```json
-{"error": "feedback requires velesdb > 3.12.0 — upgrade with `pip install -U velesdb`"}
-```
-
-so a single unsupported call surfaces to the agent as a normal tool result it
-can react to, instead of an uncaught `AttributeError` killing the whole graph
-run. `recall_where`/`recall_fused` still work, but their `metadata` stays
-empty for auto-dating until you upgrade. `forget` works on 3.12.0 too, but
-returns `None` instead of a `True`/`False` existed-or-not signal. Upgrading
-past 3.12.0 (`pip install -U velesdb`) removes all of these degradations.
-
-**A second failure mode, which no version floor can express.**
-`load_working_context` returns `{found, working, other_sessions}` — the
-envelope this toolkit's docstring describes to the model. Wheels published
-*before* that change have the method and return the **bare** working context
-(or `None`), so the presence check above passes and the description becomes
-false: the model reads `found` as `None`, treats a resumable session as a
-fresh start, and restarts on top of live work. The tool therefore inspects
-what it got back and reports the drift as a normal error payload:
-
-```json
-{"error": "load_working_context returned the pre-envelope shape: the installed velesdb has the method but predates the {found, working, other_sessions} envelope this package documents. ..."}
-```
-
-Presence is not shape, and `hasattr` only ever proved presence.
+This package declares `velesdb>=8.2.0`, the floor of every VelesDB Python
+integration. Each tool calls the `MemoryService` method of its name and
+relays its result unchanged:
+`load_working_context` returns `{found, working, other_sessions}`,
+and `forget` answers `True` or `False`, whether a memory existed under the
+id. Nothing stands in for a method an older wheel lacks — that wheel is
+below the floor, and pip refuses to install the two together.
 
 `list_working_contexts` (browse saved sessions for a project) is deliberately
 not exposed here, though the `velesdb` Python binding does provide it

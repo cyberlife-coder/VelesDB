@@ -67,11 +67,12 @@ breaks the exclusion for *future* openers; nothing in-tree does this.
 
 **Default shards**: 256 (configurable via `with_shards()` or `with_estimated_edges()`)
 
-**Shard selection**:
-- Small graphs (< 1K edges): 1 shard
-- Medium graphs (1K-64K): 16-64 shards
-- Large graphs (64K-1M): 64-128 shards
-- Very large graphs (> 1M): 256 shards
+**Shard selection** by `with_estimated_edges(n)`: the smallest power of two that
+is at least `n / 1000` (integer division), between 1 and 512:
+- fewer than 2 000 edges: 1 shard
+- 2 000 to 64 999 edges: 2 to 64 shards (16 000 edges give 16)
+- 65 000 to 256 999 edges: 128, then 256 shards from 129 000
+- 257 000 edges and more: 512 shards, the maximum
 
 ### Lock Types
 

@@ -24,23 +24,12 @@ from llamaindex_velesdb.graph_loader import GraphLoader
 from llamaindex_velesdb.graph_retriever import GraphRetriever, GraphQARetriever
 from llamaindex_velesdb.security import SecurityError
 
-# Memory classes require velesdb native extension - optional import
-try:
-    from llamaindex_velesdb.memory import (
-        VelesDBSemanticMemory,
-        VelesDBEpisodicMemory,
-        VelesDBChatMemory,
-        VelesDBProceduralMemory,
-    )
-    _HAS_MEMORY = True
-except ImportError as e:
-    import logging
-    logging.getLogger(__name__).debug("Optional import failed: %s", e)
-    VelesDBSemanticMemory = None  # type: ignore
-    VelesDBEpisodicMemory = None  # type: ignore
-    VelesDBChatMemory = None  # type: ignore
-    VelesDBProceduralMemory = None  # type: ignore
-    _HAS_MEMORY = False
+from llamaindex_velesdb.memory import (
+    VelesDBSemanticMemory,
+    VelesDBEpisodicMemory,
+    VelesDBChatMemory,
+    VelesDBProceduralMemory,
+)
 
 __all__ = [
     "VelesDBVectorStore",
@@ -48,13 +37,9 @@ __all__ = [
     "GraphRetriever",
     "GraphQARetriever",
     "SecurityError",
+    "VelesDBSemanticMemory",
+    "VelesDBEpisodicMemory",
+    "VelesDBChatMemory",
+    "VelesDBProceduralMemory",
 ]
-
-if _HAS_MEMORY:
-    __all__.extend([
-        "VelesDBSemanticMemory",
-        "VelesDBEpisodicMemory",
-        "VelesDBChatMemory",
-        "VelesDBProceduralMemory",
-    ])
 __version__ = "8.2.0"

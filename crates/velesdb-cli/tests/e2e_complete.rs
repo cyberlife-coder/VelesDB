@@ -8,9 +8,11 @@ use predicates::prelude::*;
 use std::fs;
 use tempfile::TempDir;
 
+mod common;
+
 /// Get the CLI binary command
 fn cli() -> Command {
-    Command::cargo_bin("velesdb").unwrap()
+    common::velesdb()
 }
 
 /// Create a temporary database directory

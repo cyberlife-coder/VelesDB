@@ -55,10 +55,15 @@ This project follows **Git Flow**. Feature and fix branches must target `develop
 | `refactor/*`, `chore/*`, `ci/*`, `docs/*`, `style/*`, `perf/*`, `test/*`, `build/*` | `develop` | `docs/update-api-guide` |
 | `release/*`, `hotfix/*`, `support/*` | `main` | `release/1.2.0` |
 
+The gate that reads the branch name is the `pr-governance` job; its own lists
+are `DEVELOP_PREFIXES` and `MAIN_PREFIXES` in
+[`scripts/check-pr-governance.py`](scripts/check-pr-governance.py), and they win
+over this table.
+
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
-4. Run tests (`cargo test`)
+4. Run the tests, single-threaded (the command is under [Pre-push Validation](#pre-push-validation))
 5. Run lints (`cargo clippy`)
 6. Format code (`cargo fmt`)
 7. Commit your changes (`git commit -m 'Add amazing feature'`)
@@ -93,19 +98,29 @@ New to the codebase? Start with these documents (in order):
 
 ## Quality Gates
 
-All new/modified code must satisfy these limits (enforced by Codacy and CI):
+All new/modified code must satisfy these limits. A job of `CI Success` fails on
+each of them:
 
 | Metric | Limit | Enforcement |
 |--------|-------|-------------|
-| Cyclomatic complexity | **<= 8** per function | Codacy |
-| Function NLOC | **<= 50** lines | Codacy |
-| File NLOC | **<= 500** lines | Code review |
-| Code duplication | **< 2%** | jscpd |
 | Unsafe blocks | Must have `// SAFETY:` comment | CI (`verify_unsafe_safety_template.py`) |
 | TODO format | Must carry an issue tag: `[EPIC-XXX/US-YYY]`, `(PREFIX-NNN)`, `#123`, or `#issue` | CI (`check-todo-annotations.py`) |
 | `.unwrap()` | Forbidden in production code | CI (`check_prod_unwraps.py`) |
 | Wrapper adapters | An `impl Trait for Box<T>`/`Arc<T>`/`Rc<T>`, or for a `type DynTrait = Box<dyn Trait>` alias, must forward **every** method the trait declares — rustc only demands the required ones, so a dropped default-bodied method compiles and silently runs the default | CI (`check-trait-forwarding.py`) |
-| Recall@10 | **>= 0.95** (if search path modified) | CI + local validation |
+| Recall@10 | **>= 0.95** (if search path modified) | CI (`perf-gate-e2e` job) + local validation |
+
+Four more limits are held by review: no job of the workflows measures them, so
+`CI Success` goes green on a pull request breaking one. Codacy Cloud reports on
+the first three on each pull request, outside `CI Success`. The same split, with
+the job behind each enforced rule, is in
+[AGENTS.md](AGENTS.md#non-negotiable-constraints-ci-enforced--a-pr-breaking-any-cannot-merge).
+
+| Metric | Limit | Measured by |
+|--------|-------|-------------|
+| Cyclomatic complexity | **<= 8** per function | Codacy Cloud |
+| Function NLOC | **<= 50** lines | Codacy Cloud |
+| Code duplication | **< 2%** | jscpd in `scripts/local-ci.ps1`, Codacy Cloud |
+| File NLOC | **<= 500** lines | Code review |
 
 Every guard script this repository runs is declared in
 [`scripts/guards.json`](scripts/guards.json): which workflow and job invokes it,
@@ -151,7 +166,7 @@ Run this sequence **before every push** (CI runs on every PR — running it loca
 cargo fmt --all
 
 # 2. Lint (strict — CI runs both workspace passes; python is linted separately, see AGENTS.md)
-cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection \
+cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve \
   --exclude velesdb-python \
   -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc
 cargo clippy --workspace --all-targets --features persistence,update-check,internal-bench \
@@ -172,6 +187,18 @@ cargo check -p velesdb-wasm --no-default-features --target wasm32-unknown-unknow
 codacy-cli analyze
 # Windows: prefix with `wsl -- bash -c "cd $(wslpath -a .) && ..."` if the CLI runs under WSL.
 ```
+
+Both clippy commands are the two workspace sweeps of the `lint` job, word for
+word; `scripts/tests/test_local_command_contract.py` fails when they drift.
+`velesdb-python` is the one crate they leave out (it links against a host
+interpreter; it is linted by its own step). `velesdb-node` is not left out of
+a clippy sweep, there or in the git hooks: napi's `dyn-symbols` feature
+resolves Node-API at runtime, so every target of the crate compiles like any
+other. A workspace *test* run leaves out both binding crates, as the
+workflows' own do (`release.yml`, and the coverage job of `ci.yml`): the
+`test` job runs the `velesdb-python` unit tests in a step that sets an
+interpreter up, and `node-binding-tests` runs
+`cargo test -p velesdb-node --lib -- --test-threads=1`.
 
 Or use the local CI script: `.\scripts\local-ci.ps1` (Full) or `.\scripts\local-ci.ps1 -Quick` (fmt + clippy only).
 
@@ -233,10 +260,10 @@ cargo check --workspace --exclude tauri-plugin-velesdb --exclude tauri-rag-app
 
 # Run tests (single-threaded — required for file system isolation)
 cargo test --workspace --features persistence,gpu,update-check \
-  --exclude velesdb-python -- --test-threads=1
+  --exclude velesdb-python --exclude velesdb-node -- --test-threads=1
 
 # Lint (strict — CI runs both workspace passes; python is linted separately, see AGENTS.md)
-cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection \
+cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve \
   --exclude velesdb-python \
   -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc
 cargo clippy --workspace --all-targets --features persistence,update-check,internal-bench \
@@ -246,6 +273,12 @@ cargo clippy --workspace --all-targets --features persistence,update-check,inter
 # Run the server locally
 cargo run --bin velesdb-server -- --data-dir ./data
 ```
+
+A `cargo run` in this checkout never sends the update check: the `[env]`
+table of `.cargo/config.toml` forces `VELESDB_NO_UPDATE_CHECK=1` on every
+process cargo starts, over `VELESDB_UPDATE_CHECK=1` too. To exercise the
+check, build the binary and start it yourself:
+`cargo build -p velesdb-server && ./target/debug/velesdb-server`.
 
 ### Running Benchmarks
 
@@ -327,7 +360,7 @@ test suite uses it to run without touching a real install).
 
 ## Pull Request Process
 
-1. **Ensure all tests pass** - Run `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python -- --test-threads=1` before submitting
+1. **Ensure all tests pass** - Run `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python --exclude velesdb-node -- --test-threads=1` before submitting
 2. **Update documentation** - If you're adding new features, update the relevant docs
 3. **Follow the style guidelines** - Run `cargo fmt` and `cargo clippy`
 4. **Write meaningful commit messages** - Follow conventional commits format
@@ -392,6 +425,19 @@ docs(readme): update quick start guide
   fragments, and ```` ```velesql-error ```` for an example that is meant to be
   rejected — the test checks that one in reverse, so it fails the day the
   engine starts accepting it.
+- **A `curl` example that sends a body shows its JSON where it can be compared.**
+  `scripts/check-curl-openapi.py` reads every code block of `README.md` and
+  `docs/` command by command and holds each `curl` body to the request schema
+  of its operation in `docs/openapi.json`: the server ignores a field it does
+  not know, so a renamed one in an example is not refused: the request runs
+  as if the field were absent. Write
+  the JSON in the command (`-d '{...}'`) or, for a long body, in a
+  here-document that feeds `-d @-`. A body kept in a file, in a variable or
+  behind a pipe is refused on a local host, a correct one included, because
+  the page does not show it. Label the fence with its shell (`bash`,
+  `powershell`, `cmd`): the quoting rules follow the label, and an unlabelled
+  block is read as POSIX shell. What the guard does not read is listed under
+  its `blind_spot` in `scripts/guards.json`.
 
 ## Contributor License Agreement (CLA)
 

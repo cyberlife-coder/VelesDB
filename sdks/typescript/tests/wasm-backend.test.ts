@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WasmBackend } from '../src/backends/wasm';
-import { VelesDBError, NotFoundError, ConnectionError, VectorDocument } from '../src/types';
+import { VelesDBError, NotFoundError, ConnectionError, ValidationError, VectorDocument } from '../src/types';
 import { DimensionMismatchError, VectorRequiredError } from '../src/errors';
 import { FakeSparseIndex } from './helpers/fake-sparse-index';
 
@@ -251,11 +251,11 @@ describe('WasmBackend', () => {
 
     it('should get a vector by id', async () => {
       await backend.upsert('vectors', {
-        id: 'abc',
+        id: '42',
         vector: [1.0, 0.0, 0.0, 0.0],
         payload: { title: 'Stored' },
       });
-      const doc = await backend.get('vectors', 'abc');
+      const doc = await backend.get('vectors', 42);
       expect(doc).not.toBeNull();
       expect(doc?.payload).toEqual({ title: 'Stored' });
     });
@@ -460,7 +460,7 @@ describe('WasmBackend', () => {
     it('refuses a decimal id past u64::MAX', async () => {
       await expect(
         backend.upsert('vectors', { id: '18446744073709551616', vector: [1.0, 0.0, 0.0, 0.0] })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     });
 
     it('refuses an out-of-range numeric id on upsert, upsertBatch, get and delete before touching the store', async () => {
@@ -469,13 +469,13 @@ describe('WasmBackend', () => {
       for (const bad of [-1, 2 ** 64, 1.5]) {
         const vector = [1.0, 0.0, 0.0, 0.0];
         await expect(backend.upsert('vectors', { id: bad, vector }), String(bad))
-          .rejects.toMatchObject({ code: 'BAD_REQUEST' });
+          .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
         await expect(
           backend.upsertBatch('vectors', [{ id: 1, vector }, { id: bad, vector, payload: { p: 1 } }]),
           String(bad)
-        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-        await expect(backend.get('vectors', bad), String(bad)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-        await expect(backend.delete('vectors', bad), String(bad)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+        await expect(backend.get('vectors', bad), String(bad)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+        await expect(backend.delete('vectors', bad), String(bad)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
       }
       expect(store.insert).not.toHaveBeenCalled();
       expect(store.insert_with_payload).not.toHaveBeenCalled();
@@ -484,19 +484,24 @@ describe('WasmBackend', () => {
       expect(store.remove).not.toHaveBeenCalled();
     });
 
-    it('should not use partial numeric parsing for mixed string IDs', async () => {
-      await backend.upsert('vectors', {
-        id: '123abc',
-        vector: [1.0, 0.0, 0.0, 0.0],
-      });
-
-      await backend.delete('vectors', '123abc');
-
+    // Inverted: this test stored '123abc' under a hash of its characters and
+    // only checked the hash was not 123. An id that is not a u64 is refused,
+    // as on REST, on every method that takes one.
+    it('refuses a string id that is not a u64 before touching the store', async () => {
       const collections = (backend as any).collections;
       const store = collections.get('vectors').store as MockVectorStore;
-      const calls = store.remove.mock.calls;
-      const lastRemoveArg = calls[calls.length - 1]?.[0];
-      expect(lastRemoveArg).not.toBe(BigInt(123));
+      const vector = [1.0, 0.0, 0.0, 0.0];
+      for (const bad of ['123abc', 'abc', ' 7 ', '+7', '']) {
+        await expect(backend.upsert('vectors', { id: bad, vector }), bad).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.upsertBatch('vectors', [{ id: bad, vector }]), bad).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.get('vectors', bad), bad).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.delete('vectors', bad), bad).rejects.toBeInstanceOf(ValidationError);
+        await expect(backend.bulkDelete('vectors', [1, bad]), bad).rejects.toBeInstanceOf(ValidationError);
+      }
+      expect(store.insert).not.toHaveBeenCalled();
+      expect(store.insert_batch).not.toHaveBeenCalled();
+      expect(store.get).not.toHaveBeenCalled();
+      expect(store.remove).not.toHaveBeenCalled();
     });
   });
 

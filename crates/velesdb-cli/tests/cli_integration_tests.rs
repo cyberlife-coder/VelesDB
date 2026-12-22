@@ -7,9 +7,11 @@ use predicates::prelude::*;
 use std::fs;
 use tempfile::TempDir;
 
+mod common;
+
 /// Get the CLI binary command
 fn velesdb_cmd() -> Command {
-    Command::cargo_bin("velesdb").unwrap()
+    common::velesdb()
 }
 
 // =============================================================================
@@ -785,4 +787,61 @@ fn test_config_flag_works_after_subcommand_too() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("config file not found"));
+}
+
+// =============================================================================
+// What a launched binary inherits
+// =============================================================================
+
+/// Cargo starts every test with the update check off: the `[env]` table of
+/// `.cargo/config.toml` forces `VELESDB_NO_UPDATE_CHECK=1`, and every binary a
+/// test starts inherits it, whatever the shape of the launch.
+#[test]
+fn test_cargo_runs_every_test_with_the_update_check_off() {
+    assert_eq!(
+        std::env::var("VELESDB_NO_UPDATE_CHECK").as_deref(),
+        Ok("1"),
+        "run the tests through cargo: .cargo/config.toml [env] turns the update check off"
+    );
+}
+
+/// The per-user data directory a REPL started with `env` writes its history to.
+#[cfg(target_os = "linux")]
+fn history_under(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    let data = env("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| env("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share")))?;
+    Some(data.join(".velesdb_history"))
+}
+
+/// The launcher gives the binary a home of its own (r8 L5): the REPL history
+/// lands there, and nothing is written to the home the tests run with.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_the_launcher_keeps_the_repl_history_out_of_the_real_home() {
+    let scratch = common::scratch_home();
+    let real = history_under(&|name| std::env::var_os(name)).expect("the tests run with a HOME");
+    let before = fs::metadata(&real)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    let temp_dir = TempDir::new().unwrap();
+    velesdb_cmd()
+        .arg("repl")
+        .arg(temp_dir.path().join("db"))
+        .write_stdin(".help\n.quit\n")
+        .assert()
+        .success();
+    assert_eq!(
+        fs::metadata(&real)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok())),
+        before,
+        "the REPL wrote {}",
+        real.display()
+    );
+    assert!(
+        scratch.join(".local/share/.velesdb_history").is_file(),
+        "no history under the launcher's home {}",
+        scratch.display()
+    );
 }

@@ -14,26 +14,23 @@ from typing import List
 
 import pytest
 
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.embeddings import Embeddings
-    from langchain_velesdb.security import (
-        SecurityError,
-        validate_k,
-        validate_text,
-        validate_metric,
-        validate_storage_mode,
-        validate_collection_name,
-        validate_batch_size,
-        validate_weight,
-        validate_sparse_vector,
-        validate_path,
-        MAX_K_VALUE,
-        MAX_TEXT_LENGTH,
-        MAX_BATCH_SIZE,
-    )
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.embeddings import Embeddings
+from langchain_velesdb.security import (
+    SecurityError,
+    validate_k,
+    validate_text,
+    validate_metric,
+    validate_storage_mode,
+    validate_collection_name,
+    validate_batch_size,
+    validate_weight,
+    validate_sparse_vector,
+    validate_path,
+    MAX_K_VALUE,
+    MAX_TEXT_LENGTH,
+    MAX_BATCH_SIZE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -307,14 +304,13 @@ class TestInvalidSparseVectors:
 # ---------------------------------------------------------------------------
 
 class TestUninitializedCollection:
-    def test_text_search_before_add_raises(self, temp_db_path, embeddings):
+    def test_text_search_before_add_finds_nothing(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="uninit-text",
         )
-        with pytest.raises(ValueError, match="Collection not initialized"):
-            vs.text_search("query", k=2)
+        assert vs.text_search("query", k=2) == []
 
     def test_delete_without_collection_returns_none_or_false(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(
@@ -325,14 +321,15 @@ class TestUninitializedCollection:
         result = vs.delete(["some-id"])
         assert result is False
 
-    def test_delete_with_none_ids_returns_none(self, temp_db_path, embeddings):
+    def test_delete_with_none_ids_is_refused(self, temp_db_path, embeddings):
+        """``None`` is "delete all" in LangChain's contract: never a silent no-op."""
         vs = VelesDBVectorStore(
             embedding=embeddings,
             path=temp_db_path,
             collection_name="none-ids-delete",
         )
-        result = vs.delete(None)
-        assert result is None
+        with pytest.raises(ValueError, match="delete_collection"):
+            vs.delete(None)
 
     def test_delete_with_empty_ids_returns_none(self, temp_db_path, embeddings):
         vs = VelesDBVectorStore(

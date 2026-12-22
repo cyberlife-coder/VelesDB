@@ -1,0 +1,22 @@
+/** Everything that names no `u64`, in the forms a caller can write it. */
+export const REFUSED_IDS: ReadonlyArray<[string, unknown]> = [
+  ['a signed decimal', '+7'],
+  ['a padded decimal', ' 7 '],
+  ['a decimal with a line end', '7\n'],
+  ['an exponent', '1e3'],
+  ['a hex literal', '0x10'],
+  ['a word', 'abc'],
+  ['the empty string', ''],
+  ['a non-ASCII digit', '٧'],
+  ['one past u64::MAX', '18446744073709551616'],
+  ['a number past the safe range', 2 ** 53 + 2],
+  ['a fraction', 1.5],
+  ['a negative number', -1],
+  ['NaN', Number.NaN],
+  ['Infinity', Number.POSITIVE_INFINITY],
+  ['a bigint', 7n],
+  ['null', null],
+  ['undefined', undefined],
+  ['an object', {}],
+  ['a boolean', true],
+];

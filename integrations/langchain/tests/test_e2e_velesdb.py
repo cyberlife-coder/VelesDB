@@ -13,28 +13,8 @@ import tempfile
 import shutil
 import math
 
-try:
-    import velesdb  # noqa: F401  # pylint: disable=unused-import
-
-    VELESDB_AVAILABLE = True
-except ImportError:
-    VELESDB_AVAILABLE = False
-
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.documents import Document
-
-    LANGCHAIN_AVAILABLE = True
-except ImportError:
-    LANGCHAIN_AVAILABLE = False
-    VelesDBVectorStore = None
-    Document = None
-
-
-pytestmark = pytest.mark.skipif(
-    not (VELESDB_AVAILABLE and LANGCHAIN_AVAILABLE),
-    reason="velesdb or langchain-velesdb not installed",
-)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.documents import Document
 
 
 class DeterministicEmbeddings:
