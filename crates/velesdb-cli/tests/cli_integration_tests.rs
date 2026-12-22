@@ -821,7 +821,9 @@ fn history_under(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<std
 fn test_the_launcher_keeps_the_repl_history_out_of_the_real_home() {
     let scratch = common::scratch_home();
     let real = history_under(&|name| std::env::var_os(name)).expect("the tests run with a HOME");
-    let before = fs::metadata(&real).ok().map(|m| (m.len(), m.modified().ok()));
+    let before = fs::metadata(&real)
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
     let temp_dir = TempDir::new().unwrap();
     velesdb_cmd()
         .arg("repl")
@@ -830,7 +832,9 @@ fn test_the_launcher_keeps_the_repl_history_out_of_the_real_home() {
         .assert()
         .success();
     assert_eq!(
-        fs::metadata(&real).ok().map(|m| (m.len(), m.modified().ok())),
+        fs::metadata(&real)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok())),
         before,
         "the REPL wrote {}",
         real.display()
