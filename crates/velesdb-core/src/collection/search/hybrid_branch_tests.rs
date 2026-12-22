@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::collection::graph::GraphEdge;
 use crate::collection::search::query::row_universe::RowUniverse;
+use crate::collection::search::text::HybridQuery;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
@@ -89,19 +90,21 @@ fn fused(dir: &Path) -> Collection {
     collection
 }
 
-/// Each branch fuses its best `2k` rows: at `k = 1`, `B` — second in both —
-/// outscores the best of either branch alone, which a branch cut at `k`
-/// would never fuse.
+/// Each branch fuses its candidate depth, never its best `k` or `2k` rows:
+/// `C`, the best text and third by vector, outscores `B`, second in both,
+/// at `k = 1` as at `k = 5`. A vector branch cut at two rows would fuse `C`
+/// by its text alone and return `B`.
 #[test]
-fn a_hybrid_fuses_twice_k_rows_of_each_branch() {
+fn a_hybrid_page_of_one_row_is_the_first_row_of_a_longer_one() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = fused(dir.path());
+    let page = |k| {
+        let hits = collection.hybrid_search(&[1.0, 0.0], "apple", k, None, None);
+        ids(&hits.expect("test: hybrid search"))
+    };
 
-    let hits = collection
-        .hybrid_search(&[1.0, 0.0], "apple", 1, None, None)
-        .expect("test: hybrid search");
-
-    assert_eq!(ids(&hits), [2]);
+    assert_eq!(page(1), [3]);
+    assert_eq!(page(5)[..2], [3, 2]);
 }
 
 /// A BM25 document for an id that is no row — what an earlier version let a
@@ -138,8 +141,15 @@ fn an_anchored_hybrid_fuses_only_its_anchors() {
     let collection = fused(dir.path());
     let anchors = HashSet::from([4, 5]);
 
+    let query = HybridQuery {
+        vector: &[1.0, 0.0],
+        text: "apple",
+        depth: 2,
+        filter: None,
+        anchors: Some(&anchors),
+    };
     let hits = collection
-        .hybrid_search_with_anchors_clause(&[1.0, 0.0], "apple", 2, None, &anchors, None)
+        .hybrid_by_clause(&query, 2, None)
         .expect("test: anchored hybrid");
 
     let mut found = ids(&hits);

@@ -2943,7 +2943,7 @@ components:
           - integer
           - "null"
           format: int32
-          description: "PQ rescore oversampling factor (default 4).\n\nThe search pipeline fetches `max(k * factor, k + 32)` candidates\nfrom HNSW and rescores them with full-precision ADC. Only\nmeaningful for quantised storage modes (SQ8, PQ). `Some(0)` is\ntreated as \"disabled\"."
+          description: "PQ rescore oversampling factor (default 4).\n\nThe search fetches `factor` times the larger of `k` and 100\ncandidates from HNSW and ranks them on their full-precision\nvectors. Only\nmeaningful for quantised storage modes (SQ8, PQ). `Some(0)` is\ntreated as \"disabled\"."
           example: 4
           minimum: 0
         storage_mode:

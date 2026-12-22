@@ -89,8 +89,8 @@ pub struct CollectionConfig {
 
     /// PQ rescore oversampling factor. `Some(4)` by default.
     ///
-    /// The search pipeline fetches `max(k * factor, k + 32)` candidates from HNSW
-    /// and rescores them with full-precision ADC.
+    /// The search fetches `factor` times the larger of `k` and 100 candidates
+    /// from HNSW and ranks them on their full-precision vectors.
     ///
     /// - `None`: disables rescore entirely (expert-only; risks silent recall collapse).
     /// - `Some(0)`: treated as disabled (equivalent to `None`) — the oversampling factor

@@ -98,7 +98,8 @@ Rules:
   match). Residual shapes (predicates under `OR`/`NOT`, `similarity()`
   cascades, a text `MATCH` without a `NEAR`, hybrid dense+sparse fusion)
   keep the windowed execution: a ranked fetch filters an
-  over-fetched window of `max(LIMIT, min(LIMIT × 10, 10 000))` candidates
+  over-fetched window of ten times the larger of `OFFSET + LIMIT` and 100
+  candidates, at most 10 000 or `OFFSET + LIMIT` when that is more
   (rows ranked beyond it are not returned); unranked shapes scan up to
   100 000 points in storage order.
 

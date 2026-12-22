@@ -6,6 +6,7 @@ use crate::collection::expiry::now_unix_secs;
 use crate::collection::search::query::row_universe::{RowScope, RowUniverse};
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::fusion::dense_sparse_candidate_k;
 use crate::point::SearchResult;
 use std::collections::HashSet;
 
@@ -24,19 +25,6 @@ fn resolve_rrf_params(vector_weight: Option<f32>, rrf_k: Option<u32>) -> Result<
     // u32→f32: RRF k is typically 1–1000, lossless below 2^24.
     let k = rrf_k.unwrap_or(60).max(1) as f32;
     Ok((w, 1.0 - w, k))
-}
-
-/// How many of each branch's best rows a weighted-RRF hybrid search fuses
-/// for `k` results: twice `k`. A filter does not deepen it — each branch
-/// admits only the rows the filter matches ([`HybridQuery::filter`]).
-pub(super) const fn rrf_depth(k: usize) -> usize {
-    k.saturating_mul(2)
-}
-
-/// How many of each branch's best anchors an anchored hybrid search fuses
-/// for `k` results: four times `k`, at least `k + 10`.
-pub(super) fn anchored_depth(k: usize) -> usize {
-    k.saturating_mul(4).max(k.saturating_add(10))
 }
 
 /// What a hybrid search fuses: a vector and a text query, each branch's
@@ -200,7 +188,9 @@ impl Collection {
     /// # Performance (v0.9+)
     ///
     /// - **Streaming RRF**: `BinaryHeap` maintains top-k during fusion (O(n log k) vs O(n log n))
-    /// - **Vector-first gating**: Text search limited to 2k candidates for efficiency
+    /// - **One candidate depth**: each branch fuses its best rows down to
+    ///   [`dense_sparse_candidate_k`], so every page of at most 100 rows is a
+    ///   window of one ranking
     /// - **`FxHashMap`**: Faster hashing for score aggregation
     ///
     /// # Errors
@@ -218,7 +208,7 @@ impl Collection {
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
-            depth: rrf_depth(k),
+            depth: dense_sparse_candidate_k(k),
             filter: None,
             anchors: None,
         };
@@ -449,7 +439,7 @@ impl Collection {
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
-            depth: rrf_depth(k),
+            depth: dense_sparse_candidate_k(k),
             filter: Some(filter),
             anchors: None,
         };

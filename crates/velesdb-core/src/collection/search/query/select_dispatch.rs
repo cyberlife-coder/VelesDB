@@ -6,6 +6,7 @@
 //!
 //! MATCH-specific dispatch lives in `match_dispatch.rs` (Extract Module).
 
+use crate::collection::search::text::HybridQuery;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
@@ -216,19 +217,27 @@ impl Collection {
         // `fetch_anchor_candidates` hydrates anchors in ascending-id order
         // up to the candidate window chosen by `Collection::select_fetch_window`.
         let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
-        let anchored = self.try_anchored_fetch(stmt, params, extracted, limit, &mut graph_cache)?;
+        // A graph MATCH beside a text MATCH takes the anchored hybrid instead.
+        let anchored =
+            match self.try_anchored_fetch(stmt, params, extracted, limit, &mut graph_cache)? {
+                Some(results) => Some(results),
+                None => self.try_anchored_hybrid_fetch(
+                    stmt,
+                    params,
+                    extracted,
+                    limit,
+                    &mut graph_cache,
+                )?,
+            };
 
         let mut results = self.resolve_initial_results(
             anchored,
-            stmt,
-            params,
             extracted,
             execution_limit,
             skip_metadata_prefilter_for_graph_or,
             search_opts,
             cbo_strategy,
             cbo_over_fetch,
-            &mut graph_cache,
         )?;
 
         let fetched = results.len();
@@ -245,15 +254,12 @@ impl Collection {
     fn resolve_initial_results(
         &self,
         anchored: Option<Vec<SearchResult>>,
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         execution_limit: usize,
         skip_metadata_prefilter_for_graph_or: bool,
         search_opts: &super::QuerySearchOptions,
         cbo_strategy: crate::velesql::ExecutionStrategy,
         cbo_over_fetch: usize,
-        graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Vec<SearchResult>> {
         if let Some(results) = anchored {
             return Ok(results);
@@ -271,15 +277,6 @@ impl Collection {
             return self
                 .search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e));
-        }
-        // Anchored hybrid: graph MATCH + text MATCH + NEAR vector.
-        // The standard anchored path skips text-MATCH shapes; handle
-        // them here by restricting hybrid fusion to the anchor set so
-        // relevant anchors outside the global top-K are not missed.
-        let hybrid_anchored =
-            self.try_anchored_hybrid_fetch(stmt, params, extracted, execution_limit, graph_cache)?;
-        if let Some(r) = hybrid_anchored {
-            return Ok(r);
         }
         self.dispatch_vector_query(
             extracted.vector_search.as_ref(),
@@ -382,6 +379,9 @@ impl Collection {
     /// WHERE's metadata conditions match — both admit their rows by both
     /// ([`Collection::hybrid_streams`]) — so a matching anchor ranked below
     /// the best of the collection, or of the anchor set, is still fused.
+    /// Its depth is the one of a read a graph `MATCH` is judged on
+    /// ([`main_select_execution_limit`]), another predicate than the anchors'
+    /// being judged on the fused rows, and never less than a hybrid's.
     ///
     /// Returns `Ok(None)` when the shape does not apply or anchors are
     /// unavailable (falls through to the regular dispatch).
@@ -398,16 +398,9 @@ impl Collection {
         else {
             return Ok(None);
         };
-        if extracted.graph_match_predicates.is_empty() {
-            return Ok(None);
-        }
-        let Some(text_query) = Self::extract_match_query(cond) else {
+        let Some(text_query) = Self::anchored_hybrid_text(extracted, cond) else {
             return Ok(None);
         };
-        // Only AND-required graph predicates justify anchor restriction.
-        if !Self::graph_predicates_are_and_required(cond) {
-            return Ok(None);
-        }
         let Some(anchor_ids) =
             self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)?
         else {
@@ -420,15 +413,30 @@ impl Collection {
         // identically, so only the fusion of the two score streams changes.
         let filter = Self::extract_metadata_filter(cond)
             .map(|c| crate::filter::Filter::new(crate::filter::Condition::from(c)));
-        let results = self.hybrid_search_with_anchors_clause(
+        let rows = main_select_execution_limit(extracted, limit);
+        let query = HybridQuery {
             vector,
-            &text_query,
-            limit,
-            stmt.fusion_clause.as_ref(),
-            &anchor_ids,
-            filter.as_ref(),
-        )?;
+            text: &text_query,
+            depth: rows.max(crate::fusion::dense_sparse_candidate_k(limit)),
+            filter: filter.as_ref(),
+            anchors: Some(&anchor_ids),
+        };
+        let results = self.hybrid_by_clause(&query, rows, stmt.fusion_clause.as_ref())?;
         Ok(Some(results))
+    }
+
+    /// The text query of a statement the anchored hybrid covers: it holds
+    /// graph predicates, all AND-required (no others justify the anchors),
+    /// and no metadata filter the window planner resolved, which
+    /// `resolve_initial_results` reads the NEAR through.
+    fn anchored_hybrid_text(
+        extracted: &ExtractedComponents,
+        cond: &crate::velesql::Condition,
+    ) -> Option<String> {
+        let covered = !extracted.graph_match_predicates.is_empty()
+            && extracted.ordered_prefilter.is_none()
+            && Self::graph_predicates_are_and_required(cond);
+        covered.then(|| Self::extract_match_query(cond)).flatten()
     }
 
     /// Returns `true` when the condition tree has no top-level OR wrapping the
@@ -605,23 +613,6 @@ impl Collection {
     }
 }
 
-/// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
-/// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
-///
-/// Graph predicates are evaluated AFTER the vector fetch
-/// (`apply_where_condition_to_results`), so the fetch over-samples to leave
-/// the graph filter enough surviving candidates. The previous blanket
-/// `MAX_LIMIT` (100k) hydrated up to 100k points per query and drove the
-/// downstream oversampling clamp into a `min > max` panic for filtered
-/// vector searches. Bound it to 10x the requested limit, capped at 10_000
-/// candidates (never below the user limit). Trade-off: graph-matching rows
-/// ranked beyond the over-fetch window are not surfaced; exhaustive
-/// retrieval should pre-filter by graph anchor ids instead.
-///
-/// Unranked metadata/scan fetches must NOT use this bound: they iterate in
-/// storage order, so a capped window would silently drop graph matches based
-/// on insertion order (those paths keep `MAX_LIMIT`, the pre-existing
-/// behavior).
 /// Whether the GraphFirst anchored fetch covers this query shape: graph
 /// predicates present, and no similarity() cascade or BM25 text-MATCH
 /// fusion (those keep their dedicated scoring pipelines).
@@ -655,9 +646,26 @@ pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit
     }
 }
 
+/// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
+/// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
+///
+/// Graph predicates are evaluated AFTER the vector fetch
+/// (`apply_where_condition_to_results`), so the fetch over-samples to leave
+/// the graph filter enough surviving candidates: the read's candidate depth
+/// ([`crate::fusion::candidate_depth`]), one depth for every page within the
+/// candidate floor, so a one-row page finds the row a longer page puts
+/// there. The depth is capped at 10_000 candidates (never below the user
+/// limit): each one is hydrated. Trade-off: graph-matching rows ranked
+/// beyond the window are not surfaced; exhaustive retrieval should
+/// pre-filter by graph anchor ids instead.
+///
+/// Unranked metadata/scan fetches must NOT use this bound: they iterate in
+/// storage order, so a capped window would silently drop graph matches based
+/// on insertion order (those paths keep `MAX_LIMIT`).
 fn graph_overfetch_limit(limit: usize) -> usize {
     const GRAPH_OVERFETCH_CAP: usize = 10_000;
-    limit.max(limit.saturating_mul(10).min(GRAPH_OVERFETCH_CAP))
+    let depth = crate::fusion::candidate_depth(limit, crate::fusion::GRAPH_JUDGED_OVERSAMPLING);
+    limit.max(depth.min(GRAPH_OVERFETCH_CAP))
 }
 
 /// Injects evaluated LET binding values into each result's payload.

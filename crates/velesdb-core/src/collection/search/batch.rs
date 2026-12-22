@@ -34,7 +34,8 @@ impl Collection {
         filters: &[Option<Filter>],
     ) -> Result<Vec<Vec<SearchResult>>> {
         let metric = self.validate_filtered_batch(queries, filters)?;
-        let candidates_k = k.saturating_mul(4).max(k + 10);
+        let candidates_k =
+            crate::fusion::candidate_depth(k, crate::fusion::FILTERED_BATCH_OVERSAMPLING);
         let restriction =
             |filter: &Option<Filter>| PendingRestriction::NONE.post_filtered_if(filter.is_some());
         let first = self.batch_search_merging_pending(

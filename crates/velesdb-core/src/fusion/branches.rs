@@ -41,10 +41,30 @@ pub(crate) const FUSED_OVERSAMPLING: usize = 5;
 /// fusion takes for each row of its depth.
 pub(crate) const HYBRID_OVERSAMPLING: usize = 2;
 
-/// The candidate depth of every ranked, approximate or fused read — a
-/// product-quantized search's rescoring pool, each branch of a hybrid or of
-/// a multi-vector fusion: the rows the page reads down to (`OFFSET + LIMIT`,
-/// or `k`), at least [`CANDIDATE_FLOOR`], times the path's `oversampling`.
+/// How many candidates a search under `rerank = true` scores on their stored
+/// vectors for each row of its depth.
+#[cfg(feature = "persistence")]
+pub(crate) const RERANK_OVERSAMPLING: usize = 4;
+
+/// How many candidates a filtered batch search judges for each row of its
+/// depth: its filters are read on the candidates alone.
+#[cfg(feature = "persistence")]
+pub(crate) const FILTERED_BATCH_OVERSAMPLING: usize = 4;
+
+/// How many ranked rows a `NEAR` takes for each row of its depth when a
+/// graph `MATCH` under `OR` or `NOT` is judged on them after the search.
+#[cfg(feature = "persistence")]
+pub(crate) const GRAPH_JUDGED_OVERSAMPLING: usize = 10;
+
+/// The candidate depth of a read whose page depends on how many candidates
+/// it takes: a product-quantized search's rescoring pool, a forced
+/// rerank's, each branch of a hybrid or of a multi-vector fusion, the rows a
+/// condition is judged on after the search. It is the rows the page reads
+/// down to (`OFFSET + LIMIT`, or `k`), at least [`CANDIDATE_FLOOR`], times
+/// the path's `oversampling`.
+///
+/// A metadata filter's headroom is not one
+/// (`collection/search/query/fetch_window.rs`, `filtered_search_depth`).
 #[must_use]
 pub(crate) fn candidate_depth(rows: usize, oversampling: usize) -> usize {
     rows.max(CANDIDATE_FLOOR).saturating_mul(oversampling)

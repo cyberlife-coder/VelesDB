@@ -306,3 +306,7 @@ fn apply_reranked_scores(candidates: &mut [ScoredResult], rescored: &[ScoredResu
 #[cfg(test)]
 #[path = "row_scores_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "persistence"))]
+#[path = "forced_rerank_tests.rs"]
+mod forced_rerank_tests;

@@ -27,6 +27,16 @@ use crate::error::Result;
 use crate::velesql::text_match::TextRanking;
 use crate::velesql::{OrderByExpr, SelectOrderBy, SelectStatement};
 
+/// How many rows its filter matches a filtered `NEAR` asks for: the page's
+/// `limit` rows times the planner's `over_fetch` for the filter.
+///
+/// Not a [`crate::fusion::candidate_depth`]: the search asks the index for
+/// these rows divided by the filter's selectivity
+/// (`vector_filter::compute_oversampled_k`), so a floor of 100 rows here
+/// would be multiplied twice, and a ten-row page under an ordinary equality
+/// filter would read the oversampling's whole cap. Every row carries its
+/// own vector's score, so the depth sets how many rows are found, never
+/// their order.
 pub(super) fn filtered_search_depth(limit: usize, over_fetch: usize) -> usize {
     limit.saturating_mul(over_fetch).min(MAX_LIMIT)
 }

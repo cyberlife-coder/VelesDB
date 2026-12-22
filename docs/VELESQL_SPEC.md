@@ -1011,13 +1011,25 @@ Sparse vectors use `{index: weight}` format where `index` is a non-negative
 integer (dimension) and `weight` is a float value. Scoring uses inner product
 with MaxScore DAAT for efficient top-K retrieval.
 
-**The candidate depth of a ranked page.** Every ranked, approximate or
-fused read takes its candidates at one depth: the rows its page reads down
+**The candidate depth of a ranked page.** A ranked read whose page depends
+on the candidates it takes — a fusion, a rescored pool, a condition judged
+on the ranked rows — takes them at one depth: the rows its page reads down
 to (`OFFSET + LIMIT`), at least 100 (the candidate floor), times the path's
-oversampling — twice that for each branch of a dense + sparse hybrid, five
-times for each branch of a `NEAR_FUSED`, the collection's `oversampling`
-for a product-quantized pool. Rows tied on their score rank by ascending
-id. So every page whose `OFFSET + LIMIT` is at most 100 is a window of one
+oversampling:
+
+| Path | Oversampling |
+|---|---|
+| Each branch of a dense + sparse hybrid, or of a `NEAR` with a text `MATCH`, under any `USING FUSION` | 2 |
+| Each branch of a `NEAR` with a text `MATCH`, restricted to a graph `MATCH`'s anchors (at most 10 000, or twice `OFFSET + LIMIT` when that is more) | 10 |
+| Each branch of a `NEAR_FUSED` | 5 |
+| The pool of a product-quantized `NEAR` | the collection's `oversampling` |
+| The pool of a `NEAR` under `WITH (rerank = true)` | 4 |
+| The rows a graph `MATCH` under `OR` or `NOT` is judged on (at most 10 000) | 10 |
+
+A plain `NEAR`, and one with a metadata filter, rank each row by its own
+vector's score: how many candidates they read sets how many rows they find,
+never the order of those they return. Rows tied on their score rank by
+ascending id. So every page whose `OFFSET + LIMIT` is at most 100 is a window of one
 ranking: `LIMIT 5 OFFSET 5` returns rows 5 to 9 of `LIMIT 10` and of
 `LIMIT 40`. A deeper page ranks the candidates of its own depth; the search
 stays approximate, so a deeper page can surface a row a shallower one
@@ -1359,9 +1371,10 @@ text branch exhaustively, the vector branch as the anchored `NEAR` above.
 cannot use the anchored fetch keep the windowed execution: graph predicates
 under `OR`/`NOT`, combinations with a `similarity()` threshold cascade, a
 text `MATCH` without a `NEAR`, or hybrid dense+sparse fusion. There, a ranked fetch
-retrieves up to `max(LIMIT, min(LIMIT × 10, 10 000))` candidates and keeps
-those that satisfy the pattern (rows ranked beyond the window are not
-returned — increase `LIMIT` to widen it); unranked shapes scan up to 100 000
+retrieves up to ten times the larger of `OFFSET + LIMIT` and 100 candidates
+(at most 10 000, or `OFFSET + LIMIT` when that is more) and keeps those that
+satisfy the pattern (rows ranked beyond the window are not returned —
+increase `LIMIT` past 100 to widen it); unranked shapes scan up to 100 000
 candidates in storage order.
 
 ### Vector Search with Filters
@@ -2126,7 +2139,7 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
 | `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every build with `persistence`; the WASM executor reads no `WITH` option (#2274) |
 | `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422` |
-| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for `max(4 × LIMIT, LIMIT + 32)` rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). Under `mode = 'perfect'`, and on an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A `NEAR` restricted to graph anchors runs at the collection's configured quality and reads none of `mode`, `ef_search` and `rerank` |
+| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for four times the larger of `OFFSET + LIMIT` and 100 rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). Under `mode = 'perfect'`, and on an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A `NEAR` restricted to graph anchors runs at the collection's configured quality and reads none of `mode`, `ef_search` and `rerank` |
 | `quantization` | string | `f32`, `int8`, `dual`, `auto` | Quantization mode for search |
 | `oversampling` | float | >= 1.0 | Oversampling ratio for dual-precision mode |
 | `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget. Lowers the default (10,000); **clamped down** to the server ceiling of 1,000,000 — cannot raise it. See [GROUP BY](#group-by-clause-v20). |

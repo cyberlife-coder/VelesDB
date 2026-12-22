@@ -36,12 +36,13 @@ mod strategy_tests;
 mod weight_validation_tests;
 
 mod branches;
-// The product-quantized rescoring pool, a persistence path, reads its depth
-// here too.
-#[cfg(feature = "persistence")]
-pub(crate) use branches::candidate_depth;
+// The persistence paths that size a candidate pool read its depth here too.
 pub use branches::{
     branch_depth, dense_sparse_candidate_k, validate_fused_vector_count, MAX_FUSED_VECTORS,
+};
+#[cfg(feature = "persistence")]
+pub(crate) use branches::{
+    candidate_depth, FILTERED_BATCH_OVERSAMPLING, GRAPH_JUDGED_OVERSAMPLING, RERANK_OVERSAMPLING,
 };
 pub use name::FusionParams;
 pub use strategy::{

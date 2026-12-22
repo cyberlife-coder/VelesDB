@@ -358,7 +358,7 @@ deferred.enabled = true;
 deferred.merge_threshold = 4_096;
 
 docs.apply_advanced_config(
-    Some(Some(8)),        // PQ rescore: fetch max(8k, k + 32) candidates
+    Some(Some(8)),        // PQ rescore: fetch 8 × max(k, 100) candidates
     Some(Some(deferred)), // deferred HNSW indexing
     None,                 // async index builder: unchanged
 )?;

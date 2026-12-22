@@ -243,24 +243,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Jaccard a rounded `1 - distance`; drop the option to keep the stored
   vector's score.
 
-- **A hybrid, fused or product-quantized page within the candidate floor
-  is a window of one ranking** (core, WASM, velesdb-memory, 2026-12-18).
-  Each such read took candidates at its own depth: a dense + sparse hybrid
-  twice its `OFFSET + LIMIT` (at least ten more), a `NEAR_FUSED` branch
-  twenty to two times it by tier, a product-quantized pool `oversampling`
-  times it (at least 32 more), and score ties fell in no defined order. So
-  `LIMIT 5 OFFSET 5` and rows 5 to 9 of `LIMIT 40` ranked different
-  candidates and returned different rows, and one-row pages over tied rows
-  repeated some and skipped others. One rule now sets every such depth:
-  the larger of `OFFSET + LIMIT` (or `k`) and 100, times the path's
-  oversampling (2 for a hybrid branch, 5 for a fused branch, the
-  collection's for a product-quantized pool); a score tie ranks by
-  ascending id on every `NEAR` read and typed search. velesdb-memory's
-  fused recall seeds its graph walk from the first such row, so of two
-  equally similar memories the one with the lower id is the seed. Every
-  page whose `OFFSET + LIMIT` is at most 100 is a window of one ranking; a
-  deeper page ranks the candidates of its own depth, and the search stays
-  approximate. Cost: a small page reads more candidates than before.
+- **A ranked page within the candidate floor is a window of one ranking**
+  (core, WASM, velesdb-memory, 2026-12-18). Each ranked read took its
+  candidates at its own depth: a dense + sparse hybrid twice its
+  `OFFSET + LIMIT` (at least ten more), a `NEAR` with a text `MATCH` twice
+  it under a rank fusion and forty times it within a graph `MATCH`'s
+  anchors, a `NEAR_FUSED` branch twenty to two times it by tier, a
+  product-quantized pool `oversampling` times it and a `rerank=true` pool
+  four times it (at least 32 more), a filtered batch search four times it,
+  a `NEAR` with a graph `MATCH` under `OR` or `NOT` ten times it; and score
+  ties fell in no defined order. So `LIMIT 5 OFFSET 5` and rows 5 to 9 of
+  `LIMIT 40` ranked different candidates and returned different rows,
+  one-row pages over tied rows repeated some and skipped others, and a
+  `LIMIT 1` whose condition none of ten rows met returned nothing where
+  `LIMIT 20` found rows. One rule now sets every such depth: the larger of
+  `OFFSET + LIMIT` (or `k`) and 100, times the path's oversampling (2 for a
+  hybrid branch, 4 for a `rerank=true` pool and for a filtered batch
+  search, 5 for a fused branch, 10 for a graph `MATCH` judged on the ranked
+  rows and for a hybrid within its anchors, the collection's for a
+  product-quantized pool); a score tie ranks by ascending id on every `NEAR` read and typed
+  search. velesdb-memory's fused recall seeds its graph walk from the first
+  such row, so of two equally similar memories the one with the lower id is
+  the seed. Every page whose `OFFSET + LIMIT` is at most 100 is a window of
+  one ranking; a deeper page ranks the candidates of its own depth, and the
+  search stays approximate. A metadata filter keeps its own headroom, read
+  from its selectivity: its rows carry their own vector's score, so it
+  finds fewer or more of them and never reorders them. Cost: a small page
+  reads more candidates than before; one within anchors past 25 rows reads
+  fewer. A rank fusion places a row both branches hold above the
+  first row of one branch alone, and a small page now finds more rows in
+  both, as a page of 100 did.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a
   product-quantized row carries the score of its full-precision vector**

@@ -242,7 +242,7 @@ impl HnswIndex {
         match rerank {
             None => self.search_with_quality(query, k, quality),
             Some(true) => {
-                let pool = k.saturating_mul(4).max(k.saturating_add(32));
+                let pool = crate::fusion::candidate_depth(k, crate::fusion::RERANK_OVERSAMPLING);
                 self.search_with_rerank_quality(query, k, pool, quality)
             }
             Some(false) => {
