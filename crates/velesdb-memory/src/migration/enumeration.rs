@@ -133,7 +133,8 @@ pub fn enumerate_page(
 /// A page holds at most `db`'s `search.max_results` facts, whatever `batch`
 /// asks: core refuses a scroll page above that ceiling, and this walk is
 /// the memory's own, not a caller's request. A shorter page only means
-/// more of them.
+/// more of them. (The bound is computed here: this crate builds against the
+/// published `velesdb-core`, which has no helper for it yet.)
 ///
 /// # Errors
 /// Returns [`crate::MemoryError`] if the collection is absent, is of a kind
@@ -144,7 +145,7 @@ pub fn scroll_page(
     cursor: Option<u64>,
     batch: usize,
 ) -> Result<(Vec<RawFact>, Option<u64>), crate::MemoryError> {
-    let batch = db.config().search.page_within_ceiling(batch);
+    let batch = batch.min(db.config().search.max_results).max(1);
     let any = db
         .get_any_collection(collection)
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;

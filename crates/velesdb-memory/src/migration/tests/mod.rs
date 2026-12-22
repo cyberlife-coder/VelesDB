@@ -131,5 +131,6 @@ mod edges;
 mod enumeration;
 mod performance;
 mod preservation;
+mod scroll_ceiling;
 mod state;
 mod strategy;
