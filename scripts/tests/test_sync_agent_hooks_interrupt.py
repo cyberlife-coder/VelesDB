@@ -213,9 +213,12 @@ class TheCommandLineExits130WithOneLine(unittest.TestCase):
 
 
 #: The wizard's hooks install, as the reviewer drove it: three harnesses.
+#: SIGINT is given its default handler first: a suite started in the
+#: background of a shell hands its children an ignored one.
 _WIZARD = textwrap.dedent(
     """
-    import sys
+    import signal, sys
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     sys.path.insert(0, sys.argv[1])
     from scripts.tests.wizard_test_support import wizard_skills_hooks as wizard
     plan = {"platform": {"os": "linux"}, "harnesses": [{"name": n, "installed": True} for n in sys.argv[2:]]}

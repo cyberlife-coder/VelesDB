@@ -31,7 +31,17 @@ import sys
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from agent_hooks_registry import HOST_DIRS, Commit, WriteFailed, client_root, hooks_target, removed, settings_path
+from agent_hooks_registry import (
+    HOST_DIRS,
+    Commit,
+    Interrupted,
+    WriteFailed,
+    client_root,
+    hooks_target,
+    interrupted_undo,
+    removed,
+    settings_path,
+)
 from agent_hooks_renames import Renames, new_directory
 
 try:
@@ -351,10 +361,12 @@ def replace_tree(
         left = _swap_in(swap, build, then)
     except BaseException as exc:
         _raise_if_committed(exc, commit)
-        stuck, put_back = _undo_swap(swap)
+        stuck, put_back = _undo_swap(swap, exc)
         failed = _as_write_failure(exc, swap, put_back, stuck)
         if failed is None:
-            _raise_interrupted(exc, put_back, stuck, swap)
+            if isinstance(exc, KeyboardInterrupt):
+                raise _put_back_interrupted(swap, exc) from None
+            raise
         raise failed from (exc.__cause__ if isinstance(exc, WriteFailed) else exc)
     return removed_after_commit([swap.previous], left)
 
@@ -395,7 +407,7 @@ def _swap_in(swap: _Swap, build: "Callable[[Path], None]", then: "Callable[[], L
     return list(then() or []) if then is not None else []
 
 
-def _undo_swap(swap: _Swap) -> "tuple[Leftovers, PutBack]":
+def _undo_swap(swap: _Swap, exc: BaseException) -> "tuple[Leftovers, PutBack]":
     """Put back what `replace_tree` found at its target; what it could not.
 
     Each rename of the swap that happened is renamed back, last first (the
@@ -403,39 +415,27 @@ def _undo_swap(swap: _Swap) -> "tuple[Leftovers, PutBack]":
     the new tree and the directories made for it go. Returns what could not
     be removed, then every path still left (the replaced tree kept beside
     the target, the new one, a directory made for it) with the error that
-    stopped the put-back and the path it was putting back to. A second
-    Ctrl-C stops the undo where it is: `Interrupted("left")` naming every
-    path left and what is missing."""
+    stopped the put-back and the path it was putting back to. A Ctrl-C
+    stops the undo of what EXC stopped where it is (`_put_back_interrupted`)."""
     try:
         stopped = swap.moves.undo()
         stuck = removed([] if swap.moves.holds(swap.staging) else [swap.staging])
         _remove_directories(swap.created)
         return stuck, (_left_by_put_back(swap), (stopped[0][1], stopped[0][0]) if stopped else None)
     except KeyboardInterrupt:
-        left = _present([swap.staging]) + _left_by_put_back(swap)
-        raise Interrupted("left", left, missing=_missing(swap)) from None
+        raise _put_back_interrupted(swap, exc) from None
+
+
+def _put_back_interrupted(swap: _Swap, exc: BaseException) -> Interrupted:
+    """Where a Ctrl-C leaves SWAP, that EXC stopped (`interrupted_undo`):
+    rolled back once the tree it replaced is put back; unchanged when there
+    was none, and nothing is left."""
+    return interrupted_undo(exc, swap.moves, [swap.staging, *swap.created], "undone" if swap.existed else "unchanged")
 
 
 def _present(paths: "list[Path]") -> "list[Path]":
     """Those of PATHS still there."""
     return [path for path in paths if os.path.lexists(path)]
-
-
-def _missing(swap: _Swap) -> "list[Path]":
-    """The target, when a tree was there and none is now."""
-    return [swap.target] if swap.existed and not os.path.lexists(swap.target) else []
-
-
-def _raise_interrupted(exc: BaseException, put_back: "PutBack", stuck: Leftovers, swap: _Swap) -> None:
-    """Raise EXC again; a Ctrl-C as `Interrupted`: left part way with the
-    paths the put-back left (`_put_back`, STUCK) and what is missing;
-    rolled back once the tree it replaced is put back; unchanged when there
-    was none, and nothing is left."""
-    if not isinstance(exc, KeyboardInterrupt):
-        raise exc
-    left, missing = [path for path, _error in stuck] + put_back[0], _missing(swap)
-    standing = "left" if left or missing else "undone" if swap.existed else "unchanged"
-    raise Interrupted(standing, left, missing=missing) from None
 
 
 def removed_after_commit(paths: "list[Path]", left: Leftovers = ()) -> Leftovers:
@@ -610,10 +610,10 @@ def say_unexpected(verbs: "tuple[str, str]", ours: "list[str]", foreign: "list[s
         print(f"  {leaving} {name} in {target}: not shipped by this repository, not registered as ours")
 
 
-def say_handlers(verb: str, handlers: "list[tuple[str, str]]", client: str) -> None:
-    """Name each of HANDLERS (`handlers_left`): it names CLIENT's tree but is
+def say_handlers(verb: str, events: "list[str]", client: str) -> None:
+    """Name each handler of EVENTS (`handlers_left`): it names CLIENT's tree but is
     not ours, so it stays where it is (VERB "found", "left", "would leave")."""
-    for event, _command in handlers:
+    for event in events:
         print(f"  {verb} a handler under {event} in {settings_path(client)}: it names {hooks_target(client)}, "
               "and is not a command this installer writes")
 
@@ -711,29 +711,6 @@ def leftover_report(left: Leftovers) -> "list[str]":
 
 #: What a run says when another run holds a lock it needs, before it waits.
 WAITING = "waiting for another run of sync-agent-hooks"
-
-
-class Interrupted(KeyboardInterrupt):
-    """Ctrl-C, and where it left the client it landed on (`standing`: one of
-    `STOPPED`'s outcomes, "unchanged" until a write began, "done" once the
-    write stands, whatever is interrupted after its commit point), with
-    every path it left (`leftovers`: what a write could not put back, or
-    what its cleanup had not removed yet) and what it could not put back at
-    all (`missing`: a target a put-back stopped before renaming back). It
-    is a `KeyboardInterrupt`, so an in-process caller (the install wizard)
-    stops on it; only the command line turns it into exit 130 and one line:
-    `line` once the run has said where its clients stand
-    (`interrupted_line`), else "interrupted; nothing changed"."""
-
-    def __init__(
-        self, standing: str = "unchanged", leftovers: "Iterable[Path]" = (), line: "str | None" = None,
-        missing: "Iterable[Path]" = (),
-    ) -> None:
-        super().__init__()
-        self.standing = standing
-        self.leftovers = tuple(leftovers)
-        self.line = line
-        self.missing = tuple(missing)
 
 
 class LockWaitInterrupted(Interrupted):

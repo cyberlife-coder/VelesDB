@@ -31,9 +31,10 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 from scripts.tests.test_sync_agent_hooks import BINDING_CODEX_HOOKS, EXPECTED_HOOKS, load_installer
@@ -171,6 +172,15 @@ class AnInstallByHandIsTakenOver(_Written):
                 registry = self.install_by_hand(client)
                 self.assert_gone(registry, client, self.main("--uninstall", "--client", client))
 
+    def test_until_an_install_it_is_drifted_unless_the_installer_quotes_the_path_too(self) -> None:
+        for name, drifted, in_step in (("plain", 6, 0), ("two words", 0, 6)):
+            with self.subTest(home=name):
+                self.home = self.at_home(name)
+                (self.home / ".claude").mkdir()
+                self.install_by_hand("claude")
+                out = self.main("--check", "--client", "claude")[1]
+                self.assertEqual((out.count(" entry: drifted"), out.count(" entry: in step")), (drifted, in_step), out)
+
     def assert_gone(self, registry: Path, client: str, result: "tuple[int, str, str]") -> None:
         code, out, err = result
         self.assertEqual(code, 0, out + err)
@@ -193,25 +203,59 @@ class AHandlerThatIsNotOursIsNamed(_Written):
         return (f"  {verb} a handler under Stop in {self.registry}: it names {self.tree}, "
                 "and is not a command this installer writes\n")
 
-    def test_strict_fails_on_one_that_names_a_hook_script(self) -> None:
-        self.add(f"bash -x {self.tree}/stop.sh")
-
+    def checked(self, command: str) -> "tuple[bool, int]":
+        """Whether `--check` names COMMAND's handler, and what `--strict` exits with."""
+        before = self.registry.read_bytes()
+        self.add(command)
         code, out, err = self.main("--check", "--client", "codex")
         self.assertEqual(code, 0, out + err)
-        self.assertIn(self.line("found"), out)
+        strict, strict_out, strict_err = self.main("--check", "--strict", "--client", "codex")
+        self.registry.write_bytes(before)
+        named = self.line("found") in out
+        self.assertEqual(self.line("found") in strict_out, named)
+        self.assertEqual("a handler under Stop names the installed hook tree and is not ours: "
+                         "an install leaves it, remove it by hand" in strict_err, named)
+        return named, strict
 
-        code, out, err = self.main("--check", "--strict", "--client", "codex")
-        self.assertEqual(code, 1, out + err)
-        self.assertIn(self.line("found"), out)
-        self.assertIn("a handler under Stop names stop.sh and is not ours: an install leaves it, remove it by hand", err)
+    def test_strict_fails_on_every_one_that_names_the_tree(self) -> None:
+        for command in (
+            "bash -x {tree}/stop.sh", "cd {tree} && ./stop.sh", 'D={tree}; bash "$D/stop.sh"',
+            "bash {tree}/{{stop,}}.sh",
+            "bash '{tree}/mine.sh'", "python3 mine.py --state {tree}/LOCAL.md", 'bash "{tree}"/stop.sh', "ls {tree}",
+            "bash ~/{below}/stop.sh", 'bash "$HOME/{below}/stop.sh"', 'bash "$HOME"/{below}/stop.sh',
+            "bash ${{HOME}}/{below}/stop.sh", '(cd "${{HOME}}/{below}"; ./stop.sh)',
+        ):
+            command = command.format(tree=self.tree, below=self.tree.relative_to(self.home))
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command), (True, 1))
 
-    def test_strict_passes_one_that_only_reads_a_file_of_the_tree(self) -> None:
-        self.add(f"python3 {self.home}/bin/stop.sh --state {self.tree}/LOCAL.md")
+    def test_one_that_names_another_directory_is_neither_named_nor_refused(self) -> None:
+        for command in (
+            "bash /opt/team/hooks/velesdb-memory/stop.sh", "bash {home}/.claude/hooks/velesdb-memory/stop.sh",
+            'bash "$CLAUDE_PROJECT_DIR/.codex/hooks/velesdb-memory/stop.sh"', "bash /mnt/backup{tree}/stop.sh",
+            "bash {tree}-old/stop.sh", "bash {tree}.bak/stop.sh", "bash {tree}2/stop.sh", "bash ~/{below}-old/stop.sh",
+            "bash $HOME/work/{below}/stop.sh",
+        ):
+            command = command.format(tree=self.tree, below=self.tree.relative_to(self.home), home=self.home)
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command), (False, 0))
 
-        code, out, err = self.main("--check", "--strict", "--client", "codex")
+    def test_a_tree_moved_by_codex_home_is_the_one_named(self) -> None:
+        elsewhere = self.home / "elsewhere"
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(elsewhere)}):
+            self.assertEqual(self.main("--install", "--client", "codex")[0], 0)
+            here, self.registry = self.tree, elsewhere / "hooks.json"
+            self.tree = elsewhere / "hooks" / "velesdb-memory"
+            self.assertEqual(self.checked(f"bash -x {here}/stop.sh"), (False, 0))
+            self.assertEqual(self.checked("bash ~/elsewhere/hooks/velesdb-memory/stop.sh"), (True, 1))
 
-        self.assertEqual(code, 0, out + err)
-        self.assertIn(self.line("found"), out)
+    def test_a_windows_tree_is_named_with_either_separator(self) -> None:
+        names_tree = sys.modules["agent_hooks_commands"].names_tree
+        tree = PureWindowsPath(r"C:\Users\me\.codex\hooks\velesdb-memory")
+        for command in (r"bash -x 'C:\Users\me\.codex\hooks\velesdb-memory\stop.sh'",
+                        "bash -x C:/Users/me/.codex/hooks/velesdb-memory/stop.sh"):
+            with self.subTest(command=command):
+                self.assertTrue(names_tree(command, tree))
 
     def test_an_install_names_it_and_its_dry_run_says_it_would_leave_it(self) -> None:
         self.add(f"bash -x {self.tree}/stop.sh")

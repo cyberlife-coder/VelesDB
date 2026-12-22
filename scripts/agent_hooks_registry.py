@@ -22,14 +22,13 @@ from __future__ import annotations
 import errno
 import json
 import os
-import re
 import stat
 import sys
 import shutil
 from pathlib import Path
 from typing import Iterable
 
-from agent_hooks_commands import documented_script, written_command, written_script
+from agent_hooks_commands import documented_script, names_tree, written_command, written_script
 from agent_hooks_renames import Renames, new_file
 
 
@@ -54,6 +53,29 @@ class WriteFailed(Exception):
         self.undone = undone and not self.leftovers
         self.restores = tuple(restores)
         self.unchanged = unchanged
+
+
+class Interrupted(KeyboardInterrupt):
+    """Ctrl-C, and where it left the client it landed on (`standing`: one of
+    `agent_hooks_staging.STOPPED`'s outcomes, "unchanged" until a write
+    began, "done" once the write stands, whatever is interrupted after its
+    commit point), with every path it left (`leftovers`: what a write could not put back, or
+    what its cleanup had not removed yet) and what it could not put back at
+    all (`missing`: a target a put-back stopped before renaming back). It
+    is a `KeyboardInterrupt`, so an in-process caller (the install wizard)
+    stops on it; only the command line turns it into exit 130 and one line:
+    `line` once the run has said where its clients stand
+    (`interrupted_line`), else "interrupted; nothing changed"."""
+
+    def __init__(
+        self, standing: str = "unchanged", leftovers: "Iterable[Path]" = (), line: "str | None" = None,
+        missing: "Iterable[Path]" = (),
+    ) -> None:
+        super().__init__()
+        self.standing = standing
+        self.leftovers = tuple(leftovers)
+        self.line = line
+        self.missing = tuple(missing)
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -469,8 +491,7 @@ def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     command an installer wrote (`agent_hooks_commands.written_script`), or
     a release's by-hand instructions gave (`documented_script`), for a file
     directly in the tree. Any other command is not, whatever it runs: the
-    user's handler stays theirs, and every mode names one that names the
-    tree (`handlers_left`).
+    user's handler stays theirs (`handlers_left`).
     """
     command, tree = hook.get("command", ""), hooks_target(client)
     scripts = [script for _event, script in hooks_for(client)]
@@ -478,32 +499,16 @@ def _ours(hook: dict, client: str) -> "tuple[bool, set[str]]":
     return name is not None, ({name} if name is not None else set())
 
 
-def handlers_left(document: dict, client: str = "claude") -> "list[tuple[str, str]]":
-    """`(event, command)` for each handler in DOCUMENT that names CLIENT's
-    tree but is not ours: an install and an uninstall leave it in place, and
-    every mode says so."""
-    left = []
+def handlers_left(document: dict, client: str = "claude") -> "list[str]":
+    """The event of each handler in DOCUMENT that names CLIENT's tree
+    (`agent_hooks_commands.names_tree`) and is not ours: an install and an
+    uninstall leave it in place, every mode names it, and `--check --strict`
+    fails on it."""
+    left, tree = [], hooks_target(client)
     for event, entries in document.get("hooks", {}).items():
         hooks = entries if client == "windsurf" else [hook for group in entries for hook in group.get("hooks", [])]
-        left += [(event, hook["command"]) for hook in hooks if _names_tree(hook, client)]
+        left += [event for hook in hooks if names_tree(hook.get("command"), tree) and not is_ours(hook, client)]
     return left
-
-
-def rival_handlers(left: "list[tuple[str, str]]", client: str = "claude") -> "list[str]":
-    """A line for each of the handlers LEFT (`handlers_left`) that names a
-    hook script of CLIENT's tree: beside ours, that hook runs twice."""
-    scripts = "|".join(re.escape(script) for _event, script in hooks_for(client))
-    names_one = re.compile(rf"{INSTALL_DIR}\S*[/\\]({scripts})(?![\w.-])")
-    named = ((event, names_one.search(command)) for event, command in left)
-    return [f"a handler under {event} names {found[1]} and is not ours: an install leaves it, remove it by hand"
-            for event, found in named if found is not None]
-
-
-def _names_tree(hook: dict, client: str) -> bool:
-    """Whether HOOK's command names CLIENT's tree and is not ours."""
-    command = hook.get("command")
-    marks = (str(hooks_target(client)), f"hooks/{INSTALL_DIR}", f"hooks\\{INSTALL_DIR}")
-    return isinstance(command, str) and any(mark in command for mark in marks) and not is_ours(hook, client)
 
 
 def registered_scripts(document: dict, client: str = "claude") -> "set[str]":
@@ -687,14 +692,33 @@ def _undo_unless_committed(registry: Path, error: BaseException, wrote: "tuple[l
     the disk first: the undo takes the staging file away): every rename of
     WROTE that happened is put back, then every file it made that no rename
     left holding something is removed; a failure that left any is raised
-    as a `WriteFailed`."""
+    as a `WriteFailed`, and a Ctrl-C (ERROR, or one in the undo) as
+    `interrupted_undo` says."""
     if commit.done:
         return
     made, moves = wrote
-    put_back = moves.undo()
-    stuck = removed(path for path in made if not moves.holds(path))
+    try:
+        put_back = moves.undo()
+        stuck = removed(path for path in made if not moves.holds(path))
+        if isinstance(error, KeyboardInterrupt):
+            raise error
+    except KeyboardInterrupt:
+        raise interrupted_undo(error, moves, made) from None
     if isinstance(error, Exception):
         _raise_with_leftovers(registry, error, stuck, put_back, moves.left())
+
+
+def interrupted_undo(error: BaseException, moves: Renames, made: "list[Path]", clean: str = "unchanged") -> Interrupted:
+    """Where a Ctrl-C leaves a write ERROR stopped, however far its undo
+    went, read off the disk: "left", naming what ERROR already did, what
+    each of MOVES that stands left where it put it, each of MADE (what the
+    write created) still there, and what was moved away with nothing in its
+    place; CLEAN when there is none of these. The one account of it, for
+    the registry's undo and the hook tree's (`agent_hooks_staging`)."""
+    named = [*getattr(error, "leftovers", ()), *made, *moves.left()]
+    left = [path for path in dict.fromkeys(named) if os.path.lexists(path)]
+    missing = [*getattr(error, "missing", ()), *moves.gone(made)]
+    return Interrupted("left" if left or missing else clean, left, missing=missing)
 
 
 def _raise_with_leftovers(registry: Path, error: Exception, stuck: "list[tuple[Path, OSError]]",

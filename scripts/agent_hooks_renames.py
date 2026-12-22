@@ -104,6 +104,11 @@ class Renames:
         """Where each move that stands left what it moved."""
         return [move.target for move in self.standing() if os.path.lexists(move.target)]
 
+    def gone(self, made: "list[Path]") -> "list[Path]":
+        """What was there before (none of MADE, the write's own files) that a
+        move that stands took away, with nothing in its place."""
+        return [move.source for move in self.standing() if move.source not in made and not os.path.lexists(move.source)]
+
 
 def new_file(directory: Path, prefix: str, made: "list[Path]") -> "tuple[int, Path]":
     """A new file in DIRECTORY named PREFIX and a random part, open for

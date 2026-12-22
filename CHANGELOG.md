@@ -3067,9 +3067,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `--uninstall` (`left a handler under <event> in <registry>: it names
     <tree>, and is not a command this installer writes`), by their dry runs
     (`would leave a handler under …`) and by `--check` (`found a handler
-    under …`); `--check --strict` now fails when it names a hook script of
-    the tree, which would run twice (`a handler under Stop names stop.sh
-    and is not ours: an install leaves it, remove it by hand`). Every
+    under …`); `--check --strict` now fails on it (`a handler under Stop
+    names the installed hook tree and is not ours: an install leaves it,
+    remove it by hand`). A handler names the tree if and only if its
+    command holds, quotes aside, the path of that client's tree (absolute,
+    or from the home directory as `~`, `$HOME` or `${HOME}`), starting and
+    ending where a path does. Every
     command an installer writes is
     read back as ours whatever HOME holds (`$USER`, `${HOME}`, `~`, a
     backslash, a quote, a space, `;`, `*`, `é`, a leading `-`, a backtick,
@@ -3137,8 +3140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `left part way` until its files are removed, and its line names every
     hook file still there, as a failed removal does (`interrupted; left
     part way: codex (left behind:
-    <hooks>/velesdb-memory/session-start.sh, ...)`). A second Ctrl-C while a write is put
-    back stops the put-back there and names what it left and what is
+    <hooks>/velesdb-memory/session-start.sh, ...)`). A Ctrl-C while a write
+    is put back, whether an error or a Ctrl-C stopped it, stops the
+    put-back there and names what it left and what is
     missing (`left part way: codex (left behind:
     <hooks>/.velesdb-memory.previous-<pid>; missing:
     <hooks>/velesdb-memory)`).

@@ -33,8 +33,10 @@ It holds other people's hooks, a theme, permissions, a status line. This tool
 touches exactly the entries that are ours: a hook command is ours if and only
 if it is byte-identical to a command an installer wrote, or a release's
 by-hand instructions gave, for a file directly in the installed hook tree. Any
-other handler stays in place; every mode names one that names the tree, and
-`--check --strict` fails on one that names a hook script of it.
+other handler stays in place. One names the tree if and only if its command
+holds, quotes aside, the path of that client's tree (absolute, or from the home
+directory as `~`, `$HOME` or `${HOME}`), starting and ending where a path does:
+every mode names each such handler, and `--check --strict` fails on it.
 
 The merge works at HOOK granularity, never at group granularity: on a real
 machine `SessionStart` held a foreign hook and ours in the SAME group, so
@@ -55,7 +57,7 @@ repository (#2337).
 
 Usage:
     python3 scripts/sync-agent-hooks.py --check                    # Claude; drift fails
-    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent and rival handlers fail too
+    python3 scripts/sync-agent-hooks.py --check --strict           # Claude; absent, or not ours and naming the tree, fails
     python3 scripts/sync-agent-hooks.py --install --client codex   # repo -> ~/.codex
     python3 scripts/sync-agent-hooks.py --install --client windsurf # repo -> ~/.codeium/windsurf
     python3 scripts/sync-agent-hooks.py --install --client all     # every supported client
@@ -122,7 +124,6 @@ from agent_hooks_registry import (  # noqa: E402,F401
     owned_hooks,
     read_settings,
     registered_scripts,
-    rival_handlers,
     settings_path,
     settings_refusal,
     settings_write_target,
@@ -487,6 +488,11 @@ def _missing_jq(installed: bool) -> "list[str]":
     return ["runtime dependency missing: jq"]
 
 
+#: What `--check --strict` says of each handler that names the tree and is not ours.
+_REFUSED_BY_STRICT = ("a handler under {event} names the installed hook tree and is not ours: "
+                      "an install leaves it, remove it by hand")
+
+
 def run_check(strict: bool, client: str = "claude") -> int:
     unsafe = _link_refusal(client)
     if unsafe is not None:
@@ -505,7 +511,7 @@ def run_check(strict: bool, client: str = "claude") -> int:
         + extras
         + extra_entries
         + dependency
-        + (absent + rival_handlers(kept, client) if strict else [])
+        + (absent + [_REFUSED_BY_STRICT.format(event=event) for event in kept] if strict else [])
     )
     if problems:
         print(
@@ -785,7 +791,7 @@ def parse_arguments(argv: "list[str] | None") -> argparse.Namespace:
         "when it is not given) under DIR, nothing installed",
     )
     parser.add_argument("--strict", action="store_true", help="with --check: absent fails too, and so does a "
-                        "handler that names a hook script of the tree and is not ours")
+                        "handler that names the client's hook tree and is not ours")
     parser.add_argument("--dry-run", action="store_true", help="report, write nothing")
     parser.add_argument(
         "--client",

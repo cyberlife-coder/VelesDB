@@ -15,8 +15,9 @@ No shell is parsed, so no shell construct (a heredoc, a line continuation,
 an array, a function body, a brace or an empty expansion) can make a user's
 handler ours. Any other command, however close (an option added, another
 quoting, `~` for the home directory, a second command), is not ours: an
-install and an uninstall leave it in place and name it, and its files are
-never removed for it.
+install and an uninstall leave it in place, and its files are never removed
+for it. One that names our tree (`names_tree`, the one test of it) is named
+by every mode, and fails `--check --strict`.
 
 It ships beside the installer, as the registry half does (`BUNDLED_RESOURCES`).
 """
@@ -51,6 +52,10 @@ _DEVIN_TREE = ".config/devin/hooks/velesdb-memory"
 
 #: A path every shell reads as itself when it is not quoted.
 _BARE = re.compile(r"[\w@%+=:,./-]+")
+
+#: A character that carries a file name on: beside one, a tree's path is
+#: part of another path.
+_NAME = r"[\w.+~@%-]"
 
 
 def written_command(tree: Path, script: str) -> str:
@@ -99,3 +104,20 @@ def documented_script(command: object, tree: Path, scripts: "Iterable[str]") -> 
     by-hand instructions name) that COMMAND is a documented command of,
     byte for byte; `None` for any other command."""
     return next((script for script in scripts if command in documented_commands(tree, script)), None)
+
+
+def names_tree(command: object, tree: Path) -> bool:
+    """Whether COMMAND names TREE: it holds, quotes aside, the path of TREE
+    (absolute, or from the home directory as `~`, `$HOME` or `${HOME}`),
+    starting and ending where a path does (no `_NAME` on either side)."""
+    if not isinstance(command, str):
+        return False
+    spellings, home = [str(tree), tree.as_posix()], Path.home()
+    if home in tree.parents:
+        spellings += [f"{start}/{tree.relative_to(home).as_posix()}" for start in ("~", "$HOME", "${HOME}")]
+    paths = "|".join(re.escape(_unquoted(spelling)) for spelling in spellings)
+    return re.search(rf"(?<!{_NAME})(?:{paths})(?!{_NAME})", _unquoted(command)) is not None
+
+
+def _unquoted(text: str) -> str:
+    return text.replace("'", "").replace('"', "")

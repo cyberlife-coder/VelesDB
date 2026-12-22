@@ -212,7 +212,8 @@ class AnythingElseIsNotOurs(_Written):
         self.assertEqual(kept, {"Notification": [{"hooks": [{"type": "command", "command": c} for c in theirs]}]})
         line = (f"  left a handler under Notification in {self.registry}: it names {self.tree}, "
                 "and is not a command this installer writes\n")
-        self.assertEqual(out.count(line), len(theirs), out)
+        naming = [command for command in theirs if "/.config/devin/" not in command]
+        self.assertEqual(out.count(line), len(naming), "Devin's tree is not this client's: " + out)
         self.assertIn("  removed 4 entr(y/ies)", out)
 
     def test_a_dry_run_says_it_would_leave_them(self) -> None:

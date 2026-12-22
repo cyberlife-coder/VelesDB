@@ -152,7 +152,7 @@ granularity (a foreign hook may share a group with ours), backs
 contents. Three more modes are worth knowing:
 
 ```bash
-python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact; absent and rival handlers fail
+python3 scripts/sync-agent-hooks.py --check --strict   # in step / drifted / absent, per artefact; absent, or not ours and naming the tree, fails
 python3 scripts/sync-agent-hooks.py --install --dry-run # say what would change, write nothing
 python3 scripts/sync-agent-hooks.py --uninstall         # remove ours, and only ours
 ```
@@ -166,11 +166,16 @@ Devin, `bash "$HOME/.config/devin/hooks/velesdb-memory/<script>"`. So
 `--install` replaces a by-hand entry with its own, and `--uninstall` removes
 it. No shell is parsed: an edited command (an option added, `~` or, but in
 Devin's form, `$HOME` for the home directory, a second command, a heredoc, a
-line continuation) is not ours, and both leave it in place, an install adding its own entry beside it. Every mode
-names each such handler that names the tree (`left a handler under Stop in
+line continuation) is not ours, and both leave it in place, an install adding
+its own entry beside it. Such a handler *names the tree* if and only if its
+command holds, quotes aside, the path of that client's hook tree (absolute, or
+from the home directory as `~`, `$HOME` or `${HOME}`), starting and ending
+where a path does (no letter, digit or one of `_.+~@%-` beside it): `/backup/Users/you/.claude/hooks/velesdb-memory`,
+`…/velesdb-memory-old`, another client's tree and a project's own copy are
+other paths. Every mode names each one that does (`left a handler under Stop in
 <registry>: it names <tree>, and is not a command this installer writes`;
-`--check` says `found`), and `--check --strict` fails when it names one of the
-hook scripts, which would run twice: remove it by hand. `--uninstall` keeps
+`--check` says `found`), and `--check --strict` fails on it, whatever it runs
+there: a hook it runs would run twice. Remove it by hand. `--uninstall` keeps
 every file this repository does not ship that only such a handler runs, and
 names that file too. What an installer writes is read back as ours whatever
 HOME holds (`$USER`, `${HOME}`, a quote, a space, a backtick).
@@ -199,8 +204,8 @@ Ctrl-C anywhere after it — the rename completing, its cleanup, its report —
 says the client is done (`interrupted; installed: codex`, `interrupted;
 staged: ...`; an uninstall whose hook files are not all gone yet, left part
 way) and names every path left behind, every hook file an interrupted
-uninstall left included, and a second Ctrl-C while a write is put back
-names what it left and what is missing. **On Windows, which has no `flock`,
+uninstall left included, and a Ctrl-C while a write is put back, whether an
+error or a Ctrl-C stopped it, names what it left and what is missing. **On Windows, which has no `flock`,
 runs are not locked against each other**: do not run two at once there (two
 runs staging one `DIR` can both write in it; the one whose move finds the
 other's tree removes only its own, and its line names the other run's trees
@@ -272,8 +277,10 @@ be relative to for a global install):
 ```
 
 A later `--install` replaces these entries with its own, and `--uninstall`
-removes them. Until then `--check` calls each one `drifted`: it runs the same
-script, spelled as the installer does not write it.
+removes them. Until then `--check` calls each one `drifted` (it runs the same
+script, spelled as the installer does not write it), unless the installer
+quotes that path too: with a space in your home directory's path, say, the two
+commands are the same, and the entry is `in step`.
 
 </details>
 

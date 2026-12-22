@@ -61,7 +61,12 @@ def _renames(tree: ast.AST) -> "list[str]":
     """Every rename TREE makes or names, whatever it imported it as: one of
     `RENAMERS` (called or not), `getattr` or a star import giving one, and a
     call of a `.rename`/`.replace` method with one argument (a path's;
-    `str.replace` takes two, and so does the primitive's own `rename`)."""
+    `str.replace` takes two, and so does the primitive's own `rename`).
+
+    These spellings and no more (`test_the_scan_finds_each_way_to_rename`
+    lists them): it keeps an honest edit on the primitive, and does not
+    follow a name rebound by assignment, `importlib`, `eval`, a computed
+    `getattr` name, or a rename made by a program it runs."""
     names = _imported(tree)
     return [f"{found} at line {node.lineno}" for node in ast.walk(tree)
             for found in (_named_rename(node, names), _method_rename(node), _hidden_rename(node)) if found]
