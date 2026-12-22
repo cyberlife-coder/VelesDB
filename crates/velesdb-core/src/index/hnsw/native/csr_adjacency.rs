@@ -254,8 +254,10 @@ pub(crate) struct CsrStats {
     pub(crate) work: u64,
     /// Writes stamped on a node.
     pub(crate) writes: u64,
-    /// Distinct nodes dirtied: the writes that brought a rebuild closer.
-    pub(crate) dirtied: u64,
+    /// Dirty marks: a node's first write in an epoch, so at most one per
+    /// node per epoch — the writes that brought a rebuild closer. A node
+    /// written again in a later epoch is marked again.
+    pub(crate) dirty_marks: u64,
     /// Builds started, published or not.
     pub(crate) attempts: u64,
 }
@@ -286,7 +288,7 @@ struct StatCounters {
     builds: AtomicU64,
     work: AtomicU64,
     writes: AtomicU64,
-    dirtied: AtomicU64,
+    dirty_marks: AtomicU64,
     attempts: AtomicU64,
 }
 
@@ -413,7 +415,7 @@ impl CsrState {
         if stamp.swap(epoch, Ordering::AcqRel) < epoch {
             self.dirty_nodes.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
-            self.stats.dirtied.fetch_add(1, Ordering::Relaxed);
+            self.stats.dirty_marks.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(test)]
         self.stats.writes.fetch_add(1, Ordering::Relaxed);
@@ -605,7 +607,7 @@ impl CsrState {
             builds: self.stats.builds.load(Ordering::Relaxed),
             work: self.stats.work.load(Ordering::Relaxed),
             writes: self.stats.writes.load(Ordering::Relaxed),
-            dirtied: self.stats.dirtied.load(Ordering::Relaxed),
+            dirty_marks: self.stats.dirty_marks.load(Ordering::Relaxed),
             attempts: self.stats.attempts.load(Ordering::Relaxed),
         }
     }

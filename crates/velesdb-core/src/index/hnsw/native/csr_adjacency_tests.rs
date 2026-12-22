@@ -123,6 +123,29 @@ fn readers_rebuild_only_past_the_dirty_fraction() {
 }
 
 #[test]
+fn a_node_is_marked_dirty_once_per_epoch_however_often_it_is_written() {
+    let (lists, state) = ring(4);
+    write(&lists, &state, 0, 2);
+    write(&lists, &state, 0, 3);
+    let counts = state.stats();
+    assert_eq!(
+        (counts.writes, counts.dirty_marks),
+        (6, 4),
+        "a rewrite was marked"
+    );
+
+    assert!(state.rebuild(&lists));
+    write(&lists, &state, 0, 1);
+    write(&lists, &state, 0, 2);
+    let counts = state.stats();
+    assert_eq!(
+        (counts.writes, counts.dirty_marks),
+        (8, 5),
+        "the next epoch marks the node once again"
+    );
+}
+
+#[test]
 fn writes_below_the_floor_do_not_rebuild() {
     let (lists, state) = ring(16);
     state.refresh(&lists);
