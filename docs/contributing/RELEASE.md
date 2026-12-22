@@ -121,7 +121,7 @@ complete release prints no file line and `Bumped 0`. A release changes the versi
 of a line a rule dates, only where its version moves (the rule for dates is
 stated once, under "One rule for both trains" below: any
 other `Last updated:` date is the content's review date, which a release
-leaves as it is) and, on a workspace release, the clause of the `ROADMAP.md`
+leaves as it is and a pull request moves forward) and, on a workspace release, the clause of the `ROADMAP.md`
 header on the packages published before (below); every other byte of a file, its line ends included, stays
 as it was. The stamp guard, the sync check, the
 docs freshness guard and the release check (`scripts/check-release-version.py`,
@@ -316,9 +316,10 @@ in a migration note is accepted, bullets that name history may be
 reordered, and a sentence naming the current version may be deleted, as a
 whole page may. A stale current claim in prose is still refused wherever it
 stands: the docs freshness guard reads it, and the bumpers' idempotence run
-below rewrites it. A `Last updated` footer is a stamp, and only the bumpers
-write it: a docs pull request does not refresh it by hand. Every other line
-is prose, and the guard does not read it: a sentence written next to a
+below rewrites it. The versions of a `Last updated` footer are stamps, and
+only the bumpers write them; its date, when no rule dates the line, is the
+one part of a stamp line a docs pull request moves by hand, forward only
+(below). Every other line is prose, and the guard does not read it: a sentence written next to a
 stamp, or a paragraph moved past one, is no stamp edit.
 
 The head page holds the stamps of the page the bumpers write from the base,
@@ -342,21 +343,27 @@ version of the root `Cargo.toml`, and the version
 `crates/velesdb-memory/Cargo.toml` declares for the memory train. On a line
 both trains write (the Node addon's README footer names both), the two runs
 are composed. A line a rule dates takes the day the bumper runs, and only
-where its version moves. The rules that date a line are those of each
-train's `Last updated:` header, which names the version in the parenthesis
-or after the dash that follows its date (`Last updated: <date> (vX.Y.Z`,
-`(…; velesdb-memory X.Y.Z)`, `— VelesDB vX.Y.Z`); every other `Last
-updated:` date, the one of an `Applies to:` footer included, is the date the
-content was last reviewed: no release moves it, and the docs freshness guard
-checks it on the pages at the root of `docs/` (`--guard stamp`). One clock dates and checks: the bumpers write the
-UTC day, and the day is accepted if it exists, is not before the day the page
-had and not after the UTC day the guard runs (a commit's date is no bound: a
-pull request is checked on GitHub's merge commit, and a release can be bumped
-and checked before it is committed). On a line the rule writes no date on,
-such as a guide's `*Version X.Y.Z -- Last updated: …*` header, and on a dated
-line whose version does not move, the date stays the one the page had. A
-release of either train is therefore accepted, since it is what the script
-writes.
+where its version moves. Two rules date a line, one per train, each reading
+what comes right after `Last updated: <date>`. The workspace's: a parenthesis
+that opens with `vX.Y.Z` or holds `VelesDB vX.Y.Z`, or a dash followed at
+once by `vX.Y.Z` or `VelesDB vX.Y.Z`. The memory train's: a parenthesis that
+holds `velesdb-memory X.Y.Z`. A line with another word between the date and
+the version (the `— covers vX.Y.Z (current)` header of `ROADMAP.md`, an
+`Applies to:` footer) is in neither form. Every such other `Last updated:`
+date is the date the content was last reviewed: no release moves it, and a
+pull request may, on its own or beside a release. The stamp guard accepts the
+edit when the date is all that differs from the line the bumpers write, and
+the new date exists, is not earlier than the one the page had and is not after
+the UTC day the guard runs. The docs freshness guard checks that the pages at
+the root of `docs/` carry such a date (`--guard stamp`). One clock dates and
+checks: the bumpers write the UTC day, and the day is accepted if it exists,
+is not before the day the page had and not after the UTC day the guard runs (a
+commit's date is no bound: a pull request is checked on GitHub's merge commit,
+and a release can be bumped and checked before it is committed). On a line the
+rule writes no date on, such as a guide's `*Version X.Y.Z -- Last updated: …*`
+header, and on a dated line whose version does not move, the bumpers keep the
+date the page had. A release of either train is therefore accepted, since it
+is what the script writes.
 
 So is a stale stamp brought up to date by running the bumper at the current
 version: a line a release missed is fixed by the tool that owns it, never by
@@ -368,8 +375,8 @@ sentence included, and a dated line takes the day of the run only where its
 version moves, whichever train runs. A stale stamp of a changed page is
 refused until that run writes it. Any other edit of a stamp line is refused,
 on `main` and on `develop` alike: a stamp set by hand to any value but the
-one its bumper writes, half of a line brought up, a date changed on a stamped
-line (the `*Version X.Y.Z -- Last updated: …*` header of a guide included),
+one its bumper writes, half of a line brought up, a date changed on a
+line a rule dates, a review date set back or to a day not yet come,
 a word added on a stamped line, a stamp set to the other train's version, a
 line that names a memory version as history, an owner going back, a stamp
 added, removed or moved past another. So the manifest and the stamps go in

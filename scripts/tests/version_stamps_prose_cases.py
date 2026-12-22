@@ -79,7 +79,7 @@ class ProseRuleTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("a stamp removed", out)
         guide = {"docs/GUIDE.md": "# Guide\n\n" + FOOTER.format("8.2.0")}
-        code, out = self.verdict(guide, {"docs/GUIDE.md": "# Guide\n\n" + FOOTER.format("8.2.0").replace("2026-11-11", "2026-11-12")})
+        code, out = self.verdict(guide, {"docs/GUIDE.md": "# Guide\n\n" + FOOTER.format("8.2.0").replace("Last updated", "Refreshed")})
         self.assertEqual(code, 1, out)
         self.assertIn("no owning version changes", out)
 

@@ -2011,8 +2011,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `crates/velesdb-memory/Cargo.toml` for the memory train, both runs
   composed on a line they share), in the same order. A release of either
   train is accepted, and so is a stale line brought up by running the bumper
-  at the current version; a stamp edited by hand, removed, or moved past
-  another stamp is refused. Prose is not read: a stamp moved past a
+  at the current version; a stamp edited by hand (a review date moved
+  forward aside, below), removed, or moved past another stamp is refused. Prose is not read: a stamp moved past a
   paragraph, or a sentence written beside it, is no stamp edit. A stamp a
   diff adds (a second copy of a footer, a new page with an `Applies to:`
   footer) is accepted when it is exactly the line the bumpers write at the
@@ -2030,8 +2030,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a migration note or an ADR, bullets naming history reordered, and a
   sentence naming the current version deleted are accepted on either train.
   A stale current claim in prose is still refused, by the docs freshness
-  guard and by the guard's pass over the tree. A `Last updated` footer stays
-  a stamp only a bumper writes.
+  guard and by the guard's pass over the tree. The versions of a `Last updated`
+  footer stay stamps only a bumper writes.
 - **A stale stamp is refused anywhere in the tree** (tooling, 2026-12-18).
   In `--base` mode the stamp guard also runs both bumpers at the head's own
   versions over every Markdown page of the tree (CHANGELOGs aside), in
@@ -2185,13 +2185,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every CRLF file it touched into an LF one and its diff held every line.
   `scripts/doc_sources.py` now writes each line back with the end it had
   (`write_page`). A release changes the versions it writes, the date of
-  a line a rule dates (a train's `Last updated: <date> (vX.Y.Z` header),
-  only where its version moves, and, on a workspace release, the
+  a line a rule dates (one whose version comes right after its
+  `Last updated:` date, in a parenthesis or after a dash, in the forms the
+  release guide lists), only where its version moves, and, on a workspace release, the
   `ROADMAP.md` header's clause on the packages published before, and keeps
   every other byte, line ends included: any other `Last updated:` date, an
   `Applies to:` footer's included, is the content's review date, which no
-  release moves (`docs/contributing/RELEASE.md`, "One rule for both
-  trains"). Each file is
+  release moves and a pull request moves forward by hand: the stamp guard
+  accepts it when nothing else of the line differs from what the bumpers
+  write and the new date exists, is not before the old one and is not after
+  the UTC day (`docs/contributing/RELEASE.md`, "One rule for both trains"). Each file is
   replaced at once, through a temporary file synced beside it, so an
   interrupted write leaves it as it was; a page that is a symbolic link is
   written through it, the link left a link (a page and a link to it are

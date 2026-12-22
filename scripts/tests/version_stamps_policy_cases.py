@@ -106,11 +106,68 @@ class BumperPolicyTests(unittest.TestCase):
                         self.assertIn("not a day the release ran", out)
 
     def test_a_dated_line_whose_version_does_not_move_keeps_its_day(self):
-        base = "# Parity\n\n" + PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0")
-        repo = self.repo({PARITY: base})
-        repo.write({PARITY: base.replace("2026-11-09", bump.release_day().isoformat())})
-        code, out = repo.verdict()
-        self.assertEqual(code, 1, out)
+        # Each form a rule dates, of either train: its day is the release's,
+        # never a review date moved by hand.
+        for line in (
+            PARITY_LINE.format("2026-11-09", "8.2.0", "0.18.0"),
+            "Last updated: 2026-11-09 (VelesDB v8.2.0)\n",
+            "**Last updated:** 2026-11-09 — VelesDB v8.2.0\n",
+            "Last updated: 2026-11-09 (the addon; velesdb-memory 0.18.0)\n",
+        ):
+            with self.subTest(line=line):
+                base = "# Parity\n\n" + line
+                repo = self.repo({PARITY: base})
+                repo.write({PARITY: base.replace("2026-11-09", bump.release_day().isoformat())})
+                code, out = repo.verdict()
+                self.assertEqual(code, 1, out)
+                self.assertIn("no owning version changes in this diff", out)
+
+    #: Lines that hold a stamp and a review date, `{day}`, at workspace `{v}`: no rule dates them.
+    REVIEWED = {
+        "docs/GUIDE.md": "Last updated: {day} · Applies to: velesdb-core {v}\n",
+        "docs/guides/SEARCH_MODES.md": "*Version {v} -- Last updated: {day}*\n",
+        "ROADMAP.md": ROADMAP_HEADER.replace("2026-10-30", "{day}").replace("8.2.0", "{v}"),
+        "docs/LONG.md": "Released 2026-01-01. **Last updated**: {day} · Applies to: velesdb-core {v}\n",
+    }
+
+    def reviewed(self, rel: str, head: str, *, base: str = "2026-11-09", released: "str | None" = None) -> "tuple[int, str]":
+        """The verdict on a diff that takes `rel` from its line dated `base` to the line `head`."""
+        repo = self.repo({rel: "# Page\n\n" + self.REVIEWED[rel].format(day=base, v="8.2.0")})
+        repo.write({rel: "# Page\n\n" + head, **({"Cargo.toml": workspace_manifest(released)} if released else {})})
+        return repo.verdict()
+
+    def test_a_review_date_no_rule_dates_moves_forward_by_hand(self):
+        # r20 L1: the date a page was last reviewed could be moved by nobody,
+        # neither in a pull request nor beside a release's bump.
+        today = bump.release_day().isoformat()
+        for rel, line in self.REVIEWED.items():
+            for day in ("2026-11-10", today):
+                with self.subTest(page=rel, day=day):
+                    self.assertEqual(self.reviewed(rel, line.format(day=day, v="8.2.0")), self.PASSED)
+        # In a release, on the lines its rules write without a date.
+        for rel in ("docs/GUIDE.md", "docs/guides/SEARCH_MODES.md"):
+            with self.subTest(released=rel):
+                self.assertEqual(self.reviewed(rel, self.REVIEWED[rel].format(day=today, v="8.3.0"), released="8.3.0"), self.PASSED)
+        guide = self.REVIEWED["docs/GUIDE.md"]
+        self.assertEqual(self.reviewed("docs/GUIDE.md", guide.format(day="May 2, 2026", v="8.2.0"), base="May 1, 2026"), self.PASSED)
+
+    def test_a_review_date_that_goes_back_or_has_not_come_is_refused(self):
+        for rel, line in self.REVIEWED.items():
+            for day in ("2026-11-08", "2999-01-01", "2026-13-45"):
+                with self.subTest(page=rel, day=day):
+                    code, out = self.reviewed(rel, line.format(day=day, v="8.2.0"))
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("its date is not a day the page was reviewed (not before 2026-11-09, the page's, not after", out)
+
+    def test_anything_else_on_a_reviewed_line_stays_the_bumpers(self):
+        today = bump.release_day().isoformat()
+        for rel, line in self.REVIEWED.items():
+            for head in (line.format(day=today, v="8.1.0"), line.format(day=today, v="8.2.0").replace("ast updated", "ast  updated")):
+                with self.subTest(page=rel, head=head):
+                    self.assertEqual(self.reviewed(rel, head)[0], 1)
+        # Another date of the line is no review date.
+        long = self.REVIEWED["docs/LONG.md"].format(day="2026-11-09", v="8.2.0")
+        self.assertEqual(self.reviewed("docs/LONG.md", long.replace("2026-01-01", "2026-01-02"))[0], 1)
 
     def test_a_floor_is_prose_on_either_train(self):
         # r5 M3: the memory floor was refused by name, the workspace one read

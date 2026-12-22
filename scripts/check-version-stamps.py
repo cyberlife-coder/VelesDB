@@ -41,7 +41,10 @@ Two modes:
     the head, both trains composed on a line they share; where a rule dates
     the line, which it does only when the line's version moves, the day is
     one that exists, not before the page's, not after the UTC day the guard
-    runs (the bumpers' clock), and any other date is kept. A release is
+    runs (the bumpers' clock), and any other date is kept, but for one: the
+    review date, the date of a `Last updated:` header on a line no rule
+    dates, may move by hand to a later day not after the UTC day the guard
+    runs, the rest of the line being what the bumpers write. A release is
     therefore accepted, and so is a stale line brought up by running the
     bumper at the current version. Last, both bumpers run at the head's own
     versions over every page of the registry `bump_version.stamp_pages`
@@ -76,7 +79,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from doc_sources import MANIFESTS, declared_version, decode, read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
-from doc_version_claims import MEMORY as SOURCE_MEMORY, WORKSPACE as SOURCE_WORKSPACE  # noqa: E402
+from doc_version_claims import LAST_UPDATED, MEMORY as SOURCE_MEMORY, STAMP_SHAPES, WORKSPACE as SOURCE_WORKSPACE  # noqa: E402
 from git_paths import git_fields, tracked_paths  # noqa: E402
 from utf8_console import utf8_streams  # noqa: E402
 
@@ -451,10 +454,25 @@ def _edit_why(verdict: Verdict, before: str, written: str, line: str, place: "tu
     """
     dated, trains = place
     if not dated:
-        return "" if line == written else _hand_edit_why(verdict, before, written, line, trains)
+        return "" if line == written else _reviewed_why(verdict, before, written, line, trains)
     if _undated(line) == _undated(written):
         return _off_day(line, before, BUMPER.release_day())
     return _hand_edit_why(verdict, before, written, line, trains)
+
+
+def _reviewed_why(verdict: Verdict, before: str, written: str, line: str, trains: "set[str]") -> str:
+    """Why a line that is not the one the bumpers write is refused, or "" when only its review date moved, to a day it could have."""
+    header, first = _review_header(line), _review_header(written)
+    if header and first and line.replace(header, _undated(header), 1) == written.replace(first, _undated(first), 1):
+        return _off_day(header, _review_header(before), BUMPER.release_day(), "the page was reviewed")
+    return _hand_edit_why(verdict, before, written, line, trains)
+
+
+def _review_header(line: str) -> str:
+    """The `Last updated: <date>` of a line no rule dates, or "": the rules that date are the table's (`StampShape.dated`)."""
+    header = re.search(LAST_UPDATED, line)
+    ruled = any(shape.dated and shape.pattern.search(line) for shape in STAMP_SHAPES.values())
+    return header.group() if header and not ruled else ""
 
 
 def _hand_edit_why(verdict: Verdict, before: str, written: str, line: str, trains: "set[str]") -> str:
@@ -469,8 +487,8 @@ def _hand_edit_why(verdict: Verdict, before: str, written: str, line: str, train
     return "it carries " + "; ".join(stray) if stray else f"{_not_written(verdict)}: {written.strip()!r}"
 
 
-def _off_day(line: str, before: str, latest: datetime.date) -> str:
-    """Why the day of a line a release dates is no day it could have run, or "".
+def _off_day(line: str, before: str, latest: datetime.date, what: str = "the release ran") -> str:
+    """Why the date of `line` is no day `what` could have happened on, or "".
 
     Not before the day the page had (`before`), not after the UTC day the
     guard runs, and a day that exists.
@@ -479,7 +497,7 @@ def _off_day(line: str, before: str, latest: datetime.date) -> str:
     if day is not None and (first is None or day >= first) and day <= latest:
         return ""
     floor = f"not before {first}, the page's, " if first else ""
-    return f"its date is not a day the release ran ({floor}not after {latest}, today in UTC)"
+    return f"its date is not a day {what} ({floor}not after {latest}, today in UTC)"
 
 
 def _positional_strays(line: str, written: str, owners: "dict[str, str]") -> "list[str]":
