@@ -3863,6 +3863,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request; `scripts/tests/test_docs_only_reach.py` fails if a condition
   comes back on the way to one of them. The compile and test steps of the
   job keep the filter.
+- **CI: a page a Rust test reads is not docs-only** (ci, 2026-12-22). The
+  tests of the storage format, `$score` variables, fusion, migration source
+  and use-case pages, and of the committed `docs/openapi.json` and
+  `docs/openapi.yaml`, run in the jobs a docs-only pull request skips, so an
+  edit that broke one of those files and touched nothing else merged green
+  and failed later. The path filter now starts the heavy jobs for them, and
+  `scripts/tests/test_docs_only_reach.py` derives the list from the sources
+  of `crates/`.
 - **A version stamp is the line a bumper writes, and the stamp guard holds
   it to that on both trains** (tooling, 2026-12-18).
   `scripts/check-version-stamps.py --base` refused every added line its own

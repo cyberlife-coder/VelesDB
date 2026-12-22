@@ -148,7 +148,8 @@ jobs:
   # minute instead of a full build: it diffs base..head and reports
   # `relevant=false` when every changed file is docs-only (a root-level
   # *.md/*.txt, any AGENTS.md, or anything under docs/ except docs/reference/,
-  # which the push trigger treats as CI-relevant). Heavy jobs `needs:` it and AND its
+  # which the push trigger treats as CI-relevant, and the pages a heavy job
+  # replays or tests). Heavy jobs `needs:` it and AND its
   # output into every step-level `if:`, then no-op in success — never via a
   # job-level `if:`, which would report `skipped` and break the ci-success
   # chain that demands `success` (#2232). Fail-safe direction: any diff
@@ -212,6 +213,16 @@ jobs:
               # Held to PAGES by scripts/tests/test_replay_doc_commands.py.
               docs/guides/SERVER_REST_TOUR.md) relevant=true ;;
               docs/guides/SEARCH_MODES.md) relevant=true ;;
+              # A page a Rust test reads is not docs-only either: the tests run
+              # in the heavy jobs. The list is what the sources of crates/ name,
+              # held to them by scripts/tests/test_docs_only_reach.py.
+              docs/STORAGE_FORMAT.md) relevant=true ;;
+              docs/VELESQL_SPEC.md) relevant=true ;;
+              docs/guides/CORE_SPARSE_AND_FUSION.md) relevant=true ;;
+              docs/guides/MIGRATE_SOURCES.md) relevant=true ;;
+              docs/guides/USE_CASES.md) relevant=true ;;
+              docs/openapi.json) relevant=true ;;
+              docs/openapi.yaml) relevant=true ;;
               docs/*) ;;                            # other docs are docs-only
               AGENTS.md|*/AGENTS.md) ;;             # agent instructions are never compiled — docs-only anywhere
               *.md|*.txt)

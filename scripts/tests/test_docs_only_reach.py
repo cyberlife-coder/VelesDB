@@ -2,7 +2,7 @@
 
 `ci.yml`'s `code-changed` job classes a diff as docs-only when it touches
 nothing but root `*.md`/`*.txt`, an `AGENTS.md`, or `docs/**` outside
-`docs/reference/`. The heavy jobs and-combine its output into each of their
+`docs/reference/` and the pages it names. The heavy jobs and-combine its output into each of their
 steps, and on such a diff those steps do not run.
 
 Three guards of the `lint` job judge exactly those files:
@@ -22,13 +22,24 @@ What is held here: no `if:` stands between a pull request and those guards.
 Not on the step that runs one, not on a checkout of its job (a guard with
 no tree to read crashes, `test_ci_gate_reachability` holds that side), and
 the job's own `if:` does not read the filter.
+
+The Rust tests run in the heavy jobs, and some hold a page to the code: the
+edit that breaks such a page must not be docs-only, or it is the one edit that
+skips its test. `pages_read` lists the files of `docs/` the sources of
+`crates/` name, and the filter, run as bash runs it, must answer `true` to
+each. It reads the two ways the sources name one: a string literal that is
+the whole path, and `docs_dir.join("<file>")`. Not held here:
+`velesql_doc_samples.rs` walks all of `docs/` for its `sql` fences, and a
+filter that answered for every page would no longer be one.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
 import unittest
+from pathlib import Path
 
 from scripts.tests import test_ci_gate_reachability as gates
 
@@ -42,6 +53,29 @@ JUDGE_PAGES = (
 )
 FILTER_JOB = "code-changed"
 JOB_IF_RE = re.compile(r"^ {4}if:\s*(.+)$", re.MULTILINE)
+
+#: How a Rust source names a file of `docs/` it reads. A message that quotes a path holds more than the path.
+WHOLE_PATH_RE = re.compile(r'"(?:\.\./)*(docs/[\w./-]+\.\w+)"')
+DOCS_DIR_RE = re.compile(r'\bdocs_dir\.join\("([\w./-]+)"\)')
+
+
+def pages_read(source: str) -> "set[str]":
+    """The files of `docs/` a Rust source names, relative to the repository."""
+    return set(WHOLE_PATH_RE.findall(source)) | {f"docs/{name}" for name in DOCS_DIR_RE.findall(source)}
+
+
+def pages_the_crates_read(root: Path) -> "dict[str, str]":
+    """Each file of `docs/` a source of `crates/` names, with the last source that does."""
+    sources = [path for path in sorted((root / "crates").rglob("*.rs")) if "target" not in path.parts]
+    return {page: str(path.relative_to(root)) for path in sources for page in pages_read(path.read_text(encoding="utf-8"))}
+
+
+def filter_answer(workflow_text: str, changed: str) -> str:
+    """What the filter's own `case` makes of ``changed``: `true` when it starts the heavy jobs."""
+    arms = workflow_text.split('case "$f" in', 1)[1].split("esac", 1)[0]
+    script = f'f="$1"; relevant=false\ncase "$f" in{arms}esac\necho "$relevant"\n'
+    done = subprocess.run(["bash", "-c", script, "filter", changed], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
 
 
 def on_the_way(steps: "list[str]", script: str) -> "list[str]":
@@ -106,6 +140,29 @@ class ConditionTests(unittest.TestCase):
             conditions_before(workflow(), "lint", "scripts/check-version-sync.py")
 
 
+class PagesReadTests(unittest.TestCase):
+    def test_each_way_a_source_names_a_page_is_read(self) -> None:
+        for source, page in (
+            ('include_str!("../../../docs/STORAGE_FORMAT.md")', "docs/STORAGE_FORMAT.md"),
+            ('root().join("../../docs/guides/A.md")', "docs/guides/A.md"),
+            ('repo_file("docs/guides/A.md")', "docs/guides/A.md"),
+            ('docs_dir.join("openapi.yaml")', "docs/openapi.yaml"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(pages_read(source), {page})
+
+    def test_a_message_a_comment_and_a_collection_name_no_page(self) -> None:
+        for source in ('"docs/A.md is stale"', "//! see `docs/A.md`", 'dir.path().join("docs")', 'join("README.md")'):
+            with self.subTest(source=source):
+                self.assertEqual(pages_read(source), set())
+
+    def test_the_answer_is_the_first_arm_that_matches(self) -> None:
+        text = 'case "$f" in\n docs/A.md) relevant=true ;;\n docs/*) ;;\n *) relevant=true ;;\nesac\n'
+        for changed, answer in (("docs/A.md", "true"), ("docs/B.md", "false"), ("src/lib.rs", "true")):
+            with self.subTest(changed=changed):
+                self.assertEqual(filter_answer(text, changed), answer)
+
+
 class DocsOnlyReachTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -122,6 +179,18 @@ class DocsOnlyReachTests(unittest.TestCase):
                     [],
                     f"{script} judges pages, and a condition keeps it from a pull request that changes only pages",
                 )
+
+    def test_a_page_a_test_reads_starts_the_heavy_jobs(self) -> None:
+        text = gates.CI_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(filter_answer(text, "docs/README.md"), "false", "the filter still knows a docs-only page")
+        pages = pages_the_crates_read(gates.REPO_ROOT)
+        # The page of each way of naming one: an empty or halved list would hold nothing.
+        for known in ("docs/STORAGE_FORMAT.md", "docs/guides/MIGRATE_SOURCES.md", "docs/openapi.json"):
+            self.assertIn(known, pages)
+        for page, source in sorted(pages.items()):
+            with self.subTest(page=page):
+                self.assertTrue((gates.REPO_ROOT / page).is_file(), f"{source} names a page that is not there")
+                self.assertEqual(filter_answer(text, page), "true", f"docs-only to ci.yml, and {source} reads it")
 
     def test_the_stamp_guard_is_given_the_base_of_the_diff(self) -> None:
         # One call, both passes: without `--base` only the structural one runs.
