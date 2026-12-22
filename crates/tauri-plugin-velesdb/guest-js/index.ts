@@ -1061,7 +1061,9 @@ export interface ScrollRequest {
   /** Cursor from a previous scroll (omit for the first batch): the
    * `nextCursor` string as received, or a number. */
   cursor?: string | number;
-  /** Number of points per batch. Default: 100. */
+  /** Number of points per batch, at most the database's
+   * `search.max_results`. Omitted: 100, or `search.max_results` when that
+   * is lower. */
   batchSize?: number;
   /** Optional metadata filter. */
   filter?: Record<string, unknown>;

@@ -81,11 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a `batch_size` of 0 is core's refusal too. A scroll that names no
   `batch_size` is not a request for 100 rows: it pages 100 rows, or
   `search.max_results` when that is lower (`SearchConfig::scroll_batch_size`)
-  — REST with `batch_size` omitted, Python's `scroll()` and `scroll_batch()`
-  (whose `batch_size` now defaults to `None`), Haystack's
-  `filter_documents`, the TypeScript SDK's episodic recall. The CLI `data export` and the
-  velesdb-memory embedding migration scroll in pages of at most the
-  ceiling.
+  — REST with `batch_size` omitted, Python's `Collection.scroll()` and the
+  `scroll_batch()` of a `Collection` and of a `GraphCollection`, the
+  LangChain and LlamaIndex `scroll()` (the `batch_size` of all five now
+  defaults to `None`), the Tauri `scroll_collection` (whose
+  `ScrollRequest::batch_size` is now an `Option`, `default_batch_size`
+  deprecated), Haystack's `filter_documents`, LlamaIndex's `clear()` and
+  `delete_nodes(filters=…)`, the TypeScript SDK's episodic recall. The CLI
+  `data scroll` and `.scroll` without a size read 20 rows within the same
+  ceiling, and `data export` and the velesdb-memory embedding migration
+  scroll in pages of at most it.
   An `AgentMemory` read on a `Database` (`semantic().query` and its
   filtered, excluding and explicit-quality forms,
   `episodic().recall_similar`, `recent` and `older_than`,

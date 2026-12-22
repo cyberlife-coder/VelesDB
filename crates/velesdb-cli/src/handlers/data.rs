@@ -313,7 +313,7 @@ pub fn handle_delete_points(path: &Path, collection: &str, ids: &[u64]) -> Resul
 pub fn handle_scroll(
     path: &Path,
     collection: &str,
-    batch_size: usize,
+    batch_size: Option<usize>,
     cursor: Option<u64>,
     format: &str,
 ) -> Result<()> {
@@ -325,7 +325,7 @@ pub fn handle_scroll(
     })?;
 
     let batch = col
-        .scroll_batch(cursor, batch_size, None)
+        .scroll_batch(cursor, crate::helpers::scroll_page(&db, batch_size), None)
         .map_err(|e| anyhow::anyhow!("Scroll failed: {e}"))?;
 
     if crate::output::is_machine(format) {

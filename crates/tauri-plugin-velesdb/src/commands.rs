@@ -610,8 +610,8 @@ pub async fn scroll_collection<R: Runtime>(
                 velesdb_core::observer::QueryOperationKind::Select,
             )?;
             let parsed_filter = crate::helpers::and_scope(parsed_filter, scope);
-            let batch =
-                coll.scroll_batch(request.cursor, request.batch_size, parsed_filter.as_ref())?;
+            let batch_size = db.config().search.scroll_batch_size(request.batch_size);
+            let batch = coll.scroll_batch(request.cursor, batch_size, parsed_filter.as_ref())?;
             Ok(ScrollResponse {
                 points: batch
                     .points

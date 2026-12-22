@@ -395,3 +395,15 @@ fn test_cmd_scroll_empty_collection_no_points() {
     let (db, _d) = vector_db("vecs", 4, 0);
     assert!(is_continue(&cmd_scroll(&db, &[".scroll", "vecs"])));
 }
+
+/// `.scroll` without a batch size reads pages of the database's ceiling when
+/// that is below the default 20; a batch size above the ceiling is refused.
+#[test]
+fn test_cmd_scroll_default_page_is_within_the_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::test_fixtures::seed_docs_capped(&dir, 5, 8);
+    assert_eq!(crate::helpers::scroll_page(&db, None), 5);
+    assert!(is_continue(&cmd_scroll(&db, &[".scroll", "docs"])));
+    let refused = cmd_scroll(&db, &[".scroll", "docs", "6"]);
+    assert!(error_msg(&refused).unwrap().contains("VELES-027"));
+}

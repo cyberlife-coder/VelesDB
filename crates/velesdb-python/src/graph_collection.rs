@@ -428,22 +428,25 @@ impl PyGraphCollection {
     ///
     /// Args:
     ///     cursor: Resume after this node ID (None to start from the beginning)
-    ///     batch_size: Maximum nodes per batch (default: 100)
+    ///     batch_size: Maximum nodes per batch, at most the database's
+    ///         `search.max_results`. Omitted: 100, or `search.max_results`
+    ///         when that is lower.
     ///     filter: Optional metadata filter dict (same shape as search filters)
     ///
     /// Returns:
     ///     Tuple ``(points, next_cursor)``: the batch as a list of point dicts
     ///     and the cursor for the next call (the last point's ID; ``None`` once
     ///     the batch is empty)
-    #[pyo3(signature = (cursor=None, batch_size=100, filter=None))]
+    #[pyo3(signature = (cursor=None, batch_size=None, filter=None))]
     fn scroll_batch(
         &self,
         py: Python<'_>,
         cursor: Option<u64>,
-        batch_size: usize,
+        batch_size: Option<usize>,
         filter: Option<Py<PyAny>>,
     ) -> PyResult<(Vec<Py<PyAny>>, Option<u64>)> {
         self.authorize("scroll_batch")?;
+        let batch_size = self.db.config().search.scroll_batch_size(batch_size);
         let filter_obj = crate::collection_helpers::parse_optional_filter(py, filter)?;
         let batch = py.detach(|| {
             self.inner

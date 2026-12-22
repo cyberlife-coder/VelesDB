@@ -12,10 +12,12 @@ import shutil
 import tempfile
 
 import pytest
+import velesdb
 
 from llama_index.core.schema import TextNode
 from llamaindex_velesdb import VelesDBVectorStore
 from llamaindex_velesdb.scroll_ops import _scroll_one_batch
+from velesdb_test_support import assert_the_engine_decides
 
 
 def _make_nodes(n: int, dim: int = 4) -> list:
@@ -136,10 +138,33 @@ class TestScrollEdge:
 
         assert len(nodes) == 5
 
-    def test_scroll_batch_size_above_the_ceiling_is_refused(self, store_with_nodes):
-        # GIVEN batch_size above search.max_results: refused, not cut
-        with pytest.raises(Exception, match=r"VELES-027.*search\.max_results"):
-            store_with_nodes.scroll(cursor=None, batch_size=10_000)
+    def test_scroll_batch_size_above_the_ceiling_is_the_engines_to_refuse(
+        self, store_with_nodes
+    ):
+        assert_the_engine_decides(
+            lambda: store_with_nodes.scroll(cursor=None, batch_size=10_000)[0]
+        )
+
+    def test_scroll_without_a_batch_size_pages_within_the_ceiling(self, temp_path):
+        # GIVEN a database whose ceiling is below the default page
+        store = VelesDBVectorStore(path=temp_path, collection_name="capped")
+        store._db = velesdb.Database(
+            temp_path,
+            config=velesdb.VelesConfigOptions(
+                search=velesdb.SearchConfigOptions(max_results=50)
+            ),
+        )
+        store.add(_make_nodes(120))
+
+        # WHEN every page is read without a batch_size
+        read = []
+        nodes, cursor = store.scroll()
+        while nodes:
+            read.extend(nodes)
+            nodes, cursor = store.scroll(cursor=cursor)
+
+        # THEN none is refused, and every node is read
+        assert len(read) == 120
 
 
 class TestScrollOnePageHelper:

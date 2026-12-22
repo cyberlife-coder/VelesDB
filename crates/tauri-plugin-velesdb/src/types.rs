@@ -607,7 +607,11 @@ pub use crate::types_graph::*;
 // Scroll DTOs
 // ============================================================================
 
-/// Default batch size for scroll operations.
+/// The page a scroll read when its request named none.
+#[deprecated(
+    since = "8.3.0",
+    note = "a scroll that names no batch size pages within `search.max_results`: `ScrollRequest` reads `SearchConfig::scroll_batch_size`"
+)]
 #[must_use]
 pub const fn default_batch_size() -> usize {
     100
@@ -626,9 +630,11 @@ pub struct ScrollRequest {
         deserialize_with = "serde_id::deserialize_option_id_from_string_or_number"
     )]
     pub cursor: Option<u64>,
-    /// Number of points per batch. Default: 100.
-    #[serde(default = "default_batch_size")]
-    pub batch_size: usize,
+    /// Number of points per batch, at most the database's
+    /// `search.max_results`. Omitted: 100, or `search.max_results` when that
+    /// is lower.
+    #[serde(default)]
+    pub batch_size: Option<usize>,
     /// Optional metadata filter.
     #[serde(default)]
     pub filter: Option<serde_json::Value>,

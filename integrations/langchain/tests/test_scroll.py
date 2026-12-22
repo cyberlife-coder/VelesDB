@@ -13,11 +13,13 @@ import tempfile
 from typing import List
 
 import pytest
+import velesdb
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_velesdb import VelesDBVectorStore
 from langchain_velesdb.scroll_ops import _scroll_one_batch
+from velesdb_test_support import assert_the_engine_decides
 
 
 class FakeEmbeddings(Embeddings):
@@ -157,10 +159,35 @@ class TestScrollEdge:
 
         assert len(docs) == 5
 
-    def test_scroll_batch_size_above_the_ceiling_is_refused(self, store_with_docs):
-        # GIVEN batch_size above search.max_results: refused, not cut
-        with pytest.raises(Exception, match=r"VELES-027.*search\.max_results"):
-            store_with_docs.scroll(cursor=None, batch_size=10_000)
+    def test_scroll_batch_size_above_the_ceiling_is_the_engines_to_refuse(
+        self, store_with_docs
+    ):
+        assert_the_engine_decides(
+            lambda: store_with_docs.scroll(cursor=None, batch_size=10_000)[0]
+        )
+
+    def test_scroll_without_a_batch_size_pages_within_the_ceiling(self, temp_path):
+        # GIVEN a database whose ceiling is below the default page
+        store = VelesDBVectorStore(
+            embedding=FakeEmbeddings(), path=temp_path, collection_name="capped"
+        )
+        store._db = velesdb.Database(
+            temp_path,
+            config=velesdb.VelesConfigOptions(
+                search=velesdb.SearchConfigOptions(max_results=50)
+            ),
+        )
+        store.add_texts([f"Document {i}" for i in range(120)])
+
+        # WHEN every page is read without a batch_size
+        read = []
+        docs, cursor = store.scroll()
+        while docs:
+            read.extend(docs)
+            docs, cursor = store.scroll(cursor=cursor)
+
+        # THEN none is refused, and every document is read
+        assert len(read) == 120
 
 
 class TestScrollOnePageHelper:

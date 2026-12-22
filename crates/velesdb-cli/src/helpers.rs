@@ -352,6 +352,15 @@ pub fn write_export_file(records: &[serde_json::Value], filename: &str) -> Resul
     Ok(())
 }
 
+/// The page `data scroll` and `.scroll` read: `batch_size` when the user
+/// gave one — refused above the database's `search.max_results` — else 20
+/// points within it.
+#[must_use]
+pub fn scroll_page(db: &Database, batch_size: Option<usize>) -> usize {
+    const DEFAULT_PAGE: usize = 20;
+    batch_size.unwrap_or_else(|| db.config().search.page_within_ceiling(DEFAULT_PAGE))
+}
+
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
 mod helpers_tests;

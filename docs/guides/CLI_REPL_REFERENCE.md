@@ -66,7 +66,7 @@ Two behaviours worth knowing up front:
 | `.count <name>` | | Show record/edge/item count |
 | `.sample <name> [n]` | | Show first N records (default: 5). Works for Vector, Graph, and Metadata collections. |
 | `.browse <name> [page]` | | Paginated record browsing (10 per page). Works for Vector, Graph, and Metadata collections. |
-| `.scroll <name> [batch_size] [cursor]` | | Cursor-based pagination; prints the next cursor after the rows |
+| `.scroll <name> [batch_size] [cursor]` | | Cursor-based pagination (20 rows, or `search.max_results` when that is lower); prints the next cursor after the rows |
 | `.nodes <name> [page]` | | Paginated node browsing for Graph collections (20 per page, includes payload) |
 
 ## Data operations

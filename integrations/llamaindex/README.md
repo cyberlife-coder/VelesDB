@@ -134,7 +134,7 @@ mode.
 | **Utilities** | |
 | `get_collection_info()` | Get collection metadata |
 | `is_empty()` | Check if collection is empty |
-| `scroll(batch_size)` | Iterate all points in stable batches without a query vector |
+| `scroll(cursor=None, batch_size=None)` | Read all points in stable batches without a query vector; without a `batch_size`, a batch is 100 points, or the database's `search.max_results` when that is lower |
 
 A method reads the keyword arguments named above and refuses any other with a `TypeError` — a misspelt `sparse_vector=` does not write the nodes without their sparse vectors, and `VelesDBVectorStore(dimension=...)` is refused: the dimension is the one of the first vectors written.
 

@@ -2533,6 +2533,9 @@ class _GraphCollectionMembers:
         """Scroll graph nodes in ascending-ID batches (stateless, same shape
         as :meth:`Collection.scroll_batch`).
 
+        ``batch_size`` omitted: 100 nodes, or the database's
+        ``search.max_results`` when that is lower.
+
         Returns:
             ``(points, next_cursor)``; ``next_cursor`` is ``None`` once the
             batch is empty.

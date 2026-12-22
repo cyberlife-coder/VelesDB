@@ -116,6 +116,17 @@ def test_a_scroll_batch_that_holds_nothing_is_refused_before_the_engine(batch_si
         scroll_one_batch(object(), None, batch_size)
 
 
+def test_a_scroll_that_names_no_batch_size_leaves_it_to_the_engine():
+    from velesdb_common.scroll import scroll_one_batch
+
+    class Engine:
+        def scroll_batch(self, *args, **kwargs):
+            return args, kwargs
+
+    assert scroll_one_batch(Engine(), 7) == ((7,), {"filter": None})
+    assert scroll_one_batch(Engine(), 7, 3) == ((7, 3, None), {})
+
+
 def test_items_with_a_vector_are_refused_for_a_metadata_only_collection():
     with pytest.raises(ValueError) as refusal:
         refuse_vectors_on_metadata_only("rows", "document", ["a", "b"])
