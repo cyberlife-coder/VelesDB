@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, mobile): a `SparseVector` is deserialized through its
+  validating constructor** (core, 2026-12-22). `SparseVector` derived
+  `Deserialize`, so its documented invariants (sorted unique indices,
+  non-zero weights, as many weights as indices) held only for a vector
+  built with `SparseVector::new`: a `Point` read from JSON with indices
+  `[5, 5]`, `[9, 3]` or a zero weight reached `Collection::upsert` as
+  given. After: deserialization runs `SparseVector::try_from_parallel`. It
+  refuses unpaired arrays and a non-finite weight with `InvalidVector`,
+  where 8.2.0 deserialized them, and normalizes the rest as
+  `SparseVector::new` does: indices sorted, a repeated index's weights
+  summed, zero weights dropped. The mobile `upsert_with_sparse`,
+  `sparse_search` and `hybrid_sparse_search` refuse unpaired arrays where
+  8.2.0 truncated them to the shorter one. Migration: send as many weights
+  as indices, each finite; read a deserialized vector back in its
+  normalized order.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`
@@ -1700,19 +1716,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one scratch `HOME` with every variable that moves a client's config unset, so
   no test reads the developer's own configs.
 
-- **An upsert refuses a sparse vector whose indices and values differ in
-  length** (core,
-  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`,
-  and only the REST request parser, VelesQL and WASM checked that the two
-  arrays pair up. A `Point` deserialized from `{"sparse_vector":
-  {"indices": [1, 2, 3], "values": [0.5]}}` and handed to
-  `Collection::upsert` was accepted: the sparse WAL declared a three-pair
-  frame and wrote one pair, so on the next replay the frame extends over
-  the bytes of whatever was appended after it. After: every upsert path
-  returns `InvalidVector` (`sparse vector has 3 indices but 1 values`)
-  before anything is stored (`validation::validate_sparse_vector_is_paired`).
-  The replay consequence is read from the frame code, not reproduced in a
-  test; the test pins the refusal.
+- **A sparse vector whose indices and values differ in length is refused
+  on every surface, with one error** (core, REST server, WASM, mobile,
+  Python, 2026-12-14). `SparseVector` has public fields and a derived
+  `Deserialize`. A `Point` deserialized from `{"sparse_vector": {"indices":
+  [1, 2, 3], "values": [0.5]}}` and handed to `Collection::upsert` was
+  accepted: the sparse WAL declared a three-pair frame and wrote one pair,
+  so on the next replay the frame extends over the bytes of whatever was
+  appended after it. The mobile binding zipped the two arrays and kept the
+  shorter length without a word; the REST request parser, VelesQL and WASM
+  each refused with an error of their own. After: one core rule
+  (`SparseVector::try_from_parallel`, and
+  `validation::validate_sparse_vector_is_paired` for a vector built field
+  by field) refuses it with `InvalidVector` (`sparse vector has 3 indices
+  but 1 values`): `Collection::upsert` before anything is stored,
+  deserialization, the REST parallel-array body, a VelesQL `SPARSE_NEAR`
+  parameter, the WASM `SparseIndex` and `VectorStore` sparse calls, the
+  mobile `sparse_search`, `hybrid_sparse_search` and `upsert_with_sparse`,
+  and a Python scipy sparse query. The REST, VelesQL and WASM error texts
+  change to that one; a VelesQL parameter error is now a `VELES-005` rather
+  than a parameter error. The Python dictionary formats and the CLI's
+  `[[index, weight], …]` pair an index with its weight by construction. The
+  replay consequence is read from the frame code, not reproduced in a
+  test; the tests pin the refusals.
 
 - **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved** (core, 2026-12-14). Subquery resolution walked the first
@@ -1750,24 +1776,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yielded once, at its shortest path, and the source is never a result. The
   "approximate mode" that could yield a node several times is gone; memory
   still grows by one parent entry per reached node, as before, and `limit`,
-  `max_depth` and `deadline` remain the bounds.
+  `max_depth` and `deadline` remain the bounds. The docs that called
+  `max_visited_size` (Python: `max_visited`) a memory bound now say it
+  bounds none, and a path rebuilt from a parent map is capped at one edge
+  per entry, so a broken map can no longer hang the thread.
 
 - **A depth-first traversal reaches every node within `max_depth`** (core,
-  REST server, CLI, Tauri, mobile, Python, 2026-12-14). The walk marked a
-  node visited the first time it met it, at whatever depth: with
+  REST server, CLI, Tauri, mobile, Python, WASM, 2026-12-14). The walk
+  marked a node visited the first time it met it, at whatever depth: with
   `1 -> 2 -> 3`, `1 -> 3 -> 4` and `max_depth = 2` it met 3 through 2, at
   the bound, did not expand it, then skipped the one-hop edge `1 -> 3` as
   already visited — and returned `{2, 3}`, where a breadth-first traversal
-  of the same graph returns `{2, 3, 4}`. After: a node met again on a
-  shorter path is expanded again (never reported twice), so every node
-  within `max_depth` hops of the source is reached, up to `limit` and the
-  100 000-node bound. A result keeps the depth and path of the walk's first
-  visit, so with `min_depth` above 1 the two traversals can still differ:
-  depth-first reports the depth it walked, breadth-first the shortest. The
-  cost is one expansion per depth a node improves to — `O(edges ×
-  max_depth)` on a graph built to be met deep first, `O(edges)` otherwise;
-  neither is benchmarked here. The WASM `GraphStore.dfs` is a separate
-  implementation and still has the defect.
+  of the same graph returns `{2, 3, 4}`. The WASM `GraphStore.dfs_traverse`
+  ran its own copy of that walk. After: one walk
+  (`graph_walk::ShortestDepthFirst`), which core's DFS and the WASM
+  `GraphStore` both run, first measures each node's fewest-hops depth with
+  a bounded breadth-first pass, then goes depth first along the edges that
+  lead exactly one level deeper. Every node within `max_depth` hops is
+  reached once, up to `limit` and the 100 000-node bound, and each node's
+  edges are listed at most twice whatever the graph's shape; the results a
+  `limit` keeps are the first ones of the unlimited walk. A result's depth
+  is now its fewest-hops depth and its path a fewest-hops path, where it
+  was the depth and path the walk first took: depth-first and breadth-first
+  now agree on which nodes `min_depth` keeps, and differ in order only. The
+  breadth-first pass reads the whole `max_depth` neighbourhood (bounded as
+  above) before the first result, whatever the `limit`, and a `deadline`
+  that passes during it returns no result.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
