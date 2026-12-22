@@ -154,9 +154,9 @@ pub fn compound_window(query: &Query) -> CompoundWindow<'_> {
 
 /// The operands of `query`'s compound, each a standalone query an engine runs
 /// as it runs any SELECT: the last without its window (it belongs to the
-/// compound), and every operand with the `LIMIT` it runs with
-/// ([`SelectStatement::operand_limit`](super::SelectStatement::operand_limit)),
-/// the one the validator checks it against.
+/// compound), and every operand with the `LIMIT` it runs with: the one it
+/// writes, else every row of its page down to row `ceiling`, the one the
+/// validator checks it against.
 #[must_use]
 pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
     let mut first = query.clone();

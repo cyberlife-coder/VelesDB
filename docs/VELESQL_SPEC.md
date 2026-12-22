@@ -2274,8 +2274,7 @@ WASM):
   up to the 100 000-row ceiling. An operand other than the last keeps its own
   clauses; without a `LIMIT` it returns 100 000 rows, or, when it holds its
   leading rows (ranked, reordered, reshaped), every row of its page down to
-  row 100 000 (`SelectStatement::operand_limit`, the `LIMIT` validation
-  checks it with). A written `LIMIT` above the ceiling is refused (`V024`).
+  row 100 000, the `LIMIT` validation checks it with. A written `LIMIT` above the ceiling is refused (`V024`).
 - **Columns.** Positional, named by the first operand: a later operand's
   column `i` comes back under the first operand's column `i`, so
   `SELECT year FROM a UNION ALL SELECT age FROM b` returns `b`'s ages under

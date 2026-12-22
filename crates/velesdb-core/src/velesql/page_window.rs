@@ -19,7 +19,7 @@ impl SelectStatement {
     /// Any other page is a scan in storage order or in `id` order, which no
     /// engine cuts: it comes back in full however deep its `OFFSET`.
     #[must_use]
-    pub fn page_materialises(&self) -> bool {
+    pub(crate) fn page_materialises(&self) -> bool {
         self.fusion_clause.is_some()
             || self
                 .where_clause
@@ -40,7 +40,7 @@ impl SelectStatement {
     /// [materialises](Self::page_materialises), else `ceiling` rows; never
     /// more than `ceiling`.
     #[must_use]
-    pub fn operand_limit(&self, ceiling: u64) -> u64 {
+    pub(crate) fn operand_limit(&self, ceiling: u64) -> u64 {
         let rows = if self.page_materialises() {
             ceiling.saturating_sub(self.offset.unwrap_or(0))
         } else {

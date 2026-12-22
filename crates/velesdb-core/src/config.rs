@@ -176,11 +176,11 @@ impl SearchConfig {
 
     /// The page a scroll reads when its caller names no size: 100 rows, or
     /// `max_results` when that is lower.
-    pub const DEFAULT_SCROLL_BATCH: usize = 100;
+    pub(crate) const DEFAULT_SCROLL_BATCH: usize = 100;
 
     /// The page size of a scroll: the caller's `batch_size` when given — a
-    /// request, refused above `max_results` — else
-    /// [`Self::DEFAULT_SCROLL_BATCH`] within the ceiling. A default is not a
+    /// request, refused above `max_results` — else 100 rows, or
+    /// `max_results` when that is lower. A default is not a
     /// request, so a scroll that names no size never asks for more than the
     /// deployment returns.
     #[must_use]

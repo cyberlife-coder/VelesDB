@@ -35,9 +35,8 @@ impl Query {
     /// most `wanted`: `None` when it states one, is no read
     /// ([`Self::read_limit`]), is a scalar aggregate (one row, no window),
     /// or is refused as written. Never one that turns the statement into a
-    /// refusal: a page that holds its leading rows
-    /// ([`SelectStatement::page_materialises`]) reads at most down to row
-    /// [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT).
+    /// refusal: a page that holds its leading rows (`page_window.rs`) reads
+    /// at most down to row [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT).
     #[must_use]
     pub fn default_read_limit(&self, wanted: u64) -> Option<u64> {
         if self.read_limit()?.is_some() {
