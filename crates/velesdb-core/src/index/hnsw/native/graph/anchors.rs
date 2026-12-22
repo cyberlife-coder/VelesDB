@@ -237,23 +237,24 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// that. An empty list marks a slot no node was linked into, and it stays
     /// out.
     pub(in crate::index::hnsw::native) fn rebuild_anchors(&self) {
-        let layers = self.layers.read();
-        let Some(base) = layers.first() else {
-            return;
-        };
-        let reached = self.walk_base_from_entry_point(base, |parent, node| {
-            base.set_anchor(node, parent);
+        let lost = self.with_layers_read(|layers| {
+            let base = layers.first()?;
+            let reached = self.walk_base_from_entry_point(base, |parent, node| {
+                base.set_anchor(node, parent);
+            });
+            let lost: Vec<NodeId> = reached
+                .iter()
+                .enumerate()
+                .filter(|&(node, &seen)| {
+                    !seen && base.with_neighbors(node, |list| !list.is_empty()) == Some(true)
+                })
+                .map(|(node, _)| node)
+                .collect();
+            Some(lost)
         });
-        let lost: Vec<NodeId> = reached
-            .iter()
-            .enumerate()
-            .filter(|&(node, &seen)| {
-                !seen && base.with_neighbors(node, |list| !list.is_empty()) == Some(true)
-            })
-            .map(|(node, _)| node)
-            .collect();
-        drop(layers);
-        self.anchor_pending(lost);
+        if let Some(lost) = lost {
+            self.anchor_pending(lost);
+        }
     }
 
     /// Walks the base layer breadth-first from the entry point, reporting each
@@ -291,12 +292,13 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     #[cfg(test)]
     #[must_use]
     fn unreachable_among(&self, nodes: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
-        let layers = self.layers.read();
-        let Some(base) = layers.first() else {
+        let reached = self.with_layers_read(|layers| {
+            let base = layers.first()?;
+            Some(self.walk_base_from_entry_point(base, |_, _| {}))
+        });
+        let Some(reached) = reached else {
             return nodes.into_iter().collect();
         };
-        let reached = self.walk_base_from_entry_point(base, |_, _| {});
-        drop(layers);
         nodes
             .into_iter()
             .filter(|&node| !reached.get(node).copied().unwrap_or(false))

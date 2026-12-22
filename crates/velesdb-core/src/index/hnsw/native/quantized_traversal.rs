@@ -93,20 +93,19 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             // The guard stays per-iteration so a writer can land between
             // hops. This descent only walks layers >= 1, which keep no CSR
             // snapshot, so every hop reads through the per-node lock.
-            let layers = self.inner.layers.read();
-            let _ = layers[layer].with_neighbors_resolved(current, None, |neighbors| {
-                for neighbor in neighbors.iter() {
-                    if let Some(dist) = C::distance(quantizer, store, prepared, neighbor) {
-                        if dist < current_dist {
-                            current = neighbor;
-                            current_dist = dist;
-                            improved = true;
+            self.inner.with_layers_read(|layers| {
+                let _ = layers[layer].with_neighbors_resolved(current, None, |neighbors| {
+                    for neighbor in neighbors.iter() {
+                        if let Some(dist) = C::distance(quantizer, store, prepared, neighbor) {
+                            if dist < current_dist {
+                                current = neighbor;
+                                current_dist = dist;
+                                improved = true;
+                            }
                         }
                     }
-                }
+                });
             });
-            // Per-iteration: the neighbour walk is done before the loop check.
-            drop(layers);
 
             if !improved {
                 break;
@@ -147,19 +146,19 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             if closest.dist > furthest_dist && results.len() >= ef {
                 break;
             }
-
-            let layers = self.inner.layers.read();
-            let _ = layers[0].with_neighbors(closest.node, |neighbors| {
-                Self::process_quantized_neighbors(
-                    prepared,
-                    neighbors,
-                    quantizer,
-                    store,
-                    ef,
-                    &mut visited,
-                    &mut candidates,
-                    &mut results,
-                );
+            self.inner.with_layers_read(|layers| {
+                let _ = layers[0].with_neighbors(closest.node, |neighbors| {
+                    Self::process_quantized_neighbors(
+                        prepared,
+                        neighbors,
+                        quantizer,
+                        store,
+                        ef,
+                        &mut visited,
+                        &mut candidates,
+                        &mut results,
+                    );
+                });
             });
         }
 

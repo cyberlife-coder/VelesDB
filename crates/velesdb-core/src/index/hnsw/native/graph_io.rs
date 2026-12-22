@@ -326,36 +326,35 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
     // Same snapshot argument as `dump_vectors_file`: the layers guard spans
     // the dump so the written graph is internally consistent. The per-node
     // neighbour locks inside are released before each write.
-    #[expect(clippy::significant_drop_tightening)]
     fn dump_graph_file(&self, path: &Path, basename: &str, count: u64) -> std::io::Result<()> {
         let graph_path = path.join(format!("{basename}.graph"));
-        let layers = self.layers.read();
+        self.with_layers_read(|layers| {
+            // Reason: HNSW params are always small (<256 layers, <1024 connections).
+            #[allow(clippy::cast_possible_truncation)]
+            let header = GraphFileHeader {
+                num_layers: layers.len() as u32,
+                max_connections: self.max_connections as u32,
+                max_connections_0: self.max_connections_0 as u32,
+                ef_construction: self.ef_construction as u32,
+                entry_point: {
+                    let ep = self.entry_point.load(std::sync::atomic::Ordering::Acquire);
+                    if ep == NO_ENTRY_POINT {
+                        0
+                    } else {
+                        ep as u64
+                    }
+                },
+                max_layer: self.max_layer.load(std::sync::atomic::Ordering::Relaxed) as u32,
+                alpha: self.alpha,
+            };
 
-        // Reason: HNSW params are always small (<256 layers, <1024 connections).
-        #[allow(clippy::cast_possible_truncation)]
-        let header = GraphFileHeader {
-            num_layers: layers.len() as u32,
-            max_connections: self.max_connections as u32,
-            max_connections_0: self.max_connections_0 as u32,
-            ef_construction: self.ef_construction as u32,
-            entry_point: {
-                let ep = self.entry_point.load(std::sync::atomic::Ordering::Acquire);
-                if ep == NO_ENTRY_POINT {
-                    0
-                } else {
-                    ep as u64
-                }
-            },
-            max_layer: self.max_layer.load(std::sync::atomic::Ordering::Relaxed) as u32,
-            alpha: self.alpha,
-        };
-
-        // Same atomic + durable write as `dump_vectors_file` (audit #2590):
-        // a crash mid-dump leaves the previous complete `.graph`, never a
-        // torn one whose right-sized zero tail could pass `load`'s checks.
-        crate::storage::atomic_write::atomic_write_with(&graph_path, |writer| {
-            Self::write_graph_header(writer, &header, count)?;
-            Self::write_layer_data(writer, &layers)
+            // Same atomic + durable write as `dump_vectors_file` (audit #2590):
+            // a crash mid-dump leaves the previous complete `.graph`, never a
+            // torn one whose right-sized zero tail could pass `load`'s checks.
+            crate::storage::atomic_write::atomic_write_with(&graph_path, |writer| {
+                Self::write_graph_header(writer, &header, count)?;
+                Self::write_layer_data(writer, layers)
+            })
         })
     }
 

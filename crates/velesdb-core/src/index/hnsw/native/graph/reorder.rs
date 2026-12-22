@@ -89,11 +89,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// occupy position `i` after reordering. Disconnected nodes are appended
     /// in their original order after the BFS component.
     fn compute_bfs_order(&self, entry: NodeId, count: usize) -> Vec<NodeId> {
-        let layers = self.layers.read();
-        if layers.is_empty() {
-            return Vec::new();
-        }
-
         let mut order = Vec::with_capacity(count);
         let mut visited = vec![false; count];
         let mut queue = VecDeque::with_capacity(count);
@@ -103,10 +98,16 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             queue.push_back(entry);
         }
 
-        self.bfs_walk(&layers[0], &mut queue, &mut visited, &mut order, count);
         // The BFS is the guard's last use; the unvisited sweep reads only
         // the local `visited` bitmap.
-        drop(layers);
+        let walked = self.with_layers_read(|layers| {
+            let base = layers.first()?;
+            self.bfs_walk(base, &mut queue, &mut visited, &mut order, count);
+            Some(())
+        });
+        if walked.is_none() {
+            return Vec::new();
+        }
         self.append_unvisited(&visited, &mut order);
 
         order

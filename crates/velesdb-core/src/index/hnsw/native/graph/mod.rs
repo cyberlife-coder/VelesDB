@@ -25,6 +25,8 @@ mod search;
 pub(crate) use search::ResumableSearch;
 #[cfg(test)]
 mod csr_freshness_tests;
+#[cfg(test)]
+mod layers_access_tests;
 mod search_pipeline;
 mod search_pools;
 mod search_state;
@@ -722,11 +724,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             record_lock_release(LockRank::Vectors);
             return R::default();
         };
-        record_lock_acquire(LockRank::Layers);
-        let layers = self.layers.read();
-        let result = f(vectors, &layers);
-        drop(layers);
-        record_lock_release(LockRank::Layers);
+        let result = self.with_layers_read(|layers| f(vectors, layers));
         drop(vectors_guard);
         record_lock_release(LockRank::Vectors);
         result

@@ -76,7 +76,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     fn expand_layers(&self, node_id: NodeId, node_layer: usize) {
         // Fast path: skip write lock if pre-allocation covers this insert
         if node_id < self.pre_allocated_capacity.load(Ordering::Relaxed)
-            && node_layer < self.layers.read().len()
+            && node_layer < self.with_layers_read(<[Layer]>::len)
         {
             return;
         }
