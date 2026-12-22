@@ -83,9 +83,10 @@ use super::layer::NodeId;
 pub(crate) const CSR_REBUILD_MIN_DIRTY: u64 = 64;
 
 /// A reader rebuilds once the nodes dirtied since the last build reach
-/// `live / CSR_REBUILD_DIRTY_DIVISOR`, `live` being the slots up to the
-/// highest one ever given a non-empty list: at most that fraction of a read-mostly graph is
-/// read through its locks, and each rebuild is paid for by that many writes.
+/// `live / CSR_REBUILD_DIRTY_DIVISOR`, or [`CSR_REBUILD_MIN_DIRTY`] if that is
+/// more, `live` being the slots up to the highest one ever given a non-empty
+/// list: a read-mostly graph reads fewer nodes than that through their locks,
+/// and each rebuild is paid for by that many writes.
 pub(crate) const CSR_REBUILD_DIRTY_DIVISOR: u64 = 8;
 
 /// Refreshes a failed build lets pass before the next attempt, unless
@@ -363,8 +364,10 @@ pub(crate) struct CsrState {
     /// One past the highest node ever given a non-empty list: the nodes a
     /// build copies and the size the rebuild threshold is a fraction of.
     live: AtomicUsize,
-    /// Nodes first written in the current epoch — a rebuild heuristic only;
-    /// no read relies on it.
+    /// Dirty marks since the last published build: one per node first written
+    /// in an epoch, so a node written on both sides of an abandoned attempt,
+    /// whose marks are handed back, counts twice. A rebuild heuristic only; no
+    /// read relies on it.
     dirty_nodes: AtomicU64,
     /// After a contended build: the dirty count that allows the next attempt.
     retry_dirty: AtomicU64,

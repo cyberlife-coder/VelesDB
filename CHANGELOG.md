@@ -1459,11 +1459,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never rebuilds the snapshot. A search rebuilds it once the nodes written
   since the last build reach an eighth of the live nodes (those holding a
   neighbour list, not the capacity the index is presized to — a reloaded
-  index included, whose file holds every presized slot), and so does the end
-  of a batch insert, so the published rebuild work stays linear in the
-  nodes written, each counted once per build epoch, and a build copies only
-  the live nodes; a write that leaves a neighbour list as it was keeps its
-  node on the snapshot; a build
+  index included, whose file holds every presized slot), and never fewer
+  than 64, and so does the end of a batch insert, so the published rebuild
+  work stays linear in the nodes written, each counted once per build epoch,
+  and a build copies only the live nodes; a write that leaves a neighbour
+  list as it was keeps its node on the snapshot; a build
   abandoned on a contended list backs off, so at most one is abandoned per
   window. Whether a read may use the snapshot is now decided node by node,
   by an epoch stamp each write leaves under its list lock, and every build
