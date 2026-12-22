@@ -117,4 +117,4 @@ pub use traversal::{
 pub use traversal_bidir::bfs_traverse_both;
 pub use traversal_csr::{bfs_traverse_csr, bfs_traverse_csr_filtered};
 pub use traversal_dfs::dfs_traverse;
-pub(crate) use traversal_dfs::dfs_traverse_concurrent;
+pub(crate) use traversal_dfs::{dfs_traverse_concurrent, dfs_traverse_with};

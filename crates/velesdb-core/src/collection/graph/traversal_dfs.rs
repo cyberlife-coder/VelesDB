@@ -78,7 +78,7 @@ fn followed(edge: &GraphEdge, rel_filter: &FxHashSet<&str>) -> Option<(u64, u64)
 /// `edges_out` lists the `(target, edge_id)` the walk follows out of a node,
 /// and is asked only when that node is expanded. A deadline that passes ends
 /// the discovery; the nodes discovered by then are the partial result.
-pub(super) fn dfs_traverse_with<I, F>(
+pub(crate) fn dfs_traverse_with<I, F>(
     source_id: u64,
     config: &TraversalConfig,
     edges_out: F,

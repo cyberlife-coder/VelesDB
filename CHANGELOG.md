@@ -1814,7 +1814,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `min_depth` keeps, and differ in order only. The breadth-first pass reads
   the whole `max_depth` neighbourhood (bounded as above) before the first
   result, whatever the `limit`; a `deadline` that passes during it returns
-  the nodes discovered so far.
+  the nodes discovered so far. The public `ParallelTraverser::dfs_parallel`,
+  which no query path calls, ran a walk with the same defect and runs this
+  one from each start node.
 
 - **A limited graph traversal returns the same nodes whichever path
   answers** (core, 2026-12-22). A collection reads its edges from the
