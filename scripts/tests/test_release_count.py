@@ -141,6 +141,21 @@ class CountTests(unittest.TestCase):
             self.assertIn(f"Bumped {places_in_diff(root)} location(s)", done.stdout)
             self.assertTrue((root / "docs/LINKED.md").is_symlink())
 
+    def test_a_crate_readme_that_is_a_link_keeps_its_crate_s_name(self):
+        """The footer names the crate of the page's own directory, not of the
+        directory its file is in: the release missed it and stopped (review
+        r20 N3; docs round 28 item 71)."""
+        rel = "crates/velesdb-cli/README.md"
+        with tempfile.TemporaryDirectory() as directory:
+            root = copy_of_the_pages(directory)
+            git(root, "mv", rel, "docs/CLI_README.md")
+            (root / rel).symlink_to("../../docs/CLI_README.md")
+            git(root, "add", "-A")
+            git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "link")
+            done = run_release(root, "workspace")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("`velesdb-cli v8.3.0`", (root / "docs/CLI_README.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

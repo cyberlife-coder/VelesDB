@@ -780,15 +780,16 @@ def _arguments(argv: "list[str]") -> "tuple[str, datetime.date]":
 def _bump_targets(targets: "list[tuple[str, str]]", ver: str, date: "datetime.date", texts: "dict[Path, str]") -> "list[str]":
     """Every target rewritten in memory, from the text `texts` holds for a
     file (updated in place): the targets that matched nothing, each printed
-    as a `MISS`. Nothing is written: a file a rule cannot read stops the
-    release before its first write."""
+    as a `MISS`. A rule knows a page by its own path, a link's included (a
+    crate README's footer names its directory). Nothing is written: a file a
+    rule cannot read stops the release before its first write."""
     misses = []
     for rel, fmt in targets:
         if not (REPO_ROOT / rel).exists():
             print(f"  SKIP {rel} (missing)")
             continue
         path = _canonical(REPO_ROOT / rel)
-        texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(path, ver, date))
+        texts[path], n = _rewrite(texts[path] if path in texts else load_sources().read_page(path), fmt, _Bump(REPO_ROOT / rel, ver, date))
         if not n:  # MISS = pattern matched nothing; investigate
             print(f"  MISS {rel} [{fmt}]: {n}")
             misses.append(f"{rel} [{fmt}]")
