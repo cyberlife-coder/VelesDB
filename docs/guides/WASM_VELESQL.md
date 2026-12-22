@@ -144,23 +144,24 @@ reading it. The TypeScript SDK's WASM backend runs `matchQuery` through it.
 Before any collection is looked up, `executeQuery`, `executeMatch` and
 `executeCollectionMatch` ask a registered observer about every collection the
 statement reads — compound operands, `JOIN`s, scalar subqueries, a MATCH's
-target and `@collection`s, the read an `EXPLAIN` carries — through core's
+target and `@collection`s, the read an `EXPLAIN` carries, the target of an
+`UPDATE`, a `DELETE` or a `DELETE EDGE` — through core's
 `Query::gate_reads`, the walk core's own gate uses. A collection handle from
 `getCollection` asks the observer registered when it was handed out, about
 its collection, before every read it answers: `search`, and the `len`,
 `is_empty` and `dimension` properties. A handle's write asks the read gate
 nothing, so a delete reports what it removed to a caller the gate denies
 reads: the handle's `remove` whether the id was there, `removePoints` how many
-ids were, `removeEdge` whether the edge was. Core does the same under an
-observer that denies reads and allows writes — a collection's
-`delete_counted` counts the ids that existed, `DELETE EDGE` returns
-`deleted`. A VelesQL write follows core's DML results
-([VELESQL_SPEC.md](../VELESQL_SPEC.md), DML): what it returns is a read of
-what it wrote, which the gate decides before it runs. `UPDATE`, `INSERT` and
-`UPSERT` return their count (`rowCount`), which core returns a caller the gate
-denies too (`{"affected_count": N}`); a `DELETE`, which returns no row in
-core, runs and withholds its count from such a caller — `rowCount` 0, and a
-`message` saying the count is withheld. A write of another dimension is
+ids were, `removeEdge` whether the edge was. Core does the same: a
+collection's `delete_counted` counts the ids that existed. A VelesQL
+statement that writes follows core's rule
+([VELESQL_SPEC.md](../VELESQL_SPEC.md#which-rows-dml-reads-and-writes)): an
+`UPDATE`, a `DELETE` or a `DELETE EDGE` selects what it writes, so a caller
+the gate denies is refused with `VELES-037` before anything is written; an
+`INSERT` or an `UPSERT` states its rows and runs. Each write that runs returns
+its count (`rowCount`). `TRUNCATE` runs, and answers core's row,
+`{"deleted_count": N}`, or no row to a caller the gate denies. A write of
+another dimension is
 refused with `VELES-004` naming the collection's dimension, to a caller the
 gate denies reads as to any other: a caller who may write a collection may
 learn the shape of what it writes. `SHOW COLLECTIONS` answers core's row,

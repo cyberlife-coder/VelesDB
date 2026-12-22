@@ -453,9 +453,9 @@ impl Database {
         // MATCH `@collection` — before anything is read. Compound / JOIN
         // sub-executions re-enter `execute_select_operand`, not
         // `execute_query`, so the gate never double-fires. Non-read statements
-        // (DDL/DML/admin/train/introspection) keep their own gates and are not
-        // gated here (Requirement 3.5); `SELECT EDGES`, a read routed as DML,
-        // is.
+        // (DDL/admin/train/introspection) keep their own gates and are not
+        // gated here (Requirement 3.5). Of a DML statement, what it reads is:
+        // `SELECT EDGES`, and the rows or the edge a write selects.
         //
         // Requirement 2: `on_query` fires once per statement, here at its
         // boundary — never inside `execute_query_gated`, which the scalar
@@ -692,9 +692,9 @@ impl Database {
             StatementType::Introspection(intro) => {
                 Ok(Some(self.execute_introspection(intro, params, decisions)?))
             }
-            StatementType::Ddl(ddl) => Ok(Some(self.execute_ddl(ddl)?)),
+            StatementType::Ddl(ddl) => Ok(Some(self.execute_ddl(ddl, decisions)?)),
             StatementType::Train(train) => Ok(Some(self.execute_train(train)?)),
-            StatementType::Dml(dml) => Ok(Some(self.execute_dml(dml, params)?)),
+            StatementType::Dml(dml) => Ok(Some(self.execute_dml(dml, params, decisions)?)),
             StatementType::Match => Ok(Some(self.execute_match_routed(authorized, params)?.0)),
             StatementType::Select => Ok(None),
         }
@@ -881,15 +881,18 @@ impl Database {
         &self,
         dml: &crate::velesql::DmlStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         match dml {
             crate::velesql::DmlStatement::Insert(stmt) => {
-                self.execute_insert(stmt, params, "INSERT")
+                self.execute_insert(stmt, params, "INSERT", decisions)
             }
             crate::velesql::DmlStatement::Upsert(stmt) => {
-                self.execute_insert(stmt, params, "UPSERT")
+                self.execute_insert(stmt, params, "UPSERT", decisions)
             }
-            crate::velesql::DmlStatement::Update(stmt) => self.execute_update(stmt, params),
+            crate::velesql::DmlStatement::Update(stmt) => {
+                self.execute_update(stmt, params, decisions)
+            }
             crate::velesql::DmlStatement::InsertEdge(stmt) => self.execute_insert_edge(stmt),
             crate::velesql::DmlStatement::Delete(stmt) => self.execute_delete(stmt, params),
             crate::velesql::DmlStatement::DeleteEdge(stmt) => self.execute_delete_edge(stmt),

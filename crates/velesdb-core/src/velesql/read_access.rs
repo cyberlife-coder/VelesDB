@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 #[non_exhaustive]
 pub enum ReadAccess {
     /// A relational read: rows filtered by metadata, a `JOIN`'s secondary
-    /// side, a `DESCRIBE`.
+    /// side, a `DESCRIBE`, the rows an `UPDATE` or a `DELETE` selects.
     Select,
     /// A read whose `WHERE` searches by vector (`NEAR`, `NEAR_FUSED`,
     /// `SPARSE_NEAR`, `similarity()`), with no full-text search.
@@ -32,7 +32,7 @@ pub enum ReadAccess {
     /// A read whose `WHERE` runs both a vector and a full-text search.
     HybridSearch,
     /// A graph read: a `MATCH` traversal, a node's `@collection`, `SELECT
-    /// EDGES`.
+    /// EDGES`, the edge a `DELETE EDGE` selects.
     GraphTraversal,
 }
 
@@ -105,8 +105,10 @@ impl ReadSite<'_> {
             Self::Target(statement) => ReadAccess::of_statement(statement),
             Self::Operand(select) => ReadAccess::of_select(select),
             Self::Subquery { subquery, .. } => ReadAccess::of_select(&subquery.select),
-            Self::Join(_) | Self::Describe(_) => ReadAccess::Select,
-            Self::MatchNode(_) | Self::SelectEdges(_) => ReadAccess::GraphTraversal,
+            Self::Join(_) | Self::Describe(_) | Self::WrittenRows(_) => ReadAccess::Select,
+            Self::MatchNode(_) | Self::SelectEdges(_) | Self::RemovedEdge(_) => {
+                ReadAccess::GraphTraversal
+            }
         }
     }
 }
@@ -118,9 +120,12 @@ impl Query {
     /// then every site `Query::read_sites` lists — the `FROM` of the
     /// statement and of each set-operation operand, each `JOIN`'s table,
     /// every scalar subquery's `FROM`, every `@collection`, `SELECT EDGES`,
-    /// `DESCRIBE`, and what an `EXPLAIN` carries. `SHOW COLLECTIONS` reads
-    /// none, and neither does a write's own target. A site with no name (a
-    /// `MATCH` with no target) is not listed: its executor refuses it.
+    /// `DESCRIBE`, the target of an `UPDATE`, a `DELETE` or a `DELETE EDGE`,
+    /// which selects what it writes, and what an `EXPLAIN` carries. `SHOW
+    /// COLLECTIONS` reads none, and neither does a write that selects
+    /// nothing (`INSERT`, `UPSERT`, `INSERT EDGE`, `INSERT NODE`,
+    /// `TRUNCATE`). A site with no name (a `MATCH` with no target) is not
+    /// listed: its executor refuses it.
     ///
     /// # Errors
     ///
@@ -157,7 +162,8 @@ impl Query {
     /// Refuses a read that names a collection that does not exist: every
     /// collection [`Self::gate_reads`] lists — a `FROM`, a `JOIN`'s side, a
     /// set-operation operand, a scalar subquery's `FROM`, a `MATCH` target
-    /// or `@collection`, a `SELECT EDGES` collection — must be one `exists`
+    /// or `@collection`, a `SELECT EDGES` collection, the target of a write
+    /// that selects what it writes — must be one `exists`
     /// knows. The one rule an engine answers a missing collection by, before
     /// it plans or reads a row: core's `Database` and the WASM executor each
     /// say only which collections they hold.

@@ -28,8 +28,8 @@ a single `Option` check per hook.
 | Hook | When it fires | Can refuse |
 |------|---------------|------------|
 | `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER` | yes, by returning `Err` |
-| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
-| `on_query_request(&QueryAccessContext)` | before a VelesQL `SELECT`, aggregate, `MATCH` or `SELECT EDGES` reads anything — once for each collection it reads — and on every `gated_search` / `authorize_read` call | yes, through `AccessDecision` |
+| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
+| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, and on every `gated_search` / `authorize_read` call | yes, through `AccessDecision` |
 | `on_collection_created`, `on_collection_deleted` | after a collection is created or deleted, through VelesQL or the Rust API | no (telemetry) |
 | `on_upsert(collection, count)` | after every completed write to a registered collection, whatever surface made it: a VelesQL `INSERT` / `UPSERT`, `upsert`, `upsert_metadata`, `upsert_bulk`, a graph node payload | no (telemetry) |
 | `on_delete(collection, count)` | after every completed point delete from a registered collection: a VelesQL `DELETE` or a direct `delete` call | no (telemetry) |
@@ -57,16 +57,23 @@ A VelesQL statement can read several collections, and each is decided on its
 own: the collection it targets (its `FROM`, or the `_collection` parameter a
 `MATCH` or an aggregate can be sent with), every `UNION` / `INTERSECT` /
 `EXCEPT` operand, every JOIN's secondary collection, every `@collection` a
-`MATCH` node is enriched from, and every scalar subquery's collection. Each
+`MATCH` node is enriched from, every scalar subquery's collection, and the
+target of an `UPDATE`, a `DELETE` or a `DELETE EDGE`, which selects what it
+writes. What an `INSERT` or an `UPSERT` returns of the rows it wrote, and what
+a `TRUNCATE` counts, is a read too: a denial there does not refuse the
+statement, it withholds that answer
+([VELESQL_SPEC.md](../VELESQL_SPEC.md#which-rows-dml-reads-and-writes)). Each
 `(collection, operation)` pair is consulted **once per statement**: a
 self-JOIN, a `UNION` over one collection, a repeated `@collection`, a
 subquery on the outer collection, or the plan read an `EXPLAIN` /
 `EXPLAIN ANALYZE` makes before the row read replays the first answer instead
 of asking again, so a logging or metering observer never double-counts one
 logical query. A scope on the target or on an operand joins that select's
-`WHERE`, so `COUNT`, `SUM`, `GROUP BY` and `HAVING` see only the scoped rows.
-A traversal, a JOIN's secondary side, `@collection` enrichment and
-`SELECT EDGES` have no row filter to compose a scope into: a scope with a
+`WHERE`, so `COUNT`, `SUM`, `GROUP BY` and `HAVING` see only the scoped rows;
+on an `UPDATE` or a `DELETE` it joins the statement's `WHERE`, so a row outside
+it is neither written nor counted.
+A traversal, a JOIN's secondary side, `@collection` enrichment,
+`SELECT EDGES` and `DELETE EDGE` have no row filter to compose a scope into: a scope with a
 filter on one of them refuses the statement with `Error::Config` (`VELES-009`)
 rather than run it unscoped.
 

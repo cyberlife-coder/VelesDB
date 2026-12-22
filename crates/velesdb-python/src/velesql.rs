@@ -167,8 +167,10 @@ impl ParsedStatement {
     /// ``EXPLAIN`` carries. Walked on the engine's own parse, so a keyword
     /// glued to the next word (``SELECTid``, ``UNIONSELECT``) is read as the
     /// engine reads it. A MATCH statement names no collection of its own
-    /// (it walks the one it runs on), ``SHOW`` / ``DESCRIBE`` read no rows,
-    /// and a write's own target is not a read.
+    /// (it walks the one it runs on), and ``SHOW COLLECTIONS`` reads none;
+    /// ``DESCRIBE`` reads the one it describes. ``UPDATE``, ``DELETE`` and
+    /// ``DELETE EDGE`` select what they write, so their target is read;
+    /// ``INSERT``, ``UPSERT`` and ``TRUNCATE`` select nothing.
     ///
     /// Returns:
     ///     list[str]: The collection names

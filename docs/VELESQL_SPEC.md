@@ -3176,8 +3176,12 @@ TRUNCATE docs;
 TRUNCATE COLLECTION docs;   -- optional COLLECTION keyword
 ```
 
-Returns a payload with `{"deleted_count": N}`. Truncating an empty collection
-succeeds with `deleted_count: 0`. The collection structure (config, indexes)
+Returns a payload with `{"deleted_count": N}`; on a graph collection,
+`{"deleted_nodes", "deleted_edges", "deleted_count"}`. Truncating an empty
+collection succeeds with `deleted_count: 0`. `TRUNCATE` names no row, so it
+asks no leave to read; how many rows it removed is a read all the same: to a
+caller the read gate denies the collection, or narrows with a scope's filter,
+it runs and returns no row. The collection structure (config, indexes)
 is preserved after truncation.
 
 ### ALTER COLLECTION (v3.5+)
@@ -3362,15 +3366,34 @@ collection's dimension: an empty one is refused with `VELES-004`, on a graph
 as on a vector collection — only a row without the column is a row without a
 vector.
 
-The rows a write returns are a read of them, which the read gate decides as a
-`SELECT` of the target — asked before the statement runs. A caller it allows
-gets the rows. A caller it denies, or narrows with a scope (the rows written
-are not narrowed), still has the statement run, and gets one row,
-`{"affected_count": N}`: the number of rows written, never a row, and never an
-error once the write is done. An observer that fails refuses the statement
-before anything is written. A `DELETE` returns no row. The WASM executor
-returns a write's count rather than its rows, and withholds a `DELETE`'s count
-from a caller the gate denies, as core returns none.
+**A VelesQL statement that selects what it writes reads its target.** The
+read gate decides it before anything is written, whatever the statement would
+have found:
+
+- An `UPDATE` or a `DELETE` selects rows, with a `WHERE` or without one: a
+  `SELECT` of the target. A denial refuses the statement with the observer's
+  error, as it refuses the `SELECT`. A scope joins the `WHERE`: a row outside
+  it is neither written nor counted, as if it were not there.
+- A `DELETE EDGE` selects an edge: the read `SELECT EDGES` makes. A denial
+  refuses it, and so does a scope with a filter (`VELES-009`), which edges
+  have no row to apply to.
+- An `INSERT` or an `UPSERT` states its rows and selects none, so the write
+  gate alone (`on_dml_mutation_request`) decides it. An `UPSERT` over a row
+  outside the caller's scope writes it: a refusal would say that the row
+  exists. `INSERT NODE` and `INSERT EDGE` select nothing either; the check
+  that an edge's endpoints exist (`VELES-022`) is on ids the caller states.
+- What a scalar subquery reads is decided on the collection it reads, in any
+  statement.
+
+What an `INSERT`, an `UPSERT` or an `UPDATE` returns of the rows it leaves
+stored is a read of whole rows. A caller the gate allows without a filter gets
+the rows; any other caller whose statement runs gets one row,
+`{"affected_count": N}`: the number of rows the statement wrote — those an
+`INSERT` states, those of the caller's scope an `UPDATE` selects — never a
+row, and never an error once the write is done. An observer that fails refuses
+the statement before anything is written. A `DELETE` returns no row in core.
+The WASM executor, whose gate allows or denies and has no scope, returns the
+count of every write that runs.
 
 ### INSERT EDGE (v3.3+)
 
@@ -3414,7 +3437,9 @@ WITH PROPERTIES accepts key-value pairs (strings, integers, or floats).
 
 ### DELETE EDGE (v3.3+)
 
-Remove an edge by its ID from a collection of any type.
+Remove an edge by its ID from a collection of any type. It reads the edge it
+removes: the read gate decides it as `SELECT EDGES` (see
+[Which rows DML reads and writes](#which-rows-dml-reads-and-writes)).
 
 ```sql
 DELETE EDGE 123 FROM knowledge;

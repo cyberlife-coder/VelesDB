@@ -1,9 +1,10 @@
-"""A write returns the rows it wrote only to a caller who may read them.
+"""A write reads what it selects, and returns rows only to who may read them.
 
-``UPDATE`` / ``INSERT`` / ``UPSERT`` return their rows, a read of them: the
-read gate is asked before the statement runs (core's contract,
-``VELESQL_SPEC``, DML results). Under an observer that denies reads, the
-statement runs and returns one row, ``{"affected_count": N}``.
+``UPDATE``, ``DELETE`` and ``DELETE EDGE`` select what they write: under an
+observer that denies reads they are refused before anything is written
+(core's contract, ``VELESQL_SPEC``, Which rows DML reads and writes). An
+``INSERT`` states its rows: it runs and returns one row,
+``{"affected_count": N}``.
 """
 
 import shutil
@@ -52,21 +53,37 @@ def denied_db():
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def test_under_denial_a_write_returns_its_count_and_writes(denied_db):
+@pytest.mark.parametrize(
+    "write",
+    [
+        "UPDATE docs SET y = 1 WHERE x > 1",
+        "UPDATE docs SET y = 1 WHERE x > 1000",
+        "DELETE FROM docs WHERE x > 1",
+        "DELETE FROM docs WHERE id = 1000",
+        "DELETE EDGE 1000 FROM docs",
+    ],
+)
+def test_under_denial_a_write_that_selects_is_refused(denied_db, write):
     db, reads = denied_db
-    with pytest.raises(Exception):
-        db.execute_query("SELECT * FROM docs LIMIT 1")
+    with pytest.raises(PermissionError):
+        db.execute_query(write)
 
-    rows = db.execute_query("UPDATE docs SET y = 1 WHERE x > 1")
-    assert [row["payload"] for row in rows] == [{"affected_count": 3}]
+    reads.deny = False
+    stored = db.execute_query("SELECT * FROM docs LIMIT 10")
+    assert sorted(row["id"] for row in stored) == [1, 2, 3, 4]
+    assert all("y" not in row["payload"] for row in stored)
+
+
+def test_under_denial_an_insert_returns_its_count_and_writes(denied_db):
+    db, reads = denied_db
     rows = db.execute_query(
         "INSERT INTO docs (id, vector, x) VALUES (9, $v, 9)", params={"v": VECTOR}
     )
     assert [row["payload"] for row in rows] == [{"affected_count": 1}]
 
     reads.deny = False
-    stored = db.execute_query("SELECT * FROM docs WHERE x = 2 LIMIT 1")
-    assert stored[0]["payload"]["y"] == 1
+    stored = db.execute_query("SELECT * FROM docs WHERE x = 9 LIMIT 1")
+    assert stored[0]["id"] == 9
 
 
 def test_under_an_allow_a_write_returns_its_rows(denied_db):

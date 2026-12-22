@@ -1,9 +1,11 @@
 //! What the WASM executor answers where core's contract decides it
 //! (`docs/guides/WASM_VELESQL.md`):
 //!
-//! - a write's result is a read of what it wrote: under an observer that
-//!   denies reads, `UPDATE` and `INSERT` run and return their count, and a
-//!   `DELETE` runs and withholds its count, as core's returns no row;
+//! - a write that selects what it writes reads its target: under an observer
+//!   that denies reads, `UPDATE`, `DELETE` and `DELETE EDGE` are refused
+//!   before anything is written; an `INSERT` runs and returns its count;
+//! - `TRUNCATE` runs, and answers how many rows it removed only to a caller
+//!   who may read them;
 //! - `INSERT EDGE` refuses an endpoint that is no node (`VELES-022`);
 //! - `SHOW COLLECTIONS` answers core's row;
 //! - `EXPLAIN` is admitted as its read is: it plans nothing the executor
@@ -44,36 +46,59 @@ fn stored(db: &DatabaseInner) -> usize {
         .len()
 }
 
+/// Whatever the write would have found: the refusal says nothing of it.
 #[test]
-fn under_denial_an_update_and_an_insert_run_and_return_their_count() {
+fn under_denial_a_write_that_selects_is_refused_before_it_writes() {
+    let mut db = seeded(false);
+    let edge = "INSERT EDGE INTO docs (id = 7, source = 1, target = 2, label = 'REL')";
+    execute(&mut db, edge, None).expect("test: edge");
+    db.register_observer(Rc::new(DenyReads));
+    for write in [
+        "UPDATE docs SET n = 0 WHERE n > 10",
+        "UPDATE docs SET n = 0 WHERE n > 1000",
+        "UPDATE docs SET n = 0",
+        "DELETE FROM docs WHERE n > 10",
+        "DELETE FROM docs WHERE id = 1",
+        "DELETE FROM docs WHERE id = 1000",
+        "DELETE EDGE 7 FROM docs",
+        "DELETE EDGE 1000 FROM docs",
+    ] {
+        let refused = execute(&mut db, write, None).expect_err(write);
+        assert_eq!(refused.code(), Some("VELES-037"), "{write}");
+    }
+    let store = db.get_shared_store("docs").expect("test: store");
+    let kept: Vec<_> = store.borrow().payloads.iter().flatten().cloned().collect();
+    let tens = [10, 20, 30].map(|n| serde_json::json!({ "n": n }));
+    assert_eq!(kept, tens, "nothing was written");
+    let edges = db.get_graph_store("docs").expect("test: graph");
+    assert!(edges.borrow_mut().delete_edge_by_id(7), "the edge stands");
+}
+
+#[test]
+fn under_denial_an_insert_runs_and_returns_the_count_it_states() {
     let mut db = seeded(true);
-    assert!(execute(&mut db, "SELECT * FROM docs", None).is_err());
-    let update =
-        execute(&mut db, "UPDATE docs SET n = 0 WHERE n > 10", None).expect("test: update");
-    assert_eq!(update.row_count(), 2);
-    assert!(update.rows_ref().is_empty(), "no row it wrote");
-    let insert =
-        execute(&mut db, "INSERT INTO docs (id, n) VALUES (9, 90)", None).expect("test: insert");
-    assert_eq!(insert.row_count(), 1);
+    let insert = execute(&mut db, "INSERT INTO docs (id, n) VALUES (9, 90)", None);
+    assert_eq!(insert.expect("test: insert").row_count(), 1);
     assert_eq!(stored(&db), 4);
 }
 
 #[test]
-fn under_denial_a_delete_runs_and_withholds_its_count() {
-    let mut db = seeded(true);
+fn an_allowed_delete_returns_its_count() {
+    let mut db = seeded(false);
     let deleted = execute(&mut db, "DELETE FROM docs WHERE n > 10", None).expect("test: delete");
-    assert_eq!(deleted.row_count(), 0, "core's DELETE returns no row");
-    assert!(
-        deleted.message().contains("withheld"),
-        "{}",
-        deleted.message()
-    );
-    assert_eq!(stored(&db), 1, "the delete ran");
+    assert_eq!(deleted.row_count(), 2);
+}
 
-    let mut allowed = seeded(false);
-    let counted =
-        execute(&mut allowed, "DELETE FROM docs WHERE n > 10", None).expect("test: delete");
-    assert_eq!(counted.row_count(), 2);
+#[test]
+fn a_truncate_answers_cores_row_and_withholds_it_under_denial() {
+    let mut db = seeded(false);
+    let counted = execute(&mut db, "TRUNCATE docs", None).expect("test: truncate");
+    assert_eq!(counted.rows_json(), r#"[{"deleted_count":3}]"#);
+
+    let mut denied = seeded(true);
+    let withheld = execute(&mut denied, "TRUNCATE docs", None).expect("test: truncate");
+    assert_eq!(withheld.rows_json(), "[]");
+    assert_eq!(stored(&denied), 0, "the truncate ran");
 }
 
 #[test]

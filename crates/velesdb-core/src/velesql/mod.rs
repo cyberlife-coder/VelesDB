@@ -124,6 +124,8 @@ mod read_collections;
 pub(crate) use read_collections::ReadSite;
 mod show_collections;
 pub use show_collections::show_collections_row;
+mod truncate_row;
+pub use truncate_row::truncate_row;
 mod score_context;
 mod set_operation;
 mod side_qualifier;

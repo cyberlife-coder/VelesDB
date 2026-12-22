@@ -2,12 +2,13 @@
 //!
 //! The read gate (`DatabaseObserver::on_query_request`) decides reads; a
 //! write asks `on_dml_mutation_request`. Under an observer that denies every
-//! read and allows every write, core's deletes answer as follows, and the
-//! WASM surface answers the same way (`docs/guides/WASM_VELESQL.md`):
+//! read and allows every write:
 //!
-//! - a collection's `delete_counted` reports how many of the ids existed;
-//! - `DELETE EDGE` reports whether the edge existed (`deleted`);
-//! - `VelesQL` `DELETE` returns no row, whether or not the point existed.
+//! - a collection's own `delete_counted`, which passes no gate, reports how
+//!   many of the ids existed;
+//! - a `VelesQL` `DELETE` or `DELETE EDGE` selects what it removes, a read of
+//!   its target: it is refused with the observer's error, whether or not the
+//!   point or edge exists, and removes nothing.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -62,20 +63,19 @@ fn a_counted_delete_reports_which_ids_existed() {
 }
 
 #[test]
-fn delete_edge_reports_whether_the_edge_existed() {
+fn a_velesql_delete_is_refused_alike_whether_or_not_its_target_exists() {
     let (_dir, db) = fixture();
-    let deleted = |sql| {
-        let rows = run(&db, sql).expect("test: delete edge");
-        rows[0].point.payload.as_ref().expect("test: payload")["deleted"].clone()
-    };
-    assert_eq!(deleted("DELETE EDGE 100 FROM docs"), json!(true));
-    assert_eq!(deleted("DELETE EDGE 100 FROM docs"), json!(false));
-}
-
-#[test]
-fn a_velesql_delete_returns_no_row_either_way() {
-    let (_dir, db) = fixture();
-    let present = run(&db, "DELETE FROM docs WHERE id = 2").expect("test: delete");
-    let absent = run(&db, "DELETE FROM docs WHERE id = 2").expect("test: delete");
-    assert!(present.is_empty() && absent.is_empty());
+    let refusal = |sql: &str| run(&db, sql).expect_err(sql).to_string();
+    let denied = refusal("SELECT * FROM docs LIMIT 1");
+    for sql in [
+        "DELETE FROM docs WHERE id = 2",
+        "DELETE FROM docs WHERE id = 99",
+        "DELETE EDGE 100 FROM docs",
+        "DELETE EDGE 999 FROM docs",
+    ] {
+        assert_eq!(refusal(sql), denied, "{sql}");
+    }
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    assert!(docs.get(&[2])[0].is_some(), "the point stays");
+    assert!(docs.edge_exists(100), "the edge stays");
 }

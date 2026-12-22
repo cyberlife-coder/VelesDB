@@ -35,6 +35,12 @@
     "SHOW COLLECTIONS",
     "SELECT * FROM docs WHERE vector NEAR $v LIMIT 3 UNION SELECT * FROM other WHERE vector NEAR $v LIMIT 3",
     "EXPLAIN MATCH (a)-[:REL]->(b@other) RETURN a, b LIMIT 5",
-    "EXPLAIN SELECT EDGES FROM third"
+    "EXPLAIN SELECT EDGES FROM third",
+    "UPDATE docs SET cat = 'c' WHERE x > 3",
+    "UPDATE other SET cat = 'c'",
+    "DELETE FROM third WHERE x = 41",
+    "DELETE FROM docs WHERE id IN (1, 99)",
+    "DELETE EDGE 100 FROM other",
+    "INSERT EDGE INTO third (source = 2, target = 3, label = 'REL')"
   ]
 }

@@ -22,6 +22,14 @@
 //!   run it unscoped — what the server's graph endpoints and the Python
 //!   binding already answer.
 //!
+//! A write that selects the rows it writes reads them, so the same gate
+//! decides it before anything is written: a denial refuses an `UPDATE` or a
+//! `DELETE`, and a scope joins its `WHERE`, so a row outside it is neither
+//! written nor counted — to the caller it is not there. The edge a `DELETE
+//! EDGE` removes is a graph read, decided as `SELECT EDGES` is. A write that
+//! states its rows selects none; what it returns of them is decided by
+//! [`Database::readable_unscoped`].
+//!
 //! What a statement reads is one walk's answer, [`Query::read_sites`] —
 //! the same walk [`Query::read_collections`] lists and the scalar-subquery
 //! resolver finds its subqueries by — so the gate decides exactly the
@@ -44,7 +52,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::observer::{AccessScope, QueryOperationKind};
-use crate::velesql::{CompoundQuery, Condition, Query, ReadSite, SelectStatement};
+use crate::velesql::{CompoundQuery, Condition, DmlStatement, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
 
 use super::query_engine::{
@@ -241,9 +249,9 @@ impl Database {
     /// module documentation), returning the statement to execute.
     ///
     /// With no observer registered this is a single `Option` check and the
-    /// statement comes back borrowed. Statements that read nothing (DDL, the
-    /// mutating DML, admin, TRAIN, introspection) carry their own gates and
-    /// come back borrowed too.
+    /// statement comes back borrowed. Statements that read nothing (DDL, an
+    /// `INSERT`, admin, TRAIN) carry their own gates and come back borrowed
+    /// too.
     ///
     /// # Errors
     ///
@@ -258,7 +266,15 @@ impl Database {
         let target = crate::velesql::collection_target(query, params)?;
         let admitted = |query| AuthorizedQuery { query, target };
         // No observer: the zero-overhead fast path.
-        if self.observer.is_none() || self.decided_unscoped(query, params, target, decisions)? {
+        if self.observer.is_none() {
+            return Ok(admitted(Cow::Borrowed(query)));
+        }
+        if let Some(dml) = &query.dml {
+            return self
+                .authorize_dml(query, dml, decisions)
+                .map(|narrowed| admitted(narrowed.map_or(Cow::Borrowed(query), Cow::Owned)));
+        }
+        if self.decided_unscoped(query, params, target, decisions)? {
             return Ok(admitted(Cow::Borrowed(query)));
         }
         self.authorize_select(query, target, decisions)
@@ -268,7 +284,8 @@ impl Database {
     /// Decides a statement no scope narrows — the statement an `EXPLAIN`
     /// carries, a statement off the read path (its sites only), a `MATCH` —
     /// and says whether it did: `false` leaves a `SELECT` to
-    /// [`Self::authorize_select`], which narrows it.
+    /// [`Self::authorize_select`], which narrows it. A DML statement never
+    /// gets here ([`Self::authorize_dml`]).
     fn decided_unscoped(
         &self,
         query: &Query,
@@ -287,6 +304,53 @@ impl Database {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Decides every read a DML statement makes: the scope of the rows an
+    /// `UPDATE` or a `DELETE` selects joins its `WHERE`, every other read has
+    /// no scope channel ([`unscoped_read`]). Returns the narrowed statement,
+    /// `None` when no scope narrowed it.
+    fn authorize_dml(
+        &self,
+        query: &Query,
+        dml: &DmlStatement,
+        decisions: &GateDecisions,
+    ) -> Result<Option<Query>> {
+        let mut narrowed = None;
+        for site in query.read_sites() {
+            self.authorize_site(&site, false, decisions)?;
+            if let ReadSite::WrittenRows(table) = site {
+                let scope = self.scope_filter(table, site_operation_kind(&site), decisions)?;
+                narrowed = scope.map(|scope| narrow_written_rows(dml, table, &scope));
+            }
+        }
+        Ok(narrowed.map(|dml| Query {
+            dml: Some(dml),
+            ..query.clone()
+        }))
+    }
+
+    /// Whether the caller may read `collection` with no scope: what a write
+    /// returns of its target beyond what the statement itself states — the
+    /// rows an `INSERT` left stored, how many rows a `TRUNCATE` removed — is
+    /// a read of it, returned only then. Asked before the write runs, so no
+    /// refusal follows a commit.
+    ///
+    /// # Errors
+    ///
+    /// The observer's own failure, or a scope it cannot express: before any
+    /// row is written.
+    pub(super) fn readable_unscoped(
+        &self,
+        collection: &str,
+        decisions: &GateDecisions,
+    ) -> Result<bool> {
+        let outcome = self.gated_read(collection, QueryOperationKind::Select, decisions)?;
+        Ok(match outcome {
+            RawGateOutcome::Allow => true,
+            RawGateOutcome::Scope(scope) => scope.filter.is_none(),
+            RawGateOutcome::Deny(_) => false,
+        })
     }
 
     /// A `MATCH` traverses its target with no row filter a scope could
@@ -540,24 +604,54 @@ impl Database {
     }
 }
 
-/// How a site with no scope channel is read, and what a refusal names it:
-/// a JOIN's secondary collection, a MATCH `@collection`, `SELECT EDGES`, a
-/// `DESCRIBE` — and, `plan_only`, a set-operation operand or a scalar
-/// subquery, whose statistics a plan reads. `None` for a site the
-/// executing statement scopes itself (its target, operands and subqueries).
+/// `dml`, an `UPDATE` or a `DELETE`, selecting only the rows of `table` that
+/// `scope` keeps: the scope, its columns the row's own
+/// ([`crate::velesql::resolve_base_qualifiers`]), joins the `WHERE`, which it
+/// can only narrow.
+fn narrow_written_rows(dml: &DmlStatement, table: &str, scope: &Condition) -> DmlStatement {
+    let scope = crate::velesql::resolve_base_qualifiers(scope, table);
+    let mut narrowed = dml.clone();
+    match &mut narrowed {
+        DmlStatement::Update(stmt) => narrow_where(&mut stmt.where_clause, scope),
+        DmlStatement::Delete(stmt) => {
+            stmt.where_clause =
+                Condition::And(Box::new(stmt.where_clause.clone()), Box::new(scope));
+        }
+        DmlStatement::Insert(_)
+        | DmlStatement::Upsert(_)
+        | DmlStatement::InsertEdge(_)
+        | DmlStatement::DeleteEdge(_)
+        | DmlStatement::SelectEdges(_)
+        | DmlStatement::InsertNode(_) => {}
+    }
+    narrowed
+}
+
+/// How a site with no scope channel is read, and what a refusal names it.
+/// `None` for a site the executing statement scopes itself: its target, its
+/// operands and subqueries — read unscoped when `plan_only`, a plan reading
+/// their statistics — and the rows a write selects.
 fn unscoped_read(
     site: &ReadSite<'_>,
     plan_only: bool,
 ) -> Option<(QueryOperationKind, &'static str)> {
-    let what = match site {
+    let scoped = matches!(site, ReadSite::Operand(_) | ReadSite::Subquery { .. });
+    unscoped_name(site)
+        .filter(|_| plan_only || !scoped)
+        .map(|what| (site_operation_kind(site), what))
+}
+
+/// What a refusal calls a site read with no scope; `None` for one a scope
+/// always narrows.
+const fn unscoped_name(site: &ReadSite<'_>) -> Option<&'static str> {
+    Some(match site {
         ReadSite::Join(_) => "a JOIN's secondary collection",
         ReadSite::MatchNode(_) => "MATCH @collection enrichment",
         ReadSite::SelectEdges(_) => "SELECT EDGES",
+        ReadSite::RemovedEdge(_) => "DELETE EDGE",
         ReadSite::Describe(_) => "DESCRIBE COLLECTION",
         ReadSite::Operand(_) => "a set-operation operand",
         ReadSite::Subquery { .. } => "a plan-only EXPLAIN's subquery",
-        ReadSite::Target(_) => return None,
-    };
-    let scoped = matches!(site, ReadSite::Operand(_) | ReadSite::Subquery { .. });
-    (plan_only || !scoped).then(|| (site_operation_kind(site), what))
+        ReadSite::Target(_) | ReadSite::WrittenRows(_) => return None,
+    })
 }

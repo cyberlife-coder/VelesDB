@@ -3,10 +3,9 @@
 //! Extracted from `query_engine.rs` to keep that module focused on
 //! query dispatch, plan caching, and SELECT execution.
 
-use crate::observer::QueryOperationKind;
 use crate::{Result, SearchResult};
 
-use super::query_engine::RawGateOutcome;
+use super::read_authorization::GateDecisions;
 use super::Database;
 
 impl Database {
@@ -22,6 +21,7 @@ impl Database {
         stmt: &crate::velesql::InsertStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
         operation: &str,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation(operation, &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
@@ -35,8 +35,9 @@ impl Database {
                 crate::velesql::bind_insert_row(&stmt.columns, row, params)?.into_point(column)
             })
             .collect::<Result<Vec<_>>>()?;
-        let readable = self.written_rows_readable(&stmt.table)?;
-        // An INSERT states its rows: what one does not carry is not stored.
+        let readable = self.readable_unscoped(&stmt.table, decisions)?;
+        // It selects no row, so the read gate decides only what is returned
+        // of them. An INSERT states its rows: what one does not carry is not stored.
         Self::write_and_read(&collection, points, readable, |rows| {
             collection.upsert(rows)
         })
@@ -44,6 +45,9 @@ impl Database {
 
     /// Executes an UPDATE statement: rewrites the rows its WHERE selects
     /// (`Collection::rows_where`, the rows a SELECT with that WHERE reads).
+    /// The statement gate has decided that selection and joined its scope to
+    /// the WHERE (`read_authorization`): the rows here are the caller's to
+    /// write and to count.
     ///
     /// The WHERE's shape is checked first, then the `SET` list and the WHERE
     /// are bound — each once — before any row is read, so an unbound `$name`
@@ -52,6 +56,7 @@ impl Database {
         &self,
         stmt: &crate::velesql::UpdateStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation("UPDATE", &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
@@ -59,7 +64,7 @@ impl Database {
         crate::velesql::check_dml_where("UPDATE", stmt.where_clause.as_ref())?;
         let assignments = crate::velesql::bind_update_assignments(&stmt.assignments, params)?;
         let filter = Self::update_filter(stmt, params)?;
-        let readable = self.written_rows_readable(&stmt.table)?;
+        let readable = self.readable_unscoped(&stmt.table, decisions)?;
         let config = collection.config();
         let column = config.vector_column();
         let updated_points = collection
@@ -88,21 +93,6 @@ impl Database {
             .transpose()
     }
 
-    /// Whether a write may return the rows it wrote: they are a read of its
-    /// target, so the read gate decides them — asked before the write runs,
-    /// so a caller it refuses is answered without an error after the commit.
-    /// Only an unscoped allow returns the rows; a denial, or a scope (the
-    /// rows written are not narrowed by it), returns the affected count.
-    ///
-    /// # Errors
-    ///
-    /// The observer's own failure, or a scope it cannot express: before any
-    /// row is written.
-    fn written_rows_readable(&self, table: &str) -> Result<bool> {
-        let outcome = self.read_gate_raw(table, QueryOperationKind::Select, None, None)?;
-        Ok(matches!(outcome, RawGateOutcome::Allow))
-    }
-
     /// Writes a statement's rows with `write` — `Collection::upsert` or
     /// `Collection::write_back`, which write each row by what it stores and
     /// report themselves to the observer (`collection::write_telemetry`) —
@@ -117,9 +107,10 @@ impl Database {
     /// sparse vectors (`get` reads none). A statement with no row writes
     /// nothing.
     ///
-    /// When the rows are not `readable` ([`Self::written_rows_readable`]),
+    /// When the rows are not `readable` ([`Self::readable_unscoped`]),
     /// the statement still writes, and returns one metadata-only row,
-    /// `{"affected_count": N}`, the number of rows it wrote: no row it
+    /// `{"affected_count": N}`, the number of rows it wrote — those an
+    /// `INSERT` states, those of its scope an `UPDATE` selects: no row it
     /// wrote, and no error once it has written.
     fn write_and_read(
         collection: &crate::collection::Collection,

@@ -159,7 +159,8 @@ fn the_wasm_gate_decides_what_cores_gate_decides() {
 
 /// With an observer that denies every read, no statement looks a
 /// collection up: over a database holding none, each answers the denial
-/// (`VELES-037`), never `VELES-002`. `SHOW COLLECTIONS` reads none.
+/// (`VELES-037`), never `VELES-002`. `SHOW COLLECTIONS` and an `INSERT` read
+/// none.
 #[test]
 fn a_denied_statement_looks_no_collection_up() {
     let (statements, params) = corpus();
@@ -170,7 +171,8 @@ fn a_denied_statement_looks_no_collection_up() {
         ..WasmRecorder::default()
     }));
     let mut leaks = Vec::new();
-    for sql in statements.iter().filter(|sql| *sql != "SHOW COLLECTIONS") {
+    let reads = |sql: &&String| !sql.starts_with("SHOW ") && !sql.starts_with("INSERT ");
+    for sql in statements.iter().filter(reads) {
         match execute(&mut db, sql, Some(&params)) {
             Err(ExecError::Core(velesdb_core::Error::AccessDenied(_))) => {}
             other => leaks.push(format!("{sql}: {:?}", other.map(|r| r.row_count()))),

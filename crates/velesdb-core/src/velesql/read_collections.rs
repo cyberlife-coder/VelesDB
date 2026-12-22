@@ -19,8 +19,13 @@
 //! an `EXPLAIN` carries. A `MATCH` statement's own target is listed when the
 //! statement names it (a handle's scoping writes it); otherwise its
 //! `_collection` parameter names it, which no walk of the statement can
-//! see. `SHOW COLLECTIONS` reads no collection. A DML statement's own target
-//! is a write, not listed; the collections its subqueries read are.
+//! see. `SHOW COLLECTIONS` reads no collection.
+//!
+//! A write that selects what it writes reads its own target: the rows an
+//! `UPDATE` or a `DELETE` finds, the edge a `DELETE EDGE` removes. A write
+//! that states its rows or its edge (`INSERT`, `UPSERT`, `INSERT EDGE`,
+//! `INSERT NODE`) selects nothing, and neither does a `TRUNCATE`: only what
+//! their subqueries read is listed.
 
 use super::ast::{
     Condition, DmlStatement, IntrospectionStatement, Query, SelectStatement, Subquery, Value,
@@ -50,6 +55,10 @@ pub(crate) enum ReadSite<'a> {
     SelectEdges(&'a str),
     /// The collection a `DESCRIBE` reads.
     Describe(&'a str),
+    /// The rows an `UPDATE` or a `DELETE` selects in its target.
+    WrittenRows(&'a str),
+    /// The edge a `DELETE EDGE` selects in its target.
+    RemovedEdge(&'a str),
 }
 
 /// The clause a scalar subquery sits in: what it would be correlated with.
@@ -74,7 +83,9 @@ impl<'a> ReadSite<'a> {
             Self::Join(name)
             | Self::MatchNode(name)
             | Self::SelectEdges(name)
-            | Self::Describe(name) => name,
+            | Self::Describe(name)
+            | Self::WrittenRows(name)
+            | Self::RemovedEdge(name) => name,
             Self::Operand(select) => &select.from,
             Self::Subquery { subquery, .. } => &subquery.select.from,
         }
@@ -186,14 +197,8 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn query(&mut self, query: &'a Query) {
-        if let Some(inner) = query.explained() {
-            return self.query(inner);
-        }
         if let Some(introspection) = &query.introspection {
-            if let IntrospectionStatement::DescribeCollection(describe) = introspection {
-                self.sites.push(ReadSite::Describe(&describe.name));
-            }
-            return;
+            return self.introspection(introspection);
         }
         if let Some(dml) = &query.dml {
             self.dml(dml);
@@ -207,6 +212,18 @@ impl<'a> Walk<'a> {
         for (_, operand) in query.compound.iter().flat_map(|c| &c.operations) {
             self.sites.push(ReadSite::Operand(operand));
             self.select(operand);
+        }
+    }
+
+    /// Every statement is named: a new one fails to compile here until it
+    /// says what it reads.
+    fn introspection(&mut self, introspection: &'a IntrospectionStatement) {
+        match introspection {
+            IntrospectionStatement::DescribeCollection(describe) => {
+                self.sites.push(ReadSite::Describe(&describe.name));
+            }
+            IntrospectionStatement::Explain(inner) => self.query(inner),
+            IntrospectionStatement::ShowCollections => {}
         }
     }
 
@@ -258,22 +275,25 @@ impl<'a> Walk<'a> {
                     .for_each(|v| self.value(v, Outer::Values));
             }
             DmlStatement::Update(s) => {
+                self.sites.push(ReadSite::WrittenRows(&s.table));
                 s.assignments
                     .iter()
                     .for_each(|a| self.value(&a.value, Outer::Values));
                 let table = Outer::Table(&s.table);
                 s.where_clause.iter().for_each(|c| self.condition(c, table));
             }
-            DmlStatement::Delete(s) => self.condition(&s.where_clause, Outer::Table(&s.table)),
+            DmlStatement::Delete(s) => {
+                self.sites.push(ReadSite::WrittenRows(&s.table));
+                self.condition(&s.where_clause, Outer::Table(&s.table));
+            }
+            DmlStatement::DeleteEdge(s) => self.sites.push(ReadSite::RemovedEdge(&s.collection)),
             DmlStatement::SelectEdges(s) => {
                 self.sites.push(ReadSite::SelectEdges(&s.collection));
                 s.where_clause
                     .iter()
                     .for_each(|c| self.condition(c, Outer::Graph));
             }
-            DmlStatement::InsertEdge(_)
-            | DmlStatement::DeleteEdge(_)
-            | DmlStatement::InsertNode(_) => {}
+            DmlStatement::InsertEdge(_) | DmlStatement::InsertNode(_) => {}
         }
     }
 

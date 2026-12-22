@@ -1,7 +1,8 @@
-//! A write sent to `/query` returns the rows it wrote only to a caller the
-//! read gate lets read them (core's contract, `VELESQL_SPEC`, DML results):
-//! under an observer that denies reads, `UPDATE` and `INSERT` run and answer
-//! one row, `{"affected_count": N}`, never a row they wrote.
+//! What a write sent to `/query` answers a caller the read gate denies
+//! (core's contract, `VELESQL_SPEC`, Which rows DML reads and writes): an
+//! `UPDATE` or a `DELETE` selects the rows it writes, so it is refused as
+//! the `SELECT` is, whatever it would have matched; an `INSERT` states its
+//! rows, runs, and answers `{"affected_count": N}`, never a row it wrote.
 
 mod common;
 
@@ -29,7 +30,9 @@ struct DenyReads {
 impl DatabaseObserver for DenyReads {
     fn on_query_request(&self, _ctx: &QueryAccessContext) -> velesdb_core::Result<AccessDecision> {
         Ok(if self.deny.load(Ordering::SeqCst) {
-            AccessDecision::Deny(velesdb_core::Error::Query("reads denied".to_string()))
+            AccessDecision::Deny(velesdb_core::Error::AccessDenied(
+                "reads denied".to_string(),
+            ))
         } else {
             AccessDecision::Allow
         })
@@ -84,20 +87,37 @@ async fn query(app: &Router, sql: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn under_denial_a_write_answers_its_count_and_no_row() {
+async fn under_denial_a_write_that_selects_is_refused_as_the_select_is() {
     let (_dir, app) = setup().await;
-    let (status, denied) = query(&app, "SELECT * FROM items LIMIT 1").await;
-    assert_ne!(status, StatusCode::OK, "reads are denied: {denied}");
-
-    for (sql, count) in [
-        ("UPDATE items SET y = 1 WHERE x > 1", 3),
-        ("INSERT INTO items (id, vector, x) VALUES (9, $v, 9)", 1),
+    // The envelope's `code` names the statement's kind; the refusal is the same.
+    let refusal = |body: &Value| body["error"]["message"].clone();
+    let (denied, body) = query(&app, "SELECT * FROM items LIMIT 1").await;
+    assert_eq!(denied, StatusCode::FORBIDDEN, "reads are denied: {body}");
+    assert_eq!(refusal(&body), "[VELES-037] Access denied: reads denied");
+    for sql in [
+        "UPDATE items SET y = 1 WHERE x > 1",
+        "UPDATE items SET y = 1 WHERE x > 1000",
+        "DELETE FROM items WHERE x > 1",
+        "DELETE FROM items WHERE id = 1000",
+        "DELETE EDGE 1000 FROM items",
     ] {
-        let (status, body) = query(&app, sql).await;
-        assert_eq!(status, StatusCode::OK, "{sql}: {body}");
-        let results = body["results"].as_array().expect("test: results");
-        assert_eq!(results.len(), 1, "{sql}: {body}");
-        assert_eq!(results[0]["affected_count"], count, "{sql}: {body}");
-        assert!(results[0].get("x").is_none(), "no row written: {body}");
+        let (status, refused) = query(&app, sql).await;
+        assert_eq!(
+            (status, refusal(&refused)),
+            (denied, refusal(&body)),
+            "{sql}"
+        );
     }
+}
+
+#[tokio::test]
+async fn under_denial_an_insert_answers_its_count_and_no_row() {
+    let (_dir, app) = setup().await;
+    let insert = "INSERT INTO items (id, vector, x) VALUES (9, $v, 9)";
+    let (status, body) = query(&app, insert).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().expect("test: results");
+    assert_eq!(results.len(), 1, "{body}");
+    assert_eq!(results[0]["affected_count"], 1, "{body}");
+    assert!(results[0].get("x").is_none(), "no row written: {body}");
 }

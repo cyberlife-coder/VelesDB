@@ -23,23 +23,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
   in place of `usize`.
 
-- **BREAKING (core, REST, Python, WASM): a write returns the rows it wrote
-  only to a caller who may read them** (core, every surface, 2026-12-21).
-  `UPDATE`, `INSERT` and `UPSERT` return the rows they leave stored, which
-  is a read of them, but no read gate was asked: under an observer that
-  denied reads and allowed writes, `UPDATE docs SET y = 1 WHERE x > 2`
-  returned every matched row's payload. It was so in 8.2.0. After, as
-  `docs/VELESQL_SPEC.md` (DML, Which rows DML reads and writes) states: the
-  read gate is asked about the target, as a `SELECT`, before the statement
-  runs; an unscoped allow returns the rows, and a denial or a scope runs the
-  statement and returns one row, `{"affected_count": N}` — never a row
-  written, never an error after the commit; an observer that fails refuses
-  the statement before anything is written. WASM, whose writes return a
-  count, withholds a `DELETE`'s count from a caller the gate denies
-  (`rowCount` 0, a message saying so), as core's `DELETE` returns no row.
-  Migration: a caller whose observer denies or scopes reads of a collection
-  it writes reads `affected_count` from the one row returned, or reads the
-  rows back where its policy allows.
+- **BREAKING (core, REST, Python, WASM): a VelesQL statement that selects
+  what it writes reads its target, and a write returns its rows only to a
+  caller who may read them** (core, every surface, 2026-12-22). No read gate
+  was asked about a write. Under an observer that denied reads and allowed
+  writes, `UPDATE docs SET y = 1 WHERE x > 2` returned every matched row's
+  payload, and its count alone said how many rows a private predicate
+  matched; an observer's row scope narrowed neither `UPDATE` nor `DELETE`,
+  which wrote rows outside it; `DELETE EDGE` said whether an edge existed,
+  and `TRUNCATE` how many rows there were. It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (DML, Which rows DML reads and writes) states, for
+  a VelesQL statement on every surface: the read gate is asked before
+  anything is written. `UPDATE` and `DELETE` are a `SELECT` of their target:
+  a denial refuses them with the observer's error (`VELES-037`), and a scope
+  joins their `WHERE`, so a row outside it is neither written nor counted.
+  `DELETE EDGE` is decided as `SELECT EDGES`: a denial refuses it, and so
+  does a scope with a filter (`VELES-009`). `INSERT` and `UPSERT` select
+  nothing and run; they, and a scoped `UPDATE`, return one row,
+  `{"affected_count": N}`, to a caller who may not read the whole
+  collection. `TRUNCATE` runs and returns no row to such a caller.
+  `Query::read_collections()` and the bindings' `read_collections()` list
+  the target of `UPDATE`, `DELETE` and `DELETE EDGE`. The typed deletes
+  (`delete`, REST `DELETE` routes, a WASM handle's `remove`) are not VelesQL
+  statements and are as before. Migration: allow `on_query_request` on the
+  collection (`Select`; `GraphTraversal` for `DELETE EDGE`) to a principal
+  who may run these statements — one meant to write without reading keeps
+  `INSERT` and `UPSERT`; do not count on a scoped principal's `UPDATE` or
+  `DELETE` to reach rows outside its scope: run that as a principal without
+  one; read `affected_count` from the one row a scoped `UPDATE`, or an
+  `INSERT` under a denial, returns; read `TRUNCATE`'s counts only when it
+  returns a row; make sure `on_query_request` answers for a collection that
+  is written: an observer whose hook fails (`Err`) now refuses the write.
+
+- **`TRUNCATE` answers its count in WASM** (WASM, 2026-12-22). `executeQuery`
+  returned no row for `TRUNCATE`. After: core's row, `{"deleted_count": N}`
+  (`velesql::truncate_row`, additive), or none to a caller the read gate
+  denies.
 
 - **BREAKING (WASM): `SHOW COLLECTIONS` answers core's row, and `INSERT
   EDGE` refuses an endpoint that is no node** (WASM, 2026-12-21). WASM's

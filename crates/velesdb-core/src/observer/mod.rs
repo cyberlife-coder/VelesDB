@@ -122,11 +122,16 @@ pub trait DatabaseObserver: Send + Sync {
 
     /// Called in the core use-case layer immediately before a query/read
     /// executes, for every read path (vector search, text/BM25, hybrid,
-    /// graph traversal, `VelesQL` SELECT, aggregate and `SELECT EDGES`).
+    /// graph traversal, `VelesQL` SELECT, aggregate and `SELECT EDGES`), and
+    /// before a `VelesQL` statement selects the rows or the edge it writes
+    /// (`UPDATE`, `DELETE`, `DELETE EDGE`): a refused one writes nothing.
     ///
     /// A `VelesQL` statement asks once per collection it reads: its target,
     /// each set-operation operand, each JOIN's secondary collection, each
-    /// `MATCH` `@collection`, and each scalar subquery's collection. The
+    /// `MATCH` `@collection`, and each scalar subquery's collection. An
+    /// `INSERT` or an `UPSERT` asks whether it may return the rows it wrote,
+    /// a `TRUNCATE` whether it may return its count: a denial withholds that
+    /// answer, the statement runs. The
     /// consultation contract is **once per `(collection, operation)` per
     /// statement** (issue #2588): however a statement fans out internally —
     /// a self-JOIN, a set operation over one collection, a repeated
@@ -136,8 +141,10 @@ pub trait DatabaseObserver: Send + Sync {
     /// metering observer never double-counts one logical query.
     ///
     /// A scope is AND-composed into the `WHERE` of the target and of each
-    /// operand; on a read with no row filter to compose it into (a traversal,
-    /// a JOIN's secondary side, `@collection` enrichment, `SELECT EDGES`) a
+    /// operand, and of an `UPDATE` or a `DELETE`, which then neither writes
+    /// nor counts a row outside it; on a read with no row filter to compose it
+    /// into (a traversal, a JOIN's secondary side, `@collection` enrichment,
+    /// `SELECT EDGES`, `DELETE EDGE`) a
     /// scope filter refuses the statement with
     /// [`Error::Config`](crate::Error::Config) instead of running it unscoped.
     ///

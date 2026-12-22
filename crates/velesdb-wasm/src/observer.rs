@@ -39,12 +39,14 @@ pub enum WasmQueryOperationKind {
     /// A read that runs no vector search: any other VelesQL `SELECT` or
     /// set-operation operand (incl. JOIN / aggregation / a `similarity()`
     /// threshold), a JOIN's secondary collection whatever the source's
-    /// kind, `DESCRIBE COLLECTION`, `ANALYZE`, and
+    /// kind, the rows an `UPDATE` or a `DELETE` selects, the count a
+    /// `TRUNCATE` answers, `DESCRIBE COLLECTION`, `ANALYZE`, and
     /// `WasmCollectionHandle::len` / `is_empty` / `dimension`. Every VelesQL statement,
     /// its `EXPLAIN` included, asks what core's walk lists
     /// (`gate_statement`).
     Select,
-    /// Graph traversal: VelesQL `MATCH` and `SELECT EDGES`, and the graph
+    /// Graph traversal: VelesQL `MATCH`, `SELECT EDGES` and the edge a
+    /// `DELETE EDGE` selects, and the graph
     /// API's edge listing and edge count.
     GraphTraversal,
 }

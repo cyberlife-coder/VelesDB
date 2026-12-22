@@ -15,6 +15,7 @@ use crate::velesql::{
 };
 use crate::{Error, Result, SearchResult};
 
+use super::read_authorization::GateDecisions;
 use super::Database;
 
 impl Database {
@@ -24,7 +25,11 @@ impl Database {
     ///
     /// Returns an error if the observer rejects the operation (RBAC)
     /// or if the collection operation itself fails.
-    pub(super) fn execute_ddl(&self, ddl: &DdlStatement) -> Result<Vec<SearchResult>> {
+    pub(super) fn execute_ddl(
+        &self,
+        ddl: &DdlStatement,
+        decisions: &GateDecisions,
+    ) -> Result<Vec<SearchResult>> {
         // RBAC hook — allows premium extensions to reject DDL.
         if let Some(ref observer) = self.observer {
             let (operation, name) = ddl_operation_info(ddl);
@@ -37,7 +42,7 @@ impl Database {
             DdlStatement::CreateIndex(stmt) => self.execute_create_index(stmt),
             DdlStatement::DropIndex(stmt) => self.execute_drop_index(stmt),
             DdlStatement::Analyze(stmt) => self.execute_analyze(stmt),
-            DdlStatement::Truncate(stmt) => self.execute_truncate(stmt),
+            DdlStatement::Truncate(stmt) => self.execute_truncate(stmt, decisions),
             DdlStatement::AlterCollection(stmt) => self.execute_alter_collection(stmt),
         }
     }
@@ -181,10 +186,15 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if the collection does not exist or deletion fails.
-    fn execute_truncate(&self, stmt: &TruncateStatement) -> Result<Vec<SearchResult>> {
+    fn execute_truncate(
+        &self,
+        stmt: &TruncateStatement,
+        decisions: &GateDecisions,
+    ) -> Result<Vec<SearchResult>> {
+        let readable = self.readable_unscoped(&stmt.collection, decisions)?;
         // Graph collections have both nodes and edges — handle separately.
         if let Some(gc) = self.get_graph_collection(&stmt.collection) {
-            return Self::truncate_graph(&gc);
+            return Self::truncate_graph(&gc, readable);
         }
         // Vector/legacy + metadata.
         let collection = self.resolve_writable_collection(&stmt.collection)?;
@@ -197,9 +207,9 @@ impl Database {
         } else {
             collection.delete_counted(&ids)?
         };
-        let payload = serde_json::json!({"deleted_count": count});
-        let result = SearchResult::new(crate::Point::metadata_only(0, payload), 0.0);
-        Ok(vec![result])
+        Ok(truncate_result(crate::velesql::truncate_row(
+            readable, count, None,
+        )))
     }
 
     /// Truncates a graph collection: removes all edges then all nodes.
@@ -215,16 +225,29 @@ impl Database {
     /// succeeded before the failure stay applied, and the error says how many
     /// those were. Nodes are deliberately left in place when an edge removal
     /// fails — deleting them anyway is what turns a surviving edge into a
-    /// dangling one pointing at ids that no longer exist.
-    fn truncate_graph(gc: &crate::collection::GraphCollection) -> Result<Vec<SearchResult>> {
-        let (edge_count, node_count) = gc.truncate()?;
-        let payload = serde_json::json!({
-            "deleted_nodes": node_count,
-            "deleted_edges": edge_count,
-            "deleted_count": node_count + edge_count,
-        });
-        let result = SearchResult::new(crate::Point::metadata_only(0, payload), 0.0);
-        Ok(vec![result])
+    /// dangling one pointing at ids that no longer exist. A caller who may not
+    /// read the graph (`readable` false) learns that it failed, not how far.
+    fn truncate_graph(
+        gc: &crate::collection::GraphCollection,
+        readable: bool,
+    ) -> Result<Vec<SearchResult>> {
+        let (edge_count, node_count) = gc.truncate().map_err(|error| {
+            if readable {
+                return error;
+            }
+            // The failure counts the edges and names one: the same read the
+            // row withholds.
+            Error::Storage(
+                "TRUNCATE failed part-way: the collection is NOT empty (the counts are \
+                 withheld: reads of it are denied or scoped)"
+                    .to_string(),
+            )
+        })?;
+        Ok(truncate_result(crate::velesql::truncate_row(
+            readable,
+            node_count,
+            Some(edge_count),
+        )))
     }
 
     /// Executes an `ALTER COLLECTION <name> SET (<key> = <value>, ...)` statement.
@@ -288,6 +311,13 @@ impl AlterOption {
 // ---------------------------------------------------------------------------
 // Private helper functions
 // ---------------------------------------------------------------------------
+
+/// A `TRUNCATE`'s row, when it returns one, as a statement's result.
+fn truncate_result(row: Option<serde_json::Value>) -> Vec<SearchResult> {
+    row.map(|payload| SearchResult::new(crate::Point::metadata_only(0, payload), 0.0))
+        .into_iter()
+        .collect()
+}
 
 /// Extracts the operation name and collection name from a DDL statement.
 ///

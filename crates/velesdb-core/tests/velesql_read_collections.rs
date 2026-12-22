@@ -110,22 +110,35 @@ fn a_match_lists_its_annotations_and_subqueries() {
 }
 
 /// `SELECT EDGES` reads its collection's edges, however it is written, and
-/// a `DESCRIBE` the collection it describes. A write's own target is not a
-/// read; what its subqueries read is.
+/// a `DESCRIBE` the collection it describes. A write that selects what it
+/// writes reads its target; one that states it reads only what its
+/// subqueries do.
 #[test]
-fn edges_are_read_and_a_write_lists_what_its_subqueries_read() {
+fn edges_are_read_and_a_write_lists_what_it_selects() {
     for (statement, expected) in [
         ("SELECTEDGES FROM own", &["own"][..]),
         ("SELECT EDGES FROM own WHERE label = 'L'", &["own"]),
         ("LET a = 1 SELECT EDGES FROM own", &["own"]),
         (
             "DELETE FROM own WHERE x = (SELECT MAX(id) FROM other)",
-            &["other"],
+            &["own", "other"],
         ),
         (
             "UPDATE own SET x = (SELECT MAX(id) FROM other) WHERE y = 1",
+            &["own", "other"],
+        ),
+        ("UPDATE own SET x = 1", &["own"]),
+        ("DELETE EDGE 7 FROM own", &["own"]),
+        (
+            "INSERT INTO own (id, x) VALUES (1, (SELECT MAX(id) FROM other))",
             &["other"],
         ),
+        (
+            "INSERT EDGE INTO own (source = 1, target = 2, label = 'L')",
+            &[],
+        ),
+        ("INSERT NODE INTO own (id = 1, payload = '{}')", &[]),
+        ("TRUNCATE own", &[]),
         ("SHOW COLLECTIONS", &[]),
         ("DESCRIBE COLLECTION other", &["other"]),
     ] {

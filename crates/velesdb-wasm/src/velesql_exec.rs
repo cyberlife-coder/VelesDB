@@ -49,7 +49,6 @@ use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator, ReadAcc
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
-use crate::observer::WasmQueryOperationKind;
 use crate::velesql_result::{classify_query, QueryResult, QueryResultRow};
 use crate::velesql_value::{parse_params, Params};
 use crate::{
@@ -77,7 +76,6 @@ pub(crate) fn execute(
         // Finding F13: DML paths carry a count without placeholder rows,
         // saving O(n) allocations per mutation.
         DispatchOutcome::Mutation(count) => Ok(QueryResult::from_mutation(kind, count)),
-        DispatchOutcome::Withheld => Ok(QueryResult::withheld(kind)),
     }
 }
 
@@ -90,9 +88,6 @@ pub(crate) fn execute(
 enum DispatchOutcome {
     Rows(Vec<QueryResultRow>),
     Mutation(u32),
-    /// A `DELETE` a caller the read gate denies ran: core's `DELETE`
-    /// returns no row, so its count is withheld.
-    Withheld,
 }
 
 /// Dispatches the parsed query to the appropriate sub-module.
@@ -137,21 +132,7 @@ fn dispatch_dml(
     if let DmlStatement::SelectEdges(s) = dml {
         return velesql_graph::select_edges(db, s, params).map(DispatchOutcome::Rows);
     }
-    // The rows a DELETE removed are a read of its target: the read gate,
-    // asked before the write, decides whether their count is returned
-    // (core's `DELETE` returns no row then).
-    let counted = match dml {
-        DmlStatement::Delete(s) => db
-            .check_query_access(&s.table, WasmQueryOperationKind::Select)
-            .is_ok(),
-        _ => true,
-    };
-    let count = mutate(db, dml, params)?;
-    Ok(if counted {
-        DispatchOutcome::Mutation(count)
-    } else {
-        DispatchOutcome::Withheld
-    })
+    mutate(db, dml, params).map(DispatchOutcome::Mutation)
 }
 
 /// Runs a mutating DML statement; returns how many points, nodes or edges
@@ -177,9 +158,10 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
 ///
 /// 1. core's semantic validation ([`QueryValidator`]);
 /// 2. the features this executor does not run ([`reject_unsupported_top_level`]);
-/// 3. the read gate, asked about every read the statement makes before any
-///    collection is looked up (audit F-5.4, #1392): the executors below read
-///    past it;
+/// 3. the read gate, asked about every read the statement makes — the rows an
+///    `UPDATE` or a `DELETE` selects and the edge a `DELETE EDGE` removes
+///    with them — before any collection is looked up (audit F-5.4, #1392):
+///    the executors below read past it, and a refused write writes nothing;
 /// 4. core's rule for a read naming a collection that does not exist
 ///    ([`Query::ensure_reads_exist`], `VELES-002`), after the gate, so a
 ///    refused caller learns nothing about which collections exist;

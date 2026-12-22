@@ -1881,8 +1881,10 @@ class ParsedStatement:
     def read_collections(self) -> List[str]:
         """Every collection the statement reads rows from, on the engine's
         own parse: ``FROM``, compound operands, ``JOIN`` tables, scalar
-        subqueries in any clause, MATCH ``@collection`` annotations and
-        ``SELECT EDGES``; in order of first appearance, each once."""
+        subqueries in any clause, MATCH ``@collection`` annotations,
+        ``SELECT EDGES``, ``DESCRIBE``, and the target of an ``UPDATE``, a
+        ``DELETE`` or a ``DELETE EDGE``, which selects what it writes; in
+        order of first appearance, each once."""
         ...
     @property
     def join_count(self) -> int: ...

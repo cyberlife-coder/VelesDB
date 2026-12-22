@@ -1,15 +1,18 @@
 //! What a write that returns rows tells a caller the read gate denies.
 //!
-//! `UPDATE`, `INSERT` and `UPSERT` return the rows they wrote, which is a read
-//! of them: the read gate (`DatabaseObserver::on_query_request`) is asked
-//! before the statement runs (`VELESQL_SPEC`, DML results). Under an observer
-//! that allows every write:
+//! `INSERT` and `UPSERT` state their rows, so they select none; the rows they
+//! return are a read, which the read gate (`DatabaseObserver::on_query_request`)
+//! decides before the statement runs (`VELESQL_SPEC`, DML results). Under an
+//! observer that allows every write:
 //!
 //! - an unscoped allow returns the rows written;
 //! - a denial, or a scope, runs the statement and returns one row,
-//!   `{"affected_count": N}`: never a row it wrote, never an error once it
-//!   has written;
+//!   `{"affected_count": N}`, the number of rows the statement states: never a
+//!   row it wrote, never an error once it has written;
 //! - an observer that fails refuses the statement before anything is written.
+//!
+//! `UPDATE` and `DELETE` select the rows they write, which is a read of its
+//! own: `write_selection_is_a_read.rs`.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -107,25 +110,6 @@ fn affected(rows: &[SearchResult]) -> Vec<Value> {
 }
 
 #[test]
-fn under_denial_an_update_returns_its_count_and_writes() {
-    let fx = fixture(Policy::Deny);
-    assert!(
-        fx.run("SELECT * FROM docs LIMIT 1").is_err(),
-        "reads are denied"
-    );
-    let rows = fx
-        .run("UPDATE docs SET y = 1 WHERE x > 2")
-        .expect("test: update");
-    assert_eq!(affected(&rows), [json!({ "affected_count": 4 })]);
-    let none = fx
-        .run("UPDATE docs SET y = 2 WHERE x > 100")
-        .expect("test: update");
-    assert_eq!(affected(&none), [json!({ "affected_count": 0 })]);
-    assert_eq!(fx.stored(3).expect("test: row 3")["y"], json!(1));
-    assert_eq!(fx.stored(2).expect("test: row 2")["y"], json!(0));
-}
-
-#[test]
 fn under_denial_an_insert_and_an_upsert_return_their_count_and_write() {
     let fx = fixture(Policy::Deny);
     let insert = "INSERT INTO docs (id, vector, x) VALUES (20, $v, 20)";
@@ -138,13 +122,16 @@ fn under_denial_an_insert_and_an_upsert_return_their_count_and_write() {
 }
 
 #[test]
-fn under_a_scope_a_write_returns_its_count() {
+fn under_a_scope_an_upsert_returns_its_count_and_writes_the_row_it_states() {
     let fx = fixture(Policy::Scope);
-    let rows = fx
-        .run("UPDATE docs SET y = 1 WHERE x < 3")
-        .expect("test: update");
-    assert_eq!(affected(&rows), [json!({ "affected_count": 2 })]);
-    assert_eq!(fx.stored(1).expect("test: row 1")["y"], json!(1));
+    // Row 1 is outside the scope (`x > 100`): an UPSERT selects nothing, so
+    // the write hook alone decides it, and it does not say the row existed.
+    for (id, x) in [(1, 7), (30, 7)] {
+        let sql = format!("UPSERT INTO docs (id, vector, x) VALUES ({id}, $v, {x})");
+        let rows = fx.run(&sql).expect("test: upsert");
+        assert_eq!(affected(&rows), [json!({ "affected_count": 1 })], "{sql}");
+    }
+    assert_eq!(fx.stored(1).expect("test: row 1")["x"], json!(7));
 }
 
 #[test]

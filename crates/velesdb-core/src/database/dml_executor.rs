@@ -32,7 +32,9 @@ impl Database {
     }
 
     /// Executes a DELETE FROM statement: removes the points its WHERE
-    /// selects.
+    /// selects. The statement gate has decided that selection, and joined its
+    /// scope to the WHERE (`read_authorization`): under a scope, `id = N`
+    /// removes the row only when the scope keeps it.
     ///
     /// # Errors
     ///
@@ -80,7 +82,8 @@ impl Database {
     /// Resolves the target collection (any type, see
     /// [`Self::resolve_edge_collection`]) and removes the edge by ID.
     /// Returns a single `SearchResult` with `deleted: true/false` so the
-    /// caller knows whether the edge actually existed.
+    /// caller knows whether the edge actually existed: a read of the edges,
+    /// which the statement gate has allowed.
     ///
     /// # Errors
     ///
