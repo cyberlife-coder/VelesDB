@@ -19,7 +19,7 @@ import type { Filter } from '../filter';
 import { f } from '../filter';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath } from './shared';
-import { parseRestPointId } from './crud-backend';
+import { parsePointId } from './point-id';
 import { scroll } from './scroll-backend';
 
 /** Minimal transport interface for agent memory operations. */
@@ -98,7 +98,7 @@ export function _resetIdState(): void {
 }
 
 // ---------------------------------------------------------------------------
-// String <-> u64 id boundary (inbound validation lives in `parseRestPointId`,
+// String <-> u64 id boundary (inbound validation lives in `parsePointId`,
 // the single gate shared with the CRUD backend and the client layer)
 // ---------------------------------------------------------------------------
 
@@ -133,7 +133,7 @@ export async function storeSemanticFact(
     `${collectionPath(collection)}/points`,
     {
       points: [{
-        id: parseRestPointId(entry.id),
+        id: parsePointId(entry.id),
         vector: entry.embedding,
         payload: {
           // Caller metadata is spread first so the reserved keys below
@@ -165,7 +165,7 @@ export async function recordEpisodicEvent(
   collection: string,
   event: EpisodicEvent
 ): Promise<string> {
-  const id = event.id !== undefined ? parseRestPointId(event.id) : generateUniqueId();
+  const id = event.id !== undefined ? parsePointId(event.id) : generateUniqueId();
   const timestamp = event.timestamp ?? nowUnixSeconds();
 
   const response = await transport.requestJson(
@@ -209,7 +209,7 @@ export async function storeProceduralPattern(
   collection: string,
   pattern: ProceduralPattern
 ): Promise<string> {
-  const id = pattern.id !== undefined ? parseRestPointId(pattern.id) : generateUniqueId();
+  const id = pattern.id !== undefined ? parsePointId(pattern.id) : generateUniqueId();
 
   const response = await transport.requestJson(
     'POST',

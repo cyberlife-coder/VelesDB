@@ -2,7 +2,7 @@
  * WASM Helpers Tests (#598)
  *
  * Covers the pure helpers in `src/backends/wasm-helpers.ts`:
- * normalizeIdString, canonicalPayloadKey, canonicalPayloadKeyFromResultId,
+ * canonicalPayloadKey, canonicalPayloadKeyFromResultId,
  * toPointId, exactGraphId, sparseVectorToArrays, buildWasmContext,
  * buildCollectionInfo, describeWasmThrow, wasmThrowToError.
  * These are all pure/synchronous — no fetch or WASM module instantiation
@@ -11,7 +11,6 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  normalizeIdString,
   canonicalPayloadKey,
   canonicalPayloadKeyFromResultId,
   toPointId,
@@ -23,50 +22,27 @@ import {
   wasmThrowToError,
 } from '../src/backends/wasm-helpers';
 import { CollectionNotFoundError, QueryParameterError } from '../src/errors';
-import { VelesDBError } from '../src/types';
+import { ValidationError, VelesDBError } from '../src/types';
 import type {
   CollectionData,
   WasmModule,
   WasmVectorStore,
 } from '../src/backends/wasm-types';
 
-describe('normalizeIdString', () => {
-  it('returns trimmed digits when input is a pure integer string', () => {
-    expect(normalizeIdString('42')).toBe('42');
-    expect(normalizeIdString('  7  ')).toBe('7');
-    expect(normalizeIdString('000')).toBe('000');
-  });
-
-  it('returns null for non-integer strings', () => {
-    expect(normalizeIdString('abc')).toBeNull();
-    expect(normalizeIdString('1.5')).toBeNull();
-    expect(normalizeIdString('-1')).toBeNull();
-    expect(normalizeIdString('')).toBeNull();
-    expect(normalizeIdString('42x')).toBeNull();
-  });
-});
-
 describe('canonicalPayloadKey', () => {
-  it('truncates numeric input', () => {
+  it('is the decimal string of the u64 the id names', () => {
     expect(canonicalPayloadKey(42)).toBe('42');
-    expect(canonicalPayloadKey(42.9)).toBe('42');
-  });
-
-  it('strips leading zeros on pure-integer strings', () => {
     expect(canonicalPayloadKey('00042')).toBe('42');
     expect(canonicalPayloadKey('7')).toBe('7');
-  });
-
-  it('keeps non-leading zero digits', () => {
-    // "0" becomes "" after stripping, but trailing digit guarded by lookahead
     expect(canonicalPayloadKey('0')).toBe('0');
     expect(canonicalPayloadKey('100')).toBe('100');
   });
 
-  it('falls back to toPointId hash for non-integer strings', () => {
-    const key = canonicalPayloadKey('abc');
-    // hash is deterministic; we just assert it's a stringified numeric
-    expect(key).toMatch(/^\d+$/);
+  // Inverted: these pinned `42.9` truncated to '42' and 'abc' stored under a
+  // hash of its characters. Neither names a u64; the id gate refuses both.
+  it('refuses an id that names no u64', () => {
+    expect(() => canonicalPayloadKey(42.9)).toThrow(ValidationError);
+    expect(() => canonicalPayloadKey('abc')).toThrow(ValidationError);
   });
 });
 
@@ -77,7 +53,6 @@ describe('canonicalPayloadKeyFromResultId', () => {
 
   it('handles number', () => {
     expect(canonicalPayloadKeyFromResultId(42)).toBe('42');
-    expect(canonicalPayloadKeyFromResultId(42.7)).toBe('42');
   });
 
   it('handles pure-integer string, stripping leading zeros', () => {
@@ -85,8 +60,9 @@ describe('canonicalPayloadKeyFromResultId', () => {
     expect(canonicalPayloadKeyFromResultId('7')).toBe('7');
   });
 
-  it('handles non-integer string via hash fallback', () => {
-    expect(canonicalPayloadKeyFromResultId('abc')).toMatch(/^\d+$/);
+  it('refuses a result id that names no u64', () => {
+    expect(() => canonicalPayloadKeyFromResultId('abc')).toThrow(ValidationError);
+    expect(() => canonicalPayloadKeyFromResultId(42.7)).toThrow(ValidationError);
   });
 });
 
@@ -94,22 +70,19 @@ describe('toPointId', () => {
   it('takes a number as that integer', () => {
     expect(toPointId(42)).toBe(42n);
     expect(toPointId(0)).toBe(0n);
+    expect(toPointId(Number.MAX_SAFE_INTEGER)).toBe(BigInt(Number.MAX_SAFE_INTEGER));
   });
 
-  it('parses a decimal string, trimmed and without leading zeros', () => {
+  it('parses a decimal string, leading zeros included', () => {
     expect(toPointId('42')).toBe(42n);
-    expect(toPointId(' 0042 ')).toBe(42n);
+    expect(toPointId('0042')).toBe(42n);
   });
 
-  it('hashes non-integer strings to a non-negative integer', () => {
-    const h = toPointId('hello');
-    expect(typeof h).toBe('bigint');
-    expect(h >= 0n).toBe(true);
-    expect(String(h)).toBe(canonicalPayloadKey('hello'));
-  });
-
-  it('returns same hash for same string (deterministic)', () => {
-    expect(toPointId('hello')).toBe(toPointId('hello'));
+  // Inverted: ' 0042 ' was trimmed and 'hello' hashed. REST refused both, so
+  // the same program addressed different points on the two backends.
+  it('refuses a padded decimal and a string that is no number', () => {
+    expect(() => toPointId(' 0042 ')).toThrow(ValidationError);
+    expect(() => toPointId('hello')).toThrow(ValidationError);
   });
 
   it('keeps a decimal id past MAX_SAFE_INTEGER exactly, up to u64::MAX', () => {
@@ -119,8 +92,8 @@ describe('toPointId', () => {
     expect(toPointId('18446744073709551615')).toBe(18446744073709551615n);
   });
 
-  it('refuses a decimal id past u64::MAX instead of hashing it into another point', () => {
-    expect(() => toPointId('18446744073709551616')).toThrow(VelesDBError);
+  it('refuses a decimal id past u64::MAX', () => {
+    expect(() => toPointId('18446744073709551616')).toThrow(ValidationError);
     expect(() => toPointId('18446744073709551616')).toThrow(/u64::MAX/);
   });
 
@@ -128,41 +101,25 @@ describe('toPointId', () => {
     // wasm-bindgen passes a u64 as raw i64 bits: -1 would address
     // u64::MAX, 2^64 would address 0, and 1.5 throws a native RangeError.
     for (const bad of [-1, 2 ** 64, 2 ** 53, 1.5, Number.NaN, Infinity, -Infinity]) {
-      const outcome = (() => {
-        try { return toPointId(bad); } catch (err) { return err; }
-      })();
-      expect(outcome, String(bad)).toBeInstanceOf(VelesDBError);
-      expect((outcome as VelesDBError).code).toBe('BAD_REQUEST');
+      expect(() => toPointId(bad), String(bad)).toThrow(ValidationError);
     }
-    expect(toPointId(Number.MAX_SAFE_INTEGER)).toBe(BigInt(Number.MAX_SAFE_INTEGER));
   });
 });
 
 describe('exactGraphId', () => {
   it('keeps a decimal id past 2^53 exactly', () => {
-    expect(exactGraphId('9007199254740993', 'Edge id')).toBe('9007199254740993');
+    expect(exactGraphId('9007199254740993', 'Edge ID')).toBe('9007199254740993');
   });
 
-  it('writes a safe integer as its decimal string and trims a string id', () => {
-    expect(exactGraphId(42, 'Edge id')).toBe('42');
-    expect(exactGraphId(' 42 ', 'Edge id')).toBe('42');
+  it('writes a safe integer as its decimal string', () => {
+    expect(exactGraphId(42, 'Edge ID')).toBe('42');
+    expect(exactGraphId('042', 'Edge ID')).toBe('42');
   });
 
   it('refuses anything a u64 id cannot be, naming the field', () => {
-    for (const bad of ['doc-a', '', '-1', '1.5', -1, 1.5, 2 ** 53, Number.NaN]) {
-      expect(() => exactGraphId(bad, 'Edge source')).toThrow(/Edge source/);
-    }
-  });
-
-  it('refuses a missing id, or one that is neither a string nor a number, as BAD_REQUEST naming its type', () => {
-    // An untyped caller can leave `id` out (REST requires it) or pass any value.
-    for (const [bad, type] of [[undefined, 'undefined'], [null, 'null'], [{}, 'object'], [7n, 'bigint'], [true, 'boolean']] as const) {
-      const outcome = (() => {
-        try { return exactGraphId(bad as unknown as string, 'Edge id'); } catch (err) { return err; }
-      })();
-      expect(outcome, type).toBeInstanceOf(VelesDBError);
-      expect(outcome, type).toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining(type) });
-      expect((outcome as VelesDBError).message, type).toContain('Edge id');
+    for (const bad of ['doc-a', '', ' 42 ', '-1', '1.5', -1, 1.5, 2 ** 53, Number.NaN, undefined, null, {}, 7n, true]) {
+      expect(() => exactGraphId(bad, 'Edge source')).toThrow(ValidationError);
+      expect(() => exactGraphId(bad, 'Edge source')).toThrow(/^Edge source /);
     }
   });
 });

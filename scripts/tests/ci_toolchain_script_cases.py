@@ -60,6 +60,16 @@ class ScriptAndConditionTests(unittest.TestCase):
                 self.assertTrue(_has(_in_repository(f"      - run: {form}\n"), f"j: step 1 {REACHES_THE_FILE}"))
                 self.assertEqual([], _in_repository(INSTALL_STEP + f"      - run: {form}\n"))
 
+    def test_building_a_wheel_from_a_crate_is_a_build_like_installing_it(self) -> None:
+        """`pip wheel ./crates/...` runs the same PEP 517 build as
+        `pip install ./crates/...`: Python Integrations builds one wheel and
+        hands it to every environment."""
+        for verb in ("install", "wheel"):
+            with self.subTest(verb=verb):
+                step = f"      - run: pip {verb} ./crates/velesdb-python --no-deps\n"
+                self.assertTrue(_has(_in_repository(step), f"j: step 1 {REACHES_THE_FILE}"))
+                self.assertEqual([], _in_repository(INSTALL_STEP + step))
+
     def test_a_script_that_reaches_no_tool_is_not_a_build(self) -> None:
         self.assertEqual([], _in_repository("      - run: python3 scripts/lint.py\n"))
 

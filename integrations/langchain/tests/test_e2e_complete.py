@@ -13,19 +13,6 @@ import tempfile
 import shutil
 import numpy as np
 
-# Optional-dependency skip: the langchain_core package and the
-# langchain_velesdb distribution may be absent in minimal CI runners.
-# `pytest.importorskip` skips the module with a specific reason instead
-# of failing the test run.
-langchain_core = pytest.importorskip(
-    "langchain_core",
-    reason="langchain_core not installed; install langchain-velesdb[dev]",
-)
-langchain_velesdb = pytest.importorskip(
-    "langchain_velesdb",
-    reason="langchain_velesdb distribution not installed",
-)
-
 # Package-level imports of our own classes are intentionally not wrapped
 # in try/except. An ImportError here indicates a real defect in
 # langchain_velesdb (renamed or missing symbol) and must surface as a
@@ -333,7 +320,7 @@ class TestHybridSearchE2E:
             results = temp_vectorstore.hybrid_search(
                 query="machine learning",
                 k=2,
-                alpha=0.5  # Balance between vector and text
+                vector_weight=0.5,  # Balance between vector and text
             )
             assert len(results) > 0
         except AttributeError:

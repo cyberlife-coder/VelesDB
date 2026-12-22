@@ -9,6 +9,1157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING — Haystack: `filter_documents` returns every matching
+  document** (integrations, 2026-12-14). It stopped at `scroll_limit`
+  documents (10 000 by default) and returned them as if they were all. A
+  collection of 10 001 documents answered 10 000, and nothing said that
+  one was missing. After: it pages through every match. `scroll_limit` is
+  an optional cap with a default of `None` (no cap). When a filter matches
+  more documents than a cap, it raises a `RuntimeError` that names the cap
+  instead of returning the first documents. A cap below 1, a `bool` or a
+  float is refused at construction.
+  **What to change:** drop `scroll_limit=` if it was only raised to get
+  every document. If you used it to keep a large result small, catch the
+  `RuntimeError` or narrow the filters. A pipeline saved by 8.2.0 carries
+  the store's `scroll_limit` (its default, `10000`, included) in its
+  serialised `init_parameters`, and loading it now sets that cap: remove
+  `scroll_limit` from such a saved pipeline, unless the cap is wanted, or a
+  filter that matches more documents raises instead of returning them all.
+
+- **BREAKING — Integrations: every numeric argument is read the same way**
+  (integrations, 2026-12-14). Each validator had its own `isinstance` test,
+  which caused these problems:
+  - A `numpy.float32` weight, threshold or `lambda_mult` was "not a number".
+    A `numpy.float64` was accepted, because it is a `float`.
+  - `validate_k` took `True` as 1, so `similarity_search(k=True)` returned
+    one document.
+  - A `numpy.int64` `k` was "not an integer".
+  - A fusion `k` of `True` reached the engine. A `k` of `1.5`, `-1` or `2**32`
+    failed there with a `TypeError` or an `OverflowError` that did not name
+    the argument. A `max_depth` above `2**32 - 1` failed the same way.
+  - `score_threshold=10**400` raised an unnamed `OverflowError`.
+  - LangChain and LlamaIndex `contains_text_search` wrote `k` into the
+    statement unchecked, so `LIMIT True` and `LIMIT 1.5` came back as
+    VelesQL parse errors.
+
+  After: one reading in `velesdb_common.numeric`, used by every validator
+  (`validate_k`, `validate_weight`, `validate_dimension`,
+  `validate_timeout`, `validate_batch_size`, the sparse-vector validators,
+  `require_count`, `validate_score_threshold`, `build_fusion_strategy`):
+  - A real number, numpy's included, is a number. A `bool` never is one.
+  - An integer argument takes an integral type only, never a float.
+  - A value too large for a float, or outside the engine's `u32` for a
+    traversal depth or a fusion `k`, is refused.
+  - Every refusal names the argument.
+  - `contains_text_search` checks `k` with `validate_k`.
+
+  Some public arguments reached a validator late, or never reached one.
+  Pydantic turned `True` into `1` and `2.0` into `2` before
+  LangChain's `GraphRetriever` checked `seed_k`, `expand_k` and `max_depth`.
+  It never checked `score_threshold` or `timeout_ms`, and LlamaIndex's
+  retriever never checked `timeout_ms`. The memory classes compared `top_k < 1`, so
+  `top_k=True` recalled one entry, and they read `window`, `k`, `limit`,
+  `confidence` and `min_confidence` not at all. Haystack's retrievers kept
+  `top_k` until the first `run`, and its store kept `embedding_dim=True` as
+  a dimension. Each of these arguments is now read at the call or at
+  construction, through the common validators, and refused under its own
+  name:
+  - Both graph retrievers, at construction, through `read_retriever_numbers`:
+    `seed_k` and `expand_k` (`validate_k`), `max_depth` (a whole number in
+    `[0, 2**32 - 1]`), `score_threshold` (`validate_score_threshold`) and
+    `timeout_ms` (`validate_timeout`: a whole number of milliseconds in
+    `[1, 30000]`). LangChain reads them before pydantic coerces them.
+  - The memory classes of both adapters. The counts each method takes
+    (`window`, `k`, `top_k`, `limit`) go through `memory_count`: a whole
+    number in `[1, 2**64 - 1]`, the engine's `usize`, which answers up to
+    what the memory holds. A search's 10 000 cap (`validate_k`) is not a
+    memory's: 8.2.0 took any count, and the cap would have refused a
+    `limit=20000` it answered. `confidence` and
+    `min_confidence` go through `memory_confidence` (`validate_weight`: a
+    finite real number in `[0.0, 1.0]`). A memory's `dimension` goes
+    through `validate_dimension` when it opens. A semantic `fact_id` and a
+    numeric `reinforce` id go through `memory_id`, a `u64`. Before,
+    `fact_id=True` was stored as id 1, and `-1` failed in the engine with an
+    `OverflowError` that did not name the argument.
+  - Haystack: each retriever's `top_k` at construction (a whole number, `0`
+    included), and the store's `embedding_dim` (`validate_dimension`).
+
+  To migrate from 8.2.0: pass an `int` where a `bool` stood for a count or a
+  weight, and an `int` (not `2.0`) for a fusion `k`, a graph retriever count,
+  a memory count or a dimension. Keep `timeout_ms` within 30000.
+
+- **BREAKING — LangChain `GraphRetriever`: no seed threshold by default**
+  (integrations, 2026-12-14). `score_threshold` defaulted to `0.0`. Under
+  `dot`, a relevance score is the raw product and can be negative, so a
+  query whose products were all negative got no seed and the retriever
+  returned nothing. After: the default is `None`, meaning no threshold, and
+  every seed the search returns is kept. An explicit threshold applies as
+  before. To keep the 8.2.0 behaviour, pass `score_threshold=0.0`.
+
+- **BREAKING — LangChain, LlamaIndex: a graph retriever refuses the
+  arguments of the mode it does not run** (integrations, 2026-12-14).
+  `GraphRetriever` (and `GraphQARetriever`) in `mode="native"` accepted
+  `server_url` and `timeout_ms` (LlamaIndex: and `collection_name`) and
+  ignored them, and `mode="rest"` did the same with `db_path` and
+  `graph_collection_name`. After: one of the other mode's arguments, set to
+  anything but its default, raises `ValueError` naming it and the mode that
+  reads it (`velesdb_common.graph.refuse_other_mode_arguments`). **What to
+  change:** drop the other mode's arguments, or pass the `mode` they
+  belong to.
+
+- **BREAKING — LlamaIndex: `delete(ref_doc_id)` deletes the nodes of that
+  document and no other** (integrations, 2026-12-14). It deleted every node
+  whose `ref_doc_id` matched and then the point the document id names,
+  whatever node that was: a chunk of another document whose node id
+  happened to be the deleted document's id went with it, and so did a node
+  written without a source document. After: as in `SimpleVectorStore`,
+  only the nodes whose `ref_doc_id` is the one given are deleted; a node
+  without a source document belongs to no document. **What to change:**
+  delete a node by its own id with `delete_nodes([node_id])`, not
+  `delete(node_id)`.
+
+- **BREAKING — LangChain, LlamaIndex: a fact's or a procedure's metadata
+  is refused instead of dropped** (integrations, 2026-12-14). LlamaIndex
+  `VelesDBSemanticMemory.add_fact(..., metadata=...)` and
+  `VelesDBProceduralMemory.learn(..., metadata=...)`, and LangChain
+  `VelesDBProceduralMemory.learn(..., metadata=...)`, accepted a metadata
+  and dropped it, documented as "unused": the engine keeps a fact's id,
+  text and embedding, and a procedure's name, steps, embedding and
+  confidence, and no metadata. After: a metadata other than `None` or `{}`
+  raises `ValueError` naming the method, before anything is stored (and,
+  in LangChain, before the name is embedded). A dict with entries is
+  refused as a metadata that would be dropped; a value that is no mapping
+  at all (`[]`, `0`, a string) is refused as such, naming its type.
+  `record_event` keeps storing
+  its metadata with the event. **What to change:** stop passing `metadata`
+  to `add_fact` / `learn`; keep it yourself under the fact or procedure id,
+  or put what must be searchable in the fact's text.
+
+- **BREAKING — LlamaIndex: `GraphLoader` stores node metadata as the
+  vector store does, and `get_edges("")` is one answer** (integrations,
+  2026-12-14). `load_from_nodes` kept only the scalar metadata of a node —
+  a list, a dict or a `None` vanished — and let a metadata key replace the
+  loader's own fields (`label`, `node_id`, `text_preview`); `add_node` let
+  one replace `label`, and silently overwrote `_labels`. `get_edges("")`
+  returned every edge in memory and none on a native graph. After: the
+  payload is `velesdb_common.payload.merge_metadata`'s, the rule of the
+  three stores — metadata whole, a key the loader writes (`label`,
+  `_labels`, and for `load_from_nodes` `node_id`, `text_preview`) a
+  `ValueError`, checked for every node before the first is written.
+  `get_edges("")` selects the edges labelled `""` (none) in both modes.
+  **What to change:** rename a node metadata key named `label`, `_labels`,
+  `node_id` or `text_preview`; call `get_edges()` for every edge.
+
+- **BREAKING — Haystack: `policy` is a `DuplicatePolicy`, applied inside
+  the batch too** (integrations, 2026-12-14). `write_documents` and
+  `write_documents_streaming` compared `policy` against the enum, so
+  `"fail"`, `None` or a typo matched nothing and the write overwrote. And
+  the policy only looked at what was stored: an id given twice in one
+  batch was written twice under `FAIL`, overwrote the first under `SKIP`,
+  and the count said 2 for the one document stored. After: a `policy`
+  that is not a `DuplicatePolicy` is a `ValueError`, before anything is
+  written; an id given twice is refused under `FAIL`
+  (`DuplicateDocumentError`, nothing written), keeps its first document
+  under `SKIP` and its last under `OVERWRITE` / `NONE` (with its own
+  `sparse_vectors` entry); the count returned is the number of documents
+  stored.
+  **What to change:** pass `DuplicatePolicy.FAIL` and the like, not
+  strings or `None`; under `FAIL`, deduplicate a batch before writing it.
+
+- **BREAKING — Haystack: a document with a vector is refused by a
+  metadata-only collection** (integrations, 2026-12-14). A store aimed at
+  a collection made by `create_metadata_collection` wrote its rows through
+  `upsert_metadata`; on velesdb 8.2.0 a document's embedding was dropped
+  there without a word (the current binding refuses a dense vector with
+  `VELES-014` and still drops a sparse one). After: `write_documents`,
+  `write_documents_streaming` and `stream_insert` refuse, before anything
+  is written, every document that carries an embedding, a
+  `sparse_embedding` or a `sparse_vectors` entry, with a `ValueError`
+  naming the collection and the documents — the same error on every
+  binding (`velesdb_common.arguments.refuse_vectors_on_metadata_only`).
+  **What to change:** write embedded documents to a vector collection, or
+  drop their vectors before writing them to a metadata-only one.
+
+- **BREAKING — Haystack: what a `Document` carries is written or refused**
+  (integrations, 2026-12-14). `write_documents` kept a document's id,
+  content, meta and embedding, and wrote its `sparse_embedding` and `blob`
+  as if they were absent; no read returned an embedding, so
+  `filter_documents` gave back documents that were not the ones written.
+  After: a document's `sparse_embedding` is written to the default sparse
+  index (the one `sparse_vectors` writes; both for one document is a
+  `ValueError` naming it); its `blob` is stored under the payload key
+  `_blob` and read back as the same `ByteStream`; a `dataframe`
+  (haystack-ai 2.x) or `multivector_embedding` (3.x), which the store
+  cannot keep, is a `ValueError` naming the document and the field, and
+  nothing is written. `filter_documents` returns each document's
+  `embedding`; `embedding_retrieval` and `VelesDBEmbeddingRetriever` take
+  `return_embedding` (default `False`, as in Haystack's own stores). A
+  `sparse_embedding` is written and searched but not read back: no
+  `velesdb` binding (8.2.0 included) returns a sparse vector from `get`,
+  `scroll` or a search, so every read returns `sparse_embedding=None`. The
+  store reads it from a point that carries one
+  (`haystack_velesdb.document_fields.sparse_embedding_from_point`), so a
+  binding that returns it needs no change here. The
+  floor is `haystack-ai>=2.0.1`, the first whose `Document` has
+  `sparse_embedding`.
+  **What to change:** a `meta` key named `_blob` is now refused: rename it.
+  Pass a sparse vector either as `sparse_embedding` or in `sparse_vectors`,
+  not both. Drop a `dataframe` or `multivector_embedding` before writing.
+  Code that compared `filter_documents` output against documents without
+  embeddings now sees the embeddings. On haystack-ai 2.0.0, upgrade it.
+
+- **BREAKING — LlamaIndex: a node read back is the node written**
+  (integrations, 2026-12-14). The store kept a node's text, id, source
+  document and metadata, and rebuilt every node read back as a `TextNode`
+  from them: an `IndexNode` lost its `index_id`, a node its previous, next,
+  parent and child relationships, its character offsets, its templates and
+  its `excluded_*_metadata_keys`, so recursive retrieval and the
+  prev/next postprocessors stopped working on nodes from the store. After:
+  each point's payload also holds the node as LlamaIndex serialises it
+  (`node_to_metadata_dict`: `_node_content`, the node's JSON without text
+  and embedding, and `_node_type`), and reads go through
+  `metadata_dict_to_node`; the metadata stays at the top of the payload,
+  where filters read it. A point written by an earlier version has no
+  `_node_content` and still reads as before. `_node_content` and
+  `_node_type` join `text`, `node_id` and `ref_doc_id` as payload fields a
+  node's metadata may not use.
+  **What to change:** rename a metadata key `_node_content` or
+  `_node_type`. To get the full nodes of an existing collection, write its
+  nodes again.
+
+- **BREAKING — Python integrations: the declared framework floors are the
+  versions the suites pass on, and CI runs them** (integrations,
+  2026-12-14). No job installed the lower bounds the packages declare, and
+  they did not hold: `langchain-velesdb` declared `langchain-core>=0.1.0`
+  and `langchain>=0.1.0`, which pip cannot even install together, while
+  the adapter needs a `langchain-core` whose `add_documents` passes
+  `Document.id` on (0.2.30); `llama-index-vector-stores-velesdb` declared
+  `llama-index-core>=0.10.0`, while the store's filters follow the
+  in-memory filter of 0.14.23 and later (`!=` selects a node without the
+  key); `langgraph-velesdb` declared `langgraph>=0.2.0`, which does not
+  install beside its own `langchain-core>=0.3.0`. After:
+  `langchain-core>=0.2.30` and `langchain>=0.2.0` (dev/chat memory),
+  `llama-index-core>=0.14.23`, `langgraph>=0.2.17` (dev); `haystack-ai`
+  moves to 2.0.1 for the document fields (below). The propagation guard's "Python Integrations Check"
+  runs each adapter's whole suite at its lowest declared versions on the
+  floor wheel (`scripts/run-integration-suite.py --lowest`), and
+  `integrations/README.md` lists the floors.
+  **What to change:** on an older framework, upgrade it to the floor
+  (`pip install -U "langchain-core>=0.2.30"`, `"llama-index-core>=0.14.23"`)
+  before upgrading the adapter.
+
+- **BREAKING — LlamaIndex: `record_event(metadata=...)` is stored**
+  (integrations, 2026-12-14). `VelesDBEpisodicMemory.record_event` accepted
+  `metadata` and dropped it (its docstring said "Unused"). After: the dict
+  is stored with the event, under `"metadata"` in its JSON description
+  beside `"type"` and `"data"`, and read back by `recent()` and `recall()`;
+  an event recorded without metadata is stored as before. A `metadata`
+  that is not a dict raises `ValueError`.
+  **What to change:** pass `metadata` as a dict, or leave it out.
+
+- **BREAKING — LangChain: `VelesDBChatMemory` refuses a keyword it does not
+  read** (integrations, 2026-12-14). The model allows extra fields, for its
+  runtime handles, so `VelesDBChatMemory(path=..., bogus=1)` (or a typo
+  such as `inputkey=`) was accepted and kept, and never read. After: a
+  keyword that is not one of the memory's fields raises `TypeError` naming
+  it, as `GraphRetriever` does.
+  **What to change:** drop or correct the keyword the error names.
+
+- **BREAKING — Chat memories read the turn they are given, or refuse it**
+  (integrations, 2026-12-14). `VelesDBChatMemory.save_context` read only
+  `input`/`human_input` and `output`/`response`, and a missing key read as
+  `""`: in LangChain, `input_key` and `output_key` were ignored, so a chain
+  whose input is `question` stored `'Human: \nAI: '`; in LlamaIndex,
+  `save_context({"question": "q"}, {"answer": "a"})` stored two empty
+  messages. After: the LangChain memory resolves the turn as LangChain's
+  chat memories do (`input_key`, else the one input that is not a memory
+  variable or `stop`; `output_key`, else the only output, else `output`);
+  the LlamaIndex memory takes each dict with exactly one of its two keys.
+  A turn that cannot be resolved raises `ValueError` and nothing is stored.
+  **What to change:** in LangChain, set `input_key`/`output_key` when a
+  chain passes several inputs or outputs; in LlamaIndex, pass the message
+  under `input` (or `human_input`) and the reply under `output` (or
+  `response`), with no other key.
+
+- **BREAKING — LangChain: `lambda_mult` is a number in [0, 1], or refused**
+  (integrations, 2026-12-14). `max_marginal_relevance_search`, its
+  `_by_vector` variant and `langchain_velesdb.mmr.mmr_select` documented
+  `lambda_mult` as a factor in `[0, 1]` but accepted any value:
+  `lambda_mult=5` ran, and `lambda_mult="x"` failed deep in the selection
+  with `TypeError: can't multiply sequence by non-int of type 'float'`.
+  After: a bool, a non-number, NaN or a value outside `[0, 1]` raises
+  `ValueError` naming `lambda_mult`, before the search runs. The shared
+  `velesdb_common.security.validate_weight` behind it also refuses NaN now
+  (it compared false to both bounds and passed), which applies to
+  `vector_weight` in the LangChain and LlamaIndex hybrid searches too, and
+  names the parameter when it refuses a bool.
+  **What to change:** pass `lambda_mult` between 0 and 1.
+
+- **BREAKING — LangChain: `delete()` without ids is refused** (integrations,
+  2026-12-14). `delete()` and `delete(None)` returned `None` and deleted
+  nothing, where LangChain's contract reads `None` as "delete everything".
+  After: a `ValueError` that names the call removing every document,
+  `store.delete_collection()`; the store does not wipe a collection
+  implicitly. `delete([])` still deletes nothing.
+  **What to change:** pass the ids, or call `store.delete_collection()`.
+
+- **BREAKING — LangChain: `GraphRetriever` refuses a keyword it does not
+  take** (integrations, 2026-12-14). Pydantic dropped an unknown keyword:
+  `GraphRetriever(..., bogus=1)` or a misspelt `seedk=5` built a retriever
+  with the defaults. After: a `TypeError` naming it (`GraphQARetriever`
+  too). The module docstring's example, which no longer ran
+  (`VelesDBVectorStore(path=..., collection=...)`), is replaced by a pointer
+  to the README blocks a test runs. **What to change:** spell the keywords
+  as the class documents them.
+
+- **BREAKING — Python integrations: a fusion parameter the strategy does not
+  read is refused by name** (integrations, 2026-12-14). `fusion_params`
+  went to `velesdb.FusionStrategy.from_name`, which ignores a key the named
+  strategy does not read: `rrf` with `{"K": 10}`, `{"rrf_k": 10}` or
+  `{"weights": [...]}` built `rrf(k=60)`, `rsf` with `{"vector_weight": 0.9}`
+  and `weighted` with `{"dense_weight": 0.9}` built their defaults, and a
+  misspelt key anywhere was dropped — in LangChain's and LlamaIndex's
+  `multi_query_search` and Haystack's `embedding_retrieval`. Haystack also
+  ran a plain dense search when `fusion_params` came without `fusion`.
+  After: `velesdb_common.fusion.build_fusion_strategy` refuses, with a
+  `ValueError` naming it, any key the strategy does not read (read from the
+  signature of the binding's constructor of that strategy), and
+  `relative_score` weights given both as `weights` and as
+  `dense_weight` / `sparse_weight`; Haystack refuses `fusion_params`
+  without `fusion` (`optional_fusion_strategy`). **What to change:** pass
+  only the keys of the strategy you name (`k` for `rrf`; `weights`, `k` for
+  `weighted_rrf`; `avg_weight`, `max_weight`, `hit_weight` for `weighted`;
+  `dense_weight`, `sparse_weight` for `relative_score`), and name the
+  strategy when you pass its parameters.
+
+- **BREAKING — LangChain, LlamaIndex: a VelesQL method runs read statements
+  on the store's own collection, and says so on every `velesdb`**
+  (integrations, 2026-12-14). `query()` (LangChain), `velesql()`
+  (LlamaIndex), `match_query()` and `explain()` handed any statement to the
+  collection. On the published 8.2.0 wheel that ran `DELETE`, `UPDATE` and
+  `DROP COLLECTION` from a method documented as returning documents and
+  answered `[]`, `explain()` planned them, and an aggregate came back as the
+  collection's points; on every binding a `FROM other_collection` was
+  answered from the store's own collection, as was
+  `contains_text_search("other_collection", ...)`.
+  After: the statement is parsed first, by the engine's grammar
+  (`velesdb_common.statements`, one owner for both adapters), and refused
+  with a `ValueError` before anything runs when it writes or changes the
+  schema, is neither a `SELECT` nor a `MATCH` (`SHOW`, `DESCRIBE`, `FLUSH`,
+  `TRAIN`), is an `EXPLAIN` (`explain()` adds its own), is a `SELECT EDGES`
+  (it reads edges, not points; read from the statement's real head:
+  `SELECTEDGES`, `SELECT EDGESFROM`, after `LET` clauses, before a trailing
+  comment), or may read another collection than the store's. Each method
+  runs its own kinds — `query()` / `velesql()` and `explain()`: `SELECT`
+  and `MATCH`; `match_query()`: `MATCH`; the new `aggregate()`: a `SELECT`
+  that aggregates — and every refusal opens with the method and those kinds
+  (`match_query() runs MATCH statements only, and this one is a SELECT: run
+  it through query()`), naming the store's own method for the other kind.
+  A statement is admitted before the store's collection is looked up, so
+  on a store with no collection yet a statement the method never runs is
+  refused as such, and only one it would run is told the collection does
+  not exist. `explain_query()`'s refusals name `explain_query()`.
+  `velesdb_common.statements.admit_read_statement` and `run_read_statement`
+  take the kinds as a required `runs=` keyword; `run_admitted_statement`
+  runs a statement already admitted.
+  Which collections a statement reads: where the installed `velesdb`'s
+  parse names them (`ParsedStatement.read_collections()`), that list is the
+  one verdict — every collection in it, and the `FROM`, must be the store's
+  own; an answer that is not a list of non-empty names, a
+  `read_collections` that is not a method, and one that raises are refused
+  by name. No published wheel has it yet. Otherwise (8.2.0) the collections
+  are read fail-closed, from the statement's tokens
+  (`velesdb_common.statements.lex`: `'...'` literals with `''`, `"..."` and
+  backtick-quoted names), never from its text. That fallback does not read
+  comments: `--` is a comment in one place and part of an edge arrow
+  (`<--`) inside a graph pattern in another, so a `--` or a `/*` outside a
+  literal and a quoted name is refused by name and offset before anything
+  else; inside one it is text, as the grammar reads it, and is admitted.
+  Refused there whatever they name, the store's own included: a `FROM` or a
+  `MATCH` node annotation (`(a@name)`) naming another collection, a `JOIN`
+  (also when the parse's `has_joins()` or `join_count` reports one), a
+  `UNION`, `INTERSECT` or `EXCEPT`, a subquery (any `SELECT` past the
+  statement's own: `WHERE n < (SELECT COUNT(*) FROM other ...)` read the
+  other collection's values into the answer), and a `_collection`
+  parameter. The grammar matches its keywords without a word boundary
+  (`UNIONSELECT` is `UNION` then `SELECT`; `DESCUNION` and `LEFTJOIN` end a
+  clause and start a compound query or a join), so a bare word that holds
+  `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN` is refused too, with
+  the one change its place calls for: a space where keywords are run
+  together at a keyword's place (`SELECTCOUNT(*)`: "put a space after
+  SELECT (`SELECT COUNT`)"), the backtick escape (`` `selected` ``) for a
+  column, property or `AS` alias name, and a rename for a label, a
+  relationship type, a node alias, an `@collection` or a `similarity()`
+  field, which have no quoted form. Every remedy is one change, with no
+  alternative after it. A change to the statement or to the method works
+  on every released `velesdb`; only a binding whose own
+  `read_collections()` answers wrongly (no released one has it) is told
+  to reinstall one that answers a list of names, or, for a `SELECT` of
+  points handed to `query()` / `velesql()`, to run it through
+  `Database.execute_query` instead. A `_collection` parameter is refused
+  with one reason for every kind of statement: a store's statement reads
+  the store's own collection (the binding runs it on that collection: it
+  names the collection in the statement it runs, and on the published
+  8.2.0 `match_query` runs the `MATCH` on that collection directly), and
+  `_collection` never changes it. The one change
+  that keeps what was asked is chosen by the name it holds: another
+  collection's, `open a store on '<name>' and run the statement there,
+  with '<name>' as its collection and without the parameter`, which then
+  returns that collection's rows; the store's own (or no name), `drop the
+  '_collection' parameter`. A word inside a literal or a quoted name (``WHERE `union`
+  = 1``, `tag = 'union'`) is not a clause. What a refusal there tells you
+  to do is worded from one table (`velesdb_common.statements.CHANGES`),
+  keyed by the method, the kind of the statement and what was refused;
+  `velesql()` refusing an aggregate and `aggregate()` refusing points word
+  theirs from it too. `Database.execute_query` is named only for a `SELECT`
+  of points handed to `query()` or `velesql()`, whose rows it returns —
+  never for an aggregate (on 8.2.0 it answers one with points), a `MATCH`
+  (it refuses one without a target collection), or by `match_query()`,
+  `aggregate()`, `explain()` and `explain_query()`. Every other refusal
+  says what to change in the statement — remove the `--` comment, write
+  an edge arrow `<--` as `<-[]-` (read from the tokens: a `<` directly
+  before `--` after the `)` of a node pattern, whose `(` follows `MATCH`,
+  or a `-`, `]`, `>` or `,` of a `MATCH` pattern, in a `MATCH` and a
+  `WHERE MATCH` alike; after a call or a parenthesised value, as in
+  `HAVING COUNT(*)<-- c`, the `--` is a comment and its remedy removes
+  it), run each `SELECT` of a `UNION`, `INTERSECT` or `EXCEPT` through
+  the method on its own, drop the `JOIN`, replace the subquery with the
+  value it selects, or quote the name — and names the method that runs
+  the changed statement when it is another one: `aggregate()` for an
+  aggregate handed to `query()` or `velesql()`, `query()` / `velesql()`
+  for points handed to `aggregate()`. Each remedy, applied as written,
+  gives the method's answer, or on 8.2.0 the named refusal of an
+  aggregate the wheel answers with points. An `EXPLAIN` handed to
+  `explain()` or `explain_query()` is refused naming that method ("adds
+  the EXPLAIN itself, so pass the statement without EXPLAIN"). A write, a
+  schema change or another statement that is no read handed to
+  `explain()` or `explain_query()` is refused by name with no remedy, since
+  following one would run what was handed in to be planned
+  ("explain() plans reads only: a write is refused, not run"): nothing is
+  run and nothing is written.
+  An aggregate is told from a search by the engine's verdict where the
+  parse gives one (`ParsedStatement.is_aggregation()`, validated the same
+  way: a method answering `True` or `False`). Otherwise the engine's rule
+  is applied with the parse's predicates: a `GROUP BY` on a vector search
+  (`NEAR`, `NEAR_FUSED`, `SPARSE_NEAR`) groups the search's scored points
+  and runs through `query()` / `velesql()`, one point per group; any other
+  `GROUP BY` aggregates; and a column the parser names like an aggregate
+  (`COUNT(*)` and a column `Count` are both `Count`) is read from the
+  tokens. Where they cannot tell (a `velesdb` without `is_aggregation()`),
+  `classify()` refuses the statement, and so do `query()`, `velesql()` and
+  `aggregate()` before it runs (with `read_collections()`; without it, a
+  comment or a glued keyword is refused first), naming the true reason and
+  its fix: a `--` the lexer cannot read past ("cannot be
+  classified: write it without the '--' comment"; an edge arrow there:
+  "write the edge arrow '<--' as '<-[]-'"), or a `SELECT` run together
+  with the word after it ("its SELECT is run together with the word after
+  it ('SELECTCOUNT') ...: put a space after SELECT (`SELECT COUNT`)"). A
+  statement admitted unclassified (only `explain()` admits one: it plans
+  it without running it) is refused by name if handed to the engine.
+  An aggregate returns its rows — as `Document`s from LangChain's
+  `query()`, as dicts from `aggregate()` of both stores — and where the
+  installed wheel answers it with points (8.2.0 does), or answers an
+  aggregate without `GROUP BY` with no row (it always has exactly one,
+  `COUNT(*)` being 0), a `RuntimeError` says so instead of returning them
+  or `[]`. LlamaIndex's `velesql()` refuses an aggregate on every binding
+  and names `aggregate()`; `aggregate()` refuses a statement that returns
+  points, a `GROUP BY` on a vector search included (a grouped search), and
+  names `query()` / `velesql()`.
+  **What to change:** run DDL and DML, `SELECT EDGES`, and a `SELECT` of
+  points with a `JOIN`, a compound query or a subquery through
+  `velesdb.Database.execute_query` (an aggregate: one `SELECT` at a time
+  through `aggregate()`; a `MATCH`: through `match_query()`, without the
+  construct); backtick-quote a column, property or `AS` alias name that
+  holds `SELECT`, `UNION`, `INTERSECT`, `EXCEPT` or `JOIN`, put a space
+  between keywords run together, and rename a label, relationship type,
+  node alias or `similarity()` field that holds one; drop every `--`
+  comment and write a `MATCH` arrow `<--` as `<-[]-`; plan only a
+  `SELECT` or a `MATCH` with `explain()` / `explain_query()`; drop a
+  `_collection` parameter; read a plan with `explain()`; put the store's
+  own collection name in `FROM` (and in `contains_text_search(collection,
+  ...)`); read a LlamaIndex aggregate with `store.aggregate(query, params)`
+  instead of `store.client.execute_query`.
+
+- **CI: each Python integration suite runs in an environment of its own, and
+  `pip check` is part of the job** (tooling, 2026-12-14). The propagation
+  guard's "Python Integrations Check" installed `velesdb-common` and the
+  four adapters one after the other into one environment. pip does not go
+  back on what is installed: the LangGraph adapter's `dev` extra replaced
+  `langchain-core` under the classic `langchain` the LangChain adapter's
+  `dev` extra had brought, and the LangChain suite then failed on an
+  environment no user has. `ci.yml`'s "Python Integrations" interleaved
+  installs and suites in one interpreter, so every suite after the first
+  ran on what the later installs left. Neither job ran `pip check`.
+  `scripts/run-integration-suite.py` now owns the recipe for the three jobs
+  (`python-integrations`, `integrations-python`,
+  `haystack-real-integration`): a new environment per package, the binding
+  first (the declared floor from PyPI, or the wheel `ci.yml` builds once
+  from the tree), `velesdb-common` and the package resolved in one
+  `pip install`, `pip check`, an assertion that the installed `velesdb` is
+  the version and the origin asked for — fatal, where the workflow's inline
+  assertion was pinned by no test — then the suite; the LlamaIndex suite gets
+  its NLTK data in a 0700 directory next to its environment, created so or
+  made so when found, as the workflow's `install -d -m 0700` step did.
+  `--together` installs the five packages in one environment without their
+  `dev` extras, as a user combining them does, and checks it; `--lowest`
+  pins every framework at the lower bound the package declares; `--plan`
+  prints the steps and runs none. `velesdb-common` gains a `dev` extra (pytest) so that its own
+  environment can run its suite. The script is registered in
+  `scripts/guards.json` with a refusal vector. Each suite is told which
+  extras its environment holds (`VELESDB_SUITE_EXTRAS`), and a test that
+  needs an extra's package refuses to run there, instead of skipping, when
+  that package does not import: every such import goes through
+  the suites' own `require_extra(module, extra)`
+  (`integrations/common/tests/support/`, which `integrations/pytest.ini`
+  puts on every suite's path; no wheel ships it), which fails with
+  a `pytest.UsageError` where the extra is declared and skips elsewhere.
+  That covers the LangChain memory tests (classic `langchain`, which its
+  `dev` extra declares: a CI leg that lost it would have passed with them
+  unrun) and the `velesdb-common` REST answer tests (`requests`, its `rest`
+  extra). A package's required dependencies, and theirs (`velesdb`
+  requires `numpy`), are imported plainly, so a missing or broken one
+  fails its suite: the `pytest.importorskip` calls and `try: import ...
+  except ImportError: pytest.skip` blocks across the five suites (the
+  connector itself, `velesdb`, `numpy`, `haystack-ai`, `langchain-core`,
+  `llama-index-core`) turned a broken install into a green run with the
+  module unrun. Every package's `tests/conftest.py` now checks presence in
+  `pytest_sessionstart` (`require_installed`, beside `require_extra`): every
+  distribution the package requires, read from its `pyproject.toml` and
+  then transitively from the installed metadata (the extras a requirement
+  asks for followed — `sqlalchemy[asyncio]` brings `greenlet` — the others
+  left out, markers evaluated), is imported, each top-level package it
+  installs; one that is missing or does not import stops the session
+  before any test is collected, with its name and what requires it
+  (`numpy (required by velesdb) does not import`, `greenlet (required by
+  sqlalchemy[asyncio]) is not installed`). A package whose own conftest imports a
+  missing dependency (LangChain's imports `langchain-core`) stops on that
+  import first. A lint test also reads every suite, in every directory, for
+  the skip spellings it knows (`importorskip` however it is reached, an
+  import under a handler that catches `ImportError`, a `find_spec`, a
+  module-level `pytest.skip`), so that a test reads as what it needs. The
+  LangChain config pass-through tests, which import the memory classes,
+  now take the `dev` extra through `require_extra` like the other memory
+  tests.
+
+- **BREAKING — Haystack: `scale_score=True` scales an inner product to
+  [0, 1]** (integrations, 2026-12-14). Haystack defines the option as "a
+  range of 0 to 1, where 1 means extremely relevant", and the README said
+  the store did that; on a `dot` collection the raw inner product was
+  returned unchanged (9.0, 0.0, -9.0 for three documents), so a
+  `DocumentJoiner` or a score threshold mixed it with scores that are in
+  [0, 1]. After: an inner product `s` becomes `expit(s / 100)`, the scaling
+  Haystack's own stores apply; the other metrics are unchanged (cosine
+  `(s + 1) / 2`, a distance `d` to `1 / (1 + d)`, Jaccard as is), and
+  `scale_score=False` still returns the raw score. The order of the results
+  does not change. The README has the table per metric, and
+  `integrations/README.md` states, per adapter and per metric, what the
+  returned number is — its row "Scores, higher is closer" pointed at
+  LangChain's `similarity_search_with_score`, which returns a distance
+  (lower is closer) under `euclidean` and `hamming`; the higher-is-closer
+  method is `similarity_search_with_relevance_scores`.
+  **What to change:** a caller on a `dot` collection that compared
+  `Document.score` with a raw inner product passes `scale_score=False`
+  (`VelesDBEmbeddingRetriever(scale_score=False)`), or moves its threshold
+  to the scaled value.
+
+- **BREAKING (TypeScript SDK): a server answer without the field it promises
+  is `INVALID_RESPONSE`, on every REST method that returns one** (sdk,
+  2026-12-14). The default `getNodeDegree` lost sat on every other field the
+  REST backend returns as an answer: `addEdgesBatch` read a missing `added`
+  as `0`, `getEdgeCount` a missing `count` as `0`, `bulkDelete` a missing
+  `deleted_count` as `0`, `upsertBatchRaw` a missing `count` as `0`,
+  `isEmpty` a missing `is_empty` as `true`; the eight search methods,
+  `graphSearch`, `query`, `getEdges`, `getNodeEdges`, `listIndexes` and
+  `listCollections` read a missing list as `[]`; `query` read a missing
+  `timing_ms` as a 0 ms run (`stats.executionTimeMs`, for a SELECT and for an
+  aggregation alike) and a missing `rows_returned` as 0 scanned rows;
+  `searchBatch` read an entry without its `results` as `undefined` in place
+  of that search's list; `streamUpsertPoints` read missing counts as `0`;
+  `streamTraverse` yielded a node event without its id as node `0` and a
+  `stats` or `done` event without its counters as `NaN`; `dropIndex`
+  answered `true` from a `dropped` field the server never sends;
+  `getCollection` mapped any 200 body, an empty one included, to
+  a collection of `undefined` fields; and `get`, `scroll`, `relate`,
+  `getRelations`, `traverseGraph`, `traverseParallel`, `listNodes`,
+  `getNodePayload`, `matchQuery`, `aggregate`, `queryExplain`,
+  `collectionSanity`, `getCollectionStats`, `analyzeCollection`,
+  `getCollectionConfig`, `getGuardrails`, `updateGuardrails`, `rebuildIndex`,
+  `vacuumCollection`, `compactCollection`, `reorderForLocality`,
+  `collectionDiagnostics`, `healthCheck` and `readyCheck` returned the body as
+  it came, or threw a `TypeError` on a nested field. An empty body, a proxy's
+  error page or a renamed field therefore read as "no edge added", "nothing
+  found", "the collection is empty", "the index was dropped". After: one
+  reader (`src/backends/response-fields.ts`) reads, for each of those
+  methods, every field its return type declares required (nested ones
+  included) with the type it has on the wire, and throws a `VelesDBError`
+  coded `INVALID_RESPONSE`, naming the field, when one is not there. Optional
+  fields and the items of a returned list are passed as the server wrote
+  them. A server that answers `0`, `[]`, `false` or `null` where the field
+  allows it is read as before. Three methods read a different field than
+  before: `dropIndex` reads the `{ message, label, property }` the server
+  answers; `trainPq` returns the `status` of the row the server answers the
+  `TRAIN QUANTIZER` statement with (`'trained'`) instead of the fixed text
+  `'PQ training initiated'` it returned for every call; and a
+  `streamTraverse` stream that ends without the `done` (or `error`) event the
+  server always sends last throws `INVALID_RESPONSE` after the events it
+  carried, and each `node`, `stats` and `done` event is read field by field.
+  `init()` no longer takes a 200 that is not the server's health
+  answer for a VelesDB server: it throws `ConnectionError`, with the
+  `INVALID_RESPONSE` as its cause. Methods that return nothing read from a
+  body (`void`, a boolean read from the status such as `delete`, `unrelate`
+  or `removeEdge`, or the id the SDK chose for the point it wrote) are
+  unchanged.
+  What to change: against a velesdb-server, compare `trainPq`'s result with
+  `'trained'` where it was compared with `'PQ training initiated'`, and
+  narrow a `query()` answer as below. A test double or a gateway that answered these routes with `{}` must
+  answer with the route's fields (`{ "results": [] }`, `{ "added": 0 }`,
+  `{ "message": "Index deleted", "label": ..., "property": ... }`, a `done`
+  event at the end of a traversal stream, `{ "status": "ok" }` from
+  `/health`, ...), and code that relied on the default catches
+  `INVALID_RESPONSE`.
+  Two fields of `query` bypassed the reader: it returned the
+  SELECT answer's `took_ms` and `meta` as the body held them, cast but
+  unread: an answer without them came back with `tookMs` and `meta`
+  undefined, and a `took_ms` of `"1"` came back as a string. They are now
+  read like `aggregate` and `matchQuery` read theirs: `took_ms` and
+  `meta.count` as counts, `meta.velesql_contract_version` as text, and an
+  answer without them is `INVALID_RESPONSE`. `listCollections` dropped
+  every entry of `collections` that was not a name, so `[42]` read as "no
+  collections". An entry that is neither a name nor an object with a
+  `name` is now `INVALID_RESPONSE`. A test double that answers `/query`
+  must send the server's whole `QueryResponse`: `results`, `timing_ms`,
+  `took_ms`, `rows_returned` and `meta` with `velesql_contract_version` and
+  `count`.
+  The aggregation answer of `query()` read its duration only: `result`
+  was cast as read, so `null` or `'oops'` came back as the
+  aggregation's result; the answer's `meta` was dropped; and
+  `stats.scannedNodes` was a fixed `0`, though the server counts no scanned
+  node for an aggregation. `result` must now be an object (one row) or a
+  list (groups) — an answer of `/aggregate` is read by that spec whichever
+  field it lacks, so one without `result` is refused naming `result`, not a
+  SELECT's `results` — `meta` is read like a SELECT's and returned, and an
+  aggregation's `stats` is the new `AggregationStats` type, which has no
+  `scannedNodes`. What to change: `db.query()` answers `QueryApiResponse`,
+  and `stats.scannedNodes` is now on its rows member only, so
+  `answer.stats.scannedNodes` no longer compiles on the union — in a SELECT
+  caller too, whose code compiled against 8.2.0. Narrow the answer with the
+  new `isAggregationResponse(answer)` first (`if
+  (!isAggregationResponse(answer)) { answer.stats.scannedNodes }`), and read
+  an aggregation's row count from `meta.count`. A test double answering
+  `/aggregate` sends `result`, `timing_ms` and `meta`.
+
+- **BREAKING (TypeScript SDK): the `scroll` cursor is read by the id gate**
+  (sdk, 2026-12-14). `ScrollRequest.cursor` is the id of the point to
+  resume after — the server reads it as a u64 — and it was the one id the
+  SDK still sent as written: `'abc'` and `1.5` went to the server to be
+  refused there, `2 ** 53 + 2` went out as another integer than the one
+  typed, and `null` was sent as "no cursor". After: the cursor goes through
+  `parsePointId` on the client and in the REST backend; anything that is
+  not a u64 is a `ValidationError` (`VALIDATION_ERROR`) before a request is
+  sent, and `'007'` is sent as `7`. A `nextCursor` a page returned is
+  accepted back as it came.
+  What to change: omit `cursor` to start from the beginning instead of
+  passing `null`; catch `ValidationError` where the server's refusal of a
+  malformed cursor was handled.
+
+- **BREAKING (TypeScript SDK): `getNodeDegree` refuses an answer that carries no
+  degree** (sdk, 2026-12-14). The REST backend read `in_degree` and
+  `out_degree` with a `?? 0`, so an empty body, a proxy's page, a renamed
+  field or a count of the wrong type came back as `{ inDegree: 0,
+  outDegree: 0 }` — the answer for a node with no edge. After: both counts
+  must be non-negative integers; anything else throws a `VelesDBError` with
+  code `INVALID_RESPONSE` naming the node and the collection. A node the
+  server says is isolated still reads `0`/`0`.
+  What to change: catch the `VelesDBError` coded `INVALID_RESPONSE` where
+  `{ inDegree: 0, outDegree: 0 }` was read for an answer that was not a
+  degree; a node the server reports as isolated needs no change.
+
+- **BREAKING (TypeScript SDK): a node-keyed graph method takes the ids `listNodes`
+  returns** (sdk, 2026-12-14). `listNodes` hands a node id back as the
+  server writes it, a decimal string that stays exact past 2^53, but
+  `getNodeDegree`, `getNodeEdges`, `getNodePayload` and `upsertNodePayload`
+  were typed `nodeId: number` and wrote what they got into the path:
+  `getNodeDegree` refused every string (`Node ID must be a number`), the
+  three others sent `'abc'`, `1.5` or `-1` to the server, and none could
+  name a node above `Number.MAX_SAFE_INTEGER` without rounding it to
+  another node's id. After: the four take a `GraphNodeId` (`number |
+  string`) and read it through the id gate, like every other graph method —
+  a decimal string reaches the server as the integer it names, anything
+  that is not a u64 is a `ValidationError` before a request is sent.
+  What to change: nothing for an id that names a node. Code that sent
+  `getNodeEdges`, `getNodePayload` or `upsertNodePayload` an id that is not
+  a u64 and handled the server's refusal now catches `ValidationError`.
+
+- **BREAKING — LangChain: MMR ranks by the collection's metric, for both
+  of its terms** (integrations, 2026-12-14). `max_marginal_relevance_search`
+  and its `_by_vector` variant computed the relevance of each candidate as
+  the cosine of the query and the stored vector, whatever the collection's
+  metric: on a `euclidean`, `dot`, `hamming` or `jaccard` collection MMR
+  ranked by angle, and `lambda_mult=1.0` — pure relevance — did not return
+  the documents `similarity_search` returns. After: relevance and
+  redundancy are one similarity — the collection's metric, read
+  higher-is-closer through the same transform (`velesdb_common.scores`) —
+  for query↔candidate (the score the engine ranked the candidate with) and
+  for candidate↔candidate (`velesdb_common.scores.pair_similarity` of their
+  stored vectors, whose formulas are pinned against a real collection's
+  scores for all five metrics). `lambda_mult=1.0` returns the
+  `similarity_search` order, and a lower `lambda_mult` diversifies under
+  every metric, unnormalised `dot` and `euclidean` data included.
+  `langchain_velesdb.mmr.mmr_select` takes the relevances as its first
+  argument instead of the query vector, and a `metric` keyword (default
+  `cosine`) that names what the redundancy is computed with.
+  **What to change:** nothing on a `cosine` collection. On another metric
+  the documents MMR returns change: they are the metric's now. A caller of
+  `mmr_select` passes the relevances, not the query vector, and
+  `metric=` for a collection that is not `cosine`.
+
+- **Agent hooks are MIT, and say so** (integrations, 2026-12-14).
+  `integrations/agent-hooks` had no licence file, while the licensing map
+  (`docs/LICENSING.md`) gives `integrations/*` as MIT and names only the
+  five Python packages. The directory now carries an MIT `LICENSE`, the map
+  has a row for it, and its README and `integrations/README.md` state it.
+  The hooks are shell scripts that tell an agent to call the
+  `velesdb-memory` server; they contain no part of it, and the server
+  stays under the VelesDB Core License 1.0.
+
+- **BREAKING — integrations: chat and episodic memories stamp in Unix
+  seconds, on one clock** (integrations, 2026-12-14). The engine's
+  `auto_expire` consolidates the episodic events older than
+  `now - consolidation_age_threshold` with `now` in Unix seconds, and
+  LangChain's `VelesDBChatMemory` stamped its messages in milliseconds: no
+  turn it stored was ever old enough to consolidate. It now stamps in
+  seconds, as the LlamaIndex chat memory did. Both, and LlamaIndex's
+  `VelesDBEpisodicMemory.record_event`, take their stamps from
+  `velesdb_common.next_event_timestamp`: the wall-clock second, or one
+  second after the previous stamp when that has already reached it. The
+  clock starts at the newest event the database's episodic store holds
+  (`velesdb_common.newest_event_timestamp`), which also fixes an ordering
+  defect: a LlamaIndex chat memory reopened or cleared after a burst
+  replayed its next turn in the middle of the burst, and an episodic event
+  recorded after a chat burst landed inside it. **What to change:** code
+  that reads the `timestamp` of a LangChain chat event as milliseconds must
+  read seconds for stores created from this version on. A store already
+  stamped in milliseconds is not rewritten (the binding exposes no way to
+  read an event's vector back): opening it emits a `UserWarning`, new turns
+  continue its series so the order is kept, and it stays out of reach of
+  consolidation — start a new store to get seconds. Two limits are stated
+  in both READMEs: a burst runs ahead of the wall clock by one second per
+  message, and the clock is the database's, since the engine cannot scope
+  `recent` to one conversation — one database per conversation (`path`
+  for LangChain, `db_path` for LlamaIndex).
+
+- **BREAKING — LlamaIndex `GraphLoader`: a refused edge, an unreadable
+  graph and a graph collection that does not exist raise** (integrations,
+  2026-12-14). Node writes already raised; edges did not. `add_edge` logged
+  whatever the graph collection refused — an empty label (`VELES-021`), an
+  endpoint that is not a node, an id already used by another edge — and
+  returned normally, keeping the refused edge in an in-memory list;
+  `get_edges` answered from that list whenever the graph could not be read;
+  `load_from_nodes(extract_relations=True)` logged an edge it could not
+  write and left it out of the count. And
+  `GraphLoader(store, graph_collection_name="typo")` — or the name of a
+  vector collection, or a database that failed to open, or a binding that
+  failed to import — fell back, at debug level, to a process-local graph
+  store: every edge was lost at exit. After: with `graph_collection_name`
+  the loader opens that graph collection or raises a `ValueError` naming it
+  (an error of the database or of the binding propagates as it is);
+  `add_edge` and `load_from_nodes` raise what the graph raised and keep
+  nothing, the one exception being the identical edge added again, which is
+  not an error; `get_edges` reads the graph collection or raises. The
+  in-memory mode (no `graph_collection_name`) follows the same rule. The
+  unused `vector_store._graph_store` hook is gone.
+  **What to change:** create the graph collection before building the
+  loader (`store.client.create_graph_collection("kg")`), or drop
+  `graph_collection_name` to keep the edges in memory on purpose; add both
+  endpoints with `add_node` before `add_edge`; catch the error where a
+  failed edge write is acceptable.
+
+- **BREAKING — LlamaIndex: a VelesQL statement on a store with no
+  collection raises, as in LangChain; LangChain's text searches find
+  nothing there, as in LlamaIndex** (integrations, 2026-12-14). The two
+  adapters disagreed on a store whose collection does not exist yet:
+  LangChain's `query` / `match_query` raised "Collection not initialized"
+  where LlamaIndex's `velesql` / `match_query` returned an empty result
+  (`explain` raised in both), and LangChain's `text_search` /
+  `contains_text_search` raised where every other search of that store,
+  and LlamaIndex's `text_query` / `contains_text_search`, returned nothing.
+  After, one rule for both, owned by `velesdb_common.graph_ops_base`: a
+  search on a store with no collection finds nothing; a statement has no
+  such answer (`SELECT COUNT(*)` on a collection that does not exist is
+  not zero rows), so `query` / `velesql`, `match_query`, `aggregate`,
+  `explain` and `explain_query` raise the same `ValueError` for a statement
+  they would run, "Collection '<name>' does not exist: a VelesQL statement
+  needs a stored collection to run on. Write to the store first." (one
+  they never run is refused as such first).
+  **What to change:** in LlamaIndex, write to the store before
+  `velesql()` / `match_query()`, or catch the `ValueError` where an empty
+  store is expected; in LangChain, an `except ValueError` around
+  `text_search` / `contains_text_search` on an empty store no longer
+  fires — test the result for emptiness — and code that matched the old
+  "Collection not initialized" text must match the new one.
+
+- **BREAKING — LangChain, LlamaIndex: the VelesQL methods refuse a keyword
+  they do not read** (integrations, 2026-12-14). `query`, `explain` and
+  `explain_query` ended in `**kwargs` and read nothing from it; LangChain's
+  `match_query` forwarded whatever it received to the engine, whose
+  `TypeError` then named the binding's method, not the store's. After: a
+  keyword none of them reads is a `TypeError` raised by the store before
+  the statement runs, and `match_query` forwards `vector` and `threshold`
+  — the two the engine's `match_query` takes — in both adapters, from one
+  list (`velesdb_common.graph_ops_base.MATCH_OPTIONS`).
+  **What to change:** remove the keyword; statement parameters go in
+  `params`.
+
+- **BREAKING — Haystack: `sparse_vectors` is one per document, or the write
+  is refused** (integrations, 2026-12-14). `write_documents`,
+  `stream_insert` and `write_documents_streaming` paired the list with the
+  documents by position and stopped at the shorter of the two: with fewer
+  sparse vectors than documents the last documents were written without
+  one, with more the extra ones were dropped, and nothing said so. The
+  LangChain and LlamaIndex stores already refused it; the three now call
+  the same check, `velesdb_common.arguments.require_one_per_item`, and
+  raise a `ValueError` naming both lengths before anything is written.
+  **What to change:** pass exactly one sparse vector per document.
+
+- **BREAKING — LlamaIndex: every field of a `VectorStoreQuery` but
+  `node_ids`, and every keyword argument, is used, or the call is refused** (integrations,
+  2026-12-14). `VelesDBVectorStore.query()` read the embedding, the top-k
+  and the filters of the query LlamaIndex's retriever builds and nothing
+  else: `mode` was ignored (a `TEXT_SEARCH` or `HYBRID` retriever ran a
+  dense search), `node_ids` and `doc_ids` restricted nothing,
+  `similarity_top_k=0` silently became 10, and a query without an embedding
+  returned an empty result. `batch_query` dropped each query's filters;
+  `query_with_score_threshold` did not apply a threshold of `0.0`, which
+  under `dot` or `cosine` is not the lowest score; `query_ids` returned
+  engine point ids, which `get_nodes` does not take; and the methods ending
+  in `**kwargs` — the constructor included — read at most one name from it,
+  so a misspelt `sparse_vector=` wrote nodes without their sparse vectors
+  and `VelesDBVectorStore(dimension=...)` did nothing. After: `mode` runs
+  `DEFAULT`, `HYBRID` (`alpha` as the vector weight, `hybrid_top_k` as the
+  number of results) or `TEXT_SEARCH`, with `filters` and `doc_ids`
+  applied together in each; `node_ids` restricts nothing, as before. Some
+  LlamaIndex stores restrict a query to it; this one cannot tell the
+  partial list `VectorStoreIndex.as_retriever()` fills in from a caller's
+  restriction, so it honours neither (a filter on the `node_id` key
+  restricts a query to given nodes); any other mode, a field the mode does
+  not read (`sparse_top_k`, `mmr_threshold`, `output_fields`,
+  `embedding_field`; `alpha` / `hybrid_top_k` outside `HYBRID`), a missing
+  `query_embedding` or `query_str`, and a `similarity_top_k` below 1 are a
+  `ValueError`. `batch_query` keeps each query's top-k, filters and `doc_ids` and
+  refuses a query that is not dense. Every score threshold is applied, and
+  one that is not a finite number is refused. `query_ids` returns node ids.
+  `get_nodes(node_ids=None, filters=None)` follows the LlamaIndex protocol:
+  ids, metadata filters, or both. A keyword a method does not read is a
+  `TypeError` on `query` (per mode), `query_with_score_threshold`,
+  `hybrid_query`, `text_query`, `batch_query`, `multi_query_search`,
+  `query_with_ef`, `query_ids`, `add`, `add_bulk`, `stream_insert`,
+  `add_streaming`, `delete`, `velesql`, `match_query` and the constructor;
+  `add_streaming` now writes the `sparse_vectors` it is given, and
+  `add_bulk` refuses them (the bulk path writes none).
+  **What to change:** drop `dimension=` (or any other keyword that is not a
+  parameter) from `VelesDBVectorStore(...)`; give a dense query its
+  `query_embedding` and a `similarity_top_k` of at least 1; if a retriever
+  was built with `vector_store_query_mode="hybrid"` or `"text_search"`,
+  expect that search to run now, and use `"default"` to keep the dense one;
+  pass the ids of `query_ids` to `get_nodes`, not to `get_nodes_by_int_ids`;
+  write sparse vectors with `add` or `stream_insert`, not `add_bulk`.
+
+- **BREAKING — LangChain, LlamaIndex: a dense + sparse search that cannot
+  run raises; the dense results are no longer returned in its place**
+  (integrations, 2026-12-14). Any failure of a search with `sparse_vector` —
+  the collection holds no sparse vectors, `sparse_index_name` names an index
+  that does not exist, any other engine error — was caught and answered
+  with the dense-only results: LangChain logged the error, LlamaIndex
+  replaced it by a warning that "the collection does not have a sparse
+  index", true or not. A caller that asked for a hybrid ranking got another
+  one and no error. After: both stores run the search through one dispatch,
+  `velesdb_common.search.vector_search`, and the engine's error propagates
+  (`ValueError`, `[VELES-009] ... Sparse index '<name>' not found`).
+  `sparse_index_name` without `sparse_vector` is refused, and so is a
+  `search_quality` passed next to a `sparse_vector` — the dense + sparse
+  search of the admitted `velesdb` releases takes no preset; the store's
+  default preset is simply not applied to it. `llamaindex_velesdb.errors`
+  and its `VelesDBCapabilityError` are removed: it was raised only for a
+  binding without `search_with_filter`, which the declared floor has.
+  **What to change:** write the sparse vectors before searching with one
+  (`add_texts(..., sparse_vectors=...)`, `add(nodes, sparse_vectors=...)`),
+  or drop `sparse_vector` from a search on a dense-only collection; drop an
+  `except VelesDBCapabilityError`.
+
+- **BREAKING — LlamaIndex: a `MetadataFilters` selects what LlamaIndex's
+  reference filter selects, on every `velesdb` the package admits**
+  (integrations, 2026-12-14). Each comparison was handed to the engine as it
+  stood, so the answer followed the installed engine's reading of an absent
+  key: on `velesdb` 8.2.0 a node without the key matched `!=`, on a later
+  engine it did not. `FilterCondition.NOT` was refused, `CONTAINS` was
+  translated to a substring test, `TEXT_MATCH` to the same test, and a
+  nested `MetadataFilters` was refused with a message about its key. After:
+  the translation is built by `velesdb_common.filters` and selects the nodes
+  `llama_index.core.vector_stores.utils.build_metadata_filter_fn` selects —
+  a node without the key matches `!=`, `NIN` and `IS_EMPTY` and nothing
+  else, `FilterCondition.NOT` selects the nodes none of its filters
+  selects, nested `MetadataFilters` are translated, `CONTAINS` is
+  membership of a list-valued metadata field or a substring of a
+  string-valued one, and `TEXT_MATCH` a substring of a string-valued one.
+  `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE` (`%`, `_` and `\` in the
+  value are matched as themselves) and `IS_EMPTY` (absent, `None`, `""` or
+  `[]`), which raised `ValueError: Unsupported metadata filter operator`,
+  are translated too. An operator the store does not know still raises a
+  `ValueError` that names it. The differences from the reference that
+  remain (a boolean is not a number, orderings and substring tests across
+  types) are listed in the README. **What to change:** a caller that relied
+  on `!=` skipping the nodes without the key adds the positive condition it
+  meant (for instance an `IN` over the admitted values); a caller that
+  caught the `ValueError` of `NIN`, `ANY`, `ALL`, `TEXT_MATCH_INSENSITIVE`
+  or `IS_EMPTY` drops that handler.
+
+- **BREAKING — Haystack: a filter selects what
+  `haystack.utils.filters.document_matches_filter` selects, on every
+  `velesdb` the package admits** (integrations, 2026-12-14). Each comparison
+  was handed to the engine as it stood. On `velesdb` 8.2.0 that happened to
+  agree with the reference for `!=`, `not in` and `NOT`; on a later engine,
+  whose comparison with an absent field is neither true nor false, the same
+  three no longer selected the documents without the field. On both,
+  `== None` missed the documents without the field, a `None` inside an `in`
+  / `not in` list was read as a value no document holds, `NOT` over several
+  conditions was refused, `id` was not the document id, `filters={}` was
+  refused, and a comparison without a `value` was read as `== None`.
+  After: the translation lives in `haystack_velesdb.filters`, is built by
+  `velesdb_common.filters`, and selects the reference's documents — the
+  tests compare generated filters with the reference on the floor wheel and
+  on the current engine. An ordering against `None` selects nothing (and its
+  `NOT` everything), `id` and `content` are the document's own, `{}` is no
+  filter. Refused with a `ValueError`: a comparison without a `value`, an
+  ordering against a list (both as the reference refuses them), an ordering
+  against a boolean value — the admitted engines do not order booleans
+  alike — and a `Document` attribute that is not a payload field
+  (`embedding`, `score`, `blob`, `sparse_embedding`). The differences that
+  remain are listed in the README with the haystack-ai releases they hold
+  for: a boolean is not a number (a difference from the reference before
+  haystack-ai 3.6.0, which reads it as the store does), and strings are
+  compared as text and not as dates (for equality, a difference from
+  haystack-ai 3.1.0 on). The suite passes on haystack-ai 2.0.1 and on 3.6.0;
+  one helper in the tests knows which side the installed reference is on.
+  **What to change:** nothing for a filter
+  that meant what Haystack defines; a filter written against the old
+  `== None` (explicit nulls only) or against `meta.flag > False` is
+  rewritten with `==` / `!=`.
+
+- **BREAKING — LangChain: a document comes back with its id in
+  `Document.id`, and without `_int_id` in its metadata** (integrations,
+  2026-12-14). The store kept only the point id: a `Document` returned by
+  a search, `get_by_ids` or `scroll` had `id=None`, and the point id was
+  pushed into its metadata as `_int_id` — so `Document.id` did not
+  round-trip, and a document read from the store and written back stored
+  `_int_id` as if it were the caller's metadata. After: the id a document
+  is written under is stored in the payload field `_doc_id` (reserved like
+  `text`) and returned as `Document.id` by every read; the metadata is the
+  caller's only. `get_by_ids` returns the documents in the order asked,
+  each with its `id`. A point written before this change has no stored id:
+  a search returns it under the decimal of its point id — which
+  `get_by_ids`, `delete` and `add_texts(ids=...)` accept back as the same
+  point — and `get_by_ids` returns it under the id it was asked for.
+  `GraphRetriever` expands from `velesdb_common.ids.point_id(doc.id)`.
+  **What to change:** read `doc.id` (and `point_id(doc.id)` for the graph
+  node) instead of `doc.metadata["_int_id"]`; rename a metadata key called
+  `_doc_id`.
+
+- **BREAKING — Python integrations: metadata is stored whole, and cannot
+  overwrite a field the store writes itself** (integrations, 2026-12-14).
+  Each store put its own fields and the caller's metadata in one flat
+  payload and decided alone what happened when they met. LangChain let the
+  metadata win: `metadatas=[{"text": ...}]` replaced the document's text.
+  LlamaIndex let it win too (`text`, `node_id`) and stored only `str`,
+  `int`, `float` and `bool` values — a list of tags, a nested dict or a
+  `None` vanished without a word. Haystack dropped a `meta` key named
+  `content` or `_doc_id`. After: one rule,
+  `velesdb_common.payload.merge_metadata`, in the three stores — the
+  metadata is stored as given, and a key that is one of the store's own
+  payload fields (LangChain `text`; LlamaIndex `text`, `node_id`,
+  `ref_doc_id`; Haystack `_doc_id`, `content`) is a `ValueError` naming the
+  key and the fields, raised before anything is written (in LangChain,
+  with the other argument checks, before the texts are embedded). A LlamaIndex node
+  read back carries `ref_doc_id` as its source relationship instead of a
+  metadata entry, so it can be written again; and every node of a write
+  must have an embedding (`sparse_vectors`: one per node). **What to
+  change:** rename a metadata key that collides with one of those fields;
+  read `node.ref_doc_id` rather than `node.metadata["ref_doc_id"]`; filters
+  on non-scalar LlamaIndex metadata now have something to match.
+
+- **BREAKING — LangChain / LlamaIndex graph retrievers: a failure is not
+  "no neighbour"** (integrations, 2026-12-14). `GraphRetriever` and
+  `GraphQARetriever` logged a failed traversal at debug level and returned
+  the seeds labelled `graph_expanded`; dropped, the same way, a neighbour
+  the vector store failed to return; and in `mode="rest"` read any HTTP
+  status but 200 — a missing collection, a server error — as an empty
+  traversal. LangChain's `expansion_strategy` was a field nothing read:
+  `"depth_first"` traversed breadth-first. The REST path was built from the
+  collection name as given, and `requests` was imported without being
+  declared anywhere. After: every traversal and fetch failure propagates;
+  only a neighbour that is *not in* the vector store is skipped, and the
+  one declared fallback is a traversal timeout with
+  `fallback_on_timeout=True` (`retrieval_mode="vector_fallback"`).
+  `expansion_strategy` (now on both adapters' `GraphRetriever`) selects
+  `traverse_bfs` / `traverse_dfs` natively and the request's `strategy`
+  over REST; an unknown name is a `ValueError` at construction. The REST
+  call lives once, in `velesdb_common.graph.traverse_graph_rest`: the
+  collection name is validated and quoted as one path segment (a name core
+  would refuse is a `SecurityError`, and no request is sent), a non-200
+  answer is a `RuntimeError` carrying the status, and `requests` is the
+  `rest` extra of `velesdb-common` (the `ImportError` names it).
+  `parse_graph_traverse_results` / `parse_graph_traverse_response` raise
+  on a non-200 response instead of returning `[]`. **What to change:**
+  install `velesdb-common[rest]` to use `mode="rest"`; handle the
+  exceptions a failed traversal now raises where an empty expansion was
+  relied upon.
+
+- **BREAKING — LangChain: an argument a method accepts is honoured or
+  refused** (integrations, 2026-12-14). `similarity_search`,
+  `similarity_search_with_score` and
+  `similarity_search_with_relevance_scores` took `filter=` — the call
+  LangChain's retriever makes for `as_retriever(search_kwargs={"filter":
+  ...})` — and dropped it in `**kwargs`: the answer was unfiltered, with no
+  error. `batch_search` and `batch_search_with_score` had no way to filter
+  at all, and every public method swallowed any keyword it did not read,
+  the constructor included. A `metadatas`, `ids` or `sparse_vectors` list
+  shorter than the texts left the last texts without metadata, or under
+  generated ids. `score_threshold` was compared as given, so `"0.5"`
+  raised deep in a comparison and NaN dropped every result. After: the
+  three searches forward `filter` to the engine, the two batch searches
+  take `filter` and apply it to every query, and the checks live once in
+  `velesdb_common.arguments` — `refuse_unknown_kwargs` (a `TypeError`
+  naming the keyword; `add_texts` still accepts the `batch_size`
+  LangChain's indexing API passes), `require_one_per_item` (a `ValueError`
+  before anything is embedded or written) and `validate_score_threshold`.
+  **What to change:** pass filters in the VelesDB shape
+  (`{"condition": {...}}`) — a filter that was ignored is now applied, an
+  empty one (`{}`) is refused by every search method with one `ValueError`
+  (`velesdb_common.filters.given_filter`; `batch_search`, `hybrid_search`,
+  `text_search` and `similarity_search_with_filter` read it as "no filter"),
+  and a malformed one is the engine's `ValueError`;
+  `similarity_search_with_filter` refuses `metadata_filter` and `filter`
+  together (it dropped `filter`) and validates `k` and the text like its
+  siblings; remove keyword arguments
+  the method does not document; pass one metadata dict and one id per
+  text.
+
+- **BREAKING — Python integrations: a read never creates a collection, a
+  reopened store reads what is stored, and a store refuses another metric,
+  storage mode or dimension than its collection's** (integrations, 2026-12-14). In the LangChain,
+  LlamaIndex and Haystack stores every vector search (and, in Haystack,
+  `count_documents`, `filter_documents` and `delete_documents`) went
+  through the create-on-write path: asking a fresh store a question left
+  an empty collection on disk, of the dimension of the question. The
+  LangChain and LlamaIndex paths that did not create looked only at the
+  collection the instance had already written to, so a store opened on an
+  existing database answered `get_by_ids` / `get_nodes` with `[]`,
+  `delete` with `False`, `is_empty()` with `True`, `scroll`, `text_search`
+  and VelesQL with nothing, until its first write or vector search. And
+  the constructor's `metric` decided which way a score points whatever the
+  stored collection's metric was: a Euclidean collection opened with the
+  default `metric="cosine"` had its distances read as similarities and its
+  relevance ranked backwards, silently. After: one owner,
+  `CollectionAdminMixin._open_existing_collection` in `velesdb-common`,
+  binds the stored collection on first use for every read and creates
+  nothing — a read on a store with no collection returns its empty answer;
+  only a write creates. On that first use the stored settings are compared
+  with the store's (`check_persisted_config`): the metric and the storage
+  mode (LangChain, LlamaIndex), the metric and `embedding_dim` (Haystack).
+  A `storage_mode` or an `embedding_dim` the collection does not have was
+  accepted silently too — the store searched and wrote, and
+  `get_collection_info()` still reported the stored mode. A mismatch is a
+  `ValueError` naming each differing setting, both values and the argument
+  to pass. `storage_mode` now defaults to `None`, which asks for no mode: a
+  store built without one opens a stored collection whatever its mode
+  (`sq8`, `binary`, `pq`, `rabitq`) and creates a new one in `"full"`, as
+  before; only a mode given by name is compared. **What to change:** build
+  the store with the metric the collection was created with
+  (`metric="euclidean"`), and with its `embedding_dim` (Haystack); pass
+  `storage_mode` only to create a collection in that mode, or give the
+  stored one (any alias core reads for it); code that relied on a search to
+  create the collection must write first. LlamaIndex
+  `VelesDBVectorStore.storage_mode` reads `None` for a store built without
+  one.
+
+- **BREAKING (Python integrations): one rule for the point a document id is
+  stored under** (integrations, 2026-12-14). Three rules were in use.
+  LangChain read an id with `int()`: `"007"`, `" 7 "`, `"+7"`, `"٧"` and
+  `"1_000"` were all an integer, so two different ids overwrote each
+  other, and one past `u64::MAX` reached the binding as an
+  `OverflowError`. LlamaIndex and Haystack hashed every string, `"42"`
+  included, so the document one adapter (or a REST client) stored as point
+  42 was another point for the two others. After:
+  `velesdb_common.ids.point_id` is the rule of the three stores, their
+  graph loaders and retrievers. An integer `u64`, or the canonical decimal
+  string of one (ASCII digits, no sign, no leading zero, no whitespace), is
+  that point; any other string is its `stable_hash_id` (SHA-256, as
+  before); `bool`, `float` and `bytes` are a `TypeError`. A Haystack point
+  with no `_doc_id` in its payload (written by another client) is read as
+  the document whose id is the decimal of its point id, instead of raising.
+  What to change: a LlamaIndex or Haystack collection holding documents
+  whose ids are canonical decimals (`"0"`, `"42"`) has them under their
+  hash; read them back (`get_nodes` and `filter_documents` return the
+  stored ids) with the release that wrote them and write them again with
+  this one. A LangChain collection written with padded, signed or
+  non-ASCII numeric ids (`"007"`, `"+7"`) has them under the integer; the
+  same ids now name other points, so re-add those documents. Ids that are
+  not numeric (`"doc-a"`, a UUID) and canonical decimals in LangChain keep
+  the point they had.
+
+- **BREAKING (Python integrations): one `velesdb` floor, and no degraded
+  mode behind it** (integrations, 2026-12-14). `velesdb-common` declared
+  `velesdb>=3.8.0`, `langgraph-velesdb` `>=5.0.0`, the three others
+  `>=5.1.0`, while their code called names only 8.x exports. Behind those
+  floors sat code for wheels the packages could not work with: literal
+  copies of core's metric directions, fusion names and default weights,
+  used when the binding lacked the function; `try: import velesdb / except
+  ImportError` blocks that turned a binding installed but failing to load
+  (a missing shared library, a dependency of its own) into "pip install
+  velesdb", or into a store with a feature quietly switched off; LangGraph
+  tools that answered `{"error": "feedback requires velesdb > 3.12.0"}`.
+  After: the five packages declare `velesdb>=8.2.0`
+  (`velesdb_common._binding.FLOOR`); `load_binding()` is the one place that
+  decides the binding is absent — a `ModuleNotFoundError` whose `name` is
+  `velesdb` — and every other import error reaches the caller as it is; a
+  binding that lacks a name the floor exports fails the import naming its
+  version and the floor. `velesdb_common.fusion` no longer exports
+  `resolve_weighted_params` or the `DEFAULT_WEIGHTED_*` literals (an unset
+  weight is core's default because core fills it in), `llamaindex_velesdb`
+  always exports its memory classes, and the LangGraph tools call the
+  `MemoryService` method of their name.
+  What to change: install `velesdb>=8.2.0`; pip now refuses an older wheel
+  next to these packages. Code that read `resolve_weighted_params` /
+  `DEFAULT_WEIGHTED_*` passes the weights it wants to
+  `build_fusion_strategy`, or none. Code that tested
+  `llamaindex_velesdb.VelesDBChatMemory is None`, or matched the LangGraph
+  `{"error": "... requires velesdb ..."}` payload, can drop that branch.
+
+- **BREAKING (TypeScript SDK): one id gate for both backends, every id
+  through it** (sdk, 2026-12-14). Before, an id was read by three different
+  rules. REST refused a point id that was not a u64 (`ValidationError`),
+  but only on the point paths: an edge id, an edge source or target, a
+  traversal source, a relation endpoint and the point of `setTtlDurable`
+  went to the server as written, so `removeEdge('c', 'abc')` asked for
+  `/edges/abc` and `addEdge('c', { id: 1.5, … })` posted `1.5`. WASM trimmed
+  a string id and stripped its leading zeros (`' 7 '` and `'007'` were point
+  `7`), stored a point whose id was not a number under a hash of the string
+  (`'doc-1'` became an id the caller never chose, which REST refused), and
+  answered a bad graph id with `BAD_REQUEST`. After: `parsePointId`
+  (`src/backends/point-id.ts`) is the one reader. An id is a non-negative
+  safe integer, or a string of ASCII decimal digits no larger than
+  `u64::MAX`; anything else — `'+7'`, `' 7 '`, `'abc'`, `''`, `1.5`, `-1`,
+  a `bigint`, `null` — is refused with a `ValidationError`
+  (`VALIDATION_ERROR`) carrying the same sentence on both backends, before
+  any request is sent or the store is touched. Every point, edge, node and
+  relation id takes it, `setTtlDurable` included. The gate is stricter than
+  the server on one spelling: `'+7'`, which Rust parses as `7`.
+  What to change: on WASM, give every point a u64 id (a number, or its
+  decimal string) instead of a free-form string, and keep the caller's own
+  key in the payload; a collection written under hashed ids must be
+  re-ingested under ids the caller chooses. Catch `ValidationError` where
+  the WASM backend's `VelesDBError` code `BAD_REQUEST` was matched for a
+  bad id.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, WASM): a compound one
   of whose operands is an aggregation is refused** (core, 2026-11-20).
   `SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b` — or a `UNION`
@@ -55,11 +1206,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `page_content` the row as `column: value` lines; LlamaIndex's `velesql()`,
   which returns nodes with similarities, raises `ValueError` for an
   aggregate and names `store.client.execute_query`, which returns the rows
-  (`velesdb_common.aggregates.is_aggregate_row` tells the rows apart). With
-  a wheel that returns points for an aggregate (velesdb 8.2.0 and older),
-  both return those points as before. Migration: read LangChain's
-  aggregate values from `doc.metadata`; run a LlamaIndex aggregate through
-  `store.client.execute_query(query, params)`.
+  (`velesdb_common.aggregates.is_aggregate_row` tells the rows apart). The
+  published 8.2.0 wheel answers an aggregate with points: there both raise
+  instead (see "a VelesQL method runs read statements" above). Migration:
+  read LangChain's aggregate values from `doc.metadata`; run a LlamaIndex
+  aggregate through `store.aggregate(query, params)`.
 
 - **BREAKING (core, REST server, every binding): a text `MATCH` means one
   thing wherever a WHERE is evaluated — the row is a BM25 hit for its
@@ -1341,6 +2492,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/guards.json`, and the rule for writers is in `CONTRIBUTING.md`
   (Documentation Style).
 
+- **Integrations: `delete_collection()` on every store** (integrations,
+  2026-12-14). The LangChain, LlamaIndex and Haystack stores get
+  `delete_collection()`: it drops the store's collection and the store's
+  handle to it, so the next write creates the collection again with the
+  store's settings and a streaming request is applied to it. Dropping the
+  collection through the database (`store.client.delete_collection(...)`)
+  left the store
+  bound to the dropped collection: `is_empty()` said `False`, `get_by_ids`
+  read the old points, a search raised `CollectionNotFoundError` and the
+  next write failed with `VELES-007`. Returns whether a collection was
+  dropped. Every store on the same path in the process sees the drop: the
+  database registry (`velesdb_common.database.drop_collection`) counts the
+  drops of each collection, and a store's handle bound before the last one
+  is looked up again — before, a second store on the path kept answering
+  from the dropped collection the same way. The collection is dropped by
+  name: a store built with another metric or storage mode than the stored
+  collection's drops it instead of raising the settings mismatch.
+
+- **Haystack: sparse and hybrid retrieval, as store methods and pipeline
+  components** (integrations, 2026-12-14). The README said a document's
+  sparse vector was written "for later hybrid retrieval", and no Haystack
+  path read it: `embedding_retrieval` takes a dense vector only. Added
+  `VelesDBDocumentStore.sparse_embedding_retrieval(query_sparse_embedding,
+  ...)` (the sparse index alone; the score is the sparse inner product,
+  `scale_score=True` maps it to `[0, 1]` as Haystack maps an inner
+  product) and `hybrid_retrieval(query_embedding, query_sparse_embedding,
+  ...)` (dense and sparse in one engine search, the rankings fused by
+  reciprocal rank fusion with k = 60, the engine's default; the engine has
+  other strategies for this search, which the store does not expose), each
+  with `top_k`, `filters`,
+  `return_embedding` and `sparse_index_name` (the default or a named
+  sparse index); and the components `VelesDBSparseEmbeddingRetriever` and
+  `VelesDBHybridRetriever`, which serialise with the pipeline. A sparse
+  search with filters needs a binding that filters one: velesdb 8.2.0
+  refuses it with a `ValueError`.
+
+- **LangChain: `VelesDBVectorStore.client`** (integrations, 2026-12-14). A
+  read-only property returning the `velesdb.Database` the store reads and
+  writes, as the LlamaIndex store already has. Creating the graph
+  collection a native-mode `GraphRetriever` expands through no longer
+  needs the private `_get_db()`, which the README and
+  `examples/python/graphrag_langchain.py` called. Reading it creates no
+  collection.
+
+- **Integrations: `enable_streaming()` on the three vector stores**
+  (integrations, 2026-12-14). `stream_insert`, `add_texts_streaming`
+  (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`
+  (Haystack) forward to the engine's streaming channel, which refuses a
+  collection it was not enabled on — and the stores had no public way to
+  enable it: the documented path was a private accessor of the store, or
+  opening the collection a second time. `enable_streaming(config=None)` is
+  now a method of `VelesDBVectorStore` (both packages) and
+  `VelesDBDocumentStore`, implemented once in
+  `velesdb_common.collection_admin`. It takes an optional
+  `velesdb.StreamingIngestConfig`, creates no collection, and on a store
+  that has none yet the request is applied when the first streaming insert
+  creates it. Without the call a streaming insert raises `RuntimeError`
+  ("streaming is not configured …") — on a store with no collection yet
+  before the collection is created, on a stored one the engine's own;
+  nothing is enabled on the caller's behalf. The READMEs state the call and that a
+  streamed item becomes readable shortly after the insert returns.
+
+- **LlamaIndex: `delete_nodes` and `clear`** (integrations, 2026-12-14).
+  `VelesDBVectorStore` inherited both from LlamaIndex's base class, where
+  they raise `NotImplementedError`, so `VectorStoreIndex.delete_nodes` and
+  `VectorMemory.reset` failed on a VelesDB store. `delete_nodes(node_ids,
+  filters)` deletes the nodes the ids, the metadata filters, or both
+  designate — the filters with the meaning they have in `query()`; an id
+  that is not stored is not an error, an empty id list designates nothing,
+  and a call that designates every node (no argument, or filters that
+  restrict nothing) is refused with a `ValueError` pointing at `clear()`.
+  `clear()` deletes every node and keeps the collection, with its
+  dimension, metric and storage mode. Neither creates a collection on a
+  store that has none.
+
+- **`velesdb_common.filters`: comparison conditions that mean the same on
+  every engine the floor admits** (integrations, 2026-12-14). One owner for
+  what the LlamaIndex and Haystack filter translations share: `compare`,
+  `differs`, `member`, the null tests, `all_of` / `any_of` / `negate`. A
+  comparison that goes under a negation is guarded by `is_not_null`
+  (`exact=True`), "differs" is guarded whatever the caller asks and says on
+  which side an absent field falls, and an ordering against a boolean is
+  refused. The module runs against a real collection on the published
+  8.2.0 wheel and on the tree binding.
+
 - **`velesql::{parse_projection_item, ProjectionItem, parse_property_path}`** (#2797):
   the MATCH RETURN item parser is also exported from `velesdb_core::velesql`,
   and builds without `persistence`, so the WASM executor projects RETURN
@@ -1547,6 +2783,638 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
+
+- **Haystack: a refused write leaves the database as it was**
+  (integrations, 2026-12-14). `write_documents`, `stream_insert` and
+  `write_documents_streaming` created the collection before they refused a
+  document. The refusal could come from the store (no embedding) or from
+  the engine (an embedding of another length, a value that is not
+  finite), and either way an empty collection was left behind.
+  `batch_size=0` was refused only after the collection existed. On velesdb
+  8.2.0, a streamed embedding of another length came back as "streaming is
+  not configured".
+
+  After: these are checked before anything is created or written:
+  - a document without an embedding, for a collection the write creates;
+  - an embedding of another length than the collection's, which raises
+    `velesdb.DimensionMismatchError` on both bindings;
+  - `batch_size`.
+
+  On a stored collection the `DuplicatePolicy` picks the documents first,
+  and only those it writes are checked: `SKIP` still skips a stored
+  document given again with an embedding the collection could not store,
+  and `FAIL` still names the duplicate.
+
+  When the engine refuses the first write into a collection the call
+  created, that collection is dropped again. A stored collection is never
+  dropped.
+
+- **LangChain, LlamaIndex: a refused write leaves the database as it was**
+  (integrations, 2026-12-14). `add_texts_streaming` / `add_streaming`
+  checked `batch_size` only when cutting the batches, after the collection
+  had been created and its streaming enabled (`batch_size=0` raised
+  `range() arg 3 must not be zero` there); a streaming insert on a store
+  without `enable_streaming()` created the collection before the engine
+  refused it; and a vector of another length than the others, or one that
+  is not finite, was refused by the engine after the first write had
+  created the collection — and a streamed vector of another length was
+  accepted by `velesdb` 8.2.0 and never stored. After: `batch_size` is
+  checked first (`TypeError` / `ValueError` naming it, nothing embedded);
+  a streaming insert with no streaming request on a store with no
+  collection raises `RuntimeError` before anything is created (and, in
+  LangChain's `stream_insert` and `add_texts_streaming`, before the texts
+  are embedded);
+  every
+  vector of a write must have the first one's length and the stored
+  collection's (`velesdb.DimensionMismatchError`, nothing sent, on both
+  bindings and for every write method); and when the engine refuses the
+  first write of a collection the call created, the collection is dropped
+  again. A stored collection is never dropped.
+
+- **Integrations: memories on one database read and stamp one store**
+  (integrations, 2026-12-14). The engine gives every
+  `Database.agent_memory()` call its own view of the episodic store, and
+  each LangChain and LlamaIndex memory made that call: two
+  `VelesDBChatMemory` on one path in one process saw disjoint conversations
+  until the database was reopened, and each stamped from its own clock, so
+  their stamps interleaved and could tie. After: the handle registry owns
+  one agent memory per database, with the clock its events are stamped
+  from (`velesdb_common.database.open_agent_memory`), and every memory
+  takes both from there. Memories on one path in one process asking for
+  another `dimension` than the open one are refused with a `ValueError`.
+  The engine's separate views remain for a caller of
+  `Database.agent_memory()`; that is an engine matter.
+
+- **LlamaIndex: the refusal of a keyword in a text mode reads as a call**
+  (integrations, 2026-12-14). `query(..., search_quality="fast")` on a
+  `TEXT_SEARCH` or `HYBRID` query raised `query in mode 'text_search'() got
+  an unexpected keyword argument ...`. After: `query() in mode
+  'text_search' got an unexpected keyword argument ...`; the type
+  (`TypeError`) is unchanged. `velesdb_common.arguments.refuse_unknown_kwargs`
+  takes a keyword-only `when` for the circumstance.
+
+- **LlamaIndex: the README lists every filter difference from the
+  reference** (integrations, 2026-12-14). Three were missing from "What
+  differs from the reference": a key with a dot is read as a path into
+  nested metadata (the reference reads the literal key), an ordering of a
+  list against a list selects nothing (the reference compares the lists),
+  and `CONTAINS` on a dict value selects nothing (the reference tests the
+  dict's keys). The engine cannot answer them as the reference does; each
+  is now listed, and pinned on both sides by a test.
+
+- **LlamaIndex: the store's `search_quality` applies to `query_ids()`,
+  and the docs say where it applies** (integrations, 2026-12-14). Only
+  `query()` in the default mode read the store-level preset, while the
+  README and the constructor said "for all queries" / "every query()
+  call": `query_ids()`, a dense search through the same engine call, ran
+  without it. After: `query_ids()` applies it; the README and the
+  docstring list where the engine takes no preset and the default is not
+  applied — `batch_query()`, `multi_query_search()`, `query_with_ef()`
+  (its `ef_search` is the setting), the text and hybrid modes, and a dense
+  + sparse search.
+
+- **Haystack: refusals have Haystack's error types, and Haystack's own
+  conformance suite runs in the package tests** (integrations,
+  2026-12-14). A filter the store refused raised `ValueError` or
+  `NotImplementedError`, where Haystack's stores raise `FilterError`
+  (13 of the conformance tests failed on the type alone), and
+  `write_documents(["not a document"])` failed with an `AttributeError`
+  (a string was iterated character by character). After: every filter
+  refusal — in the translation, and a filter on `id` the store cannot
+  answer — raises `haystack_velesdb.filters.InvalidFilterError` (a
+  `FilterError` and a `ValueError`) or `UnsupportedFilterError` (a
+  `FilterError` and a `NotImplementedError`), so an `except` written for
+  the old types still catches them; a node without an `operator` is an
+  `InvalidFilterError`. The three write methods refuse anything but a list
+  of `Document` with a `ValueError`. `tests/test_real_haystack_conformance.py`
+  runs `haystack.testing.document_store.DocumentStoreBaseTests`; each test
+  that still fails is a strict expected failure with its documented reason
+  (ordering a number against a string, and, on haystack-ai 2.x, filtering
+  on a `dataframe`, which the store does not keep).
+
+- **LangChain: a `Document` without an id gets one, beside documents that
+  have theirs** (integrations, 2026-12-14). `add_documents` with only some
+  `Document.id` set — LangChain then passes `ids=[..., None]` — raised
+  `TypeError: A point id is a string or an integer, got NoneType`. After:
+  a `None` entry of `ids` is no id, and gets a generated one, as
+  LangChain's own stores do; the returned ids line up with the inputs.
+
+- **LangChain, LlamaIndex: a REST graph answer without a traversal raises**
+  (integrations, 2026-12-14). `GraphRetriever(mode="rest")` read an HTTP
+  200 body without a `results` list (`{"unexpected": 1}`, a proxy's page) as
+  "no neighbour" and returned the seeds alone; a 200 body that was not
+  JSON (an HTML page) escaped as the raw `JSONDecodeError` of `requests`;
+  and `target_id` / `depth` went through `int()`, so `true` was node 1,
+  `2.9` node 2 and `"-5"` node -5. After:
+  `velesdb_common.graph.parse_graph_traverse_results` raises a
+  `RuntimeError` for a 200 body that is not JSON or holds no `results`
+  list of `target_id` / `depth` items, as it does for a non-200 answer. A
+  `target_id` is read as the server sends it, a `u64` (an integer or a
+  string of ASCII digits below 2^64), and a `depth` as a non-negative
+  integer; a bool, a float, a sign or a negative value is refused the same
+  way.
+
+- **LlamaIndex, Haystack: a point written outside the store has one id on
+  every path** (integrations, 2026-12-14). A point without the store's id
+  field (`node_id`, `_doc_id`) — written by the binding's `upsert`, a REST
+  client, a migration — was read back under the decimal of its point id and
+  reached by `get_nodes` / `delete_nodes` / `delete_documents` with that id,
+  but `query(node_ids=...)`, `get_nodes` / `delete_nodes` with `filters`,
+  and a Haystack filter on `id` selected on the payload field: "nothing"
+  for that id, or the point under `!=`. After: one rule decides the id a
+  point stands for (`velesdb_common.ids.stored_id`, LangChain included);
+  a selection by id that goes through the engine's filter, which has no
+  point-id field, is refused with a `ValueError` naming the point on a
+  collection that holds such a point
+  (`refuse_filtered_ids_without_field`). Selecting by ids alone still
+  reaches it.
+
+- **Integrations: two stores on one path in one process share one database
+  handle** (integrations, 2026-12-14). Every store, memory and graph helper
+  opened its own `velesdb.Database`, and the engine admits one handle per
+  directory — so a second store on the same path failed with
+  `[VELES-031] Database is already opened by another process` inside one
+  process: a Haystack indexing pipeline and a query pipeline each loaded
+  from their own serialised store, a store aimed at the collection
+  `create_metadata_collection()` had just created, LlamaIndex's
+  `VelesDBVectorStore.from_dict(store.to_dict())` beside the first store, a
+  LangChain memory beside a store, a second `make_memory_tools(path)`. After:
+  one per-process registry (`velesdb_common.database.open_database` /
+  `open_memory_service`), keyed by the resolved path, used by every adapter;
+  a handle is released when its last user goes. A second, different engine
+  `config` for a database that is already open is refused with a
+  `ValueError`; configurations are compared by value, so two
+  `VelesConfigOptions` with the same values share the database, and one
+  that sets nothing (`VelesConfigOptions()`, or one whose sections set
+  nothing) is no configuration, as `config=None` is: it shares a database
+  opened without one, and the reverse. A
+  directory has one owner of one kind: a `MemoryService` (the LangGraph
+  tools) on a directory a store holds open, or a store on the tools'
+  directory, is refused with a `ValueError` that names both kinds and asks
+  for another directory — the binding cannot build one on the other's
+  handle, and the engine answered `[VELES-031] ... another process`. `GraphRetriever(db_path=...)` (LangChain, LlamaIndex) is now
+  honoured when the vector store opens its own database — it names the
+  database the graph is read from, and was ignored; without it the graph is
+  read from the store's database as before. `langgraph-velesdb` now depends
+  on `velesdb-common`. Across processes the engine's lock remains; each
+  README says so.
+
+- **LlamaIndex, LangChain: a collection name the engine admits works in the
+  statements the store writes** (integrations, 2026-12-14). The engine
+  admits a hyphen or a leading digit in a collection name; VelesQL does not
+  admit them in a bare identifier. LlamaIndex's `delete(ref_doc_id)` and
+  both adapters' `contains_text_search` wrote the name bare, so on a
+  collection called `my-docs` the standard `VectorStoreIndex` paths that
+  delete by source document — `delete_ref_doc`, `refresh_ref_docs`,
+  `update_ref_doc`, `adelete` — raised `VelesQL parse error at position 16`,
+  while `add`, `query` and `delete_nodes` worked on the same store. After:
+  every name an adapter writes into a statement goes through one renderer
+  (`velesdb_common.statements.quote_identifier` / `quote_column`), which
+  quotes it; a column named like a VelesQL word (`order`) is read too.
+
+- **Integrations: a `batch_size`, `top_k` or `max_depth` that means nothing
+  is refused by name** (integrations, 2026-12-14). `add_texts_streaming`
+  (LangChain), `add_streaming` (LlamaIndex) and `write_documents_streaming`
+  (Haystack) each had their own copy of the batching loop: `batch_size=-1`
+  returned the ids (or a count) and wrote nothing, `batch_size=0` raised
+  from `range()`. A negative `top_k` in Haystack's `embedding_retrieval`
+  and a negative `max_depth` in LlamaIndex's `GraphRetriever` surfaced as
+  the engine's `OverflowError`. After: one check
+  (`velesdb_common.arguments.require_count`) and one batching loop
+  (`in_batches`) for the three adapters, `scroll(batch_size=...)` included —
+  `ValueError: batch_size must be at least 1, got -1`, before anything is
+  written; `top_k` and `max_depth` are refused below 0 (both graph
+  retrievers read their bounds through `velesdb_common.graph.read_retriever_numbers`
+  and traverse through one `traverse_graph_native`).
+
+- **Agent hooks: a malformed registry is refused by name in every mode,
+  and never rewritten** (tooling, 2026-12-17). `read_settings` returned what
+  `json.loads` gave, and every mode walked it as if it had the right shape:
+  a registry that was not JSON, not an object, or held a list where a
+  mapping belongs ended `--check`, `--install` and `--uninstall` in a
+  traceback; `--uninstall` rewrote `{"hooks": []}`; `--install` rewrote
+  `{"hooks": {"SessionStart": {}}}` and a group whose `hooks` was not a
+  list, dropping what it could not read; `--client all` installed every
+  client before the malformed one; and the install wizard let an
+  `AttributeError` escape. `agent_hooks_registry.read_settings` is now the
+  one reader and validates the document: a JSON object whose `hooks` is an
+  object of events, each a list of matcher groups holding a `hooks` list of
+  handler objects (for Windsurf, a list of handlers with a `command` or
+  `powershell` string), any `command` a string, and no text UTF-8 cannot
+  write back (a lone surrogate such as `"\ud800"`, which used to end the
+  write in a `UnicodeEncodeError` traceback). A document that breaks this
+  is refused with the file and its JSON path (`refusing registry
+  ~/.claude/settings.json: "hooks"."SessionStart" is an object, not a
+  list`), exit 1, before anything is written, in every mode and for every
+  client `--client all` selects. `--install` and `--uninstall`, dry run or
+  not, run every selected client's full no-write check before any client
+  is written — its registry document; its destinations (a registry that is
+  a directory or a link to nothing, a hook tree that is a link or holds
+  one, for an install a directory to create under a file or a broken link,
+  and a directory the mode writes in that the user cannot write, which
+  ended in a `PermissionError` traceback after `--client all` had written
+  the clients before it, while the dry run passed); and its source tree,
+  checked as `--stage` checks it (no committed `lib/common.sh`, a shared
+  library that is readable UTF-8 and composes; a malformed one failed only
+  once the install had started writing). An uninstall creates no
+  directory, so a client root that is a file or a link to nothing is a
+  client with nothing installed: `--uninstall` has nothing to do and
+  `--check` reports its hooks absent. `--client all` therefore writes
+  nothing when a later client refuses (the destinations were checked as
+  each client was written, after the earlier ones), its dry run refuses
+  what its real run refuses, and the wizard's `hooks <client>: FAILED`
+  status carries the refusal. Foreign content of the right shape (a handler
+  without a `command`, such as a prompt hook) is kept. **What to change:**
+  fix or move a registry the installer names, then run it again.
+
+- **Agent hooks: the installer's client half is its own module** (tooling,
+  2026-12-14). `scripts/sync-agent-hooks.py` had grown past the 500-line
+  file budget. Each client's root, hook table and matchers, the handler the
+  installer owns for an event, and the reading, merging and atomic writing
+  of the client's JSON registry live in `scripts/agent_hooks_registry.py`;
+  the checks read off a path before anything is written there, the
+  `--stage` build, and the wording of a failure live in
+  `scripts/agent_hooks_staging.py`. The installer imports both from beside
+  itself, and the install wizard bundles both (`BUNDLED_RESOURCES`), so the
+  source bundle carries them and a PyInstaller build takes them, and their
+  imports, as hidden imports. A copy of the installer made by hand needs
+  both modules beside it.
+
+- **Agent hooks: `--stage` honours `--dry-run` and `--client`, and leaves
+  `DIR` as it found it when it fails** (tooling, 2026-12-14).
+  `python3 scripts/sync-agent-hooks.py --stage DIR --dry-run` wrote all
+  four host trees, and `--stage DIR --client codex` staged every host:
+  `--stage` read neither option the usage text offers. Each host was
+  checked only as it was written, so a refusal of the third host left the
+  first two staged under `DIR`, and a missing source tree, a shared library
+  that could not be read, or a failed copy ended in a traceback with part
+  of `DIR` written. Now every selected host is checked before anything is
+  written: a host source tree that is a directory, no committed
+  `lib/common.sh` under it, a shared library that is readable UTF-8 and
+  composes, a `DIR` (or, for a new one, the nearest existing directory it
+  is created in) that can be written, and no link to nothing where a host
+  tree goes. A dry run refuses exactly what a real run refuses, then prints
+  `would stage <host> under DIR` for each tree and writes nothing;
+  `--client` names the one host staged, and without it (or with `--client
+  all`) every host is staged. `--install`, `--uninstall` and `--check`
+  still default to `claude`. A real run stages the trees in a hidden
+  `.staging-*` directory inside `DIR` (a new `DIR` is created first) and
+  moves them into place only once every host is staged, so the moves never
+  cross filesystems (a `DIR` that is a mount point, such as a tmpfs, stages
+  like any other) and only `DIR`, or for a new `DIR` its nearest existing
+  ancestor, must be writable. A failure part way (a copy, a full disk, a
+  move) undoes the moves and the directories it created and is a named
+  refusal, exit 1, that names the host tree under `DIR` and says `DIR` is
+  as it was; when `DIR` cannot be put back, the refusal says so and asks
+  you to look under it before staging again. An interrupt (Ctrl-C) part
+  way is undone the same way and ends the run, exit 130, with one line:
+  `interrupted; nothing changed`, or what could not be put back and every
+  path it left (a second Ctrl-C during the undo stops it there and says
+  so). Once every tree is in place (the last one's move happened: its
+  staged tree is gone), a Ctrl-C as that move completes, while the
+  emptied staging directory is removed or the trees are named says they are staged and
+  names what is left (`interrupted; staged: codex; left behind:
+  <DIR>/.staging-<suffix>`). The `--stage` help says `--client` chooses the hosts.
+
+- **Agent hooks: `--stage` with an empty path no longer installs** (tooling,
+  2026-12-14). `python3 scripts/sync-agent-hooks.py --stage ""` — what the
+  README's by-hand blocks pass when `mktemp -d` failed — was read as "no
+  `--stage`" and went on to the default mode: a full install into
+  `~/.claude`, `settings.json` edited, exit 0. `--stage` given is now
+  `--stage` honoured: an empty path is refused in one sentence, exit 1,
+  nothing written. A path that is, or sits below, a symbolic link to nothing
+  is refused the same way instead of ending in a Python traceback. The two
+  by-hand blocks chain their steps with `&&`, so a step that fails ends the
+  block instead of being followed by a copy into the hooks directory; a test
+  replays both blocks with a failing `mktemp` and finds nothing written.
+
+- **Agent hooks: the installer says what it failed to write, undoes it or
+  names what it left, and never runs beside another run** (tooling,
+  2026-12-18). In 8.2.0 an `OSError` in any mode of
+  `scripts/sync-agent-hooks.py` — a full disk, a permission, a file removed
+  under it — ended in a Python traceback, after `--client all` had written
+  the clients before it; an install whose registry write failed kept the
+  new hook tree; a registry write that failed left the `.velesdb-backup`
+  overwritten with the current registry; an uninstall printed the
+  counts it would remove, not what it removed; an uninstall without the
+  repository's hook source tree removed the registry entries and the
+  composed `lib/common.sh` only, left the other hook files, and exited 0;
+  `--uninstall` left an installed file this repository does not ship
+  without a word; `--stage DIR` could leave its hidden `.staging-*`
+  directory in `DIR` and still say `staged`; two runs at once could
+  interleave, ending in a traceback with one client half written; and the
+  install wizard said `hooks <client>: ok` whatever the installer said.
+  Now:
+  - A failed read or write is one message, exit 1, in `--install`,
+    `--uninstall` and `--check`: the mode and client given, the error's own reason (for a failed copy, the first
+    file's, such as `No space left on device`, without its path or error
+    code, on Windows as on POSIX), then the destination you will look at —
+    `--install --client codex: Permission denied (~/.codex/hooks.json)`. No
+    later client is written. A `--check` that cannot read a file says so as
+    `--check --client <client>: <reason> (<path>)`.
+  - A failed install is undone: the hook tree is put back with its
+    `LOCAL.md`, and the registry's directory is left as it was (the
+    `.velesdb-backup` written for this run is removed, and one that was
+    already there is kept as it was). An uninstall rewrites the registry
+    first, undone the same way when it fails; a failure removing the hook
+    files after it removes what it can and names every file it could not
+    (`left part way: codex (left behind: <path>, …)`). Every undo step is
+    checked — removing the staged hook tree (`.<tree>.staging-<pid>`), a
+    staged registry, the placeholder a backup is set aside to
+    (`.velesdb-backup.kept-*`), a fresh `.velesdb-backup`, and putting the
+    `.previous-*` hook tree or the backup back. When one fails, the message
+    keeps the write's own error first, adds `undoing it failed too: <reason>
+    (<path>)` for each step that failed, and names every file left behind;
+    the client is listed as `left part way`, and `rolled back` is said only
+    when nothing is left. An undo renames back each file and tree the run
+    moved, last first, and never deletes one it moved: a `.velesdb-backup`
+    that was already there is put back however the run stopped, a Ctrl-C
+    right after setting it aside included, and a path something else took
+    in the meantime is left as it is and named. Every temporary file and
+    directory the installer makes (`.staging-*`, `.backup-staging-*`,
+    `.kept-*`) is recorded before it exists, so the undo removes or names
+    it on every exit path, a Ctrl-C right after it is created included.
+  - A run stopped by a failure lists, after the message, where each client
+    stands: the clients done (`installed`, `uninstalled` or `checked`), the
+    one that failed (`rolled back`, `unchanged` when nothing was written or
+    a read failed, or `left part way` with what it left), and those not
+    reached (`not attempted`, or for `--check`, `not checked`). A run on one
+    client lists it too whenever it changed something it could not put
+    back: an uninstall that removed the registry entries and then could not
+    remove a hook file says `removed …` for what went and `left part way`
+    with the files it left.
+  - Cleanup after a write has succeeded is best effort: a backup or a
+    previous hook tree that cannot be removed never undoes the write; the
+    run exits 0 and prints `left behind, could not be removed: <reason>
+    (<path>)`.
+  - `--uninstall` leaves a registry holding no entry of ours alone (no
+    rewrite, no `.velesdb-backup`), needs write access only where something
+    of ours is, and reports what it removed — `removed N shipped hook
+    file(s)` and `removed M entr(y/ies)` with the registry's full path, or
+    `nothing to remove`. Without the repository's hook source tree it
+    removes nothing and refuses, exit 1: `<path> is not a directory: the
+    repository has no <host> hook tree: the hook files an install put in
+    place cannot be named without it, so nothing was removed`. The other
+    modes refuse a missing source tree with the same first sentence.
+  - A hook command is ours if and only if it is byte-identical to a
+    command an installer wrote, or a release's by-hand instructions gave,
+    for a file directly in the installed hook tree. Every installer from
+    5.0.0 and velesdb-memory 0.12.0 on writes one form, `bash ` and the
+    file's path quoted by `shlex.quote`; the by-hand instructions gave
+    three, for the hook scripts they wire: `bash <path>`, `bash '<path>'`
+    and, for Devin, `bash "$HOME/.config/devin/hooks/velesdb-memory/<script>"`.
+    An install replaces such an entry with its own and an uninstall removes
+    it. No shell is parsed: an edited command — an option added, `~` or,
+    but in Devin's form, `$HOME` for the home directory, a second command, a heredoc, a line continuation,
+    an array, a function body, a brace or an empty expansion — is not ours,
+    and both leave it in place, an install adding its own entry beside it.
+    Each such handler that names the tree is named by `--install` and
+    `--uninstall` (`left a handler under <event> in <registry>: it names
+    <tree>, and is not a command this installer writes`), by their dry runs
+    (`would leave a handler under …`) and by `--check` (`found a handler
+    under …`); `--check --strict` now fails on it (`a handler under Stop
+    names the installed hook tree and is not ours: an install leaves it,
+    remove it by hand`). A handler names the tree if and only if its
+    command holds, quotes aside and with or without its backslashes, the
+    path of that client's tree (absolute, from the home directory as `~`,
+    `$HOME` or `${HOME}`, or from `$CODEX_HOME` or `$DEVIN_CONFIG_HOME`
+    when set), starting and ending where a path does. Every
+    command an installer writes is
+    read back as ours whatever HOME holds (`$USER`, `${HOME}`, `~`, a
+    backslash, a quote, a space, `;`, `*`, `é`, a leading `-`, a backtick,
+    `$(id)`, a tab), and a second install under such a HOME adds no entry.
+  - `--uninstall` and its dry run name every file in the installed hook
+    tree that this repository does not ship — the files `--check` reports
+    as `unexpected` — and remove one only when a handler of ours runs it
+    (`removed <name> from <tree>: not shipped by this repository,
+    registered as ours`); any other file is left where it is and named
+    (`left <name> in <tree>: not shipped by this repository, not registered
+    as ours`). `LOCAL.md` is kept, as before.
+  - `--stage DIR` names a staging directory it could not remove once the
+    trees are in place (`left behind, could not be removed: <reason>
+    (<path>)`, exit 0), and a failed stage whose undo failed names each
+    failed step and every path it left in `DIR` instead of saying `DIR`
+    is as it was.
+  - `--check` refuses a shared library that is malformed or not UTF-8 by
+    name before comparing anything, as an install does; one that was not
+    UTF-8 ended it in a traceback.
+  - Two runs never interleave: each holds an advisory lock (`flock`) on
+    HOME and on each client root outside it (or the nearest directory of
+    it that exists) — exclusive for `--install` and `--uninstall`, shared
+    for `--check` — and `--stage DIR` holds an exclusive one on `DIR` for
+    the whole run, from before it reads what `DIR` holds to the end of its
+    report, its undo included, and checks `DIR` under it: a second run
+    staging the same `DIR` waits, then refuses it (`<DIR> already holds
+    claude-code, codex, windsurf, devin`), and the first run's trees stand;
+    a run stopped or failing while another waits names only what it left
+    itself. A directory is locked once however it is
+    spelled (a symbolic-link HOME and a `CODEX_HOME` spelled with the
+    resolved path are one directory), so a run never waits on itself. A
+    run that finds the lock held says `waiting for another run of
+    sync-agent-hooks` on stderr and waits for the other to finish. Ctrl-C
+    at any point releases every lock the run took and exits 130 with one
+    line, never a traceback, while the script loads its modules included.
+    What the line says is read off the disk, never off where the code
+    stood, and the same way on every platform (nothing holds Ctrl-C off):
+    a rename a Ctrl-C stopped happened if and only if its source is gone
+    (one that failed with an error did not). A write stands
+    once its last rename happened — the registry's, its staging file gone,
+    for an install or an uninstall; the last tree's, its staged tree gone,
+    for `--stage` — and what is put back is exactly what was done. Before
+    it stands, the write is put back (an uninstall's removals are not):
+    `interrupted; nothing changed` for a first install, whatever the
+    client's directory held before (nothing, `config.toml`, a registry
+    with no hook, Claude's `settings.json`), HOME as it was;
+    `interrupted; rolled back: codex` only once the tree an install
+    replaced is put back; where each client stands for several
+    (`interrupted; installed: claude; rolled back: codex; not attempted:
+    windsurf, devin`, `unchanged: codex` for one that had no tree to put
+    back). A failed write reads the same: `rolled back` names a tree put
+    back, `unchanged` a first install put back. A stage stopped before its
+    last move removes every tree it moved, and only those (a destination
+    another run put there first is left as it is), and says `interrupted;
+    nothing changed`. Once it stands, a Ctrl-C as the rename completes, in
+    the registry's symbolic-link check that follows it, while the
+    replaced tree (`.previous-<pid>`) or the registry backup set aside
+    (`.kept-`) is removed, while the run reports, or while it releases
+    its lock, says the client is
+    done and names every path left (`interrupted; installed: codex`, or
+    `interrupted; installed: codex (left behind: <path>)`; `interrupted;
+    staged: claude, codex, windsurf, devin; left behind:
+    <DIR>/.staging-<id>`): an install is never reported rolled back while
+    its registry names the new tree, and never installed while it names
+    a tree that is not there. An uninstall whose registry is written is
+    `left part way` until its files are removed, and its line names every
+    hook file still there, as a failed removal does (`interrupted; left
+    part way: codex (left behind:
+    <hooks>/velesdb-memory/session-start.sh, ...)`). A Ctrl-C while a write
+    is put back, whether an error or a Ctrl-C stopped it, stops the
+    put-back there and names what it left and what is
+    missing (`left part way: codex (left behind:
+    <hooks>/.velesdb-memory.previous-<pid>; missing:
+    <hooks>/velesdb-memory)`).
+    On Windows, which
+    has no `flock`, runs are not locked against each other: `--help` and
+    the agent-hooks README say so, and a run says nothing about it; two
+    runs staging one `DIR` there can both write in it, and the one whose
+    move finds the other's tree removes only the trees it moved, while its
+    line names the other run's trees as left behind, and `DIR` too when
+    `DIR` did not exist and this run made it. A run
+    whose lock should have worked and cannot be taken — a lock directory
+    that cannot be read or opened, `flock` refused (`EBADF`, `ENOLCK`,
+    `EOPNOTSUPP`, as some network filesystems do) — goes on unlocked and
+    says `not locked: <reason> (<path>)` once on stderr; it never ends in
+    a traceback.
+  - The install wizard shows every line the hooks installer printed under
+    `hooks <client>: ok`, stdout and stderr in the order it printed them —
+    what it installed, a file it left behind, a run it was not locked
+    against (once per wizard run, not once per client) — instead of a bare
+    `ok`. A run that waits for another says so on the wizard's own stderr
+    each time it waits. Ctrl-C while the wizard installs hooks stops it
+    there: no other client is written, and it says where that client
+    stands and which clients were done and not started (`hooks codex:
+    interrupted; rolled back: codex`, then `hooks: stopped at Ctrl-C; done:
+    claude (ok); not started: windsurf`), then exits 130.
+
+- **Integrations: the tables and test commands say what the packages do**
+  (integrations, 2026-12-14). `integrations/README.md` described payloads
+  the connectors no longer write and limits they no longer have: LangChain
+  stores the document id under `_doc_id`, the three connectors store
+  metadata whole beside their own fields, LlamaIndex similarities are
+  higher-is-closer on every path and it deletes by `ref_doc_id`, by
+  `delete_nodes` and by `clear`, and named sparse indexes and RSF /
+  Weighted fusion are surfaced — only `@collection` MATCH is not. The
+  `velesdb-common` README has a row for every helper a connector imports
+  (`MATCH_OPTIONS`, `refuse_unknown_kwargs`, `require_one_per_item`,
+  `validate_score_threshold`, `merge_metadata`, `is_aggregate_row`,
+  `scroll_one_batch`, `ORDERINGS`), and a test keeps it so. The five
+  package `AGENTS.md` gave `python3 -m unittest discover` as the test
+  command, which collects none of these pytest suites and reports no
+  failure; they give the `pytest` command. `ECOSYSTEM_PARITY.md` no longer
+  says LangGraph waits for a `velesdb` release past 3.12.0: its floor is
+  `velesdb>=8.2.0` and its ten tools work on it. The agent-hooks README's
+  opening paragraph names Devin CLI and its five hooks.
+
+- **Haystack: the README's examples run** (integrations, 2026-12-14). The
+  quick start wrote `embedding=[0.1, 0.2, ...]` — a list holding a literal
+  `...` — into a 768-dimension store, so it could not run as written. It
+  now writes two four-dimension documents and retrieves them, and a second
+  example runs `VelesDBEmbeddingRetriever` in a `Pipeline`. The PDF
+  pipeline, which needs a file and a sentence-transformers model, is
+  marked "not run" in the page. A test reads every `python` block out of
+  the README and executes the others in order against the engine and the
+  real `haystack-ai`. "Running tests" no longer says the tests use only
+  fake objects.
+
+- **LangChain: the README's `MATCH` example prints what `query()` returns**
+  (integrations, 2026-12-14). The example subscripted each result as a row
+  (`row["p.name"]`); `query()` returns `Document`s, so it failed on the
+  first match — and matched nothing on the page's own data, which is why
+  it appeared to run. It now matches the session's documents and reads the
+  projected column from `doc.metadata`, where `query()` puts it; the README
+  test asserts the rows it returns.
+
+- **LlamaIndex: the README's examples run** (integrations, 2026-12-14).
+  Read as one session, seventeen of the page's examples could not run:
+  most used names nothing defined (`emb1`, `embedding`, `nodes`,
+  `embedding_model`, `source_id`), several opened the database a second
+  time while the first store was still open (refused by the engine), the
+  aggregate read a collection that did not exist, and the `MATCH` example
+  iterated over `velesql()`'s result, which is a `VectorStoreQueryResult`.
+  The page is now one session that continues on the quick start's store
+  and index, embeds with `Settings.embed_model`, and has a "Streaming
+  inserts" section showing `enable_streaming()` before `add_streaming`.
+  A test reads every `python` block out of the README and executes them in
+  order against the engine, with LlamaIndex's mock embedding model and LLM
+  in `Settings`; the one block not run (the constructor signature) is
+  marked in the page and pinned.
+
+- **LangChain: the README's examples run** (integrations, 2026-12-14).
+  Read as one session, four of the page's examples could not run: the RAG
+  chain imported `langchain.chains.RetrievalQA`, which the package does not
+  depend on; the filtered `similarity_search_with_ef` used an undefined
+  `flt`; the graph example called a private method on an undefined
+  `vector_store`; and the aggregate example subscripted a key that a wheel
+  returning points does not have. The page is now one session — the RAG
+  chain is written with `langchain-core` runnables, later examples continue
+  on the store it creates, and a "Streaming inserts" section shows
+  `enable_streaming()` before `add_texts_streaming`. A test reads every
+  `python` block out of the README and executes them in order against the
+  engine, with `langchain_openai` replaced by LangChain's deterministic
+  fakes; the one block not run (the constructor signature) is marked in
+  the page and pinned.
+
+- **Agent hooks: the install by hand copies hooks that can run, and can be
+  repeated** (integrations, 2026-12-14). Both "by hand" blocks of
+  `integrations/agent-hooks/README.md` copied `claude-code/hooks/` out of
+  the checkout. That directory holds no `lib/common.sh` — the library is
+  composed when a tree is staged — and every hook sources it, so the
+  installed hooks failed at their first line. The blocks now stage a tree
+  with `python3 scripts/sync-agent-hooks.py --stage "$(mktemp -d)"` and copy
+  from it; the hook test suite reads the two blocks out of the README, runs
+  them twice in a sandbox, and runs the hooks they installed.
+  `--stage DIR` builds a new tree and replaces nothing, and now says so: on
+  a directory that already holds a host tree, on a regular file, or below
+  one, it exits 1 with one sentence naming the cause and `mktemp -d`, having
+  written nothing — where it used to end in a Python traceback, after
+  writing part of the trees in the second case. An empty existing directory
+  (what `mktemp -d` returns) is a valid target. The usage text shows the
+  same form.
+
+- **LangGraph: the `recall` tool says what a hit carries** (integrations,
+  2026-12-14). The tool's description — the text the model reads to choose
+  a tool — said each hit's `metadata` "is always `None` on this path" and
+  sent the model to `recall_where` for it, and the README listed `recall`
+  as "no metadata". Every hit `recall` returns carries its memory's
+  metadata, the automatic `_veles_date` stamp included, on every `velesdb`
+  the package admits. The description now states the hit shape, and
+  `recall_where` is described as the same recall with a metadata filter.
+  The README's compatibility section also names `load_working_context`'s
+  return literal on one line again, which the MCP doc-contract guard
+  requires of that page.
+
+- **LangChain, LlamaIndex: nothing is kept for a dependency below the
+  declared floor** (integrations, 2026-12-14). Both `GraphRetriever`s kept
+  a second way of calling `velesdb_common.graph.open_native_graph`, for a
+  `velesdb-common` that predates its `config` parameter, and an import
+  fallback for `langchain` / `llama_index` layouts older than the
+  `langchain-core` and `llama-index-core` these packages require: code no
+  supported installation runs. They call it one way and import from one
+  place. The LlamaIndex README no longer says its memory classes can be
+  `None` when the `velesdb` extension is missing — the package does not
+  import without it.
+
+- **Haystack: `embedding_retrieval(filters=..., fusion=...)` runs the
+  filtered fused search** (integrations, 2026-12-14). The call raised
+  "fusion cannot be combined with filters" — for `filters={}` too, which
+  means no filter — although the engine's fused search takes one. The
+  translated filter is now forwarded to it, so a fused retrieval selects
+  what the dense one selects, and a filter the store refuses is refused
+  the same way under `fusion`.
+
+- **LlamaIndex: `search_quality` and `sparse_vector` apply to a filtered
+  query** (integrations, 2026-12-14). `query()` had its own dispatch to the
+  binding: as soon as the query had `filters`, the quality preset — the
+  store's default as well as the one passed in the call — was dropped
+  without a word, and a `sparse_vector` was refused ("cannot be combined
+  with metadata filters") although the engine takes both, as the LangChain
+  store already did. The dispatch is now `velesdb_common.search`'s, shared
+  by the two stores: a filtered query runs at the preset asked for, and a
+  dense + sparse query keeps its filter.
+
+- **Python integrations: a metric name is read by core's alias table, and a
+  name is the whole string** (integrations, 2026-12-14).
+  `velesdb_common.security.validate_metric` compared the lowercased name
+  with the five canonical names, so `metric="l2"`, `"ip"`, `"inner"` or
+  `"dotproduct"` — aliases velesdb-core reads and the binding's
+  `create_collection` accepts — was a `SecurityError` in the LangChain,
+  LlamaIndex and Haystack stores. `validate_collection_name` and
+  `validate_column_name` matched with `re.match(r"^…$")`, whose `$` also
+  matches before a final newline: `"docs\n"` was a valid collection name.
+  After: the metric goes through `velesdb.metric_normalize` (core's
+  `DistanceMetric::parse_alias`), the validator returns the canonical name
+  the store then uses for its score direction, and lists no alias itself;
+  the two name validators use `re.fullmatch`.
 
 - **The install wizard reads Claude Code's entry from HOME, without running
   `claude`** (install wizard, 2026-12-18). Detection ran
@@ -1953,13 +3821,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and one that stands inside a quoted string running over a line break.
 - **Four statements of the contract pages match the workflows** (docs,
   2026-12-14). `AGENTS.md` said an edit of a pull request's body makes
-  `CI Success` fail after a 40-minute wait, and that `pr-governance`
-  ignores the edit. The edit runs `pr-governance` again on the edited
+  `CI Success` fail after a 40-minute wait, that `pr-governance`
+  ignores the edit, and that only a new push clears a body that failed. The
+  edit runs `pr-governance` again on the edited
   body, with `mcp-doc-contract` and `CI Success`, and `CI Success` polls
   the other runs on that commit for up to two hours: green as soon as the
   one that completed last succeeded, red when it did not and none is still
-  running. It does not read `pr-governance`'s result, so only a new push
-  clears a body that failed.
+  running. It does not read `pr-governance`'s result: re-running the failed
+  jobs of the run that refused the text clears it (below).
   `QUALITY_BAR.md` said the 100K recall tests run in no CI workflow; the
   `recall-100k-rust` job of `perf-gate-e2e.yml` runs them every night,
   outside `CI Success`, and the page now calls the floor a nightly check,
@@ -2471,12 +4340,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   justified there, and its concurrency row names what uses `DashMap`, what
   is sharded 16 ways, and that the collection registries are
   `RwLock<HashMap>`.
-- **The attribution guard's push advice gives the reason that is true**
-  (tooling, 2026-12-14). A refused pull request title or body was told to
-  push a commit because "`CI Success` is skipped on an `edited` event". It is
-  not skipped: on such an event it mirrors the earlier run of the same
-  commit, which is the run the trailer failed. The advice was right and
-  stays; the message of `scripts/check-ai-attribution.py` now says why.
+- **A corrected pull request title or body clears its failed check without
+  a push** (tooling, 2026-12-14). `pr-governance.yml` read both from the
+  event payload, which a re-run replays, so a text fixed after the event was
+  refused again until a new commit was pushed. It now reads them from the
+  API when it runs, and `scripts/check-ai-attribution.py` tells the author of
+  a refused text to edit it, then re-run the failed jobs of that run.
 - **The rules no CI job checks, and the files over the size target, are
   registered as debt** (docs, 2026-12-14). `docs/TECH_DEBT_REGISTRY.md` gains
   two entries: the six rules `AGENTS.md` lists as held by review, each with

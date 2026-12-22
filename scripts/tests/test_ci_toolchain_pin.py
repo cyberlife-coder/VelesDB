@@ -46,7 +46,7 @@ and every Dockerfile, this suite holds that:
   and, in each ``run`` line outside a heredoc body, split at ``&&``, ``||``,
   ``;``, pipes and parentheses, a command whose text holds ``cargo``, ``rustc``
   or ``rustdoc``, ``cargo +X``, ``maturin build|develop``, ``wasm-pack``,
-  ``napi build`` or ``pip install ... ./crates/``. The toolchain it needs is
+  ``napi build``, ``pip install`` or ``pip wheel`` of ``./crates/``. The toolchain it needs is
   ``X`` for ``cargo +X``; else the ``RUSTUP_TOOLCHAIN`` or rustup override in
   force; else the file of the checkout of this repository the call runs in,
   following ``working-directory``, ``cd``, ``pushd`` and ``popd`` to a literal
@@ -98,7 +98,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from scripts.tests.ci_toolchain_workflow import REPO_ROOT, WORKFLOW_DIR, parse, toolchain_file
+from scripts.tests.ci_toolchain_workflow import BUILD_RE, REPO_ROOT, WORKFLOW_DIR, parse, toolchain_file
 from scripts.tests.ci_toolchain_shell import _installs_from_the_file
 from scripts.tests.ci_toolchain_walk import auto_install_findings
 from scripts.tests.ci_toolchain_docker import dockerfile_findings, dockerfiles, loom_nightly_claims, real_findings, workflow_files
@@ -268,7 +268,7 @@ class RealWorkflowTests(unittest.TestCase):
         for name in ("python-integrations", "python-sdk-tests"):
             with self.subTest(job=name):
                 steps = jobs[name].steps
-                build = next(i for i, s in enumerate(steps) if "pip install ./crates/" in s.run)
+                build = next(i for i, s in enumerate(steps) if BUILD_RE.search(s.run) and "./crates/" in s.run)
                 install = next((i for i, s in enumerate(steps) if _installs_from_the_file(s.run)), None)
                 self.assertIsNotNone(install, "no `rustup toolchain install` from the file")
                 self.assertLess(install, build)

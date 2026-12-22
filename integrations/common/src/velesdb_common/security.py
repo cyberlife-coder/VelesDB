@@ -8,10 +8,12 @@ All public names are re-exported from ``velesdb_common`` for convenience.
 
 from __future__ import annotations
 
-import math
 import os
 import re
-from typing import Any
+from typing import Any, Optional
+
+from velesdb_common._binding import binding_names
+from velesdb_common.numeric import integer, real
 
 # ---------------------------------------------------------------------------
 # Security constants
@@ -25,43 +27,26 @@ MAX_DIMENSION = 65_536           # Max vector dimension (reasonable for any mode
 MIN_DIMENSION = 1
 MAX_PATH_LENGTH = 4096           # Max path length
 
-# Canonical metric / storage-mode name sets. Single-sourced from the compiled
-# ``velesdb`` binding (``DISTANCE_METRICS`` / ``STORAGE_MODES``), themselves
-# generated from velesdb-core's ``DistanceMetric`` / ``StorageMode`` variants.
-# Fall back to the historical literals when the wheel is unavailable so this
-# package still imports without the native extension (e.g. docs-only checkouts).
-# The drift guard in ``tests/test_security.py`` asserts exact equality with the
-# binding lists whenever the wheel is present.
-_FALLBACK_METRICS = frozenset({"cosine", "euclidean", "dot", "hamming", "jaccard"})
-_FALLBACK_STORAGE_MODES = frozenset({"full", "sq8", "binary", "pq", "rabitq"})
-# Canonical filter condition-type tags (velesdb-core ``Condition`` serde tags),
-# single-sourced from the binding (``velesdb.CONDITION_TYPES``). The literal here
-# is only the offline fallback used when the native wheel is unavailable. This is
-# the SINGLE MIT-side definition; ``filter_ops`` imports it instead of re-listing
-# the vocabulary.
-_FALLBACK_CONDITION_TYPES = frozenset({
-    "eq", "neq", "gt", "gte", "lt", "lte", "in", "contains",
-    "is_null", "is_not_null", "and", "or", "not", "like", "ilike",
-    "array_contains", "array_contains_any", "array_contains_all",
-    "geo_distance", "geo_bbox",
-})
-
-try:
-    import velesdb as _velesdb
-
-    ALLOWED_METRICS = frozenset(_velesdb.DISTANCE_METRICS)
-    ALLOWED_STORAGE_MODES = frozenset(_velesdb.STORAGE_MODES)
-    ALLOWED_CONDITION_TYPES = frozenset(_velesdb.CONDITION_TYPES)
-except (ImportError, AttributeError):
-    ALLOWED_METRICS = _FALLBACK_METRICS
-    ALLOWED_STORAGE_MODES = _FALLBACK_STORAGE_MODES
-    ALLOWED_CONDITION_TYPES = _FALLBACK_CONDITION_TYPES
-# velesdb-core's search quality parser, through the binding (velesdb >= 8.0.0).
-# There is no literal fallback: this package keeps no copy of the grammar.
-try:
-    from velesdb import validate_search_quality as _core_validate_search_quality
-except ImportError:
-    _core_validate_search_quality = None
+# Canonical metric / storage-mode / filter condition names, and the search
+# quality grammar: velesdb-core's, read through the binding
+# (``DISTANCE_METRICS`` / ``STORAGE_MODES`` / ``CONDITION_TYPES`` /
+# ``validate_search_quality``). This package keeps no copy of any of them.
+(
+    _DISTANCE_METRICS,
+    _STORAGE_MODES,
+    _CONDITION_TYPES,
+    _core_validate_search_quality,
+    _core_metric_normalize,
+) = binding_names(
+    "DISTANCE_METRICS",
+    "STORAGE_MODES",
+    "CONDITION_TYPES",
+    "validate_search_quality",
+    "metric_normalize",
+)
+ALLOWED_METRICS = frozenset(_DISTANCE_METRICS)
+ALLOWED_STORAGE_MODES = frozenset(_STORAGE_MODES)
+ALLOWED_CONDITION_TYPES = frozenset(_CONDITION_TYPES)
 # Aliases accepted by the Rust core via ``from_str_with_aliases()``.
 # Maps alias → canonical name (same set of aliases as Rust).
 STORAGE_MODE_ALIASES: dict[str, str] = {
@@ -130,11 +115,13 @@ def validate_path(path: str) -> str:
 # Numeric / range validators
 # ---------------------------------------------------------------------------
 
-def validate_dimension(dimension: int) -> int:
+def validate_dimension(dimension: int, name: str = "Dimension") -> int:
     """Validate vector dimension.
 
     Args:
         dimension: Vector dimension to validate.
+        name: The argument's name, for the message (a store's
+            ``embedding_dim``, a memory's ``dimension``).
 
     Returns:
         Validated dimension.
@@ -142,14 +129,11 @@ def validate_dimension(dimension: int) -> int:
     Raises:
         SecurityError: If dimension is out of valid range.
     """
-    if not isinstance(dimension, int):
-        raise SecurityError(
-            f"Dimension must be an integer, got {type(dimension).__name__}"
-        )
+    dimension = integer(name, dimension, wrong_type=SecurityError)
     if dimension < MIN_DIMENSION:
-        raise SecurityError(f"Dimension must be at least {MIN_DIMENSION}")
+        raise SecurityError(f"{name} must be at least {MIN_DIMENSION}, got {dimension}")
     if dimension > MAX_DIMENSION:
-        raise SecurityError(f"Dimension exceeds maximum of {MAX_DIMENSION}")
+        raise SecurityError(f"{name} exceeds maximum of {MAX_DIMENSION}, got {dimension}")
     return dimension
 
 
@@ -166,10 +150,7 @@ def validate_k(k: int, param_name: str = "k") -> int:
     Raises:
         SecurityError: If k is invalid.
     """
-    if not isinstance(k, int):
-        raise SecurityError(
-            f"{param_name} must be an integer, got {type(k).__name__}"
-        )
+    k = integer(param_name, k, wrong_type=SecurityError)
     if k < 1:
         raise SecurityError(f"{param_name} must be at least 1")
     if k > MAX_K_VALUE:
@@ -189,6 +170,7 @@ def validate_batch_size(size: int) -> int:
     Raises:
         SecurityError: If size is negative or exceeds limit.
     """
+    size = integer("Batch size", size, wrong_type=SecurityError)
     if size < 0:
         raise SecurityError(f"Batch size must be non-negative, got {size}")
     if size > MAX_BATCH_SIZE:
@@ -210,38 +192,35 @@ def validate_weight(weight: float, name: str = "weight") -> float:
         Validated weight.
 
     Raises:
-        SecurityError: If weight is out of range.
+        SecurityError: If weight is not a real number (a bool is not one;
+            numpy's are), is not finite, or is out of range.
     """
-    if isinstance(weight, bool):
-        raise SecurityError("Weight must be a number, not bool")
-    if not isinstance(weight, (int, float)):
-        raise SecurityError(f"{name} must be a number, got {type(weight).__name__}")
-    if weight < 0.0 or weight > 1.0:
+    weight = real(name, weight, wrong_type=SecurityError, wrong_value=SecurityError)
+    if not 0.0 <= weight <= 1.0:
         raise SecurityError(f"{name} must be between 0.0 and 1.0, got {weight}")
-    return float(weight)
+    return weight
 
 
-def validate_timeout(timeout_ms: int) -> int:
+def validate_timeout(timeout_ms: int, name: str = "timeout_ms") -> int:
     """Validate timeout in milliseconds.
 
     Args:
         timeout_ms: Timeout value in milliseconds.
+        name: The argument's name, for the message.
 
     Returns:
         Validated timeout.
 
     Raises:
-        SecurityError: If timeout is invalid.
+        SecurityError: If timeout is not an integer (a bool is not one),
+            below 1 ms or above 30 s.
     """
-    if not isinstance(timeout_ms, int):
-        raise SecurityError(
-            f"Timeout must be an integer, got {type(timeout_ms).__name__}"
-        )
+    timeout_ms = integer(name, timeout_ms, wrong_type=SecurityError)
     if timeout_ms < 1:
-        raise SecurityError("Timeout must be at least 1ms")
+        raise SecurityError(f"{name} must be at least 1 ms, got {timeout_ms}")
     if timeout_ms > DEFAULT_TIMEOUT_MS:
         raise SecurityError(
-            f"Timeout exceeds maximum of {DEFAULT_TIMEOUT_MS}ms (30s)"
+            f"{name} exceeds the maximum of {DEFAULT_TIMEOUT_MS} ms (30 s), got {timeout_ms}"
         )
     return timeout_ms
 
@@ -295,25 +274,48 @@ def validate_query(query: str) -> str:
 
 
 def validate_metric(metric: str) -> str:
-    """Validate distance metric.
+    """Validate a distance metric name and return its canonical form.
+
+    The name is read by velesdb-core's alias table, through
+    ``velesdb.metric_normalize``: every spelling the engine accepts when it
+    creates a collection is accepted here (``"l2"`` is ``"euclidean"``,
+    ``"ip"`` and ``"inner"`` are ``"dot"``), and an alias core learns is
+    accepted with the next wheel. This package lists none of them.
 
     Args:
-        metric: Distance metric name.
+        metric: Distance metric name, canonical or an alias.
 
     Returns:
-        Validated metric (lowercase).
+        The canonical metric name (one of ``ALLOWED_METRICS``).
 
     Raises:
-        SecurityError: If metric is not allowed.
+        SecurityError: If metric is not a string or not a name core knows.
     """
     if not isinstance(metric, str):
         raise SecurityError(f"Metric must be a string, got {type(metric).__name__}")
-    metric_lower = metric.lower()
-    if metric_lower not in ALLOWED_METRICS:
+    canonical = _core_metric_normalize(metric)
+    if canonical not in ALLOWED_METRICS:
         raise SecurityError(
-            f"Invalid metric '{metric}'. Allowed: {', '.join(sorted(ALLOWED_METRICS))}"
+            f"Invalid metric '{metric}'. Allowed: {', '.join(sorted(ALLOWED_METRICS))} "
+            "and the aliases velesdb-core reads for them"
         )
-    return metric_lower
+    return canonical
+
+
+#: The storage mode of a collection a store creates when it was built
+#: without one (``storage_mode=None``).
+DEFAULT_STORAGE_MODE = "full"
+
+
+def validate_optional_storage_mode(mode: Optional[str]) -> Optional[str]:
+    """``None``, or :func:`validate_storage_mode` of ``mode``.
+
+    A store built without a storage mode asks for none: it opens a stored
+    collection whatever its mode, and creates a new one in
+    :data:`DEFAULT_STORAGE_MODE`. Only a mode asked by name is compared
+    with the stored collection's.
+    """
+    return None if mode is None else validate_storage_mode(mode)
 
 
 def validate_storage_mode(mode: str) -> str:
@@ -386,7 +388,7 @@ def validate_collection_name(name: str) -> str:
     # at write time, so a client must not admit them either.
     if len(name) > 128:
         raise SecurityError("Collection name exceeds maximum length of 128")
-    if not re.match(r"^[a-zA-Z0-9_][a-zA-Z0-9_-]*$", name):
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", name):
         raise SecurityError(
             "Collection name can only contain alphanumeric characters, "
             "underscores, and hyphens, and cannot start with a hyphen"
@@ -419,7 +421,7 @@ def validate_column_name(name: str) -> str:
     if len(name) > 256:
         raise SecurityError("Column name exceeds maximum length of 256")
     # Allow alphanumeric, underscore, dot; must start with letter or underscore
-    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", name):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.]*", name):
         raise SecurityError(
             "Column name must start with a letter or underscore and can only "
             "contain alphanumeric characters, underscores, and dots"
@@ -456,22 +458,17 @@ def validate_url(url: str) -> str:
 # Sparse vector validators
 # ---------------------------------------------------------------------------
 
-def _validate_sparse_entry(key: Any, value: Any) -> None:
-    """Validate a single sparse vector key-value pair."""
-    if isinstance(key, bool) or not isinstance(key, int):
-        raise SecurityError(
-            f"Sparse vector keys must be int (term IDs), "
-            f"got {type(key).__name__} for key {key!r}"
-        )
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise SecurityError(
-            f"Sparse vector values must be int or float (weights), "
-            f"got {type(value).__name__} for key {key}"
-        )
-    if isinstance(value, float) and not math.isfinite(value):
-        raise SecurityError(
-            f"Sparse vector weights must be finite, got {value} for key {key}"
-        )
+def _sparse_entry(key: Any, value: Any) -> "tuple[int, float]":
+    """A sparse vector entry as ``(term id, weight)``, read as every number is."""
+    try:
+        term = integer("Sparse vector keys (term IDs)", key, wrong_type=SecurityError)
+    except SecurityError as error:
+        raise SecurityError(f"Sparse vector keys must be int (term IDs): {error}, for key {key!r}") from None
+    try:
+        weight = real("Sparse vector weights", value, wrong_type=SecurityError, wrong_value=SecurityError)
+    except SecurityError as error:
+        raise SecurityError(f"{error}, for key {key}") from None
+    return term, weight
 
 
 def validate_search_quality(quality: str) -> str:
@@ -482,9 +479,6 @@ def validate_search_quality(quality: str) -> str:
     ``'autotune'``), ``'custom:N'`` and ``'adaptive:MIN:MAX'``, each ef in the
     ``ef_search`` range (16-4096) and ``MIN <= MAX``. A mode refused here is one
     every search would refuse, with the same message.
-
-    With a ``velesdb`` older than that function (< 8.0.0) only the type is
-    checked here; the binding still refuses an invalid mode, at search time.
 
     Args:
         quality: Search quality preset or custom/adaptive string.
@@ -499,11 +493,10 @@ def validate_search_quality(quality: str) -> str:
         raise SecurityError(
             f"search_quality must be a string, got {type(quality).__name__}"
         )
-    if _core_validate_search_quality is not None:
-        try:
-            _core_validate_search_quality(quality)
-        except ValueError as exc:
-            raise SecurityError(f"Invalid search_quality: {exc}") from exc
+    try:
+        _core_validate_search_quality(quality)
+    except ValueError as exc:
+        raise SecurityError(f"Invalid search_quality: {exc}") from exc
     return quality.lower()
 
 
@@ -516,10 +509,12 @@ def validate_sparse_vector(sparse_vector: Any) -> dict:
         sparse_vector: Dict mapping int keys to int/float values.
 
     Returns:
-        Validated sparse vector dict.
+        The sparse vector as ``{int: float}``: a numpy term id or weight is
+        read as every number is (:mod:`velesdb_common.numeric`).
 
     Raises:
-        SecurityError: If sparse vector is invalid.
+        SecurityError: If sparse vector is invalid (a ``bool`` is neither a
+            term id nor a weight; a weight must be finite).
     """
     if not isinstance(sparse_vector, dict):
         raise SecurityError(
@@ -530,9 +525,7 @@ def validate_sparse_vector(sparse_vector: Any) -> dict:
             f"Sparse vector has {len(sparse_vector)} entries, "
             f"exceeds maximum of {MAX_SPARSE_VECTOR_SIZE}"
         )
-    for key, value in sparse_vector.items():
-        _validate_sparse_entry(key, value)
-    return sparse_vector
+    return dict(_sparse_entry(key, value) for key, value in sparse_vector.items())
 
 
 def _is_named_sparse_mapping(sparse_vector: dict) -> bool:
@@ -559,7 +552,7 @@ def validate_named_sparse_vector(sparse_vector: Any) -> dict:
         sparse_vector: Flat or named sparse vector dict.
 
     Returns:
-        The validated sparse vector dict (unchanged).
+        The validated sparse vector, its entries as ``{int: float}``.
 
     Raises:
         SecurityError: If the structure or any entry is invalid.
@@ -576,8 +569,7 @@ def validate_named_sparse_vector(sparse_vector: Any) -> dict:
                 f"Named sparse vector '{name}' must map to a dict[int, float], "
                 f"got {type(inner).__name__}"
             )
-        validate_sparse_vector(inner)
-    return sparse_vector
+    return {name: validate_sparse_vector(inner) for name, inner in sparse_vector.items()}
 
 
 # Public API surface — re-exported verbatim by the framework shim modules
@@ -587,6 +579,7 @@ __all__ = [
     "ALLOWED_CONDITION_TYPES",
     "ALLOWED_STORAGE_MODES",
     "STORAGE_MODE_ALIASES",
+    "DEFAULT_STORAGE_MODE",
     "DEFAULT_TIMEOUT_MS",
     "MAX_BATCH_SIZE",
     "MAX_DIMENSION",
@@ -608,6 +601,7 @@ __all__ = [
     "validate_query",
     "validate_search_quality",
     "validate_sparse_vector",
+    "validate_optional_storage_mode",
     "validate_storage_mode",
     "validate_text",
     "validate_timeout",

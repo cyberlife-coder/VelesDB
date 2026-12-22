@@ -333,11 +333,10 @@ class SurfaceLabelTests(unittest.TestCase):
 class RemedyTests(unittest.TestCase):
     """The remedy must be sufficient, not merely correct.
 
-    Telling an author to edit the body is true and incomplete: the edit
-    re-runs this guard (`pr-governance` carries no retarget guard) but not
-    the gates behind `CI Success`, which on `edited` mirrors the earlier run
-    of the same commit and so keeps the failing conclusion. Three pull
-    requests in a row looped on that gap.
+    Telling an author to edit the body is true and incomplete: the run the
+    edit starts only repeats the verdict of the run that did the work, so
+    `CI Success` keeps the failing conclusion until that one is run again.
+    Three pull requests in a row looped on that gap.
     """
 
     def _stderr(self, surface: str) -> str:
@@ -356,17 +355,17 @@ class RemedyTests(unittest.TestCase):
             finally:
                 sys.stdout, sys.stderr = out, err
 
-    def test_a_pull_request_surface_is_told_to_push(self) -> None:
+    def test_a_pull_request_surface_is_told_to_re_run_the_failed_jobs(self) -> None:
         for surface in ("pull request title", "pull request body"):
             with self.subTest(surface=surface):
                 message = self._stderr(surface)
-                self.assertIn("PUSH", message)
+                self.assertIn("re-run the failed jobs", message)
                 self.assertIn("CI Success", message)
 
     def test_a_non_pull_request_surface_is_not(self) -> None:
-        """The push half is specific to the required-chain gap, not general.
+        """The re-run half is specific to the required-chain gap, not general.
 
-        Asserting only that "PUSH" is absent passed on an EMPTY stderr, so a
+        Asserting only that it is absent passed on an EMPTY stderr, so a
         change that stopped auditing the issue surface altogether would have
         left this green (#2246, P2-c). The refusal itself is required first.
         """
@@ -377,9 +376,9 @@ class RemedyTests(unittest.TestCase):
             "Edit the issue",
             message,
             "the issue surface must still be refused -- and told how to fix it -- "
-            "before the absence of the push step means anything",
+            "before the absence of the re-run step means anything",
         )
-        self.assertNotIn("PUSH", message)
+        self.assertNotIn("re-run", message)
 
 
 TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
@@ -389,11 +388,10 @@ TEXT_REMEDY = (
     "\nEdit the {0} and delete the attribution line. If your tooling appends it on publish, strip it "
     "afterwards — the rule covers published prose, not just commits."
 )
-PUSH_REMEDY = (
-    "\nThen PUSH a commit. The edit re-runs this guard and posts a passing verdict, but on an `edited` "
-    "event `CI Success` mirrors the earlier run of the same commit, the one this trailer failed, so the "
-    "pull request keeps the failing conclusion until a push re-runs the required chain. Re-running the "
-    "old run does not work: GitHub replays the original payload, trailer included."
+RERUN_REMEDY = (
+    "\nThen re-run the failed jobs of this run: they read the title and body as they are now, so no push is "
+    "needed. The edit also starts a run of its own, whose `CI Success` repeats this one's verdict: if it has "
+    "failed meanwhile, re-run it last, once this one is green."
 )
 TREE_REMEDY = (
     "\nDelete the attribution from the file. A file that must carry these patterns to define or document "
@@ -469,7 +467,7 @@ class CommandLineTests(unittest.TestCase):
         surface = "pull request body"
         self.assertEqual(
             self.run_main(["--text", path, "--surface", surface]),
-            (1, failed.format(surface), TEXT_REMEDY.format(surface) + PUSH_REMEDY + "\n"),
+            (1, failed.format(surface), TEXT_REMEDY.format(surface) + RERUN_REMEDY + "\n"),
         )
 
     def test_a_dash_reads_the_text_from_standard_input(self) -> None:

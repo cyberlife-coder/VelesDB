@@ -8,6 +8,8 @@
  * - next_cursor → nextCursor response mapping (keeps null)
  * - URL encoding of the collection segment
  * - VELES-002 error routing to CollectionNotFoundError
+ * - the cursor is a point id ("resume after this point"): it is read by the
+ *   id gate like every other id, before any request
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -15,6 +17,10 @@ import { scroll } from '../src/backends/scroll-backend';
 import type { ScrollTransport } from '../src/backends/scroll-backend';
 import type { TransportResponse } from '../src/backends/shared';
 import { CollectionNotFoundError } from '../src/errors';
+import { VelesDB } from '../src/client';
+import { ValidationError } from '../src/types';
+import type { IVelesDBBackend } from '../src/types';
+import { REFUSED_IDS } from './helpers/refused-ids';
 
 function buildTransport(overrides: Partial<ScrollTransport> = {}): ScrollTransport {
   return {
@@ -42,7 +48,7 @@ describe('scroll', () => {
     mockSuccess(transport, { points: [], next_cursor: null });
 
     await scroll(transport, 'docs', {
-      cursor: 'abc',
+      cursor: '9007199254740993',
       batchSize: 50,
       filter: { condition: { type: 'eq', field: 'category', value: 'tech' } },
     });
@@ -50,7 +56,7 @@ describe('scroll', () => {
     expect(transport.requestJson).toHaveBeenCalledWith(
       'POST',
       '/collections/docs/points/scroll',
-      { cursor: 'abc', batch_size: 50, filter: { condition: { type: 'eq', field: 'category', value: 'tech' } } }
+      { cursor: '9007199254740993', batch_size: 50, filter: { condition: { type: 'eq', field: 'category', value: 'tech' } } }
     );
   });
 
@@ -154,5 +160,45 @@ describe('scroll', () => {
     await expect(scroll(transport, 'missing')).rejects.toThrow(
       CollectionNotFoundError
     );
+  });
+});
+
+/** An absent cursor is no cursor; every other value has to name a point. */
+const REFUSED_CURSORS = REFUSED_IDS.filter(([, id]) => id !== undefined);
+
+describe('the scroll cursor is a point id', () => {
+  it.each(REFUSED_CURSORS)('the backend refuses %s before any request', async (_what, cursor) => {
+    const transport = buildTransport();
+    await expect(scroll(transport, 'docs', { cursor: cursor as never })).rejects.toBeInstanceOf(
+      ValidationError
+    );
+    expect(transport.requestJson).not.toHaveBeenCalled();
+  });
+
+  it('names the cursor in its refusal', async () => {
+    await expect(scroll(buildTransport(), 'docs', { cursor: 'abc' })).rejects.toThrow(/^Scroll cursor /);
+  });
+
+  it('sends a decimal string as the integer it names', async () => {
+    const transport = buildTransport();
+    mockSuccess(transport, { points: [], next_cursor: null });
+
+    await scroll(transport, 'docs', { cursor: '007' });
+
+    expect(transport.requestJson).toHaveBeenCalledWith('POST', '/collections/docs/points/scroll', {
+      cursor: 7,
+    });
+  });
+
+  it.each(REFUSED_CURSORS)('the client refuses %s before the backend is called', async (_what, cursor) => {
+    const backend = { scroll: vi.fn(() => Promise.resolve({ points: [], nextCursor: null })) };
+    const db = new VelesDB({ backend: 'rest', url: 'http://localhost:8080' });
+    Object.assign(db as unknown as { backend: IVelesDBBackend; initialized: boolean }, {
+      backend: backend as unknown as IVelesDBBackend,
+      initialized: true,
+    });
+
+    await expect(db.scroll('docs', { cursor: cursor as never })).rejects.toBeInstanceOf(ValidationError);
+    expect(backend.scroll).not.toHaveBeenCalled();
   });
 });

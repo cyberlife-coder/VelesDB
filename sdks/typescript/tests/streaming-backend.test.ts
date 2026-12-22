@@ -12,7 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { streamUpsertPoints } from '../src/backends/streaming-backend';
-import { parseRestPointId } from '../src/backends/crud-backend';
+import { parsePointId } from '../src/backends/point-id';
 import { BackpressureError, ConnectionError, ValidationError, VelesDBError } from '../src/types';
 import { buildTransport } from './helpers/build-streaming-transport';
 
@@ -74,7 +74,7 @@ describe('streamUpsertPoints', () => {
     // whose id is a plain JSON-number u64 (no string-or-number deserialiser).
     // A precision-critical string id must therefore fail fast here instead of
     // being forwarded and silently counted as `malformed` by the server.
-    const transport = buildTransport({ parseRestPointId });
+    const transport = buildTransport({ parseRestPointId: (id) => parsePointId(id) });
 
     await expect(
       streamUpsertPoints(transport, 'test-col', [

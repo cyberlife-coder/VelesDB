@@ -6,10 +6,10 @@
  * @packageDocumentation
  */
 
-import type { BatchSearchItem, VectorDocument, VelesDBConfig } from '../types';
+import type { BatchSearchItem, VectorDocument } from '../types';
 import { ValidationError, VelesDBError } from '../types';
 import { InvalidDimensionError, InvalidVectorError } from '../errors';
-import { parseRestPointId } from '../backends/crud-backend';
+import { parsePointId } from '../backends/point-id';
 
 /** Validate that a value is a non-empty string, throwing with the given label. */
 export function requireNonEmptyString(value: unknown, label: string): void {
@@ -74,7 +74,7 @@ export function validateDocsBatch(
 }
 
 /** Validate a single vector document (id + vector presence). */
-export function validateDocument(doc: VectorDocument, config: VelesDBConfig): void {
+export function validateDocument(doc: VectorDocument): void {
   // Runtime guard against untyped JS callers: the compile-time type marks
   // `id` as required, so check it as an untyped value.
   const id: unknown = doc.id;
@@ -84,19 +84,7 @@ export function validateDocument(doc: VectorDocument, config: VelesDBConfig): vo
 
   requireVector(doc.vector, 'Vector');
 
-  validateRestPointId(doc.id, config);
-}
-
-/** Validate that a document ID is a valid REST point ID when using REST backend. */
-export function validateRestPointId(id: string | number, config: VelesDBConfig): void {
-  if (config.backend !== 'rest') {
-    return;
-  }
-  // Delegate to the canonical backend gate so the id rules — non-negative
-  // integers in the JS safe-integer range, plus verbatim decimal strings up to
-  // u64::MAX — live in exactly one place (it throws `ValidationError` on a
-  // bad id).
-  parseRestPointId(id);
+  parsePointId(doc.id);
 }
 
 // ============================================================================

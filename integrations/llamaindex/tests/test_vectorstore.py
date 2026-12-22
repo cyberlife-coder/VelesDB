@@ -5,19 +5,15 @@ import tempfile
 import shutil
 
 import pytest
-from llama_index.core.schema import TextNode
+from llama_index.core.schema import NodeRelationship, RelatedNodeInfo, TextNode
 from llama_index.core.vector_stores.types import (
     MetadataFilter,
     MetadataFilters,
     VectorStoreQuery,
-    VectorStoreQueryResult,
 )
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llamaindex_velesdb._common import point_id
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from llamaindex_velesdb import VelesDBVectorStore
+from llamaindex_velesdb._common import point_id
 
 
 class TestVelesDBVectorStore:
@@ -105,27 +101,28 @@ class TestVelesDBVectorStore:
         assert len(result.ids) == len(result.nodes)
 
     def test_query_empty_embedding(self, vector_store):
-        """Test query with no embedding returns empty."""
+        """A dense query with no embedding is refused, not answered with nothing."""
 
         query = VectorStoreQuery(query_embedding=None)
-        result = vector_store.query(query)
 
-        assert result.nodes == []
-        assert result.similarities == []
-        assert result.ids == []
+        with pytest.raises(ValueError, match="query_embedding"):
+            vector_store.query(query)
 
     def test_delete(self, vector_store):
-        """Test deleting a node."""
+        """Test deleting the nodes of a document."""
         nodes = [
             TextNode(
                 text="To be deleted",
                 id_="delete_me",
                 embedding=[0.1] * 768,
+                relationships={
+                    NodeRelationship.SOURCE: RelatedNodeInfo(node_id="doc-to-delete")
+                },
             ),
         ]
         vector_store.add(nodes)
 
-        vector_store.delete("delete_me")
+        vector_store.delete("doc-to-delete")
         info = vector_store.get_collection_info()
         assert info["point_count"] == 0
 
@@ -165,11 +162,6 @@ class _RecordingCollection:
         return []
 
 
-class _SearchOnlyCollection:
-    def search(self, vector, top_k=10):
-        return []
-
-
 class _RecordingDatabase:
     def __init__(self, collection_to_create):
         self.collection = None
@@ -198,8 +190,9 @@ class TestQueryFilterTranslation:
         store = VelesDBVectorStore(path=temp_dir, collection_name="filter_translation")
         recording_collection = _RecordingCollection()
         store._db = _RecordingDatabase(recording_collection)
-        store._collection = None
-        store._dimension = None
+        # A query reads the collection the store is bound to; it creates none.
+        store._collection = recording_collection
+        store._dimension = 3
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3],
@@ -209,32 +202,12 @@ class TestQueryFilterTranslation:
 
         store.query(query)
 
-        assert store._db.create_collection_calls == 1
-        assert store._db.get_collection_calls == 1
+        assert store._db.create_collection_calls == 0
         assert recording_collection.search_with_filter_called is True
         assert recording_collection.search_called is False
         assert recording_collection.search_filter == {
             "condition": {"type": "eq", "field": "language", "value": "python"}
         }
-
-    def test_query_with_filters_fails_if_search_with_filter_is_missing(self, temp_dir):
-        """Regression for Sprint 1.5 S1.5-04: typed capability error."""
-        from llamaindex_velesdb.errors import VelesDBCapabilityError
-
-        store = VelesDBVectorStore(path=temp_dir, collection_name="filter_missing_method")
-        store._db = _RecordingDatabase(_SearchOnlyCollection())
-        store._collection = None
-        store._dimension = None
-
-        query = VectorStoreQuery(
-            query_embedding=[0.1, 0.2, 0.3],
-            similarity_top_k=5,
-            filters=MetadataFilters(filters=[MetadataFilter(key="language", value="python")]),
-        )
-
-        with pytest.raises(VelesDBCapabilityError, match="search_with_filter") as excinfo:
-            store.query(query)
-        assert excinfo.value.capability == "search_with_filter"
 
 
 class TestVelesDBVectorStoreAdvanced:
@@ -513,7 +486,7 @@ class TestVelesDBVectorStoreBatch:
         ]
         store.add(nodes)
 
-        results = store.velesql("SELECT * FROM vectors WHERE category = 'tech' LIMIT 5")
+        results = store.velesql("SELECT * FROM velesql_test WHERE category = 'tech' LIMIT 5")
 
         assert results.nodes is not None
         assert len(results.nodes) >= 1
@@ -756,8 +729,7 @@ class TestV15Features:
         assert "dense2" in ids
 
     def test_query_with_sparse_vector_kwarg(self, vector_store):
-        """Test query() accepts sparse_vector kwarg and degrades gracefully when no sparse index exists."""
-        # Add nodes first
+        """query() fuses the dense and the sparse ranking."""
         nodes = [
             TextNode(
                 text="Hybrid search test",
@@ -765,21 +737,17 @@ class TestV15Features:
                 embedding=[0.1, 0.2, 0.3] + [0.0] * 765,
             ),
         ]
-        vector_store.add(nodes)
+        vector_store.add(nodes, sparse_vectors=[{0: 1.0}])
 
         query = VectorStoreQuery(
             query_embedding=[0.1, 0.2, 0.3] + [0.0] * 765,
             similarity_top_k=5,
         )
 
-        # sparse_vector on a collection without a sparse index either warns and
-        # falls back to dense, or succeeds silently — both are correct outcomes.
         result = vector_store.query(query, sparse_vector={0: 1.0})
 
-        assert isinstance(result, VectorStoreQueryResult)
-        assert len(result.nodes) >= 1
-        assert "hybrid1" in result.ids
-        assert len(result.similarities) == len(result.nodes)
+        assert result.ids == ["hybrid1"]
+        assert len(result.similarities) == len(result.nodes) == 1
 
     def test_train_pq_calls_db_train_pq(self, temp_dir):
         """Test that train_pq delegates to db.train_pq with correct args."""
@@ -809,7 +777,10 @@ class TestV15Features:
             def stream_insert(self, points):
                 inserted_points.extend(points)
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        # A stored collection: whether it streams is the engine's to judge.
+        stored = _MockCollection()
+        store._open_existing_collection = lambda: stored  # type: ignore[method-assign]
+        store._get_collection = lambda _dim: stored  # type: ignore[method-assign]
 
         nodes = [
             TextNode(text="Hello", id_="n1", embedding=[0.1] * 4),
@@ -979,7 +950,7 @@ class TestSearchQualityLlamaIndex:
 
         store._collection = _MockCollection()
         store._dimension = 4
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=5)
         store.query(q)
@@ -1007,7 +978,7 @@ class TestSearchQualityLlamaIndex:
             def info(self):
                 return {"dimension": 4}
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=3)
         store.query(q)
@@ -1031,7 +1002,7 @@ class TestSearchQualityLlamaIndex:
             def info(self):
                 return {"dimension": 4}
 
-        store._get_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
+        store._stored_collection = lambda _dim: _MockCollection()  # type: ignore[method-assign]
 
         q = VectorStoreQuery(query_embedding=[0.1, 0.2, 0.3, 0.4], similarity_top_k=4)
         store.query(q, search_quality="perfect")

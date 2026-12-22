@@ -46,7 +46,7 @@ BUILD_RE = re.compile(
     + r"|\bmaturin\s+(?:build|develop)\b"
     + r"|\bwasm-pack\b"
     + r"|\bnapi\s+build\b"
-    + r"|\bpip\s+install\b[^\n]*\./crates/"
+    + r"|\bpip\s+(?:install|wheel)\b[^\n]*\./crates/"
 )
 PLUS_RE = re.compile(r"(?<![\w.-])(?:cargo|rustc|rustdoc)(?:\.exe)?\s+\+([^\s\"'`;&|)]+)")
 RUSTUP_RE = re.compile(

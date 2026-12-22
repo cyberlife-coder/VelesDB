@@ -398,25 +398,17 @@ TEXT_REMEDY = (
     "your tooling appends it on publish, strip it afterwards — the "
     "rule covers published prose, not just commits."
 )
-# Editing alone does not clear the merge block, and saying only
-# "edit it" has now sent three PRs in a row into a loop of
-# edit-and-re-read. `pr-governance` deliberately carries no
-# retarget guard, so the edit DOES re-run this guard and post a
-# green verdict — but the gates behind `CI Success`, the one required
-# check, keep their guard and are skipped on `edited`; `CI Success`
-# then mirrors the earlier run of the same commit, the failed one, so
-# the PR still holds the failing conclusion from the run that opened
-# it. Only a push re-runs the required chain. A re-run of the old run
-# cannot do it either: GitHub replays the original event payload,
-# attribution trailer included.
-PUSH_REMEDY = (
-    "\nThen PUSH a commit. The edit re-runs this guard and posts "
-    "a passing verdict, but on an `edited` event `CI Success` "
-    "mirrors the earlier run of the same commit, the one this "
-    "trailer failed, so the pull request keeps the failing "
-    "conclusion until a push re-runs the required chain. Re-running "
-    "the old run does not work: GitHub replays the original "
-    "payload, trailer included."
+# Editing alone does not clear the merge block, and saying only "edit it" sent
+# three PRs in a row into a loop. The edit starts a run of its own, whose
+# `CI Success` only repeats the verdict of the run that did the work. That run
+# is the one to run again: `pr-governance` reads the title and body from the
+# API, so it then judges the text as edited.
+RERUN_REMEDY = (
+    "\nThen re-run the failed jobs of this run: they read the "
+    "title and body as they are now, so no push is needed. The "
+    "edit also starts a run of its own, whose `CI Success` "
+    "repeats this one's verdict: if it has failed meanwhile, "
+    "re-run it last, once this one is green."
 )
 RANGE_REMEDY = (
     "\nRe-author as the maintainer and strip the trailer "
@@ -455,7 +447,7 @@ def _text_verdict(args: argparse.Namespace) -> _Verdict:
         raise _CannotRun(f"cannot read {args.text}: {exc}") from exc
     remedy = TEXT_REMEDY.format(surface=args.surface)
     if "pull request" in args.surface:
-        remedy += PUSH_REMEDY
+        remedy += RERUN_REMEDY
     return _Verdict(audit_text(text, args.surface), args.surface, remedy)
 
 
