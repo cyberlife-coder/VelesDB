@@ -167,5 +167,32 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(os.listdir(directory), ["B.md"])
 
 
+class ReadOnlyTests(unittest.TestCase):
+    """The checks behind two claims of the policy that no test held (r20 N5)."""
+
+    def test_a_page_the_system_will_not_let_the_runner_write_is_refused_whatever_its_mode(self):
+        """A read-only filesystem: `os.access` answers no there, to root too, on a page of mode 0644."""
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(os.path.realpath(directory)) / "GUIDE.md"
+            page.write_text(TEXT, encoding="utf-8")
+            with mock.patch("os.access", no_writes_in(page)):
+                self.assertEqual(refused(page), f"tool: cannot write {page}: it is read-only\n")
+            self.assertEqual(page.read_text(encoding="utf-8"), TEXT)
+
+    def test_the_directory_of_a_linked_page_is_the_one_its_file_is_in(self):
+        """The rename happens beside the file a link names, not beside the link."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(os.path.realpath(directory))
+            page, link = root / "pages" / "GUIDE.md", root / "links" / "GUIDE.md"
+            for path in (page, link):
+                path.parent.mkdir()
+            page.write_text(TEXT, encoding="utf-8")
+            link.symlink_to(page)
+            with mock.patch("os.access", no_writes_in(page.parent)):
+                self.assertEqual(refused(link), f"tool: cannot write {link}: its directory {page.parent} may not be written\n")
+            with mock.patch("os.access", no_writes_in(link.parent)):
+                self.assertTrue(doc_sources.write_page(link, TEXT.replace("8.2.0", "8.3.0")))
+
+
 if __name__ == "__main__":
     unittest.main()

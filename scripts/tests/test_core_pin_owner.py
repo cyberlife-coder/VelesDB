@@ -137,6 +137,19 @@ class StalePinTests(unittest.TestCase):
                 with self.subTest(tool=tool):
                     self.assert_refused(boundary.run(root, tool))
 
+    def test_the_memory_train_s_manifests_are_read_without_base_too(self):
+        """Every manifest a release writes, not the root one alone (review r20 N5; docs round 28 item 72)."""
+        node = "crates/velesdb-node/Cargo.toml"
+        with tempfile.TemporaryDirectory() as directory:
+            root = with_manifest(directory, MANIFEST)
+            (root / node).parent.mkdir(parents=True, exist_ok=True)
+            (root / node).write_text('[package]\nname = "velesdb-node"\nversion = "0.17.0"\n', encoding="utf-8")
+            done = boundary.run(root, "stamps")
+            out = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 1, out)
+            self.assertIn(f"{node}:3: version stamp 'version = \"0.17.0\"' differs from the tree's version", out)
+            self.assertIn("python3 scripts/bump_version.py --memory 0.18.0", out)
+
     def test_a_future_pin_is_named_as_it_is(self):
         """A pin above the tree's version is no stale one (review r19 nit 7;
         docs round 27 item 65): the refusal says it differs."""
