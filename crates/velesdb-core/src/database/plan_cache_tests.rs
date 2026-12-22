@@ -2,6 +2,8 @@
 //! `_collection` values are two keys, even for collections whose write and
 //! analyze generations are equal, and a `_collection` MATCH has the key of
 //! the same MATCH scoped onto that collection by a handle.
+//!
+//! A plan is cached only under a key that held while it was built.
 
 use std::collections::HashMap;
 
@@ -46,4 +48,29 @@ fn a_collection_param_match_has_the_key_of_its_handle_form() {
         db.plan_key(&query, &params("left")),
         db.plan_key(&scoped, &HashMap::new()),
     );
+}
+
+/// An index created while the plan is built moves the key: the plan, built
+/// without it, is stored under neither key — the one of a collection with
+/// the index would serve it as that collection's plan.
+#[test]
+fn a_plan_whose_key_moved_while_it_was_built_is_not_cached() {
+    let (_dir, db) = two_fresh_collections();
+    let read = Parser::parse("SELECT * FROM left WHERE x = 3 LIMIT 3").expect("test: parse");
+    let none = HashMap::new();
+    let left = db.get_vector_collection("left").expect("test: left");
+    db.cache_plan(&read, |read| {
+        let plan = crate::velesql::QueryPlan::from_query(read);
+        left.create_index("x").expect("test: index");
+        plan
+    });
+    assert!(!db.plan_is_cached(&read, &none), "a plan of the old state");
+    let stats = db.plan_cache().stats();
+    assert_eq!(stats.l1_size + stats.l2_size, 0, "stored under no key");
+
+    db.populate_plan_cache(&read, &none);
+    assert!(db.plan_is_cached(&read, &none), "the control is cached");
+    let plan = db.explain_query(&read).expect("test: plan");
+    assert_eq!(plan.cache_hit, Some(true));
+    assert!(plan.to_tree().contains("IndexLookup"), "{}", plan.to_tree());
 }

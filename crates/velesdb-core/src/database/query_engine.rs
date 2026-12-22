@@ -649,7 +649,7 @@ impl Database {
             return Ok(results);
         }
 
-        // Build plan key and check cache WITHOUT recording hit/miss metrics (CACHE-02).
+        // Check the cache WITHOUT recording hit/miss metrics (CACHE-02).
         //
         // `contains()` is used instead of `get().is_some()` so that this
         // existence check does not increment the hit/miss counters or
@@ -660,15 +660,9 @@ impl Database {
 
         let results = self.execute_select_query(query, params, probe)?;
 
-        // Populate cache on miss (CACHE-02).
-        //
-        // C-1 TOCTOU fix: rebuild the plan key AFTER execution. Between the
-        // pre-execution `contains()` check and here, a concurrent writer may
-        // have bumped a collection's `write_generation` (e.g. via `upsert` on
-        // another thread). Rebuilding the key captures the post-execution
-        // state, so the cached plan is associated with the generation that was
-        // live when the plan was actually compiled — not a potentially stale
-        // pre-execution snapshot.
+        // Populate cache on miss (CACHE-02). The plan is built now, and keyed
+        // by what it was built on (`populate_plan_cache`): a write or an index
+        // change since the check above moved the key, not the plan.
         if store {
             self.populate_plan_cache(query, params);
         }

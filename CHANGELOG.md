@@ -3307,7 +3307,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index moves, on every path (VelesQL and the collection API), and the key
   reads it; a statement with a subquery is never cached, so `EXPLAIN` of it
   is a miss; only the names the statement's `FROM`s go by are cleared from
-  the keyed statement. Tests in `tests/plan_cache_contract.rs`.
+  the keyed statement; and a plan is stored only under a key that held while
+  it was built, so an index created in between never leaves a plan built
+  without it cached as that index's. Tests in
+  `tests/plan_cache_contract.rs` and `tests/plan_cache_key_edges.rs`.
 
 - **`executed_filter_strategy` is reported for every filtered vector search
   that ran** (core, REST, Python, 2026-12-21). `EXPLAIN ANALYZE` reported

@@ -33,9 +33,12 @@ Moved out of `crates/velesdb-core/README.md` to keep that file under the
   VelesQL or the collection's API: `create_index`, `create_property_index`,
   `create_range_index`, `drop_secondary_index`, `drop_index`), and an
   analyze generation, which `ANALYZE` increments; the database carries a
-  schema version, which creating or dropping a collection increments. They are part of the key, so after a
-  write the old entry is never found again (it stays until the LRU evicts
-  it): there is no invalidation call to make.
+  schema version, which creating or dropping a collection increments. They
+  are part of the key, so after a write the old entry is never found again
+  (it stays until the LRU evicts it): there is no invalidation call to make.
+  A plan is stored only under a key that held while it was built: a write or
+  an index change in between leaves nothing cached, and the next run caches
+  its own.
 - **One read, one plan.** A plan is keyed by what it depends on: the
   statement as the planner reads it, the schema version, and the generations
   of the collections it reads — the index set among them, so the plan after

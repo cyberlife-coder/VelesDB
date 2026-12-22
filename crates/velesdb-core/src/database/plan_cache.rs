@@ -120,17 +120,31 @@ impl Database {
         names
     }
 
-    /// Inserts a compiled plan into the cache after a cache miss (CACHE-02).
+    /// Caches the plan of `query`, run with `params`, after a cache miss
+    /// (CACHE-02).
     pub(super) fn populate_plan_cache(&self, query: &Query, params: &Params) {
         let subject = plan_subject(query, params);
-        let compiled = std::sync::Arc::new(crate::cache::CompiledPlan {
-            plan: self.build_plan_with_stats(&subject),
-            referenced_collections: Self::referenced_collection_names(&subject),
+        self.cache_plan(&subject, |subject| self.build_plan_with_stats(subject));
+    }
+
+    /// Caches the plan `build` makes of `subject` under the key read before
+    /// it, and only when that key still holds after it: a write, an index
+    /// change or an `ANALYZE` in between leaves a plan that may be built on
+    /// either state, which no key names. Such a plan is dropped; the next
+    /// execution builds another.
+    pub(super) fn cache_plan(&self, subject: &Query, build: impl FnOnce(&Query) -> QueryPlan) {
+        let key = self.build_plan_key(subject);
+        let plan = build(subject);
+        if self.build_plan_key(subject) != key {
+            return;
+        }
+        let compiled = crate::cache::CompiledPlan {
+            plan,
+            referenced_collections: Self::referenced_collection_names(subject),
             compiled_at: std::time::Instant::now(),
             reuse_count: std::sync::atomic::AtomicU64::new(0),
-        });
-        // Rebuild key after execution to reflect current write_generation (C-1).
-        let post_exec_key = self.build_plan_key(&subject);
-        self.compiled_plan_cache.insert(post_exec_key, compiled);
+        };
+        self.compiled_plan_cache
+            .insert(key, std::sync::Arc::new(compiled));
     }
 }
