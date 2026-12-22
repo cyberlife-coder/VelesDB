@@ -33,6 +33,7 @@ the Core-licensed `velesdb-core` crate and does not redistribute the engine.
 | `@wiscale/velesdb-sdk` (TS, bundles WASM) | yes | **Core License 1.0** |
 | `@wiscale/tauri-plugin-velesdb` (guest-js) | no (IPC glue) — kept Core as first-party product SDK | **Core License 1.0** |
 | `integrations/*` (langchain, langgraph, llamaindex, haystack, common) | no (Python connectors) | MIT |
+| `integrations/agent-hooks` (shell hooks for coding agents) | no (scripts that tell an agent to call the `velesdb-memory` server; they ship no part of it) | MIT |
 | `examples/*`, `demos/*` | no (sample code, meant to be copied) | MIT |
 
 `velesdb-wasm` is `publish = false` on crates.io; it reaches users only as the

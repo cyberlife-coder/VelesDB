@@ -37,6 +37,7 @@ export type {
   MemoryEdge,
   MemoryExplanation,
 } from './memory';
+export { isAggregationResponse } from './query-response';
 export { VelesQLBuilder, velesql } from './query-builder';
 export type {
   RelDirection,

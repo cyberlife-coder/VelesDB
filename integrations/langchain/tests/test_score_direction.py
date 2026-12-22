@@ -18,13 +18,9 @@ under euclidean/hamming), as LangChain's contract for that method allows.
 import asyncio
 import shutil
 import tempfile
-import warnings
 from typing import Dict, List
 
 import pytest
-
-velesdb = pytest.importorskip("velesdb", reason="velesdb not installed")
-pytest.importorskip("langchain_core", reason="langchain_core not installed")
 
 from langchain_core.embeddings import Embeddings  # noqa: E402
 
@@ -38,6 +34,8 @@ _VECTORS: Dict[str, List[float]] = {
     "near": [1.0, 1.0, 0.0, 0.0],
     "mid": [1.0, 0.0, 0.0, 0.0],
     "far": [0.0, 0.0, 1.0, 1.0],
+    # Every dot product with it is <= 0: under "dot" each relevance is <= 0.
+    "opposite": [-1.0, -1.0, 0.0, 0.0],
 }
 _SPARSE = [{1: 1.0, 2: 0.5}, {1: 0.5}, {7: 1.0}]
 
@@ -116,15 +114,17 @@ def test_fused_hybrid_scores_pass_through(db_dir):
     assert _texts(relevance)[0] == "near"
 
 
-@pytest.mark.parametrize("metric", ["euclidean", "cosine"])
-def test_a_sparse_search_that_falls_back_to_dense_is_scored_as_dense(db_dir, metric):
-    store = _store(db_dir, metric)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        fallback = store.similarity_search_with_relevance_scores(
-            QUERY, k=3, sparse_vector={1: 1.0}
-        )
-    assert fallback == store.similarity_search_with_relevance_scores(QUERY, k=3)
+def test_fused_scores_are_not_rescaled_as_cosine_scores(db_dir):
+    """Under ``cosine`` a plain score is mapped from [-1, 1] to [0, 1]; a
+    fused score is not a cosine and keeps its value: RRF's ``1 / (60 + rank)``
+    summed over two branches stays far below the 0.5 the rescaling would
+    start at."""
+    store = _store(db_dir, "cosine", sparse=True)
+
+    fused = store.similarity_search_with_score(QUERY, k=3, sparse_vector={1: 1.0, 2: 0.5})
+
+    assert _texts(fused)[0] == "near"
+    assert all(0.0 < score <= 2.0 / 61.0 for _, score in fused)
 
 
 def test_graph_retriever_threshold_keeps_the_closest_seeds(db_dir):
@@ -137,6 +137,25 @@ def test_graph_retriever_threshold_keeps_the_closest_seeds(db_dir):
     docs = retriever.invoke(QUERY)
     assert [doc.page_content for doc in docs] == ["near", "mid"]
     assert docs[0].metadata["relevance_score"] == 1.0
+
+
+def test_graph_retriever_keeps_every_seed_by_default(db_dir):
+    """Before: the default ``score_threshold=0.0`` dropped every seed whose dot
+    product was negative, so the retriever returned nothing (review r2 L6)."""
+    retriever = GraphRetriever(vector_store=_store(db_dir, "dot"), low_latency=True, seed_k=3)
+
+    docs = retriever.invoke("opposite")
+
+    assert retriever.score_threshold is None
+    assert [doc.page_content for doc in docs] == ["far", "mid", "near"]
+
+
+def test_graph_retriever_applies_an_explicit_threshold_under_dot(db_dir):
+    retriever = GraphRetriever(
+        vector_store=_store(db_dir, "dot"), low_latency=True, seed_k=3, score_threshold=0.0
+    )
+
+    assert [doc.page_content for doc in retriever.invoke("opposite")] == ["far"]
 
 
 def test_async_relevance_scores_match_the_sync_ones(db_dir):

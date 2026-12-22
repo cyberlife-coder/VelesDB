@@ -14,19 +14,20 @@ from __future__ import annotations
 
 import json
 import logging
-import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import velesdb
 
-from llamaindex_velesdb._common import (
-    make_initial_id_counter,
-    open_database as _open_database,
-)
+from llamaindex_velesdb._common import make_initial_id_counter
+from velesdb_common.database import open_agent_memory
 from velesdb_common.memory import (
     chronological,
     format_procedural_results,
+    memory_confidence,
+    memory_count,
+    memory_id,
     parse_event_entry,
+    refuse_unkept_metadata,
     resolve_procedure_id,
     store_procedure,
 )
@@ -49,9 +50,36 @@ class _VelesDBMemoryBase:
     ) -> None:
         if not db_path:
             raise ValueError("db_path must not be empty")
-        self._db = _open_database(db_path, config)
+        # One agent memory, and one event clock, per database: every memory
+        # on ``db_path`` reads and stamps the same episodic store.
+        self._shared = open_agent_memory(db_path, dimension=dimension, config=config)
+        self._db = self._shared.database
         self._dimension = dimension
-        self._memory = self._db.agent_memory(dimension=dimension)
+        self._memory = self._shared.memory
+
+
+class _EventClock:
+    """The timestamps of a memory that writes episodic events.
+
+    One clock for the chat memory and the episodic memory, which write the
+    same store: Unix seconds, one second per event at least, starting at
+    the newest stamp the store holds (see
+    :func:`velesdb_common.next_event_timestamp`).
+    """
+
+    _shared: Any
+
+    def _open_clock(self) -> None:
+        """Start the database's clock after what the store holds."""
+        self._shared.open_clock()
+
+    def _restart_clock(self) -> None:
+        """Start the database's clock again from what the store holds now."""
+        self._shared.restart_clock()
+
+    def _next_timestamp(self) -> int:
+        """Return the stamp of the next event from the database's clock."""
+        return self._shared.next_timestamp()
 
 
 class VelesDBSemanticMemory(_VelesDBMemoryBase):
@@ -86,11 +114,21 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
             fact_id: Unique numeric identifier for the fact.
             text: Text content of the knowledge.
             embedding: Vector representation matching the configured dimension.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a fact's id, text
+                and embedding and no metadata, so any other value is
+                refused rather than dropped.
 
         Raises:
-            ValueError: If ``text`` is empty or ``embedding`` is empty.
+            ValueError: If ``metadata`` is given (see above), or ``text`` or
+                ``embedding`` is empty, or ``fact_id`` is outside
+                ``[0, 2**64 - 1]``.
+            TypeError: ``fact_id`` is not a whole number (a ``bool`` is not
+                one).
         """
+        refuse_unkept_metadata(
+            "VelesDBSemanticMemory.add_fact", "a fact's id, text and embedding", metadata
+        )
+        fact_id = memory_id("fact_id", fact_id)
         if not text:
             raise ValueError("text must not be empty")
         if not embedding:
@@ -112,28 +150,33 @@ class VelesDBSemanticMemory(_VelesDBMemoryBase):
             List of dicts with ``id``, ``content``, and ``score`` keys.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
         if not embedding:
             raise ValueError("embedding must not be empty")
         return self._memory.semantic.query(embedding, top_k=top_k)
 
     def clear(self) -> None:
-        """Reinitialize the AgentMemory handle.
+        """Keep the stored facts: the memory is the database's, shared.
 
-        The underlying VelesDB collection is not deleted; only the
-        in-process memory handle is reset.
+        Nothing is deleted and nothing in the process is reset; kept for the
+        memory classes' common interface.
         """
-        self._memory = self._db.agent_memory(dimension=self._dimension)
 
 
-class VelesDBEpisodicMemory(_VelesDBMemoryBase):
+class VelesDBEpisodicMemory(_EventClock, _VelesDBMemoryBase):
     """Episodic memory backed by VelesDB for LlamaIndex agent workflows.
 
     Records timestamped events and retrieves them by recency or embedding
     similarity.
+
+    An event is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each event gets its own second and none is stamped before the newest
+    event of the database's episodic store, so a burst runs ahead of the
+    wall clock by one second per event until the wall clock catches up.
 
     Args:
         db_path: Path to VelesDB database directory.
@@ -156,6 +199,7 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
     ) -> None:
         super().__init__(db_path, dimension, config)
         self._event_counter = make_initial_id_counter()
+        self._open_clock()
 
     def record_event(
         self,
@@ -170,27 +214,36 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
             event_type: Category label for the event (e.g. ``"user_message"``).
             data: Arbitrary data payload serialised into the description.
             embedding: Vector representation for similarity recall.
-            metadata: Unused; reserved for future payload support.
+            metadata: Optional dict stored with the event, under
+                ``"metadata"`` in its JSON description beside ``"type"``
+                and ``"data"``. Omitted from the description when ``None``.
 
         Returns:
             Numeric event ID assigned to the stored event.
 
         Raises:
-            ValueError: If ``event_type`` is empty or ``embedding`` is empty.
+            ValueError: If ``event_type`` is empty, ``embedding`` is empty,
+                or ``metadata`` is given and is not a dict.
         """
         if not event_type:
             raise ValueError("event_type must not be empty")
         if not embedding:
             raise ValueError("embedding must not be empty")
+        entry: Dict[str, Any] = {"type": event_type, "data": data}
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise ValueError(
+                    f"metadata must be a dict, got {type(metadata).__name__}"
+                )
+            entry["metadata"] = metadata
 
         self._event_counter += 1
         event_id = self._event_counter
-        description = json.dumps({"type": event_type, "data": data})
-        timestamp = int(time.time())
+        description = json.dumps(entry)
         self._memory.episodic.record(
             event_id,
             description,
-            timestamp,
+            self._next_timestamp(),
             embedding=embedding,
         )
         return event_id
@@ -211,10 +264,11 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
             and ``score`` keys.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
         if not embedding:
             raise ValueError("embedding must not be empty")
         return self._memory.episodic.recall_similar(embedding, top_k=top_k)
@@ -234,20 +288,34 @@ class VelesDBEpisodicMemory(_VelesDBMemoryBase):
             keys, ordered oldest-first.
 
         Raises:
-            ValueError: If ``limit`` is less than 1.
+            ValueError: If ``limit`` is not a whole number of at least 1.
         """
-        if limit < 1:
-            raise ValueError(f"limit must be >= 1, got {limit}")
+        limit = memory_count("limit", limit)
         return chronological(self._memory.episodic.recent(limit=limit))
 
     def clear(self) -> None:
-        """Reinitialize the AgentMemory handle and reset the event counter.
+        """Reset the event counter.
 
         The underlying VelesDB collection is not deleted; only the
-        in-process state is reset.
+        in-process state is reset. The clock starts again at the newest
+        stored event, so the next one still sorts after it.
         """
         self._event_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)
+        self._restart_clock()
+
+
+def _turn_text(side: str, mapping: Dict[str, Any], keys: Tuple[str, ...]) -> Any:
+    """The one value of ``mapping``, which must sit under one of ``keys``.
+
+    A turn under another key, or with keys this memory would not read, is
+    refused rather than stored empty or in part.
+    """
+    if len(mapping) == 1 and next(iter(mapping)) in keys:
+        return next(iter(mapping.values()))
+    raise ValueError(
+        f"save_context: {side} must carry exactly one of "
+        f"{', '.join(repr(key) for key in keys)}; got keys {sorted(mapping)}"
+    )
 
 
 def _role_label(role: str, human_prefix: str, ai_prefix: str) -> str:
@@ -255,7 +323,7 @@ def _role_label(role: str, human_prefix: str, ai_prefix: str) -> str:
     return human_prefix if role == "human" else ai_prefix
 
 
-class VelesDBChatMemory(_VelesDBMemoryBase):
+class VelesDBChatMemory(_EventClock, _VelesDBMemoryBase):
     """Chat-history memory backed by VelesDB episodic storage for LlamaIndex.
 
     Parity counterpart to ``langchain_velesdb.VelesDBChatMemory``: each
@@ -265,6 +333,14 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
     Messages are recorded WITHOUT embeddings — conversation turns are
     retrieved by recency, not by vector similarity, so no embedding model
     is required.
+
+    A message is stamped in Unix seconds, the unit ``auto_expire`` reads.
+    Each message gets its own second and none is stamped before the newest
+    event of the database's episodic store: a memory reopened or cleared
+    continues after the turns already stored, and a burst runs ahead of the
+    wall clock by one second per message until the wall clock catches up.
+    The store is the database's, not this chat's — give each conversation
+    its own ``db_path``.
 
     Args:
         db_path: Path to VelesDB database directory.
@@ -294,20 +370,7 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
         self._human_prefix = human_prefix
         self._ai_prefix = ai_prefix
         self._message_counter = make_initial_id_counter()
-        self._last_timestamp = 0
-
-    def _next_timestamp(self) -> int:
-        """Return a strictly increasing per-message timestamp.
-
-        Multiple messages recorded within the same wall-clock second would
-        otherwise share a timestamp bucket, and episodic ``recent()`` orders
-        within a bucket by descending ID — which scrambles turn order once
-        reversed to chronological.  Forcing the timestamp to advance by at
-        least one each call keeps every message in its own bucket so the
-        timeline is unambiguous.
-        """
-        self._last_timestamp = max(int(time.time()), self._last_timestamp + 1)
-        return self._last_timestamp
+        self._open_clock()
 
     def _record_turn(self, role: str, content: str) -> None:
         """Record one chat message as an episodic event."""
@@ -326,12 +389,16 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
 
         Args:
             inputs: Dict carrying the user message under ``"input"`` (or
-                ``"human_input"``).
+                ``"human_input"``), and nothing else.
             outputs: Dict carrying the AI reply under ``"output"`` (or
-                ``"response"``).
+                ``"response"``), and nothing else.
+
+        Raises:
+            ValueError: If either dict does not carry exactly one of its
+                keys — nothing is stored then.
         """
-        human = inputs.get("input", inputs.get("human_input", ""))
-        ai = outputs.get("output", outputs.get("response", ""))
+        human = _turn_text("inputs", inputs, ("input", "human_input"))
+        ai = _turn_text("outputs", outputs, ("output", "response"))
         self._record_turn("human", human)
         self._record_turn("ai", ai)
 
@@ -343,7 +410,11 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
 
         Returns:
             Chronologically ordered list of ``ChatMessage`` objects.
+
+        Raises:
+            ValueError: If ``limit`` is not a whole number of at least 1.
         """
+        limit = memory_count("limit", limit)
         events = chronological(self._memory.episodic.recent(limit=limit))
         return [self._event_to_message(e) for e in events]
 
@@ -378,11 +449,12 @@ class VelesDBChatMemory(_VelesDBMemoryBase):
     def clear(self) -> None:
         """Reset the in-process message counter.
 
-        Only the in-process ID counter and timestamp clock are reset;
-        stored messages in the VelesDB episodic collection are NOT deleted.
+        Only the in-process ID counter is reset; stored messages in the
+        VelesDB episodic collection are NOT deleted, and the clock starts
+        again at the newest of them, so the next turn still sorts last.
         """
         self._message_counter = make_initial_id_counter()
-        self._last_timestamp = 0
+        self._restart_clock()
 
 
 class VelesDBProceduralMemory(_VelesDBMemoryBase):
@@ -430,13 +502,21 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
         Args:
             name: Human-readable identifier for the procedure.
             steps: Ordered list of action steps.
-            metadata: Unused; reserved for future payload support.
+            metadata: ``None`` or ``{}``. The engine keeps a procedure's
+                name, steps, embedding and confidence and no metadata, so
+                any other value is refused rather than dropped.
             embedding: Optional vector representation for similarity recall.
             confidence: Initial confidence in [0.0, 1.0] (default: 0.5).
 
         Raises:
-            ValueError: If ``name`` or ``steps`` is empty.
+            ValueError: If ``metadata`` is given (see above), or ``name`` or
+                ``steps`` is empty.
         """
+        refuse_unkept_metadata(
+            "VelesDBProceduralMemory.learn",
+            "a procedure's name, steps, embedding and confidence",
+            metadata,
+        )
         self._id_counter = store_procedure(
             self._memory.procedural,
             name,
@@ -467,10 +547,12 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
             not learned in the current session.
 
         Raises:
-            ValueError: If ``top_k`` is less than 1 or ``embedding`` is empty.
+            ValueError: If ``top_k`` is not a whole number of at least 1
+                (``min_confidence`` of procedures: not a number in
+                ``[0.0, 1.0]``), or ``embedding`` is empty.
         """
-        if top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        top_k = memory_count("top_k", top_k)
+        min_confidence = memory_confidence("min_confidence", min_confidence)
         if not embedding:
             raise ValueError("embedding must not be empty")
 
@@ -509,4 +591,3 @@ class VelesDBProceduralMemory(_VelesDBMemoryBase):
         """
         self._name_to_id = {}
         self._id_counter = make_initial_id_counter()
-        self._memory = self._db.agent_memory(dimension=self._dimension)

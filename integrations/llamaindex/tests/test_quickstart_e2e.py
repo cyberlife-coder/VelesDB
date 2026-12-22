@@ -14,18 +14,15 @@ import tempfile
 
 import pytest
 
-try:
-    from llama_index.core import (
-        Document,
-        SimpleDirectoryReader,
-        StorageContext,
-        VectorStoreIndex,
-    )
-    from llama_index.core.embeddings.mock_embed_model import MockEmbedding
-    from llama_index.core.node_parser import SentenceSplitter
-    from llamaindex_velesdb import VelesDBVectorStore
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from llama_index.core import (
+    Document,
+    SimpleDirectoryReader,
+    StorageContext,
+    VectorStoreIndex,
+)
+from llama_index.core.embeddings.mock_embed_model import MockEmbedding
+from llama_index.core.node_parser import SentenceSplitter
+from llamaindex_velesdb import VelesDBVectorStore
 
 _DIM = 8
 

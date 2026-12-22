@@ -252,6 +252,7 @@ class IntegrationCommonFloorTests(unittest.TestCase):
         "integrations/langchain/pyproject.toml",
         "integrations/llamaindex/pyproject.toml",
         "integrations/haystack/pyproject.toml",
+        "integrations/langgraph/pyproject.toml",
     }
     PYPROJECT = (
         '[project]\nname = "langchain-velesdb"\nversion = "8.0.0"\n'

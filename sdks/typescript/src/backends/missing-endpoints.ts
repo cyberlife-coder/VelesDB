@@ -43,6 +43,8 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath, toNumberArray, isAddressedResourceAbsent } from './shared';
+import { parsePointId } from './point-id';
+import { answerOf, arrayField, countField } from './response-fields';
 import { EdgeNotFoundError } from '../errors';
 
 // ============================================================================
@@ -69,7 +71,11 @@ export async function rebuildIndex(
     `${collectionPath(collection)}/index/rebuild`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<RebuildIndexWire>(response.data, `the index rebuild of collection '${collection}'`, {
+    message: 'text',
+    collection: 'text',
+    compacted_entries: 'count',
+  });
   return {
     message: data.message,
     collection: data.collection,
@@ -88,7 +94,16 @@ interface GuardRailsWire {
   circuit_recovery_seconds: number;
 }
 
-function mapGuardRailsWire(data: GuardRailsWire): GuardRailsConfigResponse {
+function mapGuardRailsWire(answer: unknown): GuardRailsConfigResponse {
+  const data = answerOf<GuardRailsWire>(answer, 'the guard-rails configuration', {
+    max_depth: 'count',
+    max_cardinality: 'count',
+    memory_limit_bytes: 'count',
+    timeout_ms: 'count',
+    rate_limit_qps: 'count',
+    circuit_failure_threshold: 'count',
+    circuit_recovery_seconds: 'count',
+  });
   return {
     maxDepth: data.max_depth,
     maxCardinality: data.max_cardinality,
@@ -124,7 +139,7 @@ export async function getGuardrails(
 ): Promise<GuardRailsConfigResponse> {
   const response = await transport.requestJson<GuardRailsWire>('GET', '/guardrails');
   throwOnError(response);
-  return mapGuardRailsWire(response.data!);
+  return mapGuardRailsWire(response.data);
 }
 
 /**
@@ -141,7 +156,7 @@ export async function updateGuardrails(
     toGuardRailsWireUpdate(req)
   );
   throwOnError(response);
-  return mapGuardRailsWire(response.data!);
+  return mapGuardRailsWire(response.data);
 }
 
 // ============================================================================
@@ -184,7 +199,12 @@ export async function aggregate(
     body
   );
   throwOnError(response);
-  const data = response.data!;
+  const data = answerOf<AggregateResponseWire>(response.data, 'the aggregation', {
+    result: 'value',
+    timing_ms: 'number',
+    'meta.velesql_contract_version': 'text',
+    'meta.count': 'count',
+  });
   return {
     result: data.result,
     timingMs: data.timing_ms,
@@ -241,7 +261,12 @@ export async function matchQuery(
     body
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<MatchQueryResponseWire>(response.data, `the MATCH query of collection '${collection}'`, {
+    results: 'list',
+    took_ms: 'count',
+    count: 'count',
+    'meta.velesql_contract_version': 'text',
+  });
   const items: MatchQueryResultItem[] = data.results.map((r) => ({
     bindings: r.bindings,
     score: r.score,
@@ -291,7 +316,7 @@ export async function removeEdge(
 ): Promise<boolean> {
   const response = await transport.requestJson(
     'DELETE',
-    `${collectionPath(collection)}/graph/edges/${encodeURIComponent(String(edgeId))}`
+    `${collectionPath(collection)}/graph/edges/${parsePointId(edgeId, 'Edge ID')}`
   );
   return !isAddressedResourceAbsent(response, EdgeNotFoundError);
 }
@@ -306,7 +331,7 @@ export async function getEdgeCount(
     `${collectionPath(collection)}/graph/edges/count`
   );
   throwOnError(response, `Collection '${collection}'`);
-  return response.data?.count ?? 0;
+  return countField(response.data, 'count', `the edge count of collection '${collection}'`);
 }
 
 /** List all node IDs in the graph collection. */
@@ -319,7 +344,11 @@ export async function listNodes(
     count: number;
   }>('GET', `${collectionPath(collection)}/graph/nodes`);
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<{ node_ids: Array<number | string>; count: number }>(
+    response.data,
+    `the nodes of collection '${collection}'`,
+    { node_ids: 'list', count: 'count' }
+  );
   // Pass node ids through unchanged (string|number) — no lossy Number() coercion.
   return { nodeIds: data.node_ids, count: data.count };
 }
@@ -352,7 +381,7 @@ function idToGraphId(id: number | string): number | string {
 export async function getNodeEdges(
   transport: BaseTransport,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   options?: GetNodeEdgesOptions
 ): Promise<GraphEdge[]> {
   const params = new URLSearchParams();
@@ -360,7 +389,7 @@ export async function getNodeEdges(
   if (options?.label) params.set('label', options.label);
   const qs = params.toString();
   const url =
-    `${collectionPath(collection)}/graph/nodes/${nodeId}/edges` +
+    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/edges` +
     (qs ? `?${qs}` : '');
 
   const response = await transport.requestJson<{
@@ -369,7 +398,8 @@ export async function getNodeEdges(
   }>('GET', url);
   throwOnError(response, `Collection '${collection}'`);
 
-  return (response.data?.edges ?? []).map((e) => ({
+  const what = `the edges of node ${String(nodeId)} of collection '${collection}'`;
+  return arrayField<EdgeWire>(response.data, 'edges', what).map((e) => ({
     id: e.id,
     source: e.source,
     target: e.target,
@@ -382,14 +412,18 @@ export async function getNodeEdges(
 export async function getNodePayload(
   transport: BaseTransport,
   collection: string,
-  nodeId: number
+  nodeId: GraphNodeId
 ): Promise<NodePayloadResponse> {
   const response = await transport.requestJson<{
     node_id: number | string;
     payload: Record<string, unknown> | null;
-  }>('GET', `${collectionPath(collection)}/graph/nodes/${nodeId}/payload`);
+  }>('GET', `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/payload`);
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<{ node_id: number | string; payload: Record<string, unknown> | null }>(
+    response.data,
+    `the payload of node ${String(nodeId)} of collection '${collection}'`,
+    { node_id: 'id', payload: 'value' }
+  );
   return {
     nodeId: idToGraphId(data.node_id),
     payload: data.payload,
@@ -400,12 +434,12 @@ export async function getNodePayload(
 export async function upsertNodePayload(
   transport: BaseTransport,
   collection: string,
-  nodeId: number,
+  nodeId: GraphNodeId,
   payload: Record<string, unknown>
 ): Promise<void> {
   const response = await transport.requestJson(
     'PUT',
-    `${collectionPath(collection)}/graph/nodes/${nodeId}/payload`,
+    `${collectionPath(collection)}/graph/nodes/${parsePointId(nodeId, 'Node ID')}/payload`,
     { payload }
   );
   throwOnError(response, `Collection '${collection}'`);
@@ -438,7 +472,12 @@ export async function graphSearch(
     }
   );
   throwOnError(response, `Collection '${collection}'`);
-  const items: GraphSearchResultItem[] = (response.data?.results ?? []).map(
+  const found = arrayField<{ id: number | string; score: number; payload?: Record<string, unknown> | null }>(
+    response.data,
+    'results',
+    `the graph search of collection '${collection}'`
+  );
+  const items: GraphSearchResultItem[] = found.map(
     (r) => ({
       id: idToGraphId(r.id),
       score: r.score,

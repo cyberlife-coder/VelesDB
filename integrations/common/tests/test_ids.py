@@ -3,11 +3,6 @@ import pytest
 from velesdb_common import ids
 from velesdb_common.ids import make_initial_id_counter, stable_hash_id
 
-# `algorithm="fnv1a"` is `velesdb.hash_id` (velesdb >= 8.0.0): its tests need
-# a binding that provides it.
-requires_core_hash_id = pytest.mark.skipif(
-    ids._core_hash_id is None, reason="installed velesdb predates velesdb.hash_id"
-)
 
 
 def test_make_initial_id_counter_returns_positive_int():
@@ -75,13 +70,11 @@ def test_stable_hash_id_default_algorithm_is_sha256_and_unchanged():
     assert stable_hash_id("hello") == stable_hash_id("hello", algorithm="sha256")
 
 
-@requires_core_hash_id
 @pytest.mark.parametrize("value,expected", _CORE_FNV1A_GOLDEN_VECTORS)
 def test_stable_hash_id_fnv1a_matches_core_golden_vectors(value, expected):
     assert stable_hash_id(value, algorithm="fnv1a") == expected
 
 
-@requires_core_hash_id
 def test_stable_hash_id_fnv1a_is_the_binding_hash_id():
     import velesdb
 
@@ -89,7 +82,6 @@ def test_stable_hash_id_fnv1a_is_the_binding_hash_id():
         assert stable_hash_id(value, algorithm="fnv1a") == velesdb.hash_id(value)
 
 
-@requires_core_hash_id
 def test_stable_hash_id_fnv1a_can_exceed_positive_i63_range():
     # Unlike the sha256 default, fnv1a does not clear the sign bit: it must
     # match velesdb_core::hash_id's full unsigned 64-bit output exactly, so
@@ -99,7 +91,6 @@ def test_stable_hash_id_fnv1a_can_exceed_positive_i63_range():
     assert result > 0x7FFFFFFFFFFFFFFF
 
 
-@requires_core_hash_id
 def test_stable_hash_id_fnv1a_diverges_from_sha256_default():
     # This is the documented interop boundary itself: the two algorithms
     # must NOT agree for the same input (that's the entire point of the
@@ -114,11 +105,44 @@ def test_stable_hash_id_rejects_unknown_algorithm():
         stable_hash_id("hello", algorithm="blake3")
 
 
-def test_stable_hash_id_fnv1a_without_the_binding_says_what_is_missing(monkeypatch):
-    # No local FNV-1a copy to fall back to: an older wheel is named, never
-    # silently answered with a different derivation.
-    monkeypatch.setattr(ids, "_core_hash_id", None)
-    with pytest.raises(ImportError, match="velesdb >= 8.0.0"):
-        stable_hash_id("hello", algorithm="fnv1a")
-    # The SHA-256 default needs no binding.
-    assert stable_hash_id("hello") > 0
+# point_id: the one rule every adapter stores, reads and deletes a document
+# under. LangChain read an id with ``int()`` ("007", " 7 ", "+7", "٧" and
+# "1_000" were all integers, and one past u64::MAX an OverflowError at the
+# binding) while LlamaIndex and Haystack hashed every string, "42" included:
+# the same document written by two adapters landed on two points.
+
+U64_MAX = 2**64 - 1
+
+
+@pytest.mark.parametrize(
+    "external, expected",
+    [("0", 0), ("42", 42), (str(U64_MAX), U64_MAX), (0, 0), (42, 42), (U64_MAX, U64_MAX)],
+)
+def test_point_id_of_a_canonical_decimal_is_the_integer_it_writes(external, expected):
+    assert ids.point_id(external) == expected
+
+
+@pytest.mark.parametrize(
+    "external",
+    ["007", " 7 ", "7\n", "+7", "-1", "1_000", "1e3", "0x10", "٧", "７", "", "doc-a",
+     str(U64_MAX + 1), "1.0"],
+)
+def test_point_id_of_any_other_string_is_its_hash(external):
+    assert ids.point_id(external) == stable_hash_id(external)
+
+
+def test_point_id_never_reads_two_spellings_as_one_point():
+    spellings = ["7", "07", "007", " 7", "7 ", "+7", "７", "٧"]
+    assert len({ids.point_id(s) for s in spellings}) == len(spellings)
+
+
+@pytest.mark.parametrize("external", [True, False, 7.0, b"7", None, ["7"]])
+def test_point_id_refuses_what_is_neither_a_string_nor_an_integer(external):
+    with pytest.raises(TypeError, match="point id"):
+        ids.point_id(external)
+
+
+@pytest.mark.parametrize("external", [-1, U64_MAX + 1])
+def test_point_id_refuses_an_integer_that_is_not_a_u64(external):
+    with pytest.raises(ValueError, match="u64"):
+        ids.point_id(external)

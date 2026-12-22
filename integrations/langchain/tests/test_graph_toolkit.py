@@ -253,7 +253,7 @@ class TestGraphLoader:
         in a standalone in-memory GraphStore, so every relation was lost when
         the process exited.
         """
-        velesdb = pytest.importorskip("velesdb")
+        import velesdb
         db = velesdb.Database(str(tmp_path))
         loader = GraphLoader(db, embedding_fn=lambda text: [1.0, 0.0, 0.0, 0.5])
         result = loader.load(

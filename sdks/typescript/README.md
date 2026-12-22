@@ -77,22 +77,22 @@ await db.createCollection('documents', {
 
 // 3. Upsert vectors with metadata
 await db.upsert('documents', {
-  id: 'doc-1',
+  id: 1,
   vector: new Float32Array(768).fill(0.1),
   payload: { title: 'Hello World', category: 'greeting' }
 });
 
 // 4. Batch upsert for better throughput
 await db.upsertBatch('documents', [
-  { id: 'doc-2', vector: new Float32Array(768).fill(0.2), payload: { title: 'Second doc' } },
-  { id: 'doc-3', vector: new Float32Array(768).fill(0.3), payload: { title: 'Third doc' } },
+  { id: 2, vector: new Float32Array(768).fill(0.2), payload: { title: 'Second doc' } },
+  { id: 3, vector: new Float32Array(768).fill(0.3), payload: { title: 'Third doc' } },
 ]);
 
 // 5. Search for similar vectors
 const queryVector = new Float32Array(768).fill(0.1);
 const results = await db.search('documents', queryVector, { k: 5 });
 console.log(results);
-// [{ id: 'doc-1', score: 0.95, payload: { title: 'Hello World', ... } }, ...]
+// [{ id: '1', score: 0.95, payload: { title: 'Hello World', ... } }, ...]
 
 // 6. Cleanup
 await db.close();
@@ -120,13 +120,30 @@ const queryVector = new Float32Array(1536).fill(0.1);
 const results = await db.search('products', queryVector, { k: 10 });
 ```
 
-> **REST backend note:** Document IDs must be non-negative `u64` integers. Pass a JS
-> number in the range `0..Number.MAX_SAFE_INTEGER`, or a decimal string for the full
-> `u64` range — string ids above 2^53-1 (up to `18446744073709551615`) are kept
-> verbatim on the wire, so the ids returned by `recordEvent`/`learnProcedure`
-> round-trip through `get`/`delete` without precision loss. Exception: the NDJSON
-> bulk endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
-> Arbitrary (non-numeric) string IDs are only supported with the WASM backend.
+> **Ids:** a point, node, edge or relation id is a non-negative `u64` integer, on
+> both backends. Pass a JS number in the range `0..Number.MAX_SAFE_INTEGER`, or a
+> string of decimal digits for the full `u64` range — a string id above 2^53-1 (up
+> to `18446744073709551615`) is kept exact, so the ids returned by
+> `recordEvent`/`learnProcedure` and the edge ids `getEdges` lists round-trip
+> through `get`/`delete`/`removeEdge` without precision loss. One gate
+> (`parsePointId`) reads every id before a request is sent or the store is
+> touched, and refuses anything else with a `ValidationError`
+> (`error.code === 'VALIDATION_ERROR'`): a non-numeric string, a sign (`'+7'`),
+> whitespace (`' 7 '`), an exponent, a fraction, a negative number, a number past
+> `Number.MAX_SAFE_INTEGER` (it no longer names one integer). The gate is stricter
+> than the server, which also reads `'+7'` and a JSON integer above 2^53.
+> It reads the edge ids of `addEdge`, `addEdgesBatch` and `removeEdge`, the ids of
+> `relate`, `unrelate` and `getRelations`, the sources of `traverseGraph`,
+> `traverseParallel` and `streamTraverse`, the node id of `getNodeDegree`,
+> `getNodeEdges`, `getNodePayload` and `upsertNodePayload` (the ids `listNodes`
+> returns, decimal strings included), the point id of `setTtlDurable`, the
+> ids of `streamInsert`, `streamUpsertPoints` and `storeSemanticFact`, and
+> the `cursor` of `scroll` (the id of the point to resume after).
+> On the WASM backend `relate`, `unrelate`, `getRelations`, `traverseGraph`,
+> `traverseParallel`, `setTtlDurable` and the four node-keyed methods are not
+> available: the client still refuses a bad id first, and a call with a valid
+> one answers `NOT_SUPPORTED`. Exception to the range: the NDJSON bulk
+> endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
 
 > **Versioned routes:** The REST backend uses `/v1/` as the canonical route prefix
 > (e.g. `POST /v1/collections/{name}/search`). Legacy routes without the prefix
@@ -163,7 +180,7 @@ await db.init();
 // Embed first so the collection dimension matches the model output.
 const vectors = await embedder.embed(['hello world', 'vector search']);
 await db.createCollection('docs', { dimension: embedder.dimension, metric: 'cosine' });
-await db.upsertBatch('docs', vectors.map((vector, i) => ({ id: `doc-${i}`, vector })));
+await db.upsertBatch('docs', vectors.map((vector, i) => ({ id: i, vector })));
 
 const [query] = await embedder.embed(['greeting']);
 const results = await db.search('docs', query, { k: 5 });
@@ -346,6 +363,9 @@ Get collection info. Returns `null` if not found.
 List all collections. Returns an array of `Collection` objects. The wire
 carries names only (`string[]`); the SDK hydrates each name into a rich
 `Collection` via `GET /collections/{name}` (same shape as `getCollection`).
+An entry that is not a name (nor an object with a `name`) is refused with a
+`VelesDBError` coded `INVALID_RESPONSE`, not dropped; a collection deleted
+between the two calls is left out.
 
 ---
 
@@ -357,7 +377,7 @@ Upsert (insert or replace) a single vector document.
 
 ```typescript
 await db.upsert('docs', {
-  id: 'unique-id',
+  id: 42,                      // a u64: a safe integer or a decimal string
   vector: [0.1, 0.2, 0.3],    // number[] or Float32Array
   payload: { key: 'value' },   // optional metadata
   sparseVector: { 42: 0.8, 99: 0.3 },  // optional sparse vector (default index)
@@ -375,8 +395,8 @@ Upsert multiple vectors in a single call. More efficient than repeated `upsert()
 
 ```typescript
 await db.upsertBatch('docs', [
-  { id: 'a', vector: vecA, payload: { title: 'First' } },
-  { id: 'b', vector: vecB, payload: { title: 'Second' } },
+  { id: 1, vector: vecA, payload: { title: 'First' } },
+  { id: 2, vector: vecB, payload: { title: 'Second' } },
 ]);
 ```
 
@@ -519,7 +539,7 @@ while (hasMore) {
 
 | Field (`ScrollRequest`) | Type | Default | Description |
 |-------------------------|------|---------|-------------|
-| `cursor` | `string \| number` | - | Cursor from previous `ScrollResponse.nextCursor` |
+| `cursor` | `string \| number` | - | Cursor from previous `ScrollResponse.nextCursor`: the id of the point to resume after, read by the id gate (the **Ids** note under [REST Backend](#rest-backend-server)) (anything that is not a u64 is a `ValidationError`; omit the field to start from the beginning) |
 | `batchSize` | `number` | `100` | Points per page |
 | `filter` | `object` | - | Optional payload filter expression |
 
@@ -751,6 +771,23 @@ const fused = await db.query('docs',
 );
 ```
 
+`query()` answers a `QueryApiResponse`, one of two shapes: a statement's rows (`QueryResponse`:
+`results`, `stats.scannedNodes`, `tookMs`, `meta`) or an aggregation's answer
+(`AggregationQueryResponse`: `result` — one row's object, or a list of groups — `stats` without a
+scanned-node count, and `meta`, whose `count` is the number of rows). Narrow the answer with
+`isAggregationResponse` before reading a field only one of them has:
+
+```typescript
+import { isAggregationResponse } from '@wiscale/velesdb-sdk';
+
+const answer = await db.query('documents', 'SELECT * FROM documents LIMIT 5');
+if (isAggregationResponse(answer)) {
+  console.log(answer.result, answer.meta?.count);
+} else {
+  console.log(answer.results, answer.stats.scannedNodes);
+}
+```
+
 `query()` takes no options: core's `QueryRequest` is `query`, `params` and `collection`. The server's query timeout is its guard-rails `timeoutMs` (`db.updateGuardRails`).
 
 > **WASM backend:** The number of rows is the statement's `LIMIT`, capped at core's 100,000, or core's default of 10: `params.k` is not read, as on REST. A `LIMIT` value core's u64 parser refuses — `LIMIT -1`, `LIMIT +5`, `LIMIT 1e3`, or one too large for a u64 — is refused with `BAD_REQUEST`, as core's parser refuses it; clauses the backend does not evaluate stay `NOT_SUPPORTED`. An executor error core defines keeps core's code as its typed error, on `query()` and `matchQuery()` alike — the binding throws it with the code of core's error, which the SDK reads from `error.code`, never from the message: a `$name` the statement references but `params` does not bind, or binds to a value its position cannot take, is a `QueryParameterError` (`VELES-038`), as REST's `VELESQL_PARAMETER_ERROR` is; a statement core's validator refuses a `QueryError` (`VELES-010`, its `[Vnnn]` code in the message), as are the `INSERT`/`UPDATE` refusals core words the same way; any query vector (`NEAR`, `NEAR_FUSED`, `similarity()`, `matchQuery()`'s vector) on a metadata-only collection a `SearchNotSupportedError` (`VELES-015`); a query vector of another dimension a `DimensionMismatchError` (`VELES-004`) — both checked before any row is read, whatever the operator, the `NOT`/`OR` around the leaf or the rows that would match, as core checks them; a `matchQuery()` whose `_collection` names no collection a `CollectionNotFoundError` (`VELES-002`), and one that is not a non-empty string a `QueryParameterError`; a refusal of the binding's own — a statement core runs and the binding does not — stays `BAD_REQUEST`.
@@ -874,13 +911,14 @@ await db.alterCollection('docs', { autoReindex: false });
 > already taken core's `EdgeExistsError` (`VELES-019`), the binding throwing core's code. Every id crosses to the binding as its exact decimal string: `getEdges` lists an
 > edge's `id`, `source` and `target` as strings, as REST does (a derived edge id is routinely
 > past `Number.MAX_SAFE_INTEGER`), which `removeEdge` takes back as is; an id that is not a
-> non-negative integer is refused with `BAD_REQUEST`, never hashed into another id. `delete` and
+> non-negative integer is refused with a `ValidationError` (`VALIDATION_ERROR`), as on REST, never hashed into another id. `delete` and
 > `bulkDelete` remove a point's edges with it, as the server does. A decimal point id past
 > `Number.MAX_SAFE_INTEGER` (up to `u64::MAX`) is addressed exactly, as on REST: the binding
 > returns every point id as its decimal string, so `search`, `get` and the other reads give it
-> back as it went in; one past `u64::MAX` is refused with `BAD_REQUEST`, and so is a numeric
+> back as it went in; one past `u64::MAX` is refused with a `ValidationError` (`VALIDATION_ERROR`), and so are a numeric
 > point id that is not a non-negative integer up to `Number.MAX_SAFE_INTEGER` (`-1`, `1.5`,
-> `2 ** 64`), which would otherwise reach the binding wrapped into another id. `matchQuery` names the
+> `2 ** 64`), which would otherwise reach the binding wrapped into another id, and a string
+> that is not a run of decimal digits (`'doc-a'`, `' 7 '`): no id is stored under a hash. `matchQuery` names the
 > collection for the MATCH and returns REST's `{ bindings, depth, projected, score? }` rows,
 > each binding's node id a decimal string as on REST: the points' vectors score `similarity()` as on the server,
 > and `options.vector` / `threshold` behave as on REST `/match`. Traversal (`traverseGraph`, `traverseParallel`)
@@ -959,7 +997,10 @@ A traversal has no cursor: `result.hasMore` is `true` when it stopped at
 
 #### `db.getNodeDegree(collection, nodeId)`
 
-Get the in-degree and out-degree of a node.
+Get the in-degree and out-degree of a node. `nodeId` is a number or the
+decimal string `listNodes` returns, so a node above 2^53-1 keeps its exact id.
+A node with no edge reads `0`/`0`; an answer that carries no count is a
+`VelesDBError` with code `INVALID_RESPONSE`, never a silent `0`/`0`.
 
 ```typescript
 const degree = await db.getNodeDegree('social', 100);
@@ -994,7 +1035,10 @@ async iterable of `TraverseStreamEvent` — `node` (one per visited node, with
 **REST backend only** (the WASM backend throws `NOT_SUPPORTED`). The client
 `timeout` bounds the wait for the response, then each wait for the next
 event, not the length of the stream; a stream silent for longer fails with
-`ConnectionError('Request timeout')`.
+`ConnectionError('Request timeout')`. The server ends every stream with a
+`done` event, or `error` when the traversal fails: a stream that ends without
+either (a proxy's page, an empty body, a cut connection) throws
+`INVALID_RESPONSE` after the events it did carry.
 
 ```typescript
 for await (const event of db.streamTraverse('social', {
@@ -1092,8 +1136,11 @@ Returns `true` if the specified index exists.
 
 #### `db.dropIndex(collection, label, property)`
 
-Drop an index. Returns `true` if the index existed and was removed, `false` if
-no such index exists; a missing collection throws `CollectionNotFoundError`.
+Drop an index. Returns `true` if the index existed and was removed — the
+server answers `{ message, label, property }` and that answer is read — and
+`false` if no such index exists; a missing collection throws
+`CollectionNotFoundError`, and a success without that answer throws
+`INVALID_RESPONSE`.
 
 ---
 
@@ -1102,13 +1149,15 @@ no such index exists; a missing collection throws `CollectionNotFoundError`.
 #### `db.trainPq(collection, options?)`
 
 Train Product Quantization on a collection for further memory compression beyond SQ8. **REST backend only** -- delegates to velesdb-server; not available in the WASM backend.
+Returns the `status` the server answers the `TRAIN QUANTIZER` statement with
+(`'trained'`).
 
 ```typescript
-const result = await db.trainPq('embeddings', {
+const status = await db.trainPq('embeddings', {
   m: 8,       // number of subquantizers
   k: 256,     // centroids per subquantizer
   opq: true   // enable Optimized PQ
-});
+}); // 'trained'
 ```
 
 ---
@@ -1286,6 +1335,21 @@ try {
   }
 }
 ```
+
+**An answer that is not one** (REST backend): every method that returns what
+the server answered reads each field it returns (every field its return type
+declares required, nested ones included) with the type it has on the wire.
+When the body lacks one — the `results` of a search or a query, the `edges`
+of a graph read, a count, `is_empty`, a field of a stats, configuration,
+diagnostics or maintenance answer, a `streamTraverse` event, the `done`
+event that ends the stream — the call throws a `VelesDBError` with
+`error.code === 'INVALID_RESPONSE'` naming the field. An empty body, a proxy's
+error page or a renamed field is never read as `0`, `[]`, "empty" or "done";
+`init()` does not take such a body for a VelesDB server (`ConnectionError`).
+Optional fields, and the items of a returned list, are passed as the server
+wrote them. Methods that return nothing read from a body (`void`, a boolean
+read from the status such as `delete`, or the id the SDK chose for the point
+it wrote) need none.
 
 ## Exports
 

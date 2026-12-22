@@ -279,7 +279,6 @@ class TestGraphLoaderEmptyVector:
     def test_an_empty_vector_without_a_graph_collection_goes_to_the_companion(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore
         from llamaindex_velesdb.graph_loader import node_collection_name
 
@@ -296,7 +295,6 @@ class TestGraphLoaderEmptyVector:
     def test_an_empty_vector_on_a_graph_with_embeddings_stores_a_node_without_one(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore
 
         store = VelesDBVectorStore(path=str(tmp_path), collection_name="docs")
@@ -404,8 +402,9 @@ class TestGraphLoaderNativeGraph:
         assert len(edges) == 1
         assert edges[0]["id"] == 5
 
-    def test_get_edges_native_graph_exception_falls_back_to_in_memory(self):
-        """If native graph raises, get_edges falls back to in-memory list."""
+    def test_get_edges_native_graph_exception_propagates(self):
+        """If the native graph raises, get_edges raises: the in-memory list is
+        not what the graph holds."""
         native = MagicMock()
         native.get_edges.side_effect = RuntimeError("native graph offline")
 
@@ -414,11 +413,8 @@ class TestGraphLoaderNativeGraph:
             {"id": 1, "source": 10, "target": 20, "label": "KNOWS", "properties": {}}
         )
 
-        edges = loader.get_edges()
-
-        # Fallback: the in-memory edge is returned.
-        assert len(edges) == 1
-        assert edges[0]["id"] == 1
+        with pytest.raises(RuntimeError, match="native graph offline"):
+            loader.get_edges()
 
 
 class TestGraphRetriever:
@@ -486,10 +482,23 @@ def _edge_triples(edges):
     return {(e["label"], e["source"], e["target"]) for e in edges}
 
 
+def _refuses_a_payload_without_a_vector(vector_collection) -> bool:
+    """Whether the installed engine refuses ``upsert_metadata`` on a vector collection.
+
+    The floor (8.2.0) stores the row; later engines refuse it (``VELES-016``).
+    The probe row is removed when it was stored.
+    """
+    try:
+        vector_collection.upsert_metadata([{"id": 1, "payload": {"probe": True}}])
+    except ValueError:
+        return True
+    vector_collection.delete([1])
+    return False
+
+
 @pytest.fixture
 def native_store(tmp_path):
     """A real vector store whose database holds a graph collection ``kg``."""
-    pytest.importorskip("velesdb")
     from llamaindex_velesdb import VelesDBVectorStore
 
     store = VelesDBVectorStore(path=str(tmp_path), collection_name="docs")
@@ -618,7 +627,6 @@ class TestLoadFromNodesExtractRelations:
     def test_given_persisted_relations_when_reloaded_after_reopen_then_same_edge_ids(
         self, tmp_path
     ):
-        pytest.importorskip("velesdb")
         import gc
 
         from llamaindex_velesdb import GraphLoader, VelesDBVectorStore
@@ -695,15 +703,16 @@ class TestLoadFromNodesExtractRelations:
 
         assert native_store.get_nodes(["chunk-a"])[0].get_content() == "chunk a"
 
-    def test_given_metadata_labels_when_added_natively_then_loader_label_wins(
-        self, native_store
-    ):
+    def test_given_metadata_labels_when_added_natively_then_refused(self, native_store):
+        """A ``_labels`` key cannot replace the loader's label: it is refused
+        (the shared payload rule), where it used to be overwritten."""
         from llamaindex_velesdb import GraphLoader
 
         loader = GraphLoader(native_store, graph_collection_name="kg")
-        loader.add_node(node_id=1, label="PERSON", metadata={"_labels": ["SPOOFED"]})
+        with pytest.raises(ValueError, match="_labels"):
+            loader.add_node(node_id=1, label="PERSON", metadata={"_labels": ["SPOOFED"]})
 
-        assert loader._native_graph.get_node_payload(1)["_labels"] == ["PERSON"]
+        assert 1 not in loader._native_graph
 
     def test_given_edge_added_concurrently_when_extracted_then_counted_as_held(self):
         """``has_edge`` said no, then another writer added it: the graph holds it."""
@@ -749,7 +758,13 @@ class TestLoadFromNodesExtractRelations:
         from llama_index.core.schema import TextNode
         from llamaindex_velesdb import GraphLoader
 
-        native_store._get_db().create_collection("docs_graph_nodes", dimension=4)
+        occupied = native_store._get_db().create_collection("docs_graph_nodes", dimension=4)
+        if not _refuses_a_payload_without_a_vector(occupied):
+            pytest.skip(
+                "this velesdb stores a payload without a vector in a vector "
+                "collection: there is no refusal to propagate "
+                "(test_graph_loader_failures.py covers the propagation on every binding)"
+            )
 
         with pytest.raises(ValueError, match="VELES-016"):
             GraphLoader(native_store).load_from_nodes([TextNode(text="chunk a", id_="a")])
@@ -776,8 +791,8 @@ class TestLoadFromNodesExtractRelations:
         assert len(collection) == 1
         assert vector_store.get_nodes(["a"])[0].get_content() == "chunk a"
 
-    def test_given_edge_write_fails_when_extracted_then_edge_not_counted(self):
-        """A failed write is logged and left out of the count, never raised."""
+    def test_given_edge_write_fails_when_extracted_then_it_raises(self):
+        """A failed edge write raises, like a failed node write."""
         from llamaindex_velesdb import GraphLoader
 
         mock_store = MagicMock()
@@ -787,9 +802,9 @@ class TestLoadFromNodesExtractRelations:
         native.add_edge.side_effect = RuntimeError("disk full")
         loader._native_graph = native
 
-        counts = loader.load_from_nodes(_linked_nodes(), extract_relations=True)
+        with pytest.raises(RuntimeError, match="disk full"):
+            loader.load_from_nodes(_linked_nodes(), extract_relations=True)
 
-        assert counts == {"nodes": 4, "edges": 0, "skipped_relations": 0}
         assert loader._edges == []
 
 
@@ -949,7 +964,10 @@ class TestGraphRetrieverRestDepth:
             return [TextNode(text=f"node {ids[0]}", id_=str(ids[0]))]
 
         index._vector_store.get_nodes_by_int_ids.side_effect = get_nodes_by_int_ids
-        retriever = GraphRetriever(index=index, mode="rest", seed_k=1, expand_k=5)
+        retriever = GraphRetriever(
+            index=index, mode="rest", seed_k=1, expand_k=5,
+            collection_name="docs",  # the REST path is built from a real name
+        )
 
         results = retriever.retrieve("query")
 

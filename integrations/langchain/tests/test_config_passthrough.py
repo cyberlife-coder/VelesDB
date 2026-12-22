@@ -12,18 +12,20 @@ from typing import Any, List, Tuple
 
 import pytest
 
-try:
-    import velesdb
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_velesdb.graph_retriever import GraphRetriever
-    from langchain_velesdb.memory import (
-        VelesDBChatMemory,
-        VelesDBProceduralMemory,
-        VelesDBSemanticMemory,
-    )
-    from langchain_core.embeddings import Embeddings
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+import velesdb
+from velesdb_test_support import require_extra
+
+# The memory classes need classic LangChain, which the dev extra brings.
+require_extra("langchain", "dev")
+
+from langchain_velesdb import VelesDBVectorStore  # noqa: E402
+from langchain_velesdb.graph_retriever import GraphRetriever  # noqa: E402
+from langchain_velesdb.memory import (  # noqa: E402
+    VelesDBChatMemory,
+    VelesDBProceduralMemory,
+    VelesDBSemanticMemory,
+)
+from langchain_core.embeddings import Embeddings  # noqa: E402
 
 
 class FakeEmbeddings(Embeddings):
@@ -36,11 +38,18 @@ class FakeEmbeddings(Embeddings):
         return [0.1, 0.2, 0.3, 0.4]
 
 
+class _EmptyEpisodicStore:
+    """An episodic store holding no event (a memory reads it when opened)."""
+
+    def recent(self, limit: int = 10) -> list:
+        return []
+
+
 class _FakeAgentMemory:
     """Minimal stand-in for the agent memory service."""
 
     def __init__(self) -> None:
-        self.episodic = object()
+        self.episodic = _EmptyEpisodicStore()
         self.semantic = object()
         self.procedural = object()
 
@@ -57,7 +66,9 @@ class _RecordingDatabase:
         return _FakeAgentMemory()
 
     def get_graph_collection(self, name: str) -> Any:
-        return object()
+        # Weak-referenceable, as the binding's graph collection is: the
+        # database handle is kept for as long as the graph lives.
+        return _FakeAgentMemory()
 
 
 @pytest.fixture
@@ -170,24 +181,24 @@ class TestProceduralMemoryConfigPassthrough:
         assert recording_db.calls == [((str(tmp_path),), {})]
 
 
-class TestGraphRetrieverOldCommonCompat:
-    """The path fallback must stay callable against a velesdb-common that
-    predates ``open_native_graph``'s ``config`` parameter (floor 3.8.0):
-    when the store carries no config, the kwarg must not be passed at all."""
+class TestGraphRetrieverOneCallShape:
+    """The path fallback calls ``open_native_graph`` one way, with the store's
+    config or ``None``: this package requires a ``velesdb-common`` that takes
+    ``config``, so no second call shape is kept for one that does not."""
 
-    def test_no_config_works_with_old_common_signature(self, tmp_path, monkeypatch):
+    def test_no_config_is_handed_over_as_none(self, tmp_path, monkeypatch):
         import langchain_velesdb.graph_retriever as gr
 
         calls = []
 
-        def old_signature(db_path, collection_name):
-            calls.append((db_path, collection_name))
+        def recording(db_path, collection_name, config="not passed"):
+            calls.append((db_path, collection_name, config))
             return object()
 
-        monkeypatch.setattr(gr, "open_native_graph", old_signature)
+        monkeypatch.setattr(gr, "open_native_graph", recording)
         GraphRetriever(
             vector_store=_StoreWithoutGetDb(str(tmp_path)),
             mode="native",
             graph_collection_name="kg",
         )
-        assert calls == [(str(tmp_path), "kg")]
+        assert calls == [(str(tmp_path), "kg", None)]

@@ -95,6 +95,33 @@ describe('streamTraverse (SSE)', () => {
     expect(events).toEqual([{ type: 'error', message: 'boom' }]);
   });
 
+  // A node event without its id used to be yielded as node 0, a stats or
+  // done event without its counters as NaN: an event that does not say what
+  // it reports is not that event.
+  it.each([
+    ['a node without an id', 'event: node\ndata: {"depth":0,"path":[]}\n\n', 'id'],
+    ['a node without a depth', 'event: node\ndata: {"id":"7","path":[]}\n\n', 'depth'],
+    ['a node without a path', 'event: node\ndata: {"id":"7","depth":0}\n\n', 'path'],
+    ['a node whose data is not JSON', 'event: node\ndata: <html>\n\n', 'id'],
+    ['stats without a count', 'event: stats\ndata: {"elapsed_ms":3}\n\n', 'nodes_visited'],
+    ['stats without a duration', 'event: stats\ndata: {"nodes_visited":3}\n\n', 'elapsed_ms'],
+    ['done without a total', 'event: done\ndata: {"max_depth_reached":1,"elapsed_ms":4}\n\n', 'total_nodes'],
+    ['done without its depth', 'event: done\ndata: {"total_nodes":2,"elapsed_ms":4}\n\n', 'max_depth_reached'],
+    ['done without a duration', 'event: done\ndata: {"total_nodes":2,"max_depth_reached":1}\n\n', 'elapsed_ms'],
+    ['done with a fractional depth', 'event: done\ndata: {"total_nodes":2,"max_depth_reached":1.5,"elapsed_ms":4}\n\n', 'max_depth_reached'],
+  ])('refuses %s with INVALID_RESPONSE', async (_what, body, field) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: sseBody(body),
+    });
+    await expect(collect(transport, 'kg', { startNode: 7 })).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: expect.stringContaining(field),
+    });
+  });
+
   it('throws the typed error on a non-200 status', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
@@ -164,9 +191,9 @@ describe('streamTraverse (SSE)', () => {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * A body that delivers `count` node events `gapMs` apart, then closes, and
- * errors with an AbortError once the request signal aborts — as fetch's
- * body does.
+ * A body that delivers `count` node events `gapMs` apart, then the `done`
+ * event the server ends every stream with, then closes, and errors with an
+ * AbortError once the request signal aborts — as fetch's body does.
  */
 function pacedResponse(init: RequestInit, count: number, gapMs: number) {
   const encoder = new TextEncoder();
@@ -180,8 +207,17 @@ function pacedResponse(init: RequestInit, count: number, gapMs: number) {
     async pull(controller) {
       await delay(gapMs);
       if (init.signal?.aborted) return;
-      if (sent === count) {
+      if (sent > count) {
         controller.close();
+        return;
+      }
+      if (sent === count) {
+        controller.enqueue(
+          encoder.encode(
+            `event: done\ndata: {"total_nodes":${count},"max_depth_reached":0,"elapsed_ms":1}\n\n`
+          )
+        );
+        sent += 1;
         return;
       }
       controller.enqueue(
@@ -205,7 +241,7 @@ describe('streamTraverse timeout', () => {
     const events = await collect(quick, 'kg', { startNode: 1 });
 
     expect(events.map((e) => (e.type === 'node' ? e.id : e.type))).toEqual([
-      '0', '1', '2', '3', '4',
+      '0', '1', '2', '3', '4', 'done',
     ]);
   });
 
@@ -220,7 +256,7 @@ describe('streamTraverse timeout', () => {
       await delay(100);
     }
 
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
   });
 
   it('times out a stream that goes silent for longer than the timeout', async () => {

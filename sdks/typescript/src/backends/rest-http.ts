@@ -11,7 +11,8 @@ import { ConnectionError } from '../types';
 import type { TransportResponse, BaseTransport } from './shared';
 import { safeJsonParse } from './shared';
 import type { CrudTransport, RawBulkTransport } from './crud-backend';
-import { parseRestPointId, sparseVectorToRestFormat } from './crud-backend';
+import { sparseVectorToRestFormat } from './crud-backend';
+import { parsePointId } from './point-id';
 import type { SearchTransport } from './search-backend';
 import type { AgentMemoryTransport } from './agent-memory-backend';
 import type { Filter } from '../filter';
@@ -276,7 +277,7 @@ export function buildStreamingTransport(config: RestHttpConfig): StreamingTransp
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
     timeout: config.timeout,
-    parseRestPointId,
+    parseRestPointId: (id) => parsePointId(id),
     sparseVectorToRestFormat,
     mapStatusToErrorCode: (s: number) => mapStatusToErrorCode(s),
     extractErrorPayload: (d: unknown) => extractErrorPayload(d),

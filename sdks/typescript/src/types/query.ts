@@ -14,7 +14,11 @@ import type { DistanceMetric, StorageMode } from './core';
 
 /** Request parameters for cursor-based scroll pagination. */
 export interface ScrollRequest {
-  /** Cursor position to resume from. Omit to start from beginning. */
+  /**
+   * The id of the point to resume after: the `nextCursor` of the previous
+   * page. Read by the id gate like every point id (a `ValidationError` for
+   * anything that is not a u64). Omit to start from the beginning.
+   */
   cursor?: string | number;
   /** Number of points per page (1-10000, default 100). */
   batchSize?: number;
@@ -190,12 +194,21 @@ export interface QueryResponse {
   meta?: QueryResponseMeta;
 }
 
+/**
+ * Execution statistics of an aggregation. The server's `/aggregate` answer
+ * counts no scanned node, so there is no `scannedNodes` to report; the
+ * number of result rows is `meta.count`.
+ */
+export type AggregationStats = Omit<QueryStats, 'scannedNodes'>;
+
 /** Aggregation query response from VelesQL (`GROUP BY`, `COUNT`, `SUM`, etc.). */
 export interface AggregationQueryResponse {
-  /** Aggregation result payload as returned by server. */
+  /** Aggregation result payload as returned by server: one row's object, or a list of groups. */
   result: Record<string, unknown> | unknown[];
   /** Execution statistics */
-  stats: QueryStats;
+  stats: AggregationStats;
+  /** Response metadata (`meta` on the wire): the contract version and the result's row count. */
+  meta?: QueryResponseMeta;
 }
 
 /** Unified response type for `query()` (rows, aggregation, or DDL).

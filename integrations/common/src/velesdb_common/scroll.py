@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from velesdb_common.arguments import require_count
+
 
 def scroll_one_batch(
     collection: Any,
@@ -20,8 +22,8 @@ def scroll_one_batch(
 ) -> tuple:
     """Pull one batch from a velesdb Collection by cursor.
 
-    Delegates to ``Collection.scroll_batch(cursor, batch_size, filter)`` (native
-    since velesdb 3.8.0, this package's minimum), which seeks directly to the
+    Delegates to ``Collection.scroll_batch(cursor, batch_size, filter)`` (in
+    every ``velesdb`` the floor admits), which seeks directly to the
     page after *cursor* — an O(1) seek rather than re-scanning from the start.
 
     Args:
@@ -36,9 +38,14 @@ def scroll_one_batch(
         with ``"id"``, ``"vector"``, and ``"payload"`` keys; *next_cursor* is
         the last point ID (``int``) or ``None`` when the collection is
         exhausted.
+
+    Raises:
+        TypeError, ValueError: ``batch_size`` is not a whole number of at
+            least 1 (:func:`velesdb_common.arguments.require_count`).
     """
-    # O(1) cursor seek via the native binding (velesdb >= 3.8.0, this package's
-    # minimum). Returns ``(points, next_cursor)`` directly — no re-scan.
+    require_count("batch_size", batch_size)
+    # O(1) cursor seek via the native binding. Returns
+    # ``(points, next_cursor)`` directly — no re-scan.
     return collection.scroll_batch(cursor, batch_size, filter)
 
 
