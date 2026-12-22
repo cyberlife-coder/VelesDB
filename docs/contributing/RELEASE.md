@@ -104,7 +104,8 @@ exit 1, and nothing is written. A file it writes keeps its line ends (a
 CRLF page stays CRLF) and is replaced at once, through a temporary file
 beside it, so an interrupted write leaves it as it was (a run killed between
 the sync and the rename may leave a `.<page>.*.tmp` beside the page, which is
-intact: delete it). A page that is a symbolic link is written through it (a
+intact, and one interrupted while it checks a page's owner may leave an empty
+one: delete it, git ignores it). A page that is a symbolic link is written through it (a
 page and a link to it are one file, written once and counted once). A page
 the release may not replace is refused by name, `bump_version: cannot write
 …`, before the release writes anything: a page whose mode grants no write
