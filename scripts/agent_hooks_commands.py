@@ -24,6 +24,7 @@ It ships beside the installer, as the registry half does (`BUNDLED_RESOURCES`).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -120,10 +121,13 @@ def names_tree(command: object, tree: Path) -> bool:
 def _spellings(tree: Path) -> "list[str]":
     """TREE's path: absolute, or from the home directory (`~`, `$HOME`) or
     the directory a client's variable (`ROOT_VARIABLES`) is set to, a
-    variable's name in braces or not."""
+    variable's name in braces or not. A variable set to the home directory
+    of a user there is not (`~nobody-here/x`) gives none: it is read for
+    every client, and stops only the one whose root it moves."""
     starts = {"~": Path.home(), "$HOME": Path.home(), "${HOME}": Path.home()}
     for name in filter(os.environ.get, ROOT_VARIABLES):
-        starts[f"${name}"] = starts[f"${{{name}}}"] = Path(os.environ[name]).expanduser()
+        with contextlib.suppress(RuntimeError):
+            starts[f"${name}"] = starts[f"${{{name}}}"] = Path(os.environ[name]).expanduser()
     below = [f"{start}/{tree.relative_to(root).as_posix()}" for start, root in starts.items() if root in tree.parents]
     return [str(tree), tree.as_posix(), *below]
 

@@ -285,6 +285,13 @@ class AHandlerThatIsNotOursIsNamed(_Written):
                     with self.subTest(command=command):
                         self.assertEqual(self.checked(command, client), (True, 1))
 
+    def test_a_variable_that_names_no_home_stops_no_other_client(self) -> None:
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "~no-such-user/x", "DEVIN_CONFIG_HOME": "~no-such-user/y"}):
+            for mode in ("--install", "--check", "--uninstall"):
+                with self.subTest(mode=mode):
+                    code, out, err = self.main(mode, "--client", "claude")
+                    self.assertEqual(code, 0, out + err)
+
     def test_a_windows_tree_is_named_with_either_separator(self) -> None:
         names_tree = sys.modules["agent_hooks_commands"].names_tree
         tree = PureWindowsPath(r"C:\Users\me\.codex\hooks\velesdb-memory")
