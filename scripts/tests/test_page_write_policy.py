@@ -56,13 +56,17 @@ def no_writes_in(directory: Path):
     return access
 
 
-def another_user_s(name: str):
-    """The page `name` read as a page of another user, in the runner's directory."""
+#: The fields of a `stat` result the owner check reads.
+OWNER, GROUP = 4, 5
+
+
+def another_user_s(name: str, field: int = OWNER):
+    """The page `name` read as a page of another user, or of another group, in the runner's directory."""
     stat = Path.stat
 
     def foreign(path, **kwargs):
         fields = list(stat(path, **kwargs))
-        return os.stat_result(fields[:4] + [fields[4] + (path.name == name)] + fields[5:])
+        return os.stat_result(fields[:field] + [fields[field] + (path.name == name)] + fields[field + 1:])
     return mock.patch.object(Path, "stat", foreign)
 
 
@@ -156,6 +160,17 @@ class OwnerTests(unittest.TestCase):
                     bump._write(texts)
             self.assertEqual([page.read_text(encoding="utf-8") for page in (first, second)], [TEXT, TEXT])
             self.assertEqual(sorted(os.listdir(directory)), ["A.md", "B.md"], "no temporary file is left")
+
+    def test_the_runner_s_own_page_of_another_group_is_asked_of_the_system_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(os.path.realpath(directory)) / "B.md"
+            page.write_text(TEXT, encoding="utf-8")
+            refusal = PermissionError(1, "Operation not permitted")
+            with another_user_s("B.md", GROUP), mock.patch("os.chown", side_effect=refusal, create=True) as chown:
+                with self.assertRaisesRegex(ValueError, "its owner and group cannot be kept"):
+                    doc_sources.writable(page)
+            self.assertEqual(chown.call_args.args[1:], (os.geteuid(), os.getegid() + 1))
+            self.assertEqual(os.listdir(directory), ["B.md"])
 
     def test_the_check_leaves_no_file_beside_a_page_it_passes(self):
         with tempfile.TemporaryDirectory() as directory:
