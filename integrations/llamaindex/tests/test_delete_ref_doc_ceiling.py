@@ -1,9 +1,8 @@
-"""delete(ref_doc_id) is one write, never a read the ceiling bounds.
+"""delete(ref_doc_id) reads a document's nodes by pages the ceiling allows.
 
-The store deletes a document's nodes with one ``DELETE ... WHERE``
-statement, so a database whose ``search.max_results`` is below the
-document's node count loses every node — whether the store opened that
-database with its own ``config`` or was handed one opened elsewhere.
+A database whose ``search.max_results`` is below the document's node count
+loses every node of it — whether the store opened that database with its
+own ``config`` or was handed one opened elsewhere.
 
 Run with: pytest tests/test_delete_ref_doc_ceiling.py -v
 """

@@ -36,7 +36,6 @@ from velesdb_common.arguments import refuse_unknown_kwargs, require_count
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.ids import refuse_filtered_ids_without_field, stored_id
-from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 from llamaindex_velesdb.node_builder import (
@@ -491,24 +490,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if collection is None:
             return
 
-        self._delete_nodes_of_ref_doc(ref_doc_id)
-
-    def _delete_nodes_of_ref_doc(self, ref_doc_id: str) -> None:
-        """Delete every node whose payload ``ref_doc_id`` matches.
-
-        One ``DELETE ... WHERE`` statement: a write is no read, so the
-        database's ``search.max_results`` does not bound how many nodes it
-        removes, and a document may have any number of them.
-        """
-        # Parameter binding ($ref) keeps the user value out of the statement
-        # text entirely. The only interpolated token is collection_name,
-        # regex-validated at construction and rendered as a quoted identifier
-        # (a hyphen is not one bare).
-        statement = (
-            f"DELETE FROM {quote_identifier(self.collection_name)} "  # nosec B608
-            "WHERE ref_doc_id = $ref"
+        _delete_points(
+            collection,
+            {"condition": {"type": "eq", "field": "ref_doc_id", "value": ref_doc_id}},
         )
-        self._get_db().execute_query(statement, {"ref": ref_doc_id})
 
     def delete_nodes(
         self,

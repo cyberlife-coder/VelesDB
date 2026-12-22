@@ -2995,9 +2995,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `LIMIT 1000`: on a database whose `search.max_results` was below
   1,000 the read was refused and the delete raised, and on velesdb 8.2.0
   and older, which cut the page to the ceiling, it stopped after the first
-  short page and left the rest. It now removes them with one
-  `DELETE FROM <collection> WHERE ref_doc_id = $ref` statement, a write
-  no ceiling bounds, whatever database the store was given.
+  short page and left the rest. It now reads
+  them as `delete_nodes(filters=…)` does, by scroll pages within the
+  ceiling, whatever database the store was given.
 - **Haystack: a refused write leaves the database as it was**
   (integrations, 2026-12-14). `write_documents`, `stream_insert` and
   `write_documents_streaming` created the collection before they refused a
