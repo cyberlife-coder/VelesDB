@@ -1803,6 +1803,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result, whatever the `limit`; a `deadline` that passes during it returns
   the nodes discovered so far.
 
+- **A limited graph traversal returns the same nodes whichever path
+  answers** (core, 2026-12-22). A collection reads its edges from the
+  shards while few writes are pending, and from the CSR snapshot otherwise.
+  The snapshot listed a node's edges in hash order, the shards in insertion
+  order, so `traverse_bfs` with a `limit` below what it reaches could return
+  other nodes, and other paths, once the snapshot was rebuilt, with no write
+  in between. After: the snapshot keeps each node's edges in insertion
+  order.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

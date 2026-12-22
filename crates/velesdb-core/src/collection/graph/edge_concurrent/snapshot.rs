@@ -98,17 +98,21 @@ impl ConcurrentEdgeStore {
     /// Returns `Error::SnapshotBuildFailed` if the merge or build fails.
     #[allow(clippy::unnecessary_wraps)] // Reason: Result kept for future allocation-failure propagation
     pub(crate) fn rebuild_snapshot(&self) -> Result<()> {
-        // Build a merged EdgeStore from all shards (outgoing edges only).
+        // Build a merged EdgeStore from all shards (outgoing edges only, each
+        // node's in the order its shard lists them, so a traversal answers
+        // alike from the snapshot and from the shards).
         // We iterate shards directly instead of using `to_merged_edge_store()`
         // to avoid acquiring `edge_ids` (which may already be write-locked
         // by the calling mutation method).
         let mut merged = EdgeStore::new();
         for shard in &self.shards {
             let guard = shard.read();
-            for edge in guard.all_edges() {
-                // Ignore duplicates — cross-shard edges appear in both shards
-                // but `add_edge` deduplicates by edge ID.
-                let _ = merged.add_edge(edge.clone());
+            for source in guard.outgoing_keys() {
+                guard.for_each_outgoing_edge(source, |edge| {
+                    // An ID moved to another shard between two shard reads is
+                    // kept once; that write also marked the snapshot dirty.
+                    let _ = merged.add_edge_outgoing_only(edge.clone());
+                });
             }
         }
         let new_snapshot = SnapshotBuilder::build(&merged);
