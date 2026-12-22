@@ -111,8 +111,12 @@ the release may not replace is refused by name, `bump_version: cannot write
 (even when the runner is root, who could write it), a page in a directory
 the runner may not write and search (the replacement is a rename there), a
 page with more than one hard link (the rename would leave the others on the
-old text) and a page on a read-only filesystem, root's included. A page
-keeps its mode, its owner and its group, or is refused by name. The release as a
+old text), a page on a read-only filesystem, root's included, and a page whose
+owner and group the runner cannot give its replacement (another user's page,
+one in a sticky directory included, or one of a group the runner is not in).
+A page keeps its mode, its owner and its group. One case is not seen
+beforehand: an append-only file (`chattr +a`) is refused by name, as it was,
+only when its turn comes, after the files before it are written. The release as a
 whole is not atomic: a run interrupted between two files leaves the first
 written and the second not. Run the same command again: a rerun leaves a
 written file as it is and completes the others. The count a run prints,

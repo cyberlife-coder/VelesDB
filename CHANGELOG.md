@@ -2202,9 +2202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replace is refused by name (`bump_version: cannot write <page>: …`)
   before the release writes anything: one whose mode grants no write, even
   to root, one in a directory the runner may not write, one with more than
-  one hard link, one on a read-only filesystem. A page keeps its mode, owner
-  and group, or is refused by name, and a write the system refuses names the
-  page too.
+  one hard link, one on a read-only filesystem, one whose owner and group the
+  runner cannot keep. A page keeps its mode, owner and group, and a write
+  the system refuses later (an append-only file) names the page too.
 - **The version tools refuse a file they cannot read by its path, never
   with a traceback** (tooling, 2026-12-18). A page that is not UTF-8, a
   `server.json` that is not JSON and a manifest whose version is no version

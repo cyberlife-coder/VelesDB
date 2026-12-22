@@ -10,8 +10,8 @@ user became the runner's, and a page with two names was split in two.
 The policy, which `doc_sources.writable` states: a page is refused by
 name, before the release writes anything, when its mode grants no write
 (even to root, who could write it), when the runner may not write and
-search its directory, and when it has more than one hard link; a page keeps
-its owner and group on its replacement, or is refused by name.
+search its directory, when it has more than one hard link, and when the
+runner cannot give its replacement its owner and group, which it keeps.
 """
 
 from __future__ import annotations
@@ -54,6 +54,16 @@ def no_writes_in(directory: Path):
             return False
         return ACCESS(path, mode, *args, **kwargs)
     return access
+
+
+def another_user_s(name: str):
+    """The page `name` read as a page of another user, in the runner's directory."""
+    stat = Path.stat
+
+    def foreign(path, **kwargs):
+        fields = list(stat(path, **kwargs))
+        return os.stat_result(fields[:4] + [fields[4] + (path.name == name)] + fields[5:])
+    return mock.patch.object(Path, "stat", foreign)
 
 
 def status(root: Path) -> str:
@@ -133,6 +143,28 @@ class OwnerTests(unittest.TestCase):
                 self.assertEqual(refused(page), f"tool: cannot write {page}: its owner and group cannot be kept (Operation not permitted)\n")
             self.assertEqual(page.read_text(encoding="utf-8"), TEXT)
             self.assertEqual(os.listdir(directory), ["GUIDE.md"], "no temporary file is left")
+
+    def test_a_release_refuses_it_before_its_first_write(self):
+        """r20 N2: the page was refused when its turn came, 31 files into the release."""
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = Path(directory) / "A.md", Path(directory) / "B.md"
+            for page in (first, second):
+                page.write_text(TEXT, encoding="utf-8")
+            texts = {first: TEXT.replace("8.2.0", "8.3.0"), second: TEXT.replace("8.2.0", "8.3.0")}
+            with another_user_s("B.md"), mock.patch("os.chown", side_effect=PermissionError(1, "Operation not permitted"), create=True):
+                with self.assertRaisesRegex(ValueError, "B.md: its owner and group cannot be kept \\(Operation not permitted\\)"):
+                    bump._write(texts)
+            self.assertEqual([page.read_text(encoding="utf-8") for page in (first, second)], [TEXT, TEXT])
+            self.assertEqual(sorted(os.listdir(directory)), ["A.md", "B.md"], "no temporary file is left")
+
+    def test_the_check_leaves_no_file_beside_a_page_it_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "B.md"
+            page.write_text(TEXT, encoding="utf-8")
+            with another_user_s("B.md"), mock.patch("os.chown", create=True) as chown:
+                doc_sources.writable(page)
+            self.assertEqual(chown.call_count, 1, "the owner is asked of the system")
+            self.assertEqual(os.listdir(directory), ["B.md"])
 
 
 if __name__ == "__main__":

@@ -138,9 +138,12 @@ def writable(path: Path) -> Path:
     refused even when the runner, root, could write it; a page is replaced
     by a rename in its directory (`_replace`), so the runner must write and
     search that directory; and a page with more than one hard link is
-    refused, since the rename would leave its other names on the old text.
-    A page on a read-only filesystem is refused here too, root's included:
-    `os.access` answers EROFS for a write there."""
+    refused, since the rename would leave its other names on the old text;
+    and a page whose owner and group the runner cannot give its replacement
+    is refused (`_check_owner`). A page on a read-only filesystem is refused here too, root's included:
+    `os.access` answers EROFS for a write there. One case is not seen here:
+    an append-only file (`chattr +a`), which only the rename finds, so it is
+    refused when its turn comes, as it was."""
     target = Path(os.path.realpath(path))
     links = target.stat().st_nlink
     if not target.stat().st_mode & 0o222 or not os.access(target, os.W_OK):
@@ -149,7 +152,18 @@ def writable(path: Path) -> Path:
         raise UnwritableSource(path, f"its directory {target.parent} may not be written")
     if links > 1:
         raise UnwritableSource(path, f"it has {links} hard links, and replacing it would leave the others on the old text")
+    _check_owner(path, target)
     return target
+
+
+def _check_owner(path: Path, target: Path) -> None:
+    """`path` refused when its replacement cannot take the owner and group of
+    `target`. A page that has the runner's own needs no check; for any other
+    the system is asked, with an empty replacement, removed at once."""
+    page = target.stat()
+    if not hasattr(os, "geteuid") or (page.st_uid, page.st_gid) == (os.geteuid(), os.getegid()):
+        return
+    Path(_copy_of(path, target, b"")).unlink()
 
 
 class _OwnerLost(Exception):
@@ -168,12 +182,7 @@ def _replace(path: Path, data: bytes) -> None:
     page whose owner or group the runner cannot give it is refused by name,
     as it was."""
     target = writable(path)
-    try:
-        temporary = _synced_copy(target, data)
-    except _OwnerLost as lost:
-        raise UnwritableSource(path, f"its owner and group cannot be kept ({lost})") from None
-    except OSError as error:
-        raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
+    temporary = _copy_of(path, target, data)
     try:
         os.replace(temporary, target)
     except BaseException as error:
@@ -181,6 +190,16 @@ def _replace(path: Path, data: bytes) -> None:
         if isinstance(error, OSError):
             raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
         raise
+
+
+def _copy_of(path: Path, target: Path, data: bytes) -> str:
+    """The replacement of `target` (`_synced_copy`), its failure a refusal that names `path`."""
+    try:
+        return _synced_copy(target, data)
+    except _OwnerLost as lost:
+        raise UnwritableSource(path, f"its owner and group cannot be kept ({lost})") from None
+    except OSError as error:
+        raise UnwritableSource(path, f"the system will not write it ({error.strerror or error})") from None
 
 
 def _synced_copy(target: Path, data: bytes) -> str:
