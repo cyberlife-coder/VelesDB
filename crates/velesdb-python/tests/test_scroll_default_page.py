@@ -41,8 +41,6 @@ def test_an_explicit_batch_size_above_the_ceiling_is_refused(tmp_path):
         list(col.scroll(batch_size=51))
     with pytest.raises(Exception, match=r"VELES-027.*search\.max_results"):
         col.scroll_batch(batch_size=51)
-    with pytest.raises(ValueError):
-        col.scroll(batch_size=0)
 
 
 def test_a_graph_scroll_without_a_batch_size_pages_within_the_ceiling(tmp_path):

@@ -1221,7 +1221,7 @@ class Collection:
             Iterator of batches (list[dict] or DataFrame).
 
         Raises:
-            ValueError: If batch_size is 0.
+            ValueError: From the first batch, if batch_size is 0.
             ImportError: If as_dataframe=True and backend is not installed.
         """
         ...

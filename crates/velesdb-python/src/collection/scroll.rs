@@ -136,7 +136,7 @@ impl Collection {
     ///     Iterator of batches (list\[dict\] or DataFrame).
     ///
     /// Raises:
-    ///     ValueError: If batch_size is 0.
+    ///     ValueError: From the first batch, if batch_size is 0.
     ///     ImportError: If as_dataframe=True and backend is not installed.
     #[pyo3(signature = (*, batch_size=None, filter=None, as_dataframe=false, backend="pandas"))]
     fn scroll(
@@ -147,7 +147,7 @@ impl Collection {
         as_dataframe: bool,
         backend: &str,
     ) -> PyResult<ScrollIterator> {
-        let batch_size = self.scroll_batch_size(batch_size)?;
+        let batch_size = self.db.config().search.scroll_batch_size(batch_size);
 
         if as_dataframe {
             validate_backend_installed(py, backend)?;
@@ -185,7 +185,7 @@ impl Collection {
         batch_size: Option<usize>,
         filter: Option<Py<PyAny>>,
     ) -> PyResult<(Vec<Py<PyAny>>, Option<u64>)> {
-        let batch_size = self.scroll_batch_size(batch_size)?;
+        let batch_size = self.db.config().search.scroll_batch_size(batch_size);
 
         let parsed_filter = parse_optional_filter(py, filter)?;
         let inner = self.inner.clone();
@@ -206,17 +206,6 @@ impl Collection {
             .map(|p| point_to_dict(py, p))
             .collect::<PyResult<Vec<_>>>()?;
         Ok((dicts, batch.next_cursor))
-    }
-}
-
-impl Collection {
-    /// The page size of a scroll: `batch_size` when given (0 refused here),
-    /// else core's default page within the database's ceiling.
-    fn scroll_batch_size(&self, batch_size: Option<usize>) -> PyResult<usize> {
-        if batch_size == Some(0) {
-            return Err(PyValueError::new_err("batch_size must be greater than 0"));
-        }
-        Ok(self.db.config().search.scroll_batch_size(batch_size))
     }
 }
 
