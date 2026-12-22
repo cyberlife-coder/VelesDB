@@ -89,3 +89,17 @@ fn a_traversal_answers_alike_from_the_shards_and_from_the_csr_snapshot() {
         assert_eq!(answers(&collection, traverse), from_shards);
     }
 }
+
+#[test]
+fn a_dfs_reads_the_csr_snapshot_as_a_bfs_does() {
+    let (collection, _temp) = chain_collection(40);
+    let store = &collection.graph.edge_store;
+    assert!(store.csr_rebuild_due(), "control: enough writes to rebuild");
+    assert!(!store.csr_is_authoritative(), "control: the CSR is stale");
+    let results = collection.traverse_dfs_config(1, &hops(40, None, 100));
+    assert_eq!(results.len(), 39);
+    assert!(
+        store.csr_is_authoritative(),
+        "the walk read the snapshot, which rebuilds it"
+    );
+}

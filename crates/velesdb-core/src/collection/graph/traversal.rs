@@ -110,7 +110,9 @@ pub struct TraversalConfig {
     pub min_depth: u32,
     /// Maximum number of hops (inclusive).
     pub max_depth: u32,
-    /// Maximum number of results to return.
+    /// Maximum number of results to return. A breadth-first traversal stops
+    /// reading the graph once it has them; a depth-first one first discovers
+    /// every node within `max_depth`, whatever the limit.
     pub limit: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,
@@ -369,22 +371,11 @@ fn process_bfs_csr(
     let Some(snapshot) = edge_store.csr_snapshot() else {
         return;
     };
-    let targets = snapshot.neighbors(state.node_id);
-    let edge_ids = snapshot.edge_ids(state.node_id);
-
-    for (i, (&target, &eid)) in targets.iter().zip(edge_ids.iter()).enumerate() {
+    for (target, edge_id) in snapshot.followed_edges(state.node_id, rel_filter) {
         if walk.limit_reached() {
             break;
         }
-        if let Some(label) = snapshot.label_at(state.node_id, i) {
-            if !rel_filter.is_empty() && !rel_filter.contains(label) {
-                continue;
-            }
-        } else if !rel_filter.is_empty() {
-            // Edge with unresolvable label excluded when filter is active
-            continue;
-        }
-        walk.visit(target, eid, state);
+        walk.visit(target, edge_id, state);
     }
 }
 

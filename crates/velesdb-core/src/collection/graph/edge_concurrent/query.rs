@@ -332,9 +332,10 @@ impl ConcurrentEdgeStore {
     /// that have no per-shard fallback (`traverse_bfs_csr`,
     /// `traverse_bfs_filtered`, `label_count`, `get_csr_snapshot`). It always
     /// rebuilds when dirty so the returned snapshot reflects every prior
-    /// write. The write-count debounce (issue #905) is applied one level up in
-    /// `traverse_bfs_config`, which prefers the per-shard path while the CSR
-    /// is stale and only reaches this method once a rebuild is actually wanted.
+    /// write. The write-count debounce (issue #905) is applied in
+    /// [`Self::traversal_snapshot`], which leaves a collection's traversals on
+    /// the per-shard path while the CSR is stale and only reaches this method
+    /// once a rebuild is actually wanted.
     #[inline]
     fn ensure_csr_fresh(&self) {
         if self
@@ -407,6 +408,23 @@ impl ConcurrentEdgeStore {
     pub fn get_csr_snapshot(&self) -> Guard<Arc<CsrSnapshot>> {
         self.ensure_csr_fresh();
         self.csr_snapshot.load()
+    }
+
+    /// The CSR snapshot a traversal should read, or `None` when it should read
+    /// the per-shard edges, which are authoritative.
+    ///
+    /// Issue #905 debounce: the O(N+E) rebuild is only paid when the snapshot
+    /// is already authoritative (no pending writes) or enough writes have
+    /// accumulated to make it worthwhile, so a stale snapshot is never read
+    /// and a write does not cost the next read a rebuild. An empty snapshot
+    /// has no edge to read (Issue #491).
+    #[must_use]
+    pub(crate) fn traversal_snapshot(&self) -> Option<Guard<Arc<CsrSnapshot>>> {
+        if !self.csr_is_authoritative() && !self.csr_rebuild_due() {
+            return None;
+        }
+        let snapshot = self.get_csr_snapshot();
+        (snapshot.node_count() > 0).then_some(snapshot)
     }
 
     /// BFS traversal on the CSR snapshot (lock-free, zero-copy).

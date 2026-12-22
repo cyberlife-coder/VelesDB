@@ -208,6 +208,29 @@ impl CsrSnapshot {
             .map(AsRef::as_ref)
     }
 
+    /// `(target, edge_id)` of every edge out of `node_id` whose label
+    /// `rel_filter` names, or of every edge when it is empty, in stored
+    /// order: how every traversal by relationship type reads a node here.
+    ///
+    /// An edge whose label is not in the snapshot's table is followed only
+    /// without a filter.
+    pub(crate) fn followed_edges<'a>(
+        &'a self,
+        node_id: u64,
+        rel_filter: &'a FxHashSet<&'a str>,
+    ) -> impl Iterator<Item = (u64, u64)> + 'a {
+        let edges = self.neighbors(node_id).iter().zip(self.edge_ids(node_id));
+        edges
+            .enumerate()
+            .filter(move |&(i, _)| {
+                rel_filter.is_empty()
+                    || self
+                        .label_at(node_id, i)
+                        .is_some_and(|label| rel_filter.contains(label))
+            })
+            .map(|(_, (&target, &edge_id))| (target, edge_id))
+    }
+
     /// Returns the outgoing degree of a node.
     #[must_use]
     #[inline]

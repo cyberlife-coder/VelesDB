@@ -2034,7 +2034,8 @@ class GraphStore:
 
         One result per node reached, in depth-first order, describing the
         edge that reached it; ``limit`` caps the results, as for
-        :meth:`traverse_bfs`, and ``timeout_ms`` bounds the wall-clock time.
+        :meth:`traverse_bfs`, but not what is read: the ``max_depth``
+        neighbourhood is, unless ``timeout_ms`` ends it first.
         """
         ...
 
@@ -2273,7 +2274,8 @@ class _GraphCollectionMembers:
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Perform DFS traversal from a source node (``min_depth`` and
-        ``timeout_ms`` as for :meth:`traverse_bfs`)."""
+        ``timeout_ms`` as for :meth:`traverse_bfs`). ``limit`` caps the
+        results, not what is read: the ``max_depth`` neighbourhood is."""
         ...
 
     def traverse_bfs_parallel(

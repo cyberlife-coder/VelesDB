@@ -1,19 +1,19 @@
 //! Depth-first traversal over a collection's graph.
 //!
 //! [`dfs_traverse`] walks a standalone [`EdgeStore`]; a collection's
-//! `traverse_dfs_config` walks its sharded
-//! [`ConcurrentEdgeStore`](super::ConcurrentEdgeStore) through the same
-//! [`dfs_traverse_with`] loop, so a binding that holds a bare `EdgeStore`
-//! (the Python `GraphStore`) and a collection answer a DFS identically. The
-//! walk itself is [`ShortestDepthFirst`], which the WASM `GraphStore` runs
-//! too: there is one depth-first walk.
-
-use std::borrow::Borrow;
+//! `traverse_dfs_config` walks its sharded [`ConcurrentEdgeStore`] through
+//! [`dfs_traverse_concurrent`]. Both run the [`dfs_traverse_with`] loop, so a
+//! binding that holds a bare `EdgeStore` (the Python `GraphStore`) and a
+//! collection answer a DFS identically. The walk itself is
+//! [`ShortestDepthFirst`], which the WASM `GraphStore` runs too: there is one
+//! depth-first walk.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::traversal::{deadline_reached, reconstruct_path, DEADLINE_CHECK_INTERVAL};
-use super::{EdgeStore, GraphEdge, TraversalConfig, TraversalResult, MAX_VISITED_SIZE};
+use super::{
+    ConcurrentEdgeStore, EdgeStore, GraphEdge, TraversalConfig, TraversalResult, MAX_VISITED_SIZE,
+};
 use crate::graph_walk::{ShortestDepthFirst, WalkBounds};
 
 /// Performs an iterative DFS from `source_id` over a standalone [`EdgeStore`].
@@ -35,38 +35,61 @@ pub fn dfs_traverse(
     source_id: u64,
     config: &TraversalConfig,
 ) -> Vec<TraversalResult> {
-    dfs_traverse_with(source_id, config, |node| edge_store.get_outgoing(node))
+    let rel_filter = &rel_filter(config);
+    dfs_traverse_with(source_id, config, |node| {
+        let edges = edge_store.get_outgoing(node).into_iter();
+        edges.filter_map(move |edge| followed(edge, rel_filter))
+    })
+}
+
+/// [`dfs_traverse`] over a collection's sharded edges, read where its BFS
+/// reads them: from the CSR snapshot
+/// ([`ConcurrentEdgeStore::traversal_snapshot`]), else from the shards, one
+/// read lock per expanded node.
+pub(crate) fn dfs_traverse_concurrent(
+    edge_store: &ConcurrentEdgeStore,
+    source_id: u64,
+    config: &TraversalConfig,
+) -> Vec<TraversalResult> {
+    let rel_filter = &rel_filter(config);
+    if let Some(snapshot) = edge_store.traversal_snapshot() {
+        return dfs_traverse_with(source_id, config, |node| {
+            snapshot.followed_edges(node, rel_filter)
+        });
+    }
+    dfs_traverse_with(source_id, config, |node| {
+        let edges = edge_store.get_outgoing(node).into_iter();
+        edges.filter_map(move |edge| followed(&edge, rel_filter))
+    })
+}
+
+/// The relationship types `config` follows, every one when empty.
+fn rel_filter(config: &TraversalConfig) -> FxHashSet<&str> {
+    config.rel_types.iter().map(String::as_str).collect()
+}
+
+/// `(target, edge_id)` of `edge` when `rel_filter` follows its label.
+fn followed(edge: &GraphEdge, rel_filter: &FxHashSet<&str>) -> Option<(u64, u64)> {
+    (rel_filter.is_empty() || rel_filter.contains(edge.label())).then(|| (edge.target(), edge.id()))
 }
 
 /// The DFS loop, over any source of a node's outgoing edges.
 ///
-/// `outgoing` is asked for a node's edges only when that node is expanded,
-/// so an owned (`ConcurrentEdgeStore`) or borrowed (`EdgeStore`) edge list
-/// both work without an extra copy. A deadline that passes ends the
-/// discovery; the nodes discovered by then are the partial result.
-pub(crate) fn dfs_traverse_with<E, F>(
+/// `edges_out` lists the `(target, edge_id)` the walk follows out of a node,
+/// and is asked only when that node is expanded. A deadline that passes ends
+/// the discovery; the nodes discovered by then are the partial result.
+pub(super) fn dfs_traverse_with<I, F>(
     source_id: u64,
     config: &TraversalConfig,
-    mut outgoing: F,
+    edges_out: F,
 ) -> Vec<TraversalResult>
 where
-    E: Borrow<GraphEdge>,
-    F: FnMut(u64) -> Vec<E>,
+    I: IntoIterator<Item = (u64, u64)>,
+    F: FnMut(u64) -> I,
 {
     if config.limit == 0 {
         return Vec::new();
     }
-    let rel_filter: FxHashSet<&str> = config.rel_types.iter().map(String::as_str).collect();
-    let followed = |edge: &E| {
-        let edge: &GraphEdge = edge.borrow();
-        rel_filter.is_empty() || rel_filter.contains(edge.label())
-    };
-    let edges_out = |node| {
-        outgoing(node).into_iter().filter(followed).map(|edge| {
-            let edge: &GraphEdge = edge.borrow();
-            (edge.target(), edge.id())
-        })
-    };
     // Starts at the threshold so an already-expired deadline stops the walk
     // at its first expansion; otherwise the clock is only read every N.
     let mut since_check = DEADLINE_CHECK_INTERVAL;
