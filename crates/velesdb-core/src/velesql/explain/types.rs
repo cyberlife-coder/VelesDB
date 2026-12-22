@@ -176,7 +176,7 @@ pub struct JoinPlanNode {
 /// The planner builds it; a caller reads it and cannot build one, so a
 /// field can be added without breaking anyone:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0639
 /// let _ = velesdb_core::velesql::SetOperationPlan {
 ///     operator: String::new(),
 ///     collection: String::new(),

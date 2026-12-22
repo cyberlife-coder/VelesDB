@@ -196,7 +196,7 @@ pub(crate) fn written_name(query: &Query) -> Option<&str> {
 }
 
 fn retarget_query(query: &mut Query, collection: &str) {
-    if let Some(IntrospectionStatement::Explain(inner)) = query.introspection.as_mut() {
+    if let Some(inner) = query.explained_mut() {
         retarget_query(inner, collection);
         return;
     }

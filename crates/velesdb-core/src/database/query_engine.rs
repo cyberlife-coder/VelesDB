@@ -31,25 +31,26 @@ pub(crate) enum RawGateOutcome {
 /// which no plan reads: a collection handle scopes a statement onto its
 /// collection and keeps the name its `FROM` was written with as such a name
 /// ([`crate::velesql::scope_to_collection`]) — on the statement and on each
-/// set-operation operand, and on the read an `EXPLAIN` carries — and the
-/// read is the database's read of that collection all the same, and so is
-/// its plan. Cleared on the AST, field by field, so a value the statement
+/// set-operation operand — and the read is the database's read of that
+/// collection all the same, and so is its plan. (The read an `EXPLAIN`
+/// carries is keyed as that read, never as the `EXPLAIN`.) Cleared on the AST, field by field, so a value the statement
 /// carries under a map key of the same name (a fusion parameter) stays in
 /// the key. A column the statement qualifies with a name stays in its text.
-fn without_from_aliases(query: &Query) -> Query {
-    let mut keyed = query.clone();
-    clear_from_aliases(&mut keyed);
-    keyed
-}
-
-fn clear_from_aliases(query: &mut Query) {
-    if let Some(IntrospectionStatement::Explain(inner)) = query.introspection.as_mut() {
-        clear_from_aliases(inner);
+/// Borrowed when no `FROM` goes by a name.
+fn without_from_aliases(query: &Query) -> std::borrow::Cow<'_, Query> {
+    let operands = query.compound.iter().flat_map(|c| &c.operations);
+    let named = std::iter::once(&query.select)
+        .chain(operands.map(|(_, operand)| operand))
+        .any(|select| !select.from_alias.is_empty());
+    if !named {
+        return std::borrow::Cow::Borrowed(query);
     }
-    query.select.from_alias.clear();
-    for (_, operand) in query.compound.iter_mut().flat_map(|c| &mut c.operations) {
+    let mut keyed = query.clone();
+    keyed.select.from_alias.clear();
+    for (_, operand) in keyed.compound.iter_mut().flat_map(|c| &mut c.operations) {
         operand.from_alias.clear();
     }
+    std::borrow::Cow::Owned(keyed)
 }
 
 /// Whether a run stores its statement's plan in the compiled plan cache
@@ -242,7 +243,7 @@ impl Database {
         // Fallback to Debug representation if serialization fails (should never happen in
         // practice since all Query fields are Serialize, but erring on the side of liveness).
         let keyed = without_from_aliases(query);
-        let query_text = serde_json::to_value(&keyed)
+        let query_text = serde_json::to_value(keyed.as_ref())
             .map(Self::canonical_json)
             .and_then(|v| serde_json::to_string(&v))
             .unwrap_or_else(|_| format!("{keyed:?}"));

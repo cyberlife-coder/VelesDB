@@ -215,19 +215,30 @@ impl Database {
         })
     }
 
+    /// What `read` reads of the collection registered as `name` — vector
+    /// first, then graph, then metadata, as [`Self::resolve_collection`] —
+    /// `None` when no registry holds it.
+    fn read_registered<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&crate::collection::Collection) -> T,
+    ) -> Option<T> {
+        if let Some(vc) = self.vector_colls.read().get(name) {
+            return Some(read(&vc.inner));
+        }
+        if let Some(gc) = self.graph_colls.read().get(name) {
+            return Some(read(&gc.inner));
+        }
+        self.metadata_colls
+            .read()
+            .get(name)
+            .map(|mc| read(&mc.inner))
+    }
+
     /// Returns the write generation for a named collection, if it exists.
     #[must_use]
     pub fn collection_write_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.write_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.write_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.write_generation());
-        }
-        None
+        self.read_registered(name, crate::collection::Collection::write_generation)
     }
 
     /// Returns the index generation of a named collection, if it exists: how
@@ -237,16 +248,7 @@ impl Database {
     /// [`Self::collection_write_generation`].
     #[must_use]
     pub(crate) fn collection_index_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.index_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.index_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.index_generation());
-        }
-        None
+        self.read_registered(name, crate::collection::Collection::index_generation)
     }
 
     /// Returns the set of payload field names covered by a secondary index
@@ -259,16 +261,8 @@ impl Database {
     /// WHERE clause targets an indexed column.
     #[must_use]
     pub fn indexed_fields_for(&self, name: &str) -> std::collections::HashSet<String> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return vc.inner.indexed_field_names();
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return gc.inner.indexed_field_names();
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return mc.inner.indexed_field_names();
-        }
-        std::collections::HashSet::new()
+        self.read_registered(name, crate::collection::Collection::indexed_field_names)
+            .unwrap_or_default()
     }
 
     /// Returns the live graph `CollectionStats` (node/edge counts, average
@@ -280,16 +274,10 @@ impl Database {
         &self,
         name: &str,
     ) -> Option<crate::velesql::match_planner::MatchGraphStats> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.compute_match_collection_stats());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.compute_match_collection_stats());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.compute_match_collection_stats());
-        }
-        None
+        self.read_registered(
+            name,
+            crate::collection::Collection::compute_match_collection_stats,
+        )
     }
 
     /// Returns the analyze generation for a named collection, if it exists
@@ -301,16 +289,7 @@ impl Database {
     /// cost estimates pre-date the fresh calibrated statistics.
     #[must_use]
     pub fn collection_analyze_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.analyze_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.analyze_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.analyze_generation());
-        }
-        None
+        self.read_registered(name, crate::collection::Collection::analyze_generation)
     }
 
     /// Renders every graph collection's metrics as a Prometheus exposition.

@@ -3,8 +3,8 @@
 //! `Balanced`.
 //!
 //! The branch only runs above `ANCHORED_EXACT_SCORE_MAX` anchors through
-//! `search_near_with_anchor_ids`, so these tests call `search_anchors_bitmap`
-//! directly instead of building a graph of that size.
+//! `search_near_with_anchor_ids`, so these tests read the anchor bitmap directly
+//! ([`read_anchors`]) instead of building a graph of that size.
 //!
 //! A sparse anchor set is what makes `ef_search` observable on a small
 //! corpus: the index keeps only the candidates that fall in the bitmap, so a
@@ -67,21 +67,22 @@ fn queries() -> Vec<Vec<f32>> {
     (0..QUERIES).map(|i| vector(POINTS + 1 + i)).collect()
 }
 
+/// The ids the bitmap branch returns for `query`, best first.
+fn read_anchors(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) -> Vec<u64> {
+    let read = collection
+        .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+        .expect("test: index read");
+    let bitmap = collection.anchor_bitmap(anchors, None);
+    let want = super::Nearest::rows(query, DistanceMetric::Cosine, K);
+    let hits: Vec<crate::SearchResult> = collection
+        .read_anchor_bitmap(want, &bitmap, None, read)
+        .expect("test: read the anchor bitmap");
+    hits.iter().map(|hit| hit.point.id).collect()
+}
+
 /// What the bitmap branch returns for `query`, as a sorted id list.
 fn anchored_ids(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) -> Vec<u64> {
-    let results = collection
-        .search_anchors_bitmap(
-            query,
-            anchors,
-            None,
-            K,
-            DistanceMetric::Cosine,
-            collection
-                .index_read(&crate::collection::search::query::QuerySearchOptions::default())
-                .expect("test: index read"),
-        )
-        .expect("test: search_anchors_bitmap");
-    let mut ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
+    let mut ids = read_anchors(collection, query, anchors);
     ids.sort_unstable();
     ids
 }
@@ -213,21 +214,10 @@ fn test_anchor_bitmap_search_returns_no_pending_point_outside_its_anchors() {
         .expect("test: pending upsert_bulk");
     let anchors: HashSet<u64> = (0..300).collect();
 
-    let hits = collection
-        .search_anchors_bitmap(
-            &vector(450),
-            &anchors,
-            None,
-            K,
-            DistanceMetric::Cosine,
-            collection
-                .index_read(&crate::collection::search::query::QuerySearchOptions::default())
-                .expect("test: index read"),
-        )
-        .expect("test: search_anchors_bitmap");
+    let hits = read_anchors(&collection, &vector(450), &anchors);
     let outside: Vec<u64> = hits
         .iter()
-        .map(|hit| hit.point.id)
+        .copied()
         .filter(|id| !anchors.contains(id))
         .collect();
     assert!(

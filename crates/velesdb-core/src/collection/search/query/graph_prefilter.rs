@@ -187,23 +187,6 @@ impl Collection {
         self.read_anchor_bitmap(want, &bitmap, filter, read)
     }
 
-    /// Bitmap-filtered HNSW search over a large anchor set (adaptive retry
-    /// in `search_with_quality_and_bitmap` compensates the post-hoc filter).
-    #[cfg(test)]
-    pub(in crate::collection::search) fn search_anchors_bitmap(
-        &self,
-        vector: &[f32],
-        anchor_ids: &HashSet<u64>,
-        metadata_filter: Option<&crate::filter::Filter>,
-        limit: usize,
-        metric: crate::distance::DistanceMetric,
-        read: IndexRead,
-    ) -> Result<Vec<SearchResult>> {
-        let bitmap = self.anchor_bitmap(anchor_ids, metadata_filter);
-        let want = Nearest::rows(vector, metric, limit);
-        self.read_anchor_bitmap(want, &bitmap, metadata_filter, read)
-    }
-
     /// The anchors as a bitmap, narrowed by what `metadata_filter`'s
     /// secondary indexes match.
     fn anchor_bitmap(
@@ -388,3 +371,7 @@ impl Collection {
 #[cfg(test)]
 #[path = "graph_prefilter_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "persistence"))]
+#[path = "graph_prefilter_strategy_tests.rs"]
+mod strategy_tests;

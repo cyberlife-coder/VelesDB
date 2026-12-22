@@ -146,23 +146,18 @@ fn a_restricted_search_restricts_the_deferred_indexers_points() {
     assert_restrictions_hold(&with_deferred_points(&dir), "deferred indexer");
 }
 
-/// The graph-anchored bitmap search admits none of them outside its anchors.
+/// The graph-anchored bitmap search admits none of them outside its anchors
+/// (padded with ids that hold no point, to reach the bitmap branch).
 #[test]
 fn an_anchored_search_admits_no_deferred_point_outside_its_anchors() {
-    let anchors: std::collections::HashSet<u64> = (0..BATCH).collect();
+    let anchors: std::collections::HashSet<u64> = (0..BATCH).chain(100_000..120_000).collect();
     let dir = tempfile::tempdir().expect("test: temp dir");
     let coll = with_deferred_points(&dir);
+    let options = crate::collection::search::query::QuerySearchOptions::default();
     let hits = coll
-        .search_anchors_bitmap(
-            &query(),
-            &anchors,
-            None,
-            K,
-            DistanceMetric::Euclidean,
-            coll.index_read(&crate::collection::search::query::QuerySearchOptions::default())
-                .expect("test: index read"),
-        )
+        .search_near_with_anchor_ids(&query(), &anchors, None, K, &options)
         .expect("test: anchored");
+    assert_eq!(hits.len(), K);
     let outside: Vec<u64> = hits
         .iter()
         .map(|h| h.point.id)

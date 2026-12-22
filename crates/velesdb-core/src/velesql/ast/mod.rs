@@ -205,6 +205,14 @@ impl Query {
         }
     }
 
+    /// [`Self::explained`], to rewrite the read an `EXPLAIN` carries.
+    pub(crate) fn explained_mut(&mut self) -> Option<&mut Self> {
+        match &mut self.introspection {
+            Some(IntrospectionStatement::Explain(inner)) => Some(inner),
+            _ => None,
+        }
+    }
+
     /// Returns true if this is a SELECT EDGES query.
     #[must_use]
     pub fn is_select_edges_query(&self) -> bool {

@@ -1,5 +1,5 @@
 //! What the compiled plan cache keys a plan by, on its edges
-//! (`VELESQL_SPEC`, EXPLAIN; `docs/guides/PLAN_CACHE.md`):
+//! (`VELESQL_SPEC`, EXPLAIN; `docs/guides/CORE_QUERY_PLAN_CACHE.md`):
 //!
 //! - the index set a plan reads: `CREATE INDEX` and `DROP INDEX` each move
 //!   the key, on every path that changes the set, so the next plan is built

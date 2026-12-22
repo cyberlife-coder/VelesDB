@@ -23,8 +23,10 @@ type Params = HashMap<String, serde_json::Value>;
 /// ([`crate::velesql::scope_to_collection`]). Borrowed when nothing is
 /// written.
 ///
-/// A `_collection` that is not a collection name leaves the statement as it
-/// is: the read refuses it before any plan is looked up.
+/// A `_collection` that is no collection name (the only error of
+/// `collection_target`) leaves the statement as it is, rather than fail:
+/// the read gate reads the same target first, on every path to a plan, and
+/// refuses the statement with that error, so no plan of it is ever built.
 fn plan_subject<'q>(query: &'q Query, params: &Params) -> Cow<'q, Query> {
     if !query.select.from.is_empty() || !query.is_match_query() {
         return Cow::Borrowed(query);

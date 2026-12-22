@@ -83,7 +83,7 @@ fn has_text_search(condition: &Condition) -> bool {
 /// [`Query::gate_reads`] lists them; a caller reads them and cannot build
 /// one, so a field can be added without breaking anyone:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0639
 /// let _ = velesdb_core::velesql::GateRead {
 ///     collection: "docs",
 ///     access: velesdb_core::velesql::ReadAccess::Select,

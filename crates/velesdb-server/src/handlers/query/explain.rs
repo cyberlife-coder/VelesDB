@@ -266,3 +266,7 @@ fn extract_analyze_stats(
 fn core_plan_steps(plan: &QueryPlan) -> Vec<ExplainStep> {
     plan.to_plan_steps().iter().map(ExplainStep::from).collect()
 }
+
+#[cfg(test)]
+#[path = "explain_subject_tests.rs"]
+mod subject_tests;
