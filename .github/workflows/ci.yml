@@ -1035,11 +1035,11 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do
-            if curl -q --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
+            if curl -q --noproxy '*' --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then break; fi
             if ! kill -0 "$server" 2>/dev/null; then break; fi
             sleep 1
           done
-          if ! curl -q --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
+          if ! curl -q --noproxy '*' --silent --fail --output /dev/null http://127.0.0.1:18080/v1/health; then
             echo "::error::velesdb-server did not answer /v1/health within 60 s; its log follows"
             cat "$data/server.log"
             exit 1

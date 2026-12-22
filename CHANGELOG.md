@@ -2450,8 +2450,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--socks5`), a `--resolve` or `--connect-to` rule, a config file (`-K`),
   a socket, an interface, `-L`, `-f`, `-o`, `-w`, `-I` or any option the
   list does not name is a finding and sends nothing; curl itself starts
-  with `-q`, so a `~/.curlrc` of the runner (a proxy, a resolve rule) is
-  never read. The `server` leg of the `test` job starts the debug binary it
+  with `-q` and `--noproxy '*'`, so neither a `~/.curlrc` of the runner (a
+  proxy, a resolve rule) nor a proxy of its environment answers in place of
+  the server. The `server` leg of the `test` job starts the debug binary it
   has just tested on an empty directory, with `VELESDB_NO_UPDATE_CHECK=1` on
   the command that starts it so it makes no update check, and replays the
   pages; the path filter

@@ -367,16 +367,34 @@ class _Listener(http.server.BaseHTTPRequestHandler):
 class RealCurlTests(unittest.TestCase):
     """The options the replay hands to curl, held by curl itself."""
 
-    def test_the_real_curl_sends_what_the_page_wrote(self) -> None:
+    def listener(self) -> str:
+        """The address of a server that answers every request and records it."""
         _Listener.seen = []
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Listener)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def root_with(self, page: str) -> Path:
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         (root / PAGE).parent.mkdir(parents=True)
-        (root / PAGE).write_text(
+        (root / PAGE).write_text(page, encoding="utf-8")
+        return root
+
+    def test_a_proxy_of_the_environment_never_answers_for_the_server(self) -> None:
+        proxy, root = self.listener(), self.root_with(fence(f"curl {HOST}/v1/a"))
+        inherited = {"http_proxy": proxy, "ALL_PROXY": proxy, "NO_PROXY": "", "no_proxy": ""}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, inherited), ONE_PAGE, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            # Port 1 of the loopback: nothing listens there.
+            code = replay.main(["--root", str(root), "--server", "http://127.0.0.1:1"])
+        self.assertEqual((code, _Listener.seen), (2, []), out.getvalue() + err.getvalue())
+
+    def test_the_real_curl_sends_what_the_page_wrote(self) -> None:
+        server = self.listener()
+        root = self.root_with(
             fence(
                 f"curl -X POST {HOST}/v1/collections \\",
                 '  -H "Content-Type: application/json" \\',
@@ -384,12 +402,11 @@ class RealCurlTests(unittest.TestCase):
                 f"curl {HOST}/v1/collections",
                 "# expects HTTP 404",
                 f"curl -X DELETE {HOST}/v1/collections/missing",
-            ),
-            encoding="utf-8",
+            )
         )
         out = io.StringIO()
         with contextlib.redirect_stdout(out), ONE_PAGE:
-            code = replay.main(["--root", str(root), "--server", f"http://127.0.0.1:{server.server_address[1]}"])
+            code = replay.main(["--root", str(root), "--server", server])
         self.assertEqual(code, 0, out.getvalue())
         self.assertEqual(
             _Listener.seen,
@@ -457,11 +474,11 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(len(server), 1, "the step starts one server")
         self.assertTrue(server[0].startswith("VELESDB_NO_UPDATE_CHECK=1 "), "the server is started with no update check")
 
-    def test_the_step_s_own_probes_read_no_curlrc(self) -> None:
+    def test_the_step_s_own_probes_read_no_curlrc_and_no_proxy(self) -> None:
         probes = [line for line in self.replay_step() if line.startswith(("if curl", "if ! curl"))]
         self.assertEqual(len(probes), 2, "the wait loop's probe and the last one")
         for probe in probes:
-            self.assertIn("curl -q ", probe)
+            self.assertIn("curl -q --noproxy '*' ", probe)
 
 
 if __name__ == "__main__":

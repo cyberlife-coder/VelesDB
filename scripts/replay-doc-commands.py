@@ -258,7 +258,8 @@ class Runner:
     def answer(self, step: Step, where: str) -> tuple[str, str]:
         """The status and the body curl got for `step`."""
         words = [self.server + word[len(ORIGIN) :] if _is_origin(word) else word for word in step.words]
-        argv = [self.curl, "-q", "--silent", "--show-error", "--max-time", MAX_TIME, "--write-out", "\n%{http_code}", *words]
+        # Neither ~/.curlrc nor a proxy of the environment may answer for the server.
+        argv = [self.curl, "-q", "--noproxy", "*", "--silent", "--show-error", "--max-time", MAX_TIME, "--write-out", "\n%{http_code}", *words]
         try:
             with tempfile.TemporaryDirectory() as scratch:
                 done = subprocess.run(argv, input=step.stdin.encode("utf-8"), capture_output=True, cwd=scratch, check=False)
