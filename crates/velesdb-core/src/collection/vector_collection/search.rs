@@ -405,14 +405,14 @@ impl VectorCollection {
     /// # Errors
     ///
     /// Returns an error if the named sparse index does not exist, or
-    /// [`crate::error::Error::InvalidVector`] if a query weight is not finite.
+    /// [`crate::error::Error::InvalidVector`] if the query's `indices` and
+    /// `values` differ in length or a weight is not finite.
     pub fn sparse_search(
         &self,
         query: &crate::index::sparse::SparseVector,
         k: usize,
         index_name: &str,
     ) -> Result<Vec<SearchResult>> {
-        crate::validation::validate_sparse_vector_is_finite(query)?;
         let k = self.capped_k(k);
         self.inner.sparse_hits(index_name, query, k, None, None)
     }
@@ -426,7 +426,8 @@ impl VectorCollection {
     /// # Errors
     ///
     /// Returns an error if the named sparse index does not exist, or
-    /// [`crate::error::Error::InvalidVector`] if a query weight is not finite.
+    /// [`crate::error::Error::InvalidVector`] if the query's `indices` and
+    /// `values` differ in length or a weight is not finite.
     pub fn sparse_search_with_filter(
         &self,
         query: &crate::index::sparse::SparseVector,
@@ -434,7 +435,6 @@ impl VectorCollection {
         index_name: &str,
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
-        crate::validation::validate_sparse_vector_is_finite(query)?;
         let k = self.capped_k(k);
         self.inner
             .sparse_hits(index_name, query, k, Some(filter), None)

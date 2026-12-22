@@ -40,12 +40,12 @@ fn sparse_parallel_rejects_length_mismatch_with_the_core_error() {
     }
     .into_sparse_vector()
     .unwrap_err();
-    let core =
-        crate::validation::validate_sparse_vector_is_paired(&crate::sparse_index::SparseVector {
-            indices: vec![0, 1],
-            values: vec![1.0],
-        })
-        .unwrap_err();
+    let core = crate::sparse_index::SparseVector {
+        indices: vec![0, 1],
+        values: vec![1.0],
+    }
+    .normal_form()
+    .unwrap_err();
     assert_eq!(err, core.to_string(), "REST refuses with core's error");
 }
 

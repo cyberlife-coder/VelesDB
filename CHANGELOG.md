@@ -1725,20 +1725,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so on the next replay the frame extends over the bytes of whatever was
   appended after it. The mobile binding zipped the two arrays and kept the
   shorter length without a word; the REST request parser, VelesQL and WASM
-  each refused with an error of their own. After: one core rule
-  (`SparseVector::try_from_parallel`, and
-  `validation::validate_sparse_vector_is_paired` for a vector built field
-  by field) refuses it with `InvalidVector` (`sparse vector has 3 indices
-  but 1 values`): `Collection::upsert` before anything is stored,
-  deserialization, the REST parallel-array body, a VelesQL `SPARSE_NEAR`
-  parameter, the WASM `SparseIndex` and `VectorStore` sparse calls, the
-  mobile `sparse_search`, `hybrid_sparse_search` and `upsert_with_sparse`,
-  and a Python scipy sparse query. The REST, VelesQL and WASM error texts
+  each refused with an error of their own, and a `sparse_search` or
+  `hybrid_sparse_search` handed such a query ignored the unpaired rest.
+  After: one core rule (`SparseVector::try_from_parallel`) refuses it with
+  `InvalidVector` (`sparse vector has 3 indices but 1 values`):
+  `Collection::upsert` before anything is stored, every sparse and hybrid
+  search, deserialization, the REST parallel-array body, a VelesQL
+  `SPARSE_NEAR` parameter, the WASM `SparseIndex` and `VectorStore` sparse
+  calls, the mobile `sparse_search`, `hybrid_sparse_search` and
+  `upsert_with_sparse`, and a Python scipy sparse query. The REST, VelesQL and WASM error texts
   change to that one; a VelesQL parameter error is now a `VELES-005` rather
   than a parameter error. The Python dictionary formats and the CLI's
   `[[index, weight], …]` pair an index with its weight by construction. The
   replay consequence is read from the frame code, not reproduced in a
   test; the tests pin the refusals.
+
+- **A sparse vector scores the same before and after a reopen** (core,
+  2026-12-22). `SparseVector::new` sorts the indices, sums a repeated
+  one's weights and drops zero weights, but the fields are public: a vector
+  built field by field with indices `[5, 5]` and weights `[1.0, 2.0]`, or
+  with a zero weight, was indexed as given, while the replay of the sparse
+  WAL normalized it. A query on term 5 could then score a document one way
+  in the running process and another after a reopen, and a document whose
+  only weight for a term is zero matched until the reopen. After: `upsert`,
+  `upsert_bulk` and every other write of a point's sparse vectors log and
+  index the form `SparseVector::new` gives, and every sparse or hybrid
+  search takes its query to that form. A repeated index whose weights sum
+  past `f32` is refused with `InvalidVector`.
 
 - **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved** (core, 2026-12-14). Subquery resolution walked the first

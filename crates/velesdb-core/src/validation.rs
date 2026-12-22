@@ -79,26 +79,21 @@ pub fn validate_vector_is_finite(vector: &[f32]) -> Result<()> {
     Ok(())
 }
 
-/// Validates that a sparse vector pairs every index with a value.
+/// Validates that the two arrays of a sparse vector pair every index with a
+/// value.
 ///
 /// `SparseVector`'s fields are public, so a caller can build one with
 /// `indices` and `values` of different lengths. The sparse WAL declares a
 /// frame from `indices.len()` and writes one pair per zipped element: an
 /// unpaired index makes the frame shorter than it says, and replay reads the
-/// next frame's bytes as this one's. Deserialization and
+/// next frame's bytes as this one's.
 /// [`SparseVector::try_from_parallel`](crate::sparse_index::SparseVector::try_from_parallel)
-/// refuse the same input with the same error, so every surface that pairs
-/// two arrays answers alike.
+/// runs this for every surface that pairs two arrays, and a collection for
+/// every vector it stores or searches with, so all answer alike.
 ///
 /// # Errors
 ///
 /// Returns [`crate::error::Error::InvalidVector`] with both lengths.
-pub fn validate_sparse_vector_is_paired(vector: &crate::sparse_index::SparseVector) -> Result<()> {
-    validate_sparse_parts_are_paired(&vector.indices, &vector.values)
-}
-
-/// The pairing rule of [`validate_sparse_vector_is_paired`], on the two
-/// arrays before they make a sparse vector.
 pub(crate) fn validate_sparse_parts_are_paired(indices: &[u32], values: &[f32]) -> Result<()> {
     if indices.len() == values.len() {
         return Ok(());

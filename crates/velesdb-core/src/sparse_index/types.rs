@@ -1,6 +1,7 @@
 //! Core sparse vector types: `SparseVector`, `PostingEntry`, and `ScoredDoc`.
 
 use serde::{Deserialize, Deserializer, Serialize};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 /// The canonical name used to identify the default (unnamed) sparse index.
@@ -22,8 +23,8 @@ pub const DEFAULT_SPARSE_INDEX_NAME: &str = "";
 /// deserialization runs `try_from_parallel`: unpaired arrays and non-finite
 /// weights are refused, unsorted or repeated indices and zero weights are
 /// normalized as `new` normalizes them. The fields stay public, so a value
-/// built field by field is checked again where it is stored
-/// ([`crate::validation::validate_sparse_vector_is_paired`]).
+/// built field by field may break them: a collection stores it, and searches
+/// with it, in that same form, and refuses what `try_from_parallel` refuses.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SparseVector {
     /// Sorted unique dimension indices (ascending).
@@ -118,6 +119,30 @@ impl SparseVector {
         );
         crate::validation::validate_sparse_vector_is_finite(&vector)?;
         Ok(vector)
+    }
+
+    /// This vector as [`Self::try_from_parallel`] builds it from its two
+    /// arrays: what a collection stores and searches with, so a value built
+    /// field by field scores the same before and after its WAL is replayed.
+    /// Borrowed when it already is in that form.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_from_parallel`].
+    pub(crate) fn normal_form(&self) -> crate::error::Result<Cow<'_, Self>> {
+        if !self.is_normal() {
+            return Self::try_from_parallel(&self.indices, &self.values).map(Cow::Owned);
+        }
+        crate::validation::validate_sparse_vector_is_finite(self)?;
+        Ok(Cow::Borrowed(self))
+    }
+
+    /// Whether the invariants of the type hold: paired arrays, indices
+    /// strictly ascending, no zero weight.
+    fn is_normal(&self) -> bool {
+        self.indices.len() == self.values.len()
+            && self.indices.windows(2).all(|pair| pair[0] < pair[1])
+            && self.values.iter().all(|&weight| weight != 0.0)
     }
 
     /// Constructs a `SparseVector` from pre-sorted, unique, nonzero arrays.

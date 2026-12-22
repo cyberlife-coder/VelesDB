@@ -25,11 +25,10 @@ impl SparseVectorExpr {
         &self,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<SparseVector> {
-        let vector = self.parse(params)?;
-        // A JSON weight past f32 (`1e300`) narrows to infinity: the same
-        // finite check every typed sparse search runs.
-        crate::validation::validate_sparse_vector_is_finite(&vector)?;
-        Ok(vector)
+        // A JSON weight past f32 (`1e300`) narrows to infinity, and a literal
+        // may be built by hand: the form every typed sparse search takes its
+        // query to.
+        Ok(self.parse(params)?.normal_form()?.into_owned())
     }
 
     /// Reads the sparse vector this expression names, unchecked.
