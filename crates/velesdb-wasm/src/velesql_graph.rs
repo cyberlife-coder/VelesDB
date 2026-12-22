@@ -20,8 +20,8 @@ use crate::graph_store::WasmEdge;
 use crate::velesql_result::QueryResultRow;
 use crate::velesql_value::Params;
 
-/// Delegates MATCH execution to the dedicated module. The read gate has
-/// been asked about the statement (`velesql_exec::execute`).
+/// Delegates MATCH execution to the dedicated module, the statement
+/// admitted (`velesql_exec::execute`).
 pub(crate) fn execute_match(
     db: &mut DatabaseInner,
     query: &Query,
@@ -35,16 +35,16 @@ pub(crate) fn execute_match(
     )
 }
 
-/// Runs a MATCH behind its read gate and returns the ordered, limited
-/// candidates: `executeMatch`'s read, gated as `executeQuery` gates every
-/// statement ([`DatabaseInner::check_statement_access`]).
-pub(crate) fn match_candidates_gated(
+/// Runs a MATCH once admitted and returns the ordered, limited candidates:
+/// `executeMatch`'s read, held to what `executeQuery` holds every statement
+/// to ([`crate::velesql_admission::admit`]).
+pub(crate) fn admitted_match_candidates(
     db: &mut DatabaseInner,
     query: &Query,
     params: &Params,
     scoring: Option<&crate::velesql_match_score::MatchScoring>,
 ) -> Result<Vec<crate::velesql_match_orderby::MatchCandidate>, ExecError> {
-    db.check_statement_access(query, params)?;
+    crate::velesql_admission::admit(db, query, params)?;
     crate::velesql_match::match_candidates(db, query, params, scoring)
 }
 
@@ -160,13 +160,11 @@ pub(crate) fn select_edges(
     stmt: &SelectEdgesStatement,
     _params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // The read gate has decided the statement (`velesql_exec::execute`).
+    let query = EdgeQuery::from_where(stmt.where_clause.as_ref())?;
     let Some(store) = db.existing_graph_store(&stmt.collection)? else {
-        // A collection with no edge yet: the WHERE is still core's to read.
-        EdgeQuery::from_where(stmt.where_clause.as_ref())?;
+        // A collection with no edge yet.
         return Ok(Vec::new());
     };
-    let query = EdgeQuery::from_where(stmt.where_clause.as_ref())?;
     let borrowed = store.borrow();
 
     let limit = usize::try_from(stmt.limit.unwrap_or(u64::MAX)).unwrap_or(usize::MAX);

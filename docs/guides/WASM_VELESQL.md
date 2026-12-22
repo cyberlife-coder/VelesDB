@@ -73,9 +73,10 @@ collection the read names that does not exist — a `FROM`, a `JOIN`'s other
 side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's
 `_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
 '…' not found` (`VELES-002`, core's rule, `Query::ensure_reads_exist`), and a
-statement this executor does not run (a scalar subquery, which it does not
-resolve; a `timeout_ms`; `TRAIN`) is refused with the run's own refusal, not
-a plan:
+statement this executor does not run — every shape under
+[What is rejected, and how](#what-is-rejected-and-how) — is refused with the
+run's own refusal, not a plan. A shape is refused before any row is read, so
+the refusal does not depend on what the collection holds:
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);
@@ -323,7 +324,7 @@ reference from `@wiscale/velesdb-wasm@4.0.0`.
 | Shape | Message |
 |---|---|
 | `LET` score bindings | `LET bindings are not supported in WASM` |
-| Scalar subqueries | `Subqueries are not supported in WASM` |
+| Scalar subqueries | `scalar subqueries are not supported by the WASM executor: run the subquery first and pass its value as a parameter` |
 | Multi-pattern `MATCH` | `Multi-pattern MATCH is not yet supported in WASM (N patterns in this query)` |
 | Variable-length relationship (`[*1..3]`) | `Variable-length relationships (e.g. [*1..3]) are not yet supported in WASM` |
 | `ALTER COLLECTION` | `ALTER COLLECTION is not supported in WASM yet` |
@@ -334,6 +335,9 @@ reference from `@wiscale/velesdb-wasm@4.0.0`.
 | Geospatial conditions | `Geospatial conditions are not supported in WASM` |
 | Inline vectors in `INSERT` | `… inline vectors are not supported in WASM INSERT` |
 | An aggregate `ORDER BY` in a `MATCH` | `MATCH ORDER BY aggregate expression is not supported …` (as in core) |
+| A `NEAR` over the rows of a `JOIN` | `Vector NEAR clauses over joined rows are not supported in WASM` |
+| A `similarity()` threshold over the rows of a `JOIN` | `similarity() threshold filters over joined rows are not supported in WASM` |
+| A `JOIN` or an aggregation in a set-operation operand | `a JOIN or an aggregation in a UNION / INTERSECT / EXCEPT operand is not supported in WASM` |
 
 One case deserves more than a one-liner:
 

@@ -30,10 +30,9 @@ pub(crate) fn execute(
     stmt: &UpdateStatement,
     params: &Params,
 ) -> Result<u32, ExecError> {
-    // Core's order: the collection first (a missing one is VELES-002 even
-    // when a `$name` is unbound too), then the `SET` list.
+    // The admission has answered for the collection and the WHERE's shape,
+    // in core's order: only then is a `$name` bound.
     let store = db.get_shared_store(&stmt.table)?;
-    velesdb_core::velesql::check_dml_where("UPDATE", stmt.where_clause.as_ref())?;
     let assignments = velesdb_core::velesql::bind_update_assignments(&stmt.assignments, params)?;
     let indices = collect_matching_indices(&store, stmt.where_clause.as_ref(), params)?;
     let column = crate::store_search::query_vector_target(&stmt.table, store.borrow().dimension)

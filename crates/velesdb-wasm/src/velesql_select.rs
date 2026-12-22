@@ -41,13 +41,10 @@ pub(crate) fn execute(
     query: &Query,
     params: &Params,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // The read gate has been asked about every collection the statement
-    // reads (`velesql_exec::execute`).
+    // The statement was admitted (`velesql_admission::admit`): its reads
+    // past the gate, its shape one the code below runs.
     check_query_vectors(db, &query.select, params)?;
 
-    if !query.let_bindings.is_empty() {
-        return Err(ExecError::refused("LET bindings are not supported in WASM"));
-    }
     if !query.select.joins.is_empty() {
         let rows = crate::velesql_join::joined_rows(db, &query.select, params)?;
         return finalize(db, &query.select, rows, params);
@@ -78,13 +75,14 @@ fn with_base_columns(select: &SelectStatement) -> std::borrow::Cow<'_, SelectSta
 /// DISTINCT / ORDER BY / OFFSET / LIMIT but not projected, so the compound
 /// keys and combines them (`velesdb_core::velesql::execute_compound`).
 ///
-/// The caller has asked the read gate about every operand
-/// (`velesql_exec::execute`) before running the first one.
+/// Every operand was admitted, its read gate asked, before the first runs
+/// (`velesql_admission::admit`).
 ///
 /// # Errors
 ///
-/// What [`execute`] refuses past the gate, and an operand that joins or
-/// aggregates: its rows are not points a set operation can combine here.
+/// What reading the operand's rows refuses. It joins and aggregates nothing
+/// (`velesql_admission`): such rows are not points a set operation can
+/// combine here.
 pub(crate) fn execute_operand(
     db: &mut DatabaseInner,
     query: &Query,
@@ -92,17 +90,6 @@ pub(crate) fn execute_operand(
     rank_inputs: &[String],
 ) -> Result<Vec<SearchResult>, ExecError> {
     check_query_vectors(db, &query.select, params)?;
-    if !query.let_bindings.is_empty() {
-        return Err(ExecError::refused("LET bindings are not supported in WASM"));
-    }
-    if !query.select.joins.is_empty()
-        || velesql_aggregate::needs_aggregation_pipeline(&query.select)
-    {
-        return Err(ExecError::refused(
-            "a JOIN or an aggregation in a UNION / INTERSECT / EXCEPT operand is not \
-             supported in WASM",
-        ));
-    }
     let rows = scan(db, &with_base_columns(&query.select), params)?;
     let store = db.get_shared_store(&query.select.from)?;
     let borrowed = store.borrow();
@@ -140,17 +127,14 @@ pub(crate) fn metric_direction(
         .higher_is_better())
 }
 
-/// The rows a SELECT keeps, by a fused, a vector or a plain scan, once its
-/// vector predicates pass the validation core applies
-/// ([`velesdb_core::velesql::validate_vector_predicates`]).
+/// The rows a SELECT keeps, by a fused, a sparse, a vector or a plain scan;
+/// its admission has refused the vector predicates none of them runs
+/// (`velesql_admission`).
 fn scan(
     db: &mut DatabaseInner,
     stmt: &SelectStatement,
     params: &Params,
 ) -> Result<Vec<OwnedScanRow>, ExecError> {
-    if let Some(cond) = stmt.where_clause.as_ref() {
-        velesdb_core::velesql::validate_vector_predicates(cond)?;
-    }
     if let Some(vfs) = crate::velesql_fused::find_fused_search(stmt.where_clause.as_ref()) {
         crate::velesql_fused::execute_fused_search(db, stmt, vfs, params)
     } else if let Some(svs) = crate::velesql_sparse::find_sparse_search(stmt.where_clause.as_ref())
@@ -351,7 +335,6 @@ fn execute_vector_search(
     vector_search: &VectorSearch,
     params: &Params,
 ) -> Result<Vec<OwnedScanRow>, ExecError> {
-    refuse_fusion_beside_a_near(stmt)?;
     let store = db.get_shared_store(&stmt.from)?;
     let borrowed = store.borrow();
     let query_vec = resolve_query_vector(vector_search, params)?;
@@ -360,23 +343,6 @@ fn execute_vector_search(
     let residual_without_vector = strip_vector_search(stmt.where_clause.as_ref());
     let filters = WhereFilters::build(db, stmt, params, Some(residual_without_vector))?;
     collect_vector_rows(&scored, &borrowed, &filters, params)
-}
-
-/// Refuses the one `USING FUSION` that core's validator lets through to a
-/// single `NEAR`: the one whose second branch is a text `MATCH`. A lone
-/// `NEAR` is refused before (V012), a second `NEAR` too (V023), and a
-/// `SPARSE_NEAR` runs its own fusion (`velesql_sparse`). This engine has no
-/// text search to fuse with, and says so whether or not a row would have
-/// reached the `MATCH`.
-fn refuse_fusion_beside_a_near(stmt: &SelectStatement) -> Result<(), ExecError> {
-    if stmt.fusion_clause.is_none() {
-        return Ok(());
-    }
-    Err(ExecError::refused(
-        "USING FUSION over a vector NEAR and a text MATCH is not available in the browser \
-         engine: it runs no BM25 text search to fuse with. Remove the MATCH and the USING \
-         FUSION clause, or fuse a NEAR with a SPARSE_NEAR",
-    ))
 }
 
 /// The `NEAR` query vector, bound, with only finite components as core's

@@ -41,18 +41,18 @@
 //! feature so JavaScript callers can react without parsing the SQL themselves.
 //!
 //! Semantic validation is core's: every statement goes through the same
-//! [`QueryValidator`] that `Database::execute_query` runs, so a query core
+//! [`QueryValidator`](velesdb_core::velesql::QueryValidator) that `Database::execute_query` runs, so a query core
 //! refuses is refused here too rather than answered with a result core never
 //! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
-use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator, ReadAccess};
+use velesdb_core::velesql::{DmlStatement, Parser, Query};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_result::{classify_query, QueryResult, QueryResultRow};
 use crate::velesql_value::{parse_params, Params};
 use crate::{
-    velesql_admin, velesql_ddl, velesql_delete, velesql_graph, velesql_insert,
+    velesql_admin, velesql_admission, velesql_ddl, velesql_delete, velesql_graph, velesql_insert,
     velesql_introspection, velesql_select, velesql_setops, velesql_update,
 };
 
@@ -68,7 +68,7 @@ pub(crate) fn execute(
 ) -> Result<QueryResult, ExecError> {
     let parsed = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
     let params = parse_params(params_json)?;
-    admit(db, &parsed, &params)?;
+    velesql_admission::admit(db, &parsed, &params)?;
 
     let kind = classify_query(&parsed);
     match dispatch(db, &parsed, &params)? {
@@ -149,78 +149,6 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
             "Unsupported DML variant in WASM: {dml:?}"
         ))),
     }
-}
-
-/// Whether the executor runs `query`, decided before anything runs — the one
-/// admission every statement passes, the read an `EXPLAIN` carries with it
-/// (each step below reads it through the `EXPLAIN`), so `EXPLAIN` plans
-/// nothing the executor would refuse to run:
-///
-/// 1. core's semantic validation ([`QueryValidator`]);
-/// 2. the features this executor does not run ([`reject_unsupported_top_level`]);
-/// 3. the read gate, asked about every read the statement makes — the rows an
-///    `UPDATE` or a `DELETE` selects and the edge a `DELETE EDGE` removes
-///    with them — before any collection is looked up (audit F-5.4, #1392):
-///    the executors below read past it, and a refused write writes nothing;
-/// 4. core's rule for a read naming a collection that does not exist
-///    ([`Query::ensure_reads_exist`], `VELES-002`), after the gate, so a
-///    refused caller learns nothing about which collections exist;
-/// 5. a scalar subquery, which this executor does not resolve.
-///
-/// # Errors
-///
-/// The first refusal, in that order.
-fn admit(db: &DatabaseInner, query: &Query, params: &Params) -> Result<(), ExecError> {
-    QueryValidator::validate(query).map_err(velesdb_core::Error::from)?;
-    reject_unsupported_top_level(query)?;
-    db.check_statement_access(query, params)?;
-    query.ensure_reads_exist(params, |read| {
-        db.contains(read.collection)
-            || (read.access == ReadAccess::GraphTraversal
-                && db.get_graph_store(read.collection).is_some())
-    })?;
-    if query.has_subquery() {
-        return Err(ExecError::refused(
-            "scalar subqueries are not supported by the WASM executor: run the subquery \
-             first and pass its value as a parameter",
-        ));
-    }
-    Ok(())
-}
-
-/// Rejects top-level features that the executor cannot handle yet.
-fn reject_unsupported_top_level(query: &Query) -> Result<(), ExecError> {
-    // An EXPLAIN shows no plan for a statement this executor refuses to run.
-    if let Some(explained) = query.explained() {
-        reject_unsupported_top_level(explained)?;
-    }
-    if query.is_train() {
-        return Err(ExecError::refused(
-            "TRAIN QUANTIZER requires the persistence feature; not available in WASM",
-        ));
-    }
-    reject_time_budget(query)
-}
-
-/// Refuses `WITH (timeout_ms = N)`, on the statement or on an operand of
-/// its compound: a statement runs to completion on the calling thread and
-/// this executor keeps no clock, so the option would be accepted and bound
-/// nothing. The recall hints (`mode`, `quality`, `ef_search`, `rerank`) are
-/// accepted, their values checked as core checks them: every search here is
-/// exact, which meets any of them.
-fn reject_time_budget(query: &Query) -> Result<(), ExecError> {
-    let operands = query.compound.iter().flat_map(|c| &c.operations);
-    let named = std::iter::once(&query.select)
-        .chain(operands.map(|(_, select)| select))
-        .filter_map(|select| select.with_clause.as_ref())
-        .any(|with| with.get("timeout_ms").is_some());
-    if named {
-        return Err(ExecError::refused(
-            "WITH (timeout_ms = ...) is not available in the browser engine: a statement \
-             runs to completion on the calling thread, with no time budget. Remove the option",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

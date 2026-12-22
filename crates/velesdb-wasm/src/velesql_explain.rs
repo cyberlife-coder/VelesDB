@@ -11,7 +11,7 @@
 //! `estimated_rows`, `estimation_method`).
 //!
 //! `EXPLAIN` answers as the read it explains would: the statement has passed
-//! the executor's one admission (`velesql_exec::execute`) — the read gate,
+//! the executor's one admission (`velesql_admission::admit`) — the read gate,
 //! core's rule for a read naming a collection that does not exist
 //! (`Query::ensure_reads_exist`, `VELES-002`, a scalar subquery's `FROM`
 //! included), and the refusal of what this executor does not run — so it
@@ -100,7 +100,7 @@ fn step_rows(db: &DatabaseInner, query: &Query) -> Result<Vec<StepRow>, ExecErro
     // What the read answers before it reads a row — the read gate, a
     // collection it names that does not exist, a shape the executor does
     // not run — the statement's admission has answered
-    // (`velesql_exec::admit`), for the `EXPLAIN` as for the read itself.
+    // (`velesql_admission::admit`), for the `EXPLAIN` as for the read itself.
     velesdb_core::velesql::ensure_plannable(query)?;
     let plan = QueryPlan::from_query(query);
     let mut rows: Vec<StepRow> = plan

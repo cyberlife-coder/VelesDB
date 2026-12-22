@@ -3,7 +3,7 @@
 //!
 //! `executeQuery` returns one alias-keyed object per row and leaves the
 //! RETURN projection to the caller. This module runs the same MATCH (same
-//! read gate, same walk, same ORDER BY and LIMIT) and shapes each row the
+//! admission, same walk, same ORDER BY and LIMIT) and shapes each row the
 //! way core's `project_properties` does, reusing core's own RETURN item
 //! parser so both builds read RETURN alike:
 //!
@@ -90,7 +90,7 @@ fn parse_match(sql: &str) -> Result<velesdb_core::velesql::Query, ExecError> {
     Ok(query)
 }
 
-/// The rows of the MATCH `query`, behind its read gate, in core's shape.
+/// The rows of the MATCH `query`, once admitted, in core's shape.
 fn match_rows(
     db: &mut DatabaseInner,
     query: &velesdb_core::velesql::Query,
@@ -102,7 +102,7 @@ fn match_rows(
             "executeMatch runs MATCH statements only; use executeQuery",
         ));
     };
-    let candidates = crate::velesql_graph::match_candidates_gated(db, query, params, scoring)?;
+    let candidates = crate::velesql_graph::admitted_match_candidates(db, query, params, scoring)?;
     Ok(candidates
         .iter()
         .map(|c| core_row(c, &clause.return_clause))

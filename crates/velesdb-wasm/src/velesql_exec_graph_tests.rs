@@ -1244,8 +1244,8 @@ fn test_bdd_match_multi_pattern_returns_clear_error() {
     clause.patterns.push(second);
     assert_eq!(clause.patterns.len(), 2, "test fixture pre-condition");
 
-    let err = crate::velesql_graph::execute_match(
-        &mut db,
+    let err = crate::velesql_admission::admit(
+        &db,
         &parsed,
         &crate::velesql_value::parse_params(None).expect("test: params"),
     );

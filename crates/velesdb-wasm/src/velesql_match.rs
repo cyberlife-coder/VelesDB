@@ -4,8 +4,8 @@
 //! cap. A single pattern of any fixed length is expanded depth-first, one
 //! relationship per step, with core's relationship-isomorphism rule: an edge
 //! is traversed at most once per matched path. Multi-pattern MATCH and
-//! variable-length relationships (`[*1..3]`) are rejected with a clear
-//! message.
+//! variable-length relationships (`[*1..3]`) are refused by the statement's
+//! admission (`velesql_admission`).
 
 use velesdb_core::velesql::{
     Condition, Direction, GraphPattern, MatchClause, NodePattern, Query, RelationshipPattern,
@@ -26,13 +26,11 @@ use velesdb_core::distance::rank_scores;
 
 /// Runs a MATCH and returns its rows as ordered, limited candidates — the
 /// alias-keyed row together with what it binds
-/// ([`crate::velesql_match_orderby::MatchBinding`]). The read gate is in
-/// front of every caller: `executeQuery` asks it about each statement
-/// (`velesql_exec::execute`), `executeMatch` through
-/// [`crate::velesql_graph::match_candidates_gated`].
-///
-/// Only single-pattern MATCH is supported in the WASM executor
-/// ([`single_pattern_clause`]).
+/// ([`crate::velesql_match_orderby::MatchBinding`]). Every caller has had the
+/// statement admitted ([`crate::velesql_admission::admit`]), its read gate
+/// asked: `executeQuery` with each statement, `executeMatch` through
+/// [`crate::velesql_graph::admitted_match_candidates`]. The clause therefore
+/// holds one pattern, of fixed length; one without a pattern has no row.
 ///
 /// A `vector NEAR` in WHERE ranks the rows as a request vector does: core's
 /// rule ([`velesdb_core::velesql::match_near`]) says which one, and the walk
@@ -43,9 +41,12 @@ pub(crate) fn match_candidates(
     params: &Params,
     scoring: Option<&MatchScoring>,
 ) -> Result<Vec<MatchCandidate>, ExecError> {
-    let Some(clause) = single_pattern_clause(query)? else {
-        return Ok(Vec::new());
+    let Some(clause) = query.match_clause.as_ref() else {
+        return Err(velesdb_core::Error::Internal("MATCH clause missing".to_string()).into());
     };
+    if clause.patterns.is_empty() {
+        return Ok(Vec::new());
+    }
     // Inline pattern properties take the caller's `$name` values, as in core.
     let clause = &velesdb_core::velesql::bind_match_clause(clause, params)?;
     validate_pattern(&clause.patterns[0])?;
@@ -65,27 +66,6 @@ pub(crate) fn match_candidates(
         &MatchNodes::new(&graph, points.as_deref()),
         annotations,
     )
-}
-
-/// The clause of a MATCH with one pattern; `None` for a MATCH without a
-/// pattern, which has no row.
-///
-/// A query with several comma-separated patterns (e.g.
-/// `MATCH (a:X), (b:Y) RETURN a, b`) surfaces a clear error so callers
-/// know to use the persistent core backend (Devin Review Finding K) —
-/// rather than silently dropping all patterns after the first.
-fn single_pattern_clause(query: &Query) -> Result<Option<&MatchClause>, ExecError> {
-    let Some(clause) = query.match_clause.as_ref() else {
-        return Err(velesdb_core::Error::Internal("MATCH clause missing".to_string()).into());
-    };
-    if clause.patterns.len() > 1 {
-        return Err(ExecError::refused(format!(
-            "Multi-pattern MATCH is not yet supported in WASM ({} patterns in this query). \
-             Use a single pattern or use core (persistence-enabled) for multi-pattern MATCH.",
-            clause.patterns.len()
-        )));
-    }
-    Ok((!clause.patterns.is_empty()).then_some(clause))
 }
 
 /// One MATCH over its bound clause: what the walk reads and what ranks its
@@ -165,12 +145,11 @@ fn sort_by_score(candidates: &mut [MatchCandidate], higher_is_better: bool) {
     candidates.sort_by(|a, b| rank_scores(key(a), key(b), higher_is_better));
 }
 
-/// Rejects pattern shapes this executor would otherwise misread. The first
-/// two are invariants of the parser, which builds no such pattern: a pattern
-/// without a node is refused with core's own error for it (its walk's
-/// `Error::Query`), one whose relationships do not link its nodes — a shape
-/// core has no rule for — is an `Error::Internal`, as the other invariants
-/// of this executor are. The third names what WASM does not run.
+/// Checks the parser's invariants the walk indexes by, which no parsed
+/// pattern breaks: a pattern without a node is refused with core's own error
+/// for it (its walk's `Error::Query`), one whose relationships do not link
+/// its nodes — a shape core has no rule for — is an `Error::Internal`, as the
+/// other invariants of this executor are.
 fn validate_pattern(pattern: &GraphPattern) -> Result<(), ExecError> {
     if pattern.nodes.is_empty() {
         return Err(velesdb_core::Error::pattern_without_node().into());
@@ -183,12 +162,6 @@ fn validate_pattern(pattern: &GraphPattern) -> Result<(), ExecError> {
             pattern.relationships.len()
         ))
         .into());
-    }
-    if pattern.relationships.iter().any(|rel| rel.range.is_some()) {
-        return Err(ExecError::refused(
-            "Variable-length relationships (e.g. [*1..3]) are not yet supported in WASM. \
-             Spell the hops out, or use core (persistence-enabled).",
-        ));
     }
     Ok(())
 }

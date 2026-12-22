@@ -88,6 +88,7 @@ mod vector_store;
 mod vector_store_persistence;
 mod velesql;
 mod velesql_admin;
+mod velesql_admission;
 mod velesql_aggregate;
 mod velesql_ddl;
 mod velesql_delete;

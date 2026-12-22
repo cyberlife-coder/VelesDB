@@ -114,7 +114,7 @@ impl SparseQuery<'_> {
 /// The store's sparse index, the one a `SPARSE_NEAR` names: WASM keeps a
 /// single, default, index per store. A missing one is refused with core's
 /// refusal ([`velesdb_core::Error::sparse_index_not_found`], VELES-009).
-fn sparse_index<'a>(
+pub(crate) fn sparse_index<'a>(
     store: &'a StoreState,
     svs: &SparseVectorSearch,
 ) -> Result<&'a SparseIndex, ExecError> {

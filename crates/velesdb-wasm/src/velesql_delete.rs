@@ -18,8 +18,6 @@ pub(crate) fn execute(
     params: &Params,
 ) -> Result<u32, ExecError> {
     let store = db.get_shared_store(&stmt.table)?;
-    // Core's order: the WHERE's shape before any `$name` is bound.
-    velesdb_core::velesql::check_dml_where("DELETE", Some(&stmt.where_clause))?;
     let to_remove = collect_matching_indices(&store, Some(&stmt.where_clause), params)?;
     let ids: Vec<u64> = {
         let borrowed = store.borrow();

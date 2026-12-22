@@ -3284,6 +3284,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`EXPLAIN` in WASM refuses every shape its run refuses, and a run refuses
+  it whatever the collection holds** (WASM, 2026-12-22). `EXPLAIN` planned a
+  graph or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate,
+  a variable-length relationship, a `SPARSE_NEAR` on a store with no sparse
+  index, a `SELECT EDGES` predicate other than `=`, and other statements the
+  run then refused; and over an empty collection some of them ran and
+  answered no row. After: one admission decides a statement's shape before
+  a row is read, for the run, its `EXPLAIN` and `executeMatch`, with the same
+  code and words. A `NEAR` or a `similarity()` threshold over joined rows is
+  now refused as such, where the message named an internal dispatcher.
+
 - **A statement naming a collection that does not exist answers `VELES-002`
   when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
   `MATCH` that named no target and annotated a node with a missing
