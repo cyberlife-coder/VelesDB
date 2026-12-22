@@ -263,7 +263,10 @@ collection is created or written to: a document without an embedding (for a
 collection the write creates), an embedding that is not of the collection's
 length (`velesdb.DimensionMismatchError`, also on velesdb 8.2.0's streaming
 channel, which answered "streaming is not configured"), a `batch_size` below
-1. When the engine refuses the first write into a collection the call created
+1. On a stored collection the `DuplicatePolicy` picks the documents first,
+and only those it writes are checked: under `SKIP` a stored document given
+again with an embedding of another length is skipped, and `FAIL` names the
+duplicate. When the engine refuses the first write into a collection the call created
 (a value that is not finite, for instance), that collection is dropped again;
 a stored collection is never dropped.
 

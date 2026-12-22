@@ -39,7 +39,6 @@ __all__ = [
     "documents_to_points",
     "flush_stream_batches",
     "refuse_before_writing",
-    "refuse_unwritable",
     "resolve_survivors_for_policy",
     "row_writer",
 ]
@@ -272,6 +271,8 @@ def refuse_before_writing(
 ) -> None:
     """Refuse, before the collection is created or written to, what it cannot store.
 
+    *documents* are those the write stores: a ``DuplicatePolicy`` has picked
+    them. What no collection keeps comes first (:func:`refuse_unwritable`).
     *stored* is the stored collection, or ``None`` when the write creates a
     vector collection of *dimension*. A document without an embedding is
     refused for a collection the write creates (a stored one refuses it in
@@ -281,9 +282,11 @@ def refuse_before_writing(
     one with "streaming is not configured".
 
     Raises:
-        ValueError: a document without an embedding, for a new collection.
+        ValueError: a document no collection keeps whole, or one without an
+            embedding, for a new collection.
         velesdb.DimensionMismatchError: an embedding of another length.
     """
+    refuse_unwritable(documents)
     if stored is not None and stored.is_metadata_only():
         return
     if stored is None:
@@ -353,7 +356,7 @@ def resolve_survivors_for_policy(
     documents: List[Document],
     int_id_map: Dict[int, str],
     policy: DuplicatePolicy,
-) -> Optional[List[Document]]:
+) -> List[Document]:
     """Apply *policy* to *documents* against the collection's existing points.
 
     Shared by :meth:`VelesDBDocumentStore.write_documents` and
@@ -363,16 +366,14 @@ def resolve_survivors_for_policy(
     ``stream_insert``).
 
     Returns:
-        The list of documents to write, or ``None`` when ``policy`` is
-        ``SKIP`` and every incoming document already exists (caller should
-        return 0 without touching the collection).
+        The documents to write: none when ``policy`` is ``SKIP`` and every
+        incoming document already exists.
     """
     if policy == DuplicatePolicy.FAIL:
         _enforce_fail_policy(col, int_id_map)
         return documents
     if policy == DuplicatePolicy.SKIP:
-        survivors = _filter_skip_policy(col, int_id_map, documents)
-        return survivors or None
+        return _filter_skip_policy(col, int_id_map, documents)
     return documents
 
 

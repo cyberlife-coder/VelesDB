@@ -2702,6 +2702,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `velesdb.DimensionMismatchError` on both bindings;
   - `batch_size`.
 
+  On a stored collection the `DuplicatePolicy` picks the documents first,
+  and only those it writes are checked: `SKIP` still skips a stored
+  document given again with an embedding the collection could not store,
+  and `FAIL` still names the duplicate.
+
   When the engine refuses the first write into a collection the call
   created, that collection is dropped again. A stored collection is never
   dropped.

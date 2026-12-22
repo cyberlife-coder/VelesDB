@@ -31,7 +31,6 @@ from haystack_velesdb.writes import (
     documents_to_points,
     flush_stream_batches,
     refuse_before_writing,
-    refuse_unwritable,
     require_documents,
     resolve_survivors_for_policy,
     row_writer,
@@ -372,7 +371,6 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             return 0
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
-        refuse_unwritable(documents)
 
         def send(col: Any, points: List[dict]) -> int:
             result = row_writer(col, streaming=False)(points)
@@ -420,17 +418,13 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         require_documents(documents)
         if not documents:
             return 0
-        refuse_unwritable(documents)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
 
-        def write(col: Any) -> int:
-            points = documents_to_points(
-                documents, sparse_by_id, collection=col, collection_name=self._collection_name
-            )
+        def send(col: Any, points: List[dict]) -> int:
             row_writer(col, streaming=True)(points)
             return len(points)
 
-        return self._write(documents, write, streaming=True)
+        return self._write(documents, sparse_by_id, send, streaming=True)
 
     def write_documents_streaming(
         self,
@@ -480,7 +474,6 @@ class VelesDBDocumentStore(CollectionAdminMixin):
             return 0
         documents, sparse_vectors = batch_under_policy(documents, sparse_vectors, policy)
         sparse_by_id = build_sparse_by_id(documents, sparse_vectors)
-        refuse_unwritable(documents)
 
         def send(col: Any, points: List[dict]) -> int:
             flush_stream_batches(row_writer(col, streaming=True), points, batch_size)
@@ -497,37 +490,41 @@ class VelesDBDocumentStore(CollectionAdminMixin):
         *,
         streaming: bool,
     ) -> int:
-        """Write the *documents* *policy* keeps through *send*, as :meth:`_write` does."""
+        """Write the *documents* *policy* keeps through *send*, as :meth:`_write` does.
+
+        A stored collection's documents are read first: what it cannot store
+        is asked of the documents this call writes, so one ``SKIP`` leaves
+        where it is cannot fail the batch, and ``FAIL`` names the duplicate.
+        """
         int_id_map = build_int_id_map(documents)
-
-        def write(col: Any) -> int:
-            survivors = resolve_survivors_for_policy(col, documents, int_id_map, policy)
-            if survivors is None:
-                return 0
-            points = documents_to_points(
-                survivors, sparse_by_id, collection=col, collection_name=self._collection_name
-            )
-            return send(col, points)
-
-        return self._write(documents, write, streaming=streaming)
+        stored = self._open_existing_collection()
+        kept = documents if stored is None else resolve_survivors_for_policy(
+            stored, documents, int_id_map, policy
+        )
+        return self._write(kept, sparse_by_id, send, streaming=streaming) if kept else 0
 
     def _write(
-        self, documents: List[Document], write: Callable[[Any], int], *, streaming: bool
+        self,
+        documents: List[Document],
+        sparse_by_id: Dict[str, dict],
+        send: Callable[[Any, List[dict]], int],
+        *,
+        streaming: bool,
     ) -> int:
-        """Run *write* on the collection, checked first and undone if refused.
+        """Send the points of *documents*, checked first and undone if refused.
 
-        What the collection cannot store is refused before it is created
-        (:func:`~haystack_velesdb.writes.refuse_before_writing`). When the
-        engine refuses the write of a collection this call created, that
-        collection is dropped again; a stored one is never dropped.
+        What the store or the collection cannot keep is refused before the
+        collection is created (:func:`~haystack_velesdb.writes.refuse_before_writing`).
+        When the engine refuses the write of a collection this call created,
+        that collection is dropped again; a stored one is never dropped.
         """
+        name = self._collection_name
         stored = self._open_existing_collection()
-        refuse_before_writing(
-            stored, documents, dimension=self._embedding_dim, collection_name=self._collection_name
-        )
+        refuse_before_writing(stored, documents, dimension=self._embedding_dim, collection_name=name)
         collection = self._get_collection()
         try:
-            return write(self._with_streaming(collection) if streaming else collection)
+            points = documents_to_points(documents, sparse_by_id, collection=collection, collection_name=name)
+            return send(self._with_streaming(collection) if streaming else collection, points)
         except BaseException:
             if stored is None:
                 self.delete_collection()
