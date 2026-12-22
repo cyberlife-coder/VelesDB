@@ -695,16 +695,12 @@ fn the_embedder_dominates_only_when_the_model_changes() {
 // GATE 2c — the ceiling, which is a CORRECTNESS bound and not a cost one
 // ---------------------------------------------------------------------------
 
-// The executor caps how far an `OFFSET` walk can reach, and the cap is silent.
-// `compute_fetch_limit` asks the collection for `limit + offset` rows and clamps
-// that to `MAX_LIMIT` (100_000), then `apply_select_postprocessing` skips
-// `offset` of what came back. Past the cap the subtraction is the whole page, so
-// the query succeeds and returns nothing.
-//
-// That matters far more than the quadratic cost measured above. A slow walk is
-// merely slow; a walk that ends early while reporting success drops facts. The
-// completeness proof in this file ran on stores of eight facts and 2 000 facts —
-// both well under the cap — so it establishes nothing above it.
+// In 8.2.0 the executor cut `limit + offset` to 100_000 rows and answered a
+// page past it empty, reporting success: a walk that ends early that way drops
+// facts, which is worse than the quadratic cost measured above. An `ORDER BY id`
+// page now streams to its depth. The completeness proof in this file ran on
+// stores of eight facts and 2 000 facts, so it establishes nothing about that
+// depth: `past_the_ceiling_the_offset_walk_and_the_cursor_both_read_the_tail` does.
 
 // ---------------------------------------------------------------------------
 // GATE 3 — the cursor, which is the enumeration the rebuild should actually use

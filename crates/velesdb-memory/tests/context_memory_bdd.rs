@@ -10,8 +10,8 @@ mod common;
 
 use common::service;
 use velesdb_memory::context::{
-    CompilePolicy, CompileRequest, ContextAction, ContextCompiler, ContextFragment,
-    DeterministicReranker, MediaRef, MemoryScope, WorkingContext,
+    CompilePolicy, CompileRequest, CompiledContext, ContextAction, ContextCompiler,
+    ContextFragment, DeterministicReranker, MediaRef, MemoryScope, WorkingContext,
 };
 use velesdb_memory::{ErrorCategory, FusionOptions, HashEmbedder, MemoryService};
 
@@ -978,14 +978,23 @@ fn test_importance_recency_field_recent_memory_leads_over_older_one() {
     );
 }
 
+/// `memory` is compiled in, on a graph contribution alone.
+fn assert_owed_to_the_graph(out: &CompiledContext, memory: u64) {
+    let decision = out.decisions.iter().find(|d| d.memory_id == Some(memory));
+    let decision = decision.expect("test: the memory is compiled in");
+    assert!(
+        decision.reason.contains("(vector 0.00, graph 1.00)") && decision.relevance > 0.0,
+        "{decision:?}"
+    );
+}
+
 #[test]
 fn test_importance_zero_weights_output_is_byte_identical_to_the_committed_golden() {
-    // Given the scenario the 0.8.0 golden was captured on: dated memories,
-    // a relate chain, and a heavily reinforced fact. The two deploy facts
-    // tie on the vector score (same length, the same three query words),
-    // and a tie goes to the lower id, here the older fact's, so that fact
-    // seeds the graph walk and leads; 0.8.0 left that order unspecified,
-    // and the golden was captured again for the stated one
+    // Given the memories the 0.8.0 golden was captured on: two dated deploy
+    // facts, a relate chain, and a heavily reinforced fact. The query holds
+    // four words of the newer deploy fact and three of the older one, so
+    // the newer one alone is the nearest: it seeds the graph walk, which
+    // reaches the fact it is related to
     let (_dir, svc) = service();
     let old_id = svc
         .remember(
@@ -1016,7 +1025,7 @@ fn test_importance_zero_weights_output_is_byte_identical_to_the_committed_golden
     // When compiling with BOTH importance weights at zero (the recency
     // field may even be named — a zero weight keeps it inert)
     let mut req = request(
-        "deploy pipeline clippy checks",
+        "deploy pipeline clippy tests",
         vec![fragment("Session note: user asked about CI.")],
         10_000,
     );
@@ -1028,16 +1037,16 @@ fn test_importance_zero_weights_output_is_byte_identical_to_the_committed_golden
     let compiler = ContextCompiler::new(CompilePolicy::default());
     let out = svc.compile_context(&compiler, &req).expect("compile");
 
-    // Then the serialized output matches the committed golden byte for byte
+    // Then the related fact owes its place to the graph alone, and the
+    // serialized output matches the committed golden byte for byte
+    assert_owed_to_the_graph(&out, fix);
     let actual = serde_json::to_value(&out).expect("serialize");
     let golden: serde_json::Value =
         serde_json::from_str(include_str!("golden/context/compile_importance_zero.json"))
             .expect("parse committed golden");
     assert_eq!(
-        actual,
-        golden,
-        "zero importance weights must reproduce the golden output exactly — actual:\n{}",
-        serde_json::to_string_pretty(&actual).expect("pretty")
+        actual, golden,
+        "zero importance weights must reproduce the golden output exactly — actual:\n{actual:#}"
     );
 }
 
