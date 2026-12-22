@@ -6,7 +6,7 @@
 //! - Helper functions `read_u32_field` / `read_u64_field`
 
 use super::distance::DistanceEngine;
-use super::graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
+use super::graph::{Layers, NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
 use super::layer::Layer;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -537,7 +537,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         let loaded = Self {
             distance,
             vectors: parking_lot::RwLock::new(vectors),
-            layers: parking_lot::RwLock::new(graph.layers),
+            layers: Layers::new(graph.layers),
             entry_point: std::sync::atomic::AtomicUsize::new(entry_point),
             max_layer: std::sync::atomic::AtomicUsize::new(graph.max_layer),
             promotion: parking_lot::Mutex::new(()),

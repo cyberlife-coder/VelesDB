@@ -8,10 +8,12 @@
 //! - `insert`: Vector insertion and layer growth
 //! - `search`: k-NN search, multi-entry search, and layer-level search
 //! - `neighbors`: Neighbor selection (VAMANA diversification) and bidirectional connections
+//! - `layers`: The layers and their lock, whose accessors record its rank
 //! - `anchors`: Reachability anchors, one protected base-layer in-edge per node (#2259)
 
 mod anchors;
 mod insert;
+mod layers;
 pub(crate) mod locking;
 mod neighbors;
 mod reorder;
@@ -25,8 +27,6 @@ mod search;
 pub(crate) use search::ResumableSearch;
 #[cfg(test)]
 mod csr_freshness_tests;
-#[cfg(test)]
-mod layers_access_tests;
 mod search_pipeline;
 mod search_pools;
 mod search_state;
@@ -39,6 +39,7 @@ mod gpu_search;
 use super::distance::DistanceEngine;
 use super::layer::Layer;
 use crate::perf_optimizations::ContiguousVectors;
+pub(in crate::index::hnsw::native) use layers::Layers;
 use locking::{record_lock_acquire, record_lock_release, LockRank};
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -73,7 +74,7 @@ pub struct NativeHnsw<D: DistanceEngine> {
     /// `None` until the first vector is inserted (dimension is inferred lazily).
     pub(in crate::index::hnsw::native) vectors: RwLock<Option<ContiguousVectors>>,
     /// Hierarchical layers (layer 0 = bottom, dense connections)
-    pub(in crate::index::hnsw::native) layers: RwLock<Vec<Layer>>,
+    pub(in crate::index::hnsw::native) layers: Layers,
     /// Entry point for search (highest layer node).
     ///
     /// Stores `NO_ENTRY_POINT` (`usize::MAX`) when the index is empty.
@@ -429,7 +430,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         Self {
             distance,
             vectors: RwLock::new(vectors),
-            layers: RwLock::new(vec![Layer::new_base(
+            layers: Layers::new(vec![Layer::new_base(
                 crate::index::hnsw::params::presized_elements(max_elements),
             )]),
             entry_point: AtomicUsize::new(NO_ENTRY_POINT),
@@ -625,17 +626,16 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         self.with_layers_read(|layers| layers[0].csr_probe())
     }
 
-    /// Executes a closure with a layers read snapshot and tracked lock rank.
+    /// Executes a closure with a layers read snapshot; [`Layers`] tracks its
+    /// lock rank.
     #[inline]
     pub(in crate::index::hnsw::native) fn with_layers_read<R>(
         &self,
         f: impl FnOnce(&[Layer]) -> R,
     ) -> R {
-        record_lock_acquire(LockRank::Layers);
         let layers = self.layers.read();
         let result = f(&layers);
         drop(layers);
-        record_lock_release(LockRank::Layers);
         result
     }
 

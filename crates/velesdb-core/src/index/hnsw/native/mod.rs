@@ -68,7 +68,8 @@ pub use graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
 pub(crate) use graph::locking::{holds_lock as hnsw_holds_lock, LockRank as HnswLockRank};
 // Test-only re-exports: only `gpu_csr` tests need to synthesise a held
 // layers rank. Production code inside `native/` acquires ranks through
-// the `with_*` helpers, never via these symbols directly.
+// the `with_*` helpers and the `Layers` guards, never via these symbols
+// directly.
 #[cfg(all(test, feature = "gpu"))]
 pub(crate) use graph::locking::{
     record_lock_acquire as hnsw_record_lock_acquire,
