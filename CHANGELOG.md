@@ -3806,7 +3806,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result, whatever the `limit`; a `deadline` that passes during it returns
   the nodes discovered so far. The public `ParallelTraverser::dfs_parallel`,
   which no query path calls, ran a walk with the same defect and runs this
-  one from each start node.
+  one from each start node, without the 100 000-node bound: like
+  `bfs_parallel`, it is bounded by `max_depth` and `limit` alone.
 
 - **A limited graph traversal returns the same nodes whichever path
   answers, and after every reopen** (core, 2026-12-22). A collection reads

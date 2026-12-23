@@ -185,7 +185,7 @@ fn a_node_pending_many_times_does_not_exhaust_the_queue_bound() {
 /// edges.
 fn counted_dfs(store: &EdgeStore, source: u64, cfg: &TraversalConfig) -> (usize, usize) {
     let mut expansions = 0usize;
-    let results = super::traversal_dfs::dfs_traverse_with(source, cfg, |node| {
+    let results = super::traversal_dfs::dfs_traverse_with(source, cfg, usize::MAX, |node| {
         expansions += 1;
         let edges = store.get_outgoing(node).into_iter();
         edges.map(|edge| (edge.target(), edge.id()))

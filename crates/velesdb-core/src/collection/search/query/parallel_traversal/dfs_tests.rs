@@ -58,3 +58,22 @@ fn test_dfs_limit_counts_the_start_node() {
         assert_eq!(stats.raw_results, limit.clamp(1, 6), "limit {limit}");
     }
 }
+
+/// A hub with more spokes than a collection's DFS discovers nodes.
+#[test]
+fn test_dfs_reaches_past_the_visited_bound_of_a_collection() {
+    let spokes = crate::collection::graph::MAX_VISITED_SIZE as u64 + 5;
+    let adjacency = |node: u64| -> Vec<(u64, u64)> {
+        if node == 0 {
+            (1..=spokes).map(|spoke| (spoke, spoke)).collect()
+        } else {
+            vec![]
+        }
+    };
+    let traverser =
+        ParallelTraverser::with_config(ParallelConfig::new().with_max_depth(1).with_limit(300_000));
+    let (dfs, _) = traverser.dfs_parallel(&[0], adjacency);
+    let (bfs, _) = traverser.bfs_parallel(&[0], adjacency);
+    assert_eq!(dfs.len() as u64, spokes + 1, "the hub included");
+    assert_eq!(reached(&dfs), reached(&bfs));
+}

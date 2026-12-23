@@ -131,7 +131,8 @@ impl ParallelTraverser {
         (deduplicated, final_stats)
     }
 
-    /// Depth-first traversal from one start node, itself at depth 0.
+    /// Depth-first traversal from one start node, itself at depth 0. As in
+    /// [`Self::bfs_single`], `max_depth` alone bounds the nodes it discovers.
     fn dfs_single<F>(
         &self,
         start: u64,
@@ -143,7 +144,7 @@ impl ParallelTraverser {
     {
         let config = TraversalConfig::with_range(1, self.config.max_depth)
             .with_limit(self.config.limit.saturating_sub(1));
-        let reached = dfs_traverse_with(start, &config, |node| {
+        let reached = dfs_traverse_with(start, &config, usize::MAX, |node| {
             let neighbors = adjacency(node);
             stats.add_edges_traversed(neighbors.len());
             neighbors

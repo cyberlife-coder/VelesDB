@@ -36,7 +36,7 @@ pub fn dfs_traverse(
     config: &TraversalConfig,
 ) -> Vec<TraversalResult> {
     let rel_filter = &rel_filter(config);
-    dfs_traverse_with(source_id, config, |node| {
+    dfs_traverse_with(source_id, config, MAX_VISITED_SIZE, |node| {
         let edges = edge_store.get_outgoing(node).into_iter();
         edges.filter_map(move |edge| followed(edge, rel_filter))
     })
@@ -53,11 +53,11 @@ pub(crate) fn dfs_traverse_concurrent(
 ) -> Vec<TraversalResult> {
     let rel_filter = &rel_filter(config);
     if let Some(snapshot) = edge_store.traversal_snapshot() {
-        return dfs_traverse_with(source_id, config, |node| {
+        return dfs_traverse_with(source_id, config, MAX_VISITED_SIZE, |node| {
             snapshot.followed_edges(node, rel_filter)
         });
     }
-    dfs_traverse_with(source_id, config, |node| {
+    dfs_traverse_with(source_id, config, MAX_VISITED_SIZE, |node| {
         let edges = edge_store.get_outgoing(node).into_iter();
         edges.filter_map(move |edge| followed(&edge, rel_filter))
     })
@@ -76,11 +76,14 @@ fn followed(edge: &GraphEdge, rel_filter: &FxHashSet<&str>) -> Option<(u64, u64)
 /// The DFS loop, over any source of a node's outgoing edges.
 ///
 /// `edges_out` lists the `(target, edge_id)` the walk follows out of a node,
-/// and is asked only when that node is expanded. A deadline that passes ends
-/// the discovery; the nodes discovered by then are the partial result.
+/// and is asked only when that node is expanded. At most `max_nodes` nodes,
+/// the source included, are discovered; `usize::MAX` leaves `max_depth` the
+/// only bound. A deadline that passes ends the discovery; the nodes
+/// discovered by then are the partial result.
 pub(crate) fn dfs_traverse_with<I, F>(
     source_id: u64,
     config: &TraversalConfig,
+    max_nodes: usize,
     edges_out: F,
 ) -> Vec<TraversalResult>
 where
@@ -96,7 +99,7 @@ where
     let stop = || deadline_reached(config.deadline, &mut since_check);
     let bounds = WalkBounds {
         max_depth: config.max_depth,
-        max_nodes: MAX_VISITED_SIZE,
+        max_nodes,
     };
 
     let mut parent_map: FxHashMap<u64, (u64, u64)> = FxHashMap::default();
