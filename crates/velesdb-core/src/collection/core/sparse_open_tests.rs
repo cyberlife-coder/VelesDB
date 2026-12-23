@@ -256,3 +256,67 @@ fn an_open_finishes_a_move_aside_that_was_interrupted() {
         assert!(kept.is_file(), "{} is kept", kept.display());
     }
 }
+
+/// The entry 8.2.0 wrote for a point whose sparse vector had three indices
+/// and one value: three pairs declared, one there. It wrote its entries
+/// without a CRC; the point's own row is in the vector store.
+fn unpaired_entry(id: u64) -> Vec<u8> {
+    let mut entry = 37_u32.to_le_bytes().to_vec();
+    entry.push(1);
+    entry.extend_from_slice(&id.to_le_bytes());
+    entry.extend_from_slice(&3_u32.to_le_bytes());
+    entry.extend_from_slice(&7_u32.to_le_bytes());
+    entry.extend_from_slice(&1.0_f32.to_le_bytes());
+    entry
+}
+
+/// The ids the default sparse index posts under term 7.
+fn posted(collection: &Collection) -> Vec<u64> {
+    let postings = collection
+        .sparse_indexes()
+        .read()
+        .get("")
+        .map(|index| index.get_all_postings(7))
+        .unwrap_or_default();
+    let mut ids: Vec<u64> = postings.iter().map(|posting| posting.doc_id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// A database of 8.2.0 whose sparse WAL holds an entry that declares more
+/// pairs than it holds opens with every other row, moves nothing aside, and
+/// keeps the rows written since — with a snapshot under the WAL or not.
+#[test]
+fn a_sparse_wal_with_an_unpaired_entry_of_8_2_0_loses_no_other_row() {
+    for flushed in [false, true] {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let path = dir.path().to_path_buf();
+        let collection = Collection::create(path.clone(), 4, DistanceMetric::Cosine).expect("test");
+        collection.upsert([sparse_point(1, 7)]).expect("test: row");
+        if flushed {
+            collection.flush_full().expect("test: snapshot");
+        }
+        drop(collection);
+        let wal = dir.path().join("sparse.wal");
+        let mut bytes = std::fs::read(&wal).expect("test: the WAL");
+        bytes.extend_from_slice(&unpaired_entry(2));
+        std::fs::write(&wal, bytes).expect("test: written by 8.2.0");
+        crate::index::sparse::persistence::wal_append_upsert(
+            &wal,
+            3,
+            &SparseVector::new(vec![(7, 1.0)]),
+        )
+        .expect("test: the row behind it");
+
+        let opened = Collection::open(path.clone()).expect("test: open");
+        assert_eq!(posted(&opened), vec![1, 2, 3], "flushed {flushed}");
+        opened
+            .upsert([sparse_point(4, 7)])
+            .expect("test: a row since");
+        drop(opened);
+        let reopened = Collection::open(path).expect("test: reopen");
+        assert_eq!(posted(&reopened), vec![1, 2, 3, 4], "flushed {flushed}");
+        let aside = names_holding(dir.path(), ".unreadable-");
+        assert_eq!(aside, Vec::<String>::new(), "nothing was moved or cut");
+    }
+}

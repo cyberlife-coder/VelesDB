@@ -5,6 +5,7 @@
 use super::inverted_index::SparseInvertedIndex;
 use super::load_fault::LoadFault;
 use super::persistence_generation::{committed_generation_for_wal, WalBase};
+use super::persistence_unpaired::with_true_lengths;
 use super::types::SparseVector;
 use crate::error::{Error, Result};
 use crate::index::wal_appender::{appender_for, WalAppender, WalKind, WalTail};
@@ -15,8 +16,8 @@ use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-const WAL_OP_UPSERT: u8 = 0x01;
-const WAL_OP_DELETE: u8 = 0x02;
+pub(super) const WAL_OP_UPSERT: u8 = 0x01;
+pub(super) const WAL_OP_DELETE: u8 = 0x02;
 const WAL_HEADER_MAGIC: [u8; 4] = *b"VSWL";
 const WAL_HEADER_VERSION: u8 = 1;
 const WAL_HEADER_LEN: usize = 13;
@@ -511,8 +512,9 @@ fn replay_and_cut(
     // An entry that is whole by its frame and does not decode is not a torn
     // tail: the bytes are there, and they are not this index's. The index
     // is undecodable, and moved aside whole (STORAGE_FORMAT).
+    let read = with_true_lengths(data, start);
     let replayed =
-        wal_framing::replay_frames(data, start, APPEND_CTX, |body| apply_entry(body, index))
+        wal_framing::replay_frames(&read, start, APPEND_CTX, |body| apply_entry(body, index))
             .map_err(|corrupt| {
                 LoadFault::Undecodable(Error::SparseIndexError(
                     corrupt.describe(APPEND_CTX, wal_path),

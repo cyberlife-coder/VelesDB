@@ -20,6 +20,8 @@ pub(crate) mod persistence_generation;
 #[cfg(feature = "persistence")]
 mod persistence_tests;
 #[cfg(feature = "persistence")]
+mod persistence_unpaired;
+#[cfg(feature = "persistence")]
 pub(crate) mod persistence_wal;
 
 // Re-export all public types from the always-compiled sparse_index module.

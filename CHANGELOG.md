@@ -3108,6 +3108,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A sparse index 8.2.0 wrote an unpaired vector into opens with every
+  other row** (core, 2026-12-23). Before: 8.2.0 took a sparse vector with
+  more `indices` than `values`, wrote the pairs the two had in common and
+  declared one per index, so the next open read the entries behind it as
+  its pairs: 8.2.0 lost the rows behind it, and an open by this version
+  could take the misread entry for corruption and move the whole index
+  aside. After: a replay finds where such an entry ends — at the first of
+  its pairs' boundaries where another entry starts — and reads it with the
+  pairs it has and every entry behind it, those appended since included.
+  Unpaired as the last entry of the file, it cannot be told from one a crash
+  cut short, and goes as a torn tail does. The file is not rewritten, and
+  no entry with a CRC is read this way. See STORAGE_FORMAT.md, "Torn tail vs
+  mid-stream corruption".
+
 - **A vector or payload write the log refuses leaves nothing in it, and
   loses no later write** (core, 2026-12-23). Before: a `store` or
   `store_batch` of the vector store whose `vectors.wal` append failed

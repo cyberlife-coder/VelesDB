@@ -608,6 +608,17 @@ They share one replay rule:
 | A last frame cut short: too few bytes left for its length prefix, or for the body and the CRC the prefix declares; a frame that is no entry — it fails its CRC, or its body does not decode — whose bytes are zeros from some offset to the end of the file (its length reached the disk before all its bytes did, and the frames after it, if any, are zeros too); or a last frame that fails its CRC | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
 | Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes | Corruption — no crash leaves it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`, `bm25.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots) |
 
+A sparse WAL of 8.2.0 or earlier can hold one more kind of frame: an upsert
+that declares, in its length and in its count, more pairs than it holds,
+written for a vector with more indices than values. Such a frame carries no
+CRC, and the replay reads it with the pairs it has
+(`index::sparse::persistence_unpaired`): it ends at the first of its pairs'
+boundaries where another entry starts, which is an upsert whose length is
+that of the pairs it counts, a delete with such an entry or the end of the
+file behind it, or a frame that passes its CRC. When none starts before its
+declared end, the frame is read as declared, and as the last of the file it
+is a torn tail.
+
 ## Compaction (vectors.dat)
 
 `compact()` rewrites `vectors.dat` without deleted holes, under a staged
