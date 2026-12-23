@@ -4,6 +4,7 @@
 use super::super::{ConcurrentEdgeStore, CSR_REBUILD_WRITE_THRESHOLD};
 use crate::collection::graph::GraphEdge;
 use std::sync::Barrier;
+use std::time::Duration;
 
 /// Edges 1 -> 1001, 1 -> 1002, ...: the next `count` ones.
 fn fan_out(store: &ConcurrentEdgeStore, count: u64) {
@@ -106,4 +107,47 @@ fn the_neighbor_index_lists_a_target_once_per_source() {
     assert_eq!(store.get_neighbors(1), [1_001, 1_002, 1_003]);
     assert_eq!(store.get_neighbors(2), [1_002]);
     assert!(store.get_neighbors(3).is_empty());
+}
+
+/// A build that runs while a write is under way must not pass for one that
+/// holds it: a writer counts its change after making it, never before.
+#[test]
+fn a_write_overtaken_by_a_build_is_still_seen() {
+    let edge = || GraphEdge::new(900, 1, 1_900, "FAN").expect("test: valid edge");
+    assert_seen_after_an_overtaking_build("add", 4, |store| {
+        store.add_edge(edge()).expect("test: add edge");
+    });
+    assert_seen_after_an_overtaking_build("batch", 4, |store| {
+        assert_eq!(store.add_edges_batch(vec![edge()]), 1);
+    });
+    assert_seen_after_an_overtaking_build("remove", 2, |store| assert!(store.remove_edge(2)));
+    assert_seen_after_an_overtaking_build("node", 0, |store| store.remove_node_edges(1));
+}
+
+/// Parks `write` on `edge_ids`, before it changes a shard, runs a whole build,
+/// lets the write finish, and expects `degree` edges out of node 1.
+fn assert_seen_after_an_overtaking_build(
+    name: &str,
+    degree: usize,
+    write: impl Fn(&ConcurrentEdgeStore) + Sync,
+) {
+    let store = fan(3);
+    std::thread::scope(|scope| {
+        let parked = store.edge_ids.read();
+        let writer = scope.spawn(|| write(&store));
+        // Room for a writer that counts first to do so. A correct one is
+        // parked whatever the schedule, so none fails it.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!writer.is_finished(), "control: `{name}` is parked");
+        store.build_read_snapshot();
+        drop(parked);
+        writer.join().expect("test: no panic");
+    });
+    let reads = [
+        store.get_neighbors(1).len(),
+        store.outgoing_degree(1),
+        store.traverse_bfs(1, 1).len() - 1,
+        store.get_csr_snapshot().degree(1),
+    ];
+    assert_eq!(reads, [degree; 4], "`{name}` is seen by every read");
 }
