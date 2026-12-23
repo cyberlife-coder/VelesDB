@@ -39,6 +39,8 @@ import pytest
 import velesdb
 from velesdb_common import statements
 from velesdb_common.statements import SELECT_AND_MATCH, SELECT_ONLY, admit_collections, admit_read_statement, classify
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+from velesdb_test_remedies import ListsOnly, read_remedy
 
 OWN = "docs"
 COMMON = Path(statements.__file__).resolve().parent
@@ -48,34 +50,27 @@ RUNS = {
 }
 
 
-class _WithoutVerdicts:
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("read_collections", "is_aggregation"):
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
-
-
-class _ListsOnly(_WithoutVerdicts):
-    def read_collections(self) -> List[str]:
-        return [OWN]
-
-
-class _Malformed(_WithoutVerdicts):
+class _Malformed(WithoutVerdicts):
     def read_collections(self) -> Any:
         return "docs"
 
 
-def _parsed_as(monkeypatch, double) -> None:
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: double(real(query_str)))
+@pytest.fixture
+def fallback():
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 @pytest.fixture
-def fallback(monkeypatch):
-    _parsed_as(monkeypatch, _WithoutVerdicts)
+def lists_only():
+    with parsed_as(ListsOnly):
+        yield
+
+
+@pytest.fixture
+def malformed():
+    with parsed_as(_Malformed):
+        yield
 
 
 def _refusal(method: str, statement: str) -> str:
@@ -175,17 +170,14 @@ def test_classify_names_a_comment_as_the_reason_only_when_there_is_one(fallback)
     assert "'--'" in message and message.endswith(": write it without the '--' comment"), message
 
 
-def test_an_unclassified_aggregate_handed_to_query_names_aggregate(monkeypatch):
-    _parsed_as(monkeypatch, _ListsOnly)
-
+def test_an_unclassified_aggregate_handed_to_query_names_aggregate(lists_only):
     message = _refusal("query", "SELECTCOUNT(*) FROM docs")
 
     assert message.endswith(": put a space after SELECT (`SELECT COUNT`) and run it through aggregate()"), message
 
 
 @pytest.mark.parametrize("method, target", [("query", " and run it through aggregate()"), ("aggregate", ""), ("explain", "")])
-def test_an_edge_arrow_that_keeps_a_select_unclassified_is_remedied_as_an_arrow(monkeypatch, method, target):
-    _parsed_as(monkeypatch, _ListsOnly)
+def test_an_edge_arrow_that_keeps_a_select_unclassified_is_remedied_as_an_arrow(lists_only, method, target):
     statement = "SELECT COUNT(*) FROM docs WHERE MATCH (a)<--(b)"
 
     if method == "explain":  # it plans what it cannot classify
@@ -207,9 +199,7 @@ def test_an_edge_arrow_that_keeps_a_select_unclassified_is_remedied_as_an_arrow(
         ("query", "MATCH (a)-[:R]->(b) RETURN a LIMIT 5", False),
     ],
 )
-def test_a_malformed_engine_list_is_remedied_by_the_one_owner(monkeypatch, method, statement, engine):
-    _parsed_as(monkeypatch, _Malformed)
-
+def test_a_malformed_engine_list_is_remedied_by_the_one_owner(malformed, method, statement, engine):
     message = _refusal(method, statement)
 
     assert "read_collections() answered 'docs', not a list of collection names" in message, message
@@ -218,9 +208,7 @@ def test_a_malformed_engine_list_is_remedied_by_the_one_owner(monkeypatch, metho
     assert ", or " not in _remedy(message), message
 
 
-def test_a_malformed_engine_list_names_no_method_where_none_is_known(monkeypatch):
-    _parsed_as(monkeypatch, _Malformed)
-
+def test_a_malformed_engine_list_names_no_method_where_none_is_known(malformed):
     with pytest.raises(ValueError) as refused:
         admit_collections("match_query", "SELECT * FROM docs LIMIT 5", OWN)
 
@@ -350,8 +338,6 @@ def test_the_collection_parameter_is_remedied_by_one_change_chosen_by_the_name(p
     "remedy", ["remove the '--' comment", "run the statement through Database.execute_query"], ids=["comment", "engine"]
 )
 def test_the_follower_reads_a_remedy_as_one_change_and_nothing_after_it(remedy):
-    from velesdb_test_remedies import read_remedy
-
     assert read_remedy(f"query() refused it: {remedy}").key in ("comment", "engine")
     with pytest.raises(AssertionError, match="not one change"):
         read_remedy(f"query() refused it: {remedy}, or use a velesdb whose ParsedStatement has read_collections()")

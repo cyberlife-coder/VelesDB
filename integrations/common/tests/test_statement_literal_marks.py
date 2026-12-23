@@ -12,13 +12,10 @@ where it is a comment (or part of an edge arrow such as ``<--``, or, for
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 import velesdb
 
-from velesdb_common import statements
 from velesdb_common.statements import (
     READ,
     SELECT_AND_MATCH,
@@ -28,26 +25,16 @@ from velesdb_common.statements import (
     classify,
     lex,
 )
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
 
 OWN = "docs"
 
 
-class _WithoutVerdicts:
-    """The binding's parse with neither engine verdict: the fallback decides."""
-
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("read_collections", "is_aggregation"):
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
-
-
 @pytest.fixture(autouse=True)
-def fallback(monkeypatch):
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: _WithoutVerdicts(real(query_str)))
+def fallback():
+    """The binding names no collection a statement reads: the fallback decides."""
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 #: Each statement, and the text its literal or quoted name holds.
