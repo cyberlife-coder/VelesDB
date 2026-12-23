@@ -88,7 +88,7 @@ fn test_sparse_index_search_scored_length_mismatch_errors() {
         .search_scored(&[10, 20], &[1.0], 5)
         .expect_err("test: 2 indices vs 1 value must error");
     assert!(
-        err.contains("indices/values length mismatch"),
+        err.ends_with("Invalid vector: sparse vector has 2 indices but 1 values"),
         "error should describe the mismatch, got: {err}"
     );
 }
@@ -138,7 +138,7 @@ fn test_vector_store_search_sparse_scored_mismatch_propagates() {
         .search_sparse_scored(&[10, 20, 30], &[1.0], 5)
         .expect_err("test: 3 indices vs 1 value must error through the store");
     assert!(
-        err.contains("length mismatch"),
+        err.ends_with("Invalid vector: sparse vector has 3 indices but 1 values"),
         "store should surface the kernel's mismatch error, got: {err}"
     );
 }

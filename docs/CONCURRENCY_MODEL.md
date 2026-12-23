@@ -86,7 +86,7 @@ is at least `n / 1000` (integer division), between 1 and 512:
 | HNSW max layer | `AtomicUsize` + promotion `Mutex` | None on reads | Moves with the entry point, under the same lock |
 | Metrics counters | `AtomicU64` | None | Lock-free |
 | Edge ID registry | `RwLock<HashMap>` | Low | Global, for existence checks |
-| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild on dirty flag |
+| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild, current while its mutation count is the store's |
 | Quantizer (RaBitQ/SQ8) | `parking_lot::RwLock` | None (after training) | Write-once then read-only |
 | Code store (RaBitQ/SQ8) | `parking_lot::RwLock` | Low | Write per insert (held for one append) |
 | Training buffer (RaBitQ/SQ8) | `parking_lot::Mutex` | Low | Pre-training only |
@@ -137,6 +137,7 @@ const _: () = {
 When multiple locks are needed, acquire them in this order:
 
 ```
+0. the CSR build lock (snapshot builds only, never a writer)
 1. edge_ids (global registry)
 2. shards[0]
 3. shards[1]
@@ -920,53 +921,61 @@ neighbor access during BFS/DFS traversal.
    disk and after `flush()`.
 2. **Read**: `csr_snapshot().neighbors(source_id)` returns `&[u64]` -- a
    zero-copy slice into the contiguous target array.
-3. **Invalidate**: Every write operation (`add_edge`, `remove_edge`,
-   `remove_node_edges`) sets `csr_snapshot = None` and increments a
-   pending-write counter. Subsequent reads fall back to per-shard edge lookup
-   until the snapshot is rebuilt.
+3. **Outdate**: a write (`add_edge`, `remove_edge`, `remove_node_edges`)
+   drops the snapshot of an `EdgeStore`. On a `ConcurrentEdgeStore` it raises
+   the store's mutation count, which makes the published snapshot outdated.
+   Traversals read the shards until the snapshot is rebuilt.
 
-**Debounced rebuild** (#905): The actual O(N+E) CSR rebuild (which clones every
+**Debounced rebuild** (#905): the actual O(N+E) CSR rebuild (which clones every
 edge into a fresh `EdgeStore`) is **debounced** rather than run on the first
-read after any write. A mutation only flips the dirty flag and bumps
-`pending_writes`; the rebuild is deferred until the accumulated write count
-reaches `CSR_REBUILD_WRITE_THRESHOLD` (64). Batch writes count their full size
-toward the threshold. While dirty-but-below-threshold, reads remain correct by
-falling back to per-shard lookup — debouncing trades a slightly slower fallback
-read for avoiding a full rebuild on every interleaved read/write. A completed
-rebuild clears the dirty flag and resets the counter to 0.
+read after any write. A traversal rebuilds only once
+`CSR_REBUILD_WRITE_THRESHOLD` (64) mutations have been counted since the last
+build; a batch counts every edge it inserted. Below that, it reads the shards:
+debouncing trades a slightly slower read for avoiding a full rebuild on every
+interleaved read/write.
 
-**Thread safety** (ConcurrentEdgeStore): The read snapshot is **not** stored
-under the shard `RwLock`s. It lives in a lock-free `ArcSwap<CsrSnapshot>`
-(`csr_snapshot`) paired with an `AtomicBool` dirty flag (`csr_dirty`) and an
-`AtomicU64` write counter (`pending_writes`). Readers `load()` the current
-`Arc<CsrSnapshot>` with zero contention. Every mutation (`add_edge`,
-`remove_edge`, `remove_node_edges`) sets `csr_dirty` and bumps `pending_writes`;
-the rebuild is deferred (issue #905 debounce) and `store`s a fresh snapshot into
-the `ArcSwap`. Two rebuild paths clear the dirty flag under different
-guarantees, and both are correct:
+**Freshness** (`ConcurrentEdgeStore`, `edge_concurrent/csr_state.rs`): the
+snapshot is not stored under the shard `RwLock`s. It lives in an
+`ArcSwap<CsrSnapshot>`, read with one atomic load, beside one `AtomicU64` that
+counts the edge mutations. There is one rule, and one place that decides it:
 
-- `build_read_snapshot()` (`snapshot.rs`) holds `edge_ids.read()` for the whole
-  build **and across the flag clear** — it walks every edge under that one read
-  guard, `store`s the snapshot, and only afterwards resets `pending_writes` to 0
-  and clears `csr_dirty`, all while still holding the guard. No writer can
-  interleave, so a blanket reset is sound.
-- `ensure_csr_fresh()` (`query.rs`) holds **no** such lock. It therefore *clears
-  the dirty flag first* (`csr_dirty.swap(false, AcqRel)`), snapshots the observed
-  `pending_writes` **before** reading the shards, rebuilds, then subtracts only
-  that observed count (`fetch_update` with `saturating_sub`). A concurrent
-  `fetch_add` landing during the rebuild is preserved rather than clobbered, so
-  the next reader still observes the snapshot as due for rebuild.
+- a writer changes its shards, releases its locks, raises the count, and
+  returns;
+- a build reads the count **before** it reads the first shard, and the
+  snapshot carries that count, so both are published in one store;
+- the snapshot is **current** when its count is the store's, and a rebuild is
+  **due** when the store's is ahead by the threshold.
 
-The deferred rebuild path acquires `edge_ids` **read-only** (never write) and
-releases per-shard read locks promptly, so it never violates the
-`edge_ids → shards` ordering and the caller must not hold an `edge_ids` write
-lock across it.
+A write is counted after its shard change, so a build that read the count of a
+write reads the shards after it; a write the build did not count leaves the
+store's count ahead. No flag is cleared and nothing is subtracted when a build
+publishes, so a write that lands during a build cannot be forgotten.
+
+**One builder at a time**: builds hold a mutex (`CsrState::build`) and read the
+count under it, so an older build never replaces a newer one. A traversal has
+the shards to fall back on and only *tries* the lock: while another thread
+builds, it reads the shards. A caller without a fallback (`get_csr_snapshot`,
+`traverse_bfs_csr`, `traverse_bfs_filtered`, `build_read_snapshot`) waits for
+the lock, then asks again whether the snapshot is current, since the build it
+waited for may have begun before its own last write.
+`label_count`, which plans a `MATCH`, is one of them only while no published
+snapshot holds a label; after that it reads the last one published.
+
+The neighbor-id index `build_read_snapshot()` also publishes is copied from the
+CSR snapshot, under the same lock and with the same count, and read by the same
+rule. A write drops it to free its memory, not to keep readers from it.
+
+**Lock order**: the build lock comes first, then one shard **read** lock at a
+time; a build does not take `edge_ids`. A writer never takes the build lock, so
+no cycle can form. The caller of a build must hold neither `edge_ids` nor a
+shard lock.
 
 ### HNSW Base-Layer CSR Snapshot
 
 The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
 (`index/hnsw/native/csr_adjacency.rs`) in an `ArcSwapOption`. Unlike the edge
-store, it has no dirty flag: freshness is judged per node.
+store, whose snapshot is current or not as a whole, freshness is judged per
+node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
@@ -1033,7 +1042,7 @@ for neighbor in neighbors {
 - **CsrSnapshot fast-path**: When a CSR read snapshot is available (built
   after load or after `build_read_snapshot()`), BFS/DFS reads neighbors via
   a contiguous `&[u64]` slice instead of per-shard edge lookup. Falls back
-  to the shard-based path when the snapshot is invalidated by writes.
+  to the shard-based path when writes have outdated the snapshot.
 
 - **Parent-pointer path reconstruction**: BFS traversal uses a
   `FxHashMap<u64, (u64, u64)>` parent-pointer map instead of cloning path

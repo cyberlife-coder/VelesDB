@@ -115,7 +115,7 @@ impl Collection {
     pub(super) fn write_bulk_vector_rows(&self, points: &[Point]) -> Result<usize> {
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
-        let sparse_batch = Self::collect_sparse_batch(points);
+        let sparse_batch = Self::collect_sparse_batch(points)?;
 
         // The V2 fast path writes vectors directly into the graph store and
         // bypasses the quantized backends' insert — on a RaBitQ or SQ8
@@ -301,23 +301,23 @@ impl Collection {
             .collect()
     }
 
-    /// Collects sparse vectors grouped by index name for batch insert.
+    /// Collects sparse vectors grouped by index name for batch insert, each
+    /// in its normal form, so the WAL and the index hold the same one.
     pub(super) fn collect_sparse_batch(
         points: &[Point],
-    ) -> BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>> {
+    ) -> Result<BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>> {
         let mut batch: BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>> =
             BTreeMap::new();
         for point in points {
             if let Some(sv_map) = &point.sparse_vectors {
                 for (name, sv) in sv_map {
-                    batch
-                        .entry(name.clone())
-                        .or_default()
-                        .push((point.id, sv.clone()));
+                    let stored = sv.normal_form()?.into_owned();
+                    let docs = batch.entry(name.clone()).or_default();
+                    docs.push((point.id, stored));
                 }
             }
         }
-        batch
+        Ok(batch)
     }
 
     /// Stores vectors in bulk via batch WAL + mmap write, through `stores`,

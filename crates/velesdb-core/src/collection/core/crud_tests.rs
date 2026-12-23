@@ -141,6 +141,38 @@ fn test_upsert_indexes_sparse_vectors() {
     assert_eq!(postings[0].doc_id, 1);
 }
 
+/// `SparseVector` has public fields and a derived `Deserialize`, so a point
+/// can carry more indices than values. The sparse WAL sizes a frame from the
+/// indices and writes one pair per value: `upsert` must refuse the vector
+/// before a short frame reaches the log.
+#[test]
+fn test_upsert_rejects_a_sparse_vector_with_unpaired_indices() {
+    use crate::index::sparse::SparseVector;
+
+    let dir = tempfile::tempdir().unwrap();
+    let coll = Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Cosine).unwrap();
+
+    // Deserialization refuses these arrays; the public fields still let a
+    // caller build them, so the upsert keeps its own check.
+    let unpaired = SparseVector {
+        indices: vec![1, 2, 3],
+        values: vec![0.5],
+    };
+    let mut sv_map = BTreeMap::new();
+    sv_map.insert(String::new(), unpaired);
+    let point = Point::with_sparse(7, vec![0.1, 0.2, 0.3, 0.4], None, Some(sv_map));
+
+    let err = coll.upsert(vec![point]).unwrap_err();
+    assert!(
+        matches!(err, crate::error::Error::InvalidVector(_)),
+        "expected InvalidVector, got {err:?}"
+    );
+    assert!(
+        coll.get(&[7]).iter().all(Option::is_none),
+        "a rejected batch must not store the point"
+    );
+}
+
 /// A sparse index name is request-controlled and reaches `sparse-{name}.*`
 /// filenames under the collection directory. `upsert` must refuse an unsafe
 /// name at the cold boundary — before the point is stored, before any index

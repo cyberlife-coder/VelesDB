@@ -187,8 +187,8 @@ class TestStreamingConfig:
 class TestBfsStreaming:
     """Tests for BFS streaming traversal (US-032)."""
 
-    def test_bfs_streaming_memory_bounded(self):
-        """Test BFS streaming is memory bounded (AC-3 from US-032)."""
+    def test_bfs_streaming_results_capped_by_max_visited(self):
+        """``max_visited`` caps the results when ``limit`` is unset."""
         store = GraphStore()
 
         # Create a graph with many edges

@@ -264,3 +264,9 @@ mod point_id_wire_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quantization_parity_tests.rs"]
 mod quantization_parity_tests;
+
+// Host-only, for the same reason: compares `GraphStore`'s DFS with the one a
+// `velesdb-core` edge store runs.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "graph_dfs_conformance_tests.rs"]
+mod graph_dfs_conformance_tests;

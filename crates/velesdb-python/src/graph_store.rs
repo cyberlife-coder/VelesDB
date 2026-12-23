@@ -36,17 +36,17 @@ pub struct StreamingConfig {
     /// Maximum traversal depth (default: 3).
     #[pyo3(get, set)]
     pub max_depth: usize,
-    /// Memory bound of the visited set (default: 10000). Core's
-    /// `MAX_VISITED_SIZE` still applies on top.
+    /// The result cap when `limit` is unset (default: 10000), and core's
+    /// `max_visited_size` for `traverse_bfs_streaming`, which bounds no memory.
     #[pyo3(get, set)]
     pub max_visited: usize,
     /// Optional filter by relationship types.
     #[pyo3(get, set)]
     pub relationship_types: Option<Vec<String>>,
     /// Result cap (default: None = same as ``max_visited``, the historical
-    /// behavior). Set it explicitly to decouple the result cap from the
-    /// visited-set memory bound — core keeps the two separate
-    /// (`StreamingConfig.limit` vs `max_visited_size`).
+    /// behavior). Set it explicitly to decouple the result cap from
+    /// ``max_visited`` — core keeps the two separate (`StreamingConfig.limit`
+    /// vs `max_visited_size`).
     #[pyo3(get, set)]
     pub limit: Option<usize>,
     /// Wall-clock budget in milliseconds; when it expires mid-traversal core
@@ -245,7 +245,7 @@ impl GraphStore {
     /// Note:
     ///     - The start node itself is NOT included in results (it has no incoming edge).
     ///     - Results represent edges traversed, not nodes visited.
-    ///     - Results are bounded by config.max_visited to prevent memory exhaustion.
+    ///     - Results are capped by config.limit, else config.max_visited.
     ///     - To get the start node, query it separately before traversal.
     ///
     /// Example:
@@ -261,7 +261,7 @@ impl GraphStore {
     ) -> PyResult<Vec<TraversalResult>> {
         // Convert Python config to core config. `limit` defaults to the
         // historical `Some(max_visited)`; set it explicitly to decouple the
-        // result cap from the visited-set memory bound.
+        // result cap from `max_visited`.
         let rel_types: Vec<String> = config.relationship_types.unwrap_or_default();
         let core_config = CoreStreamingConfig {
             max_depth: max_depth_u32(config.max_depth)?,

@@ -194,8 +194,8 @@ fn bench_bfs_dense_graph(c: &mut Criterion) {
 
 /// Measures `add_edge` throughput on `ConcurrentEdgeStore` with lazy CSR.
 ///
-/// The lazy rebuild (via `csr_dirty` flag) defers the O(N+E) snapshot
-/// rebuild to the next read, so pure write throughput should be high.
+/// The O(N+E) snapshot build is deferred to a later read, so pure write
+/// throughput should be high.
 fn bench_add_edge_throughput(c: &mut Criterion) {
     use velesdb_core::collection::graph::ConcurrentEdgeStore;
 

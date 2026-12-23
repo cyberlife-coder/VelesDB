@@ -9,6 +9,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, VelesQL, REST server, mobile, WASM): a `SparseVector` is
+  checked wherever it enters: when it is deserialized, stored or searched
+  with** (core, VelesQL, REST server, mobile, WASM, 2026-12-22).
+  `SparseVector` derived `Deserialize`, so its documented invariants (sorted
+  unique indices, non-zero weights, as many weights as indices) held only
+  for a vector built with `SparseVector::new`: a `Point` read from JSON with
+  indices `[5, 5]`, `[9, 3]` or a zero weight reached `Collection::upsert`
+  as given. After: deserialization runs `SparseVector::try_from_parallel`.
+  It refuses unpaired arrays and a non-finite weight with `InvalidVector`,
+  where 8.2.0 deserialized them, and normalizes the rest as
+  `SparseVector::new` does: indices sorted, a repeated index's weights
+  summed, zero weights dropped. `Collection::upsert` and `upsert_bulk`
+  refuse a vector built field by field that is unpaired or has a non-finite
+  weight, where 8.2.0 stored it, and normalize the rest before storing it. A
+  repeated index whose weights sum past `f32` is refused too, where 8.2.0
+  accepted it: by deserialization, by both writes, by every sparse and
+  hybrid search, by a VelesQL `SPARSE_NEAR` literal or parameter, and by the
+  REST body, mobile and WASM sparse calls. Points that 8.2.0 already flushed
+  keep the form they were stored in, a repeated index or a zero weight
+  included, until they are written again. The mobile `upsert_with_sparse`,
+  `sparse_search` and `hybrid_sparse_search` refuse unpaired arrays where
+  8.2.0 truncated them to the shorter one, and core's `sparse_search`,
+  `hybrid_sparse_search` and `hybrid_sparse_search_filtered` refuse them
+  where 8.2.0 ignored the unpaired rest. Error changes with it: the REST
+  body and the WASM sparse calls report unpaired arrays with core's text
+  (`sparse vector has 3 indices but 1 values`), and an unpaired VelesQL
+  `SPARSE_NEAR` parameter is a `VELES-005` where it was a `VELES-010`.
+  Migration: send as many weights as indices, each finite, and finite once a
+  repeated index is summed; write again the points whose sparse vectors were
+  built field by field, if their scores matter; read a deserialized vector
+  back in its normalized order; match those errors on the code, not the
+  text.
+
 - **BREAKING — Haystack: `filter_documents` returns every matching
   document** (integrations, 2026-12-14). It stopped at `scroll_limit`
   documents (10 000 by default) and returned them as if they were all. A
@@ -3716,6 +3749,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modules, the packaging tests that run the bundled wizard included, also share
   one scratch `HOME` with every variable that moves a client's config unset, so
   no test reads the developer's own configs.
+
+- **A sparse vector whose indices and values differ in length is refused on
+  every surface, with one error** (core, REST server, WASM, mobile, Python,
+  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`.
+  A `Point` deserialized from `{"sparse_vector": {"indices": [1, 2, 3],
+  "values": [0.5]}}` and handed to `Collection::upsert` was accepted: the
+  sparse WAL declared a three-pair frame and wrote one pair, so on the next
+  replay the frame took in the bytes of whatever was appended after it: with
+  no flush in between, the points written since were missing from sparse
+  search after a reopen. The mobile binding zipped the two arrays and kept
+  the shorter length without a word; the REST request parser, VelesQL and
+  WASM each refused with an error of their own, and a `sparse_search` or
+  `hybrid_sparse_search` handed such a query ignored the unpaired rest.
+  After: one core rule (`SparseVector::try_from_parallel`) refuses it with
+  `InvalidVector` (`sparse vector has 3 indices but 1 values`):
+  `Collection::upsert` before anything is stored, every sparse and hybrid
+  search, deserialization, the REST parallel-array body, a VelesQL
+  `SPARSE_NEAR` parameter, the WASM `SparseIndex` and `VectorStore` sparse
+  calls, the mobile `sparse_search`, `hybrid_sparse_search` and
+  `upsert_with_sparse`, and a Python scipy sparse query. The REST, VelesQL
+  and WASM error texts change to that one; a VelesQL parameter error is now
+  a `VELES-005` rather than a parameter error. The Python dictionary formats
+  and the CLI's `[[index, weight], …]` pair an index with its weight by
+  construction.
+
+- **A sparse vector scores the same before and after a reopen** (core,
+  2026-12-22). `SparseVector::new` sorts the indices, sums a repeated one's
+  weights and drops zero weights, but the fields are public: a vector built
+  field by field with indices `[5, 5]` and weights `[1.0, 2.0]`, or with a
+  zero weight, was indexed as given, while the replay of the sparse WAL
+  normalized it. A query on term 5 could then score a document one way in
+  the running process and another after a reopen, and a document whose only
+  weight for a term is zero matched until the reopen. After: `upsert`,
+  `upsert_bulk` and every other write of a point's sparse vectors log and
+  index the form `SparseVector::new` gives, and every sparse or hybrid
+  search takes its query to that form. A repeated index whose weights sum
+  past `f32` is refused with `InvalidVector`. A point 8.2.0 flushed in
+  another form keeps it until it is written again.
+
+- **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
+  resolved** (core, 2026-12-14). Subquery resolution walked the first
+  SELECT and the DML statement only. In `SELECT * FROM orders EXCEPT SELECT
+  * FROM orders WHERE amount > (SELECT AVG(amount) FROM orders)` the
+  right-hand subquery stayed in the tree, was lowered to `NULL` at filter
+  time, and the operand matched nothing: the statement returned all five
+  rows of a 10/20/30/40/50 collection instead of the three at or below the
+  average, and a `UNION` lost the operand's rows, with no error. After:
+  every operand's WHERE and HAVING are resolved, each against its own FROM
+  scope, by `Database::execute_query`. `Collection::execute_query` and the
+  WASM executor resolve no subquery at all, as before.
+
+- **`(SELECT id FROM …)` as a scalar subquery reads the point id** (core,
+  2026-12-14). The subquery read its one column from the payload alone, so
+  `SELECT * FROM docs WHERE parent = (SELECT id FROM docs WHERE slug =
+  'root')` resolved the subquery to `NULL` and returned no row — or compared
+  against a payload field that happened to be called `id`. After: the
+  column is read as every other clause reads it (`json_path::column_value`):
+  `id` is the point id, anything else the payload path.
+
+- **A streaming BFS that outgrows its visited set ends on a cyclic graph**
+  (core, Python, 2026-12-14). Past `max_visited_size` reached nodes the
+  iterator dropped its visited set and accepted every edge target, including
+  one it had already reached: `1 -> 2 -> 3 -> 2` with `max_visited = 2`
+  re-parented node 2 under node 3, the parent pointers became a loop, and
+  rebuilding the path of node 2 never ended — one thread spinning and
+  allocating until the process ran out of memory (the reproducing test died
+  on a 4 GiB allocation under a 3 GiB cap).
+  `GraphStore.traverse_bfs_streaming` reaches it with a small
+  `max_visited`; a collection's BFS reaches it through its
+  streaming fallback once a traversal passes 100 000 nodes on a graph with
+  a cycle. After: past the bound the parent map, which already holds one
+  entry per reached node, tells a reached node from a new one, so a node is
+  yielded once, at its shortest path, and the source is never a result. The
+  "approximate mode" that could yield a node several times is gone; memory
+  still grows by one parent entry per reached node, as before, and `limit`,
+  `max_depth` and `deadline` remain the bounds. The docs that called
+  `max_visited_size` (Python: `max_visited`) a memory bound now say it
+  bounds none, and a path rebuilt from a parent map is capped at one edge
+  per entry, so a broken map can no longer hang the thread.
+
+- **A depth-first traversal reaches every node within `max_depth`** (core,
+  REST server, CLI, Tauri, mobile, Python, WASM, 2026-12-14). The walk
+  marked a node visited the first time it met it, at whatever depth: with
+  `1 -> 2 -> 3`, `1 -> 3 -> 4` and `max_depth = 2` it met 3 through 2, at
+  the bound, did not expand it, then skipped the one-hop edge `1 -> 3` as
+  already visited — and returned `{2, 3}`, where a breadth-first traversal
+  of the same graph returns `{2, 3, 4}`. The WASM `GraphStore.dfs_traverse`
+  ran its own copy of that walk. After: one walk
+  (`graph_walk::ShortestDepthFirst`), which core's DFS and the WASM
+  `GraphStore` both run, discovers the nodes with a bounded breadth-first
+  pass, keeps the edge that discovered each one, and yields that tree depth
+  first. Every node within `max_depth` hops is reached once, up to `limit`
+  and the 100 000-node bound, and each node's edges are listed at most once
+  whatever the graph's shape; the results a `limit` keeps are the first ones
+  of the unlimited walk. A result's depth is now its fewest-hops depth and
+  its path a fewest-hops path, where it was the depth and path the walk
+  first took: depth-first and breadth-first now agree on which nodes
+  `min_depth` keeps, and differ in order only. The breadth-first pass reads
+  the whole `max_depth` neighbourhood (bounded as above) before the first
+  result, whatever the `limit`; a `deadline` that passes during it returns
+  the nodes discovered so far. The public `ParallelTraverser::dfs_parallel`,
+  which no query path calls, ran a walk with the same defect and runs this
+  one from each start node, without the 100 000-node bound: like
+  `bfs_parallel`, it is bounded by `max_depth` and `limit` alone.
+
+- **A limited graph traversal returns the same nodes whichever path answers,
+  and after every reopen** (core, 2026-12-22). A collection reads its edges
+  from the shards while few writes are pending, and from the CSR snapshot
+  otherwise. The snapshot listed a node's edges in hash order, the shards in
+  insertion order, so `traverse_bfs` with a `limit` below what it reaches
+  could return other nodes, and other paths, once the snapshot was rebuilt,
+  with no write in between. A reopen put the edges back in hash order too,
+  another one each time. After: a node's edges are followed in insertion
+  order while the collection is open, whichever path answers, and in
+  ascending edge id once it is reopened, the same at every reopen. Edges
+  written since the last flush come from the edge log and follow the saved
+  ones, in the order they were written, until a flush saves them and the
+  collection is reopened.
+
+- **A graph read no longer misses an acknowledged edge while the read
+  snapshot is rebuilt** (core, 2026-12-23). A thread that had just added
+  an edge could walk the graph and not find it, when another thread was
+  rebuilding the CSR snapshot: the rebuild cleared the "stale" flag before
+  it read the shards, so until it published, every reader took the
+  previous snapshot for a current one. In 8.2.0 a breadth-first traversal
+  could miss edges this way; the depth-first one reads the same snapshot
+  since this release. Two more cases lasted until the next write: an edge
+  written while `build_read_snapshot` ran was left out of both snapshots
+  and counted as included, so traversals, `get_neighbors` and
+  `outgoing_degree` missed it, and a node deleted with a degree read as 0
+  kept its edges; and of two overlapping rebuilds, the older could be
+  published last. After: writes raise one count, once their change is in
+  the shards and before they return; a snapshot carries the count read
+  before its shards were, and is used only while the two are equal.
+  One thread builds at a time, a traversal reads the shards meanwhile
+  instead of waiting, and `get_csr_snapshot` and `traverse_bfs_csr`,
+  which have no such fallback, wait for a snapshot that holds every write
+  acknowledged before the call.
 
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte

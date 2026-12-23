@@ -473,9 +473,8 @@ impl Database {
         probe: Option<&crate::database::StrategyProbeSlot>,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_query_gated(&rewritten, params, probe, decisions);
-        }
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        let query = resolved.as_ref().unwrap_or(query);
         crate::velesql::QueryValidator::validate(query)?;
         let authorized = self.authorize_statement(query, params, decisions)?;
         let mut results = self.execute_query_inner(&authorized, params, probe, decisions)?;

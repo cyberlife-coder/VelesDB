@@ -443,7 +443,6 @@ fn test_resolve_sparse_vector_refuses_a_parameter_of_the_wrong_type() {
         serde_json::json!([1, 2]),
         serde_json::json!({ "indices": ["a"], "values": [0.5] }),
         serde_json::json!({ "indices": [1], "values": ["a"] }),
-        serde_json::json!({ "indices": [1, 2], "values": [0.5] }),
         serde_json::json!({ "x": 0.5 }),
         serde_json::json!({ "1": "heavy" }),
     ] {

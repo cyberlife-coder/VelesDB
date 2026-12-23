@@ -6,6 +6,7 @@
 //! - `EdgePredicate` trait + `LabelFilter` / `NoFilter` implementations
 //! - `AdjacencySource` trait for generic traversal
 
+use super::clustered_index::ClusteredIndex;
 use super::edge::EdgeStore;
 use super::label_table::LabelId;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -139,9 +140,37 @@ pub struct CsrSnapshot {
     label_table: Vec<Arc<str>>,
     /// Reverse map: label string → label index for O(1) lookup.
     label_to_idx: FxHashMap<Arc<str>, u32>,
+    /// How many edge mutations a `ConcurrentEdgeStore` had counted when the
+    /// build of this snapshot began (see `edge_concurrent/csr_state.rs`).
+    /// Carried here so both are published together. 0 for an `EdgeStore`'s
+    /// own snapshot, which no write can outdate: it is dropped by each.
+    mutations: u64,
 }
 
 impl CsrSnapshot {
+    /// The same snapshot, built from edges read once `mutations` edge
+    /// mutations had been counted.
+    pub(super) fn counted_at(self, mutations: u64) -> Self {
+        Self { mutations, ..self }
+    }
+
+    /// The mutation count [`Self::counted_at`] set.
+    #[inline]
+    pub(super) fn mutations(&self) -> u64 {
+        self.mutations
+    }
+
+    /// The target ids of each node, one entry per distinct target.
+    pub(super) fn to_clustered_index(&self) -> ClusteredIndex {
+        let mut index = ClusteredIndex::with_capacity(self.node_count(), self.edge_count());
+        for &source in &self.index_to_node {
+            for &target in self.neighbors(source) {
+                index.insert(source, target);
+            }
+        }
+        index
+    }
+
     /// Returns the `(offset, len)` range for a node, or `None` if absent.
     #[inline]
     fn range_of(&self, node_id: u64) -> Option<(usize, usize)> {
@@ -206,6 +235,29 @@ impl CsrSnapshot {
         self.label_table
             .get(label_id.as_u32() as usize)
             .map(AsRef::as_ref)
+    }
+
+    /// `(target, edge_id)` of every edge out of `node_id` whose label
+    /// `rel_filter` names, or of every edge when it is empty, in stored
+    /// order: how every traversal by relationship type reads a node here.
+    ///
+    /// An edge whose label is not in the snapshot's table is followed only
+    /// without a filter.
+    pub(crate) fn followed_edges<'a>(
+        &'a self,
+        node_id: u64,
+        rel_filter: &'a FxHashSet<&'a str>,
+    ) -> impl Iterator<Item = (u64, u64)> + 'a {
+        let edges = self.neighbors(node_id).iter().zip(self.edge_ids(node_id));
+        edges
+            .enumerate()
+            .filter(move |&(i, _)| {
+                rel_filter.is_empty()
+                    || self
+                        .label_at(node_id, i)
+                        .is_some_and(|label| rel_filter.contains(label))
+            })
+            .map(|(_, (&target, &edge_id))| (target, edge_id))
     }
 
     /// Returns the outgoing degree of a node.
@@ -374,6 +426,7 @@ impl SnapshotBuilder {
             index_to_node: node_ids,
             label_table: label_table_vec,
             label_to_idx,
+            mutations: 0,
         }
     }
 
@@ -389,6 +442,7 @@ impl SnapshotBuilder {
             index_to_node: Vec::new(),
             label_table: Vec::new(),
             label_to_idx: FxHashMap::default(),
+            mutations: 0,
         }
     }
 }
