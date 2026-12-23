@@ -188,6 +188,14 @@ SELECT DISTINCT category FROM products WHERE price > 50
 SELECT DISTINCT category, status FROM products
 ```
 
+With a `GROUP BY`, DISTINCT applies to the groups that pass HAVING, compared on
+the selected group keys and aggregates, and keeps the first of equal ones:
+
+```sql
+-- The sizes a category has, each once
+SELECT DISTINCT COUNT(*) AS n FROM products GROUP BY category ORDER BY n
+```
+
 When combined with vector search, DISTINCT deduplicates based on payload values
 after the search results are returned:
 

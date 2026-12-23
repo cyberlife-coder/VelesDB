@@ -180,6 +180,8 @@ pub struct Grouper<'s> {
     group_columns: &'s [String],
     sources: Vec<&'s str>,
     selected: &'s [AggregateFunction],
+    /// What a DISTINCT keys the groups of a SQL GROUP BY by.
+    distinct: Option<&'s SelectColumns>,
     having: Option<&'s HavingClause>,
     columns: AggregateColumns,
     first_columns: FirstColumns<'s>,
@@ -228,6 +230,8 @@ impl<'s> Grouper<'s> {
                 .map_or(&[][..], |group_by| group_by.columns.as_slice()),
             sources: super::statement_names::group_sources(stmt),
             selected,
+            distinct: (stmt.distinct == super::DistinctMode::All && !vector)
+                .then_some(&stmt.columns),
             having,
             columns: AggregateColumns::new(stmt, having),
             first_columns: FirstColumns::new(selected, having),
@@ -330,13 +334,18 @@ impl<'s> Grouper<'s> {
             .collect()
     }
 
-    /// Finish aggregation and HAVING, then rank the surviving groups using their
-    /// output fields. Vector groups also expose their search score; other groups
+    /// Finish aggregation and HAVING, drop the groups a DISTINCT finds equal
+    /// (the callers of a vector GROUP BY do it on its search results), then rank
+    /// the surviving ones using their output fields. Vector groups also expose their search score; other groups
     /// tie on `similarity()`. The result remains in group order until ORDER BY.
     #[must_use]
     pub fn finish_with_windows(self, windows: super::WindowFunctions<'_>) -> Vec<GroupOutput> {
         let (higher_is_better, vector_group) = (self.higher_is_better, self.columns.vector);
+        let distinct = self.distinct;
         let mut groups = self.finish();
+        if let Some(columns) = distinct {
+            groups = super::distinct_evaluator::distinct_groups(groups, columns);
+        }
         if !windows.is_empty() {
             super::window_evaluator::evaluate_group_windows(
                 &mut groups,

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use super::query_engine_join::JoinWindow;
 use super::read_authorization::GateDecisions;
 use super::Database;
 use crate::Result;
@@ -125,9 +126,8 @@ impl Database {
         select.columns = crate::velesql::SelectColumns::All;
         select.group_by = None;
         select.having = None;
-        select.order_by = None;
-        select.offset = None;
-        select.limit = None;
+        // DISTINCT, ORDER BY, OFFSET and LIMIT are the groups'.
+        JoinWindow::take(select);
         let budget = select.clone();
         let rows = self
             .joined_rows(rows_query, &budget, collection, params, &ctx)?

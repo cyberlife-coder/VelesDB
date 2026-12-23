@@ -3577,6 +3577,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row held another `b.x` came back alone, its other sides `null`. After:
   nothing is pushed below a join that a RIGHT or FULL one follows.
 
+- **`DISTINCT` applies to the groups of a `GROUP BY`** (core, every surface,
+  2026-12-23). `SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY category`
+  returned one row per category, in core and in WASM: only a vector
+  `GROUP BY` honoured the DISTINCT. Over a JOIN, core applied it to the FROM
+  side's rows instead, before the join, so the counts were short, without a
+  `GROUP BY` too. Groups equal on every selected field are now one row, the
+  first by `GROUP BY` key, after `HAVING` and before window functions,
+  `ORDER BY`, `OFFSET` and `LIMIT`.
+
 - **The FROM side's qualifier names the row's own column in every clause of a
   SELECT** (core, REST, Python, CLI, WASM, 2026-12-23). Only the WHERE read it.
   In `FROM docs d`, `SELECT d.cat` returned `null`, `GROUP BY d.cat` one `null`

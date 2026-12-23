@@ -440,7 +440,7 @@ fn defer_join_outputs(
 /// The clauses a JOIN applies to its joined rows rather than to the base
 /// collection: DISTINCT, ORDER BY, OFFSET, LIMIT (the SELECT default when
 /// absent).
-struct JoinWindow {
+pub(super) struct JoinWindow {
     distinct: crate::velesql::DistinctMode,
     order_by: Option<Vec<crate::velesql::SelectOrderBy>>,
     offset: Option<u64>,
@@ -449,7 +449,7 @@ struct JoinWindow {
 
 impl JoinWindow {
     /// Moves the window out of `select`, leaving the base query unwindowed.
-    fn take(select: &mut crate::velesql::SelectStatement) -> Self {
+    pub(super) fn take(select: &mut crate::velesql::SelectStatement) -> Self {
         Self {
             distinct: std::mem::take(&mut select.distinct),
             order_by: select.order_by.take(),

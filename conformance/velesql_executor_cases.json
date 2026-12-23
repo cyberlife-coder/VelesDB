@@ -726,6 +726,12 @@
       "query": "SELECT d.category, COUNT(d.year), MAX(d.year) AS last FROM docs d GROUP BY d.category HAVING MAX(d.year) > 2021 ORDER BY d.category",
       "expect_groups": [{"d.category": "tech", "count_d.year": 3, "last": 2023}],
       "note": "GROUP BY, HAVING, the aggregates and ORDER BY read the row's own columns, and the group is output under the names the statement writes"
+    },
+    {
+      "id": "G029",
+      "query": "SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY year ORDER BY n",
+      "expect_groups": [{"year": 2019, "n": 1}],
+      "note": "DISTINCT applies to the groups, keyed by the selected fields: five groups of one row are one, the first by GROUP BY key. Both engines ignored it"
     }
   ],
   "setops_cases": [

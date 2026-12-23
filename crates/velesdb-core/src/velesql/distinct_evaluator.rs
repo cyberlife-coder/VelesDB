@@ -59,6 +59,41 @@ pub fn apply_group_distinct(
     columns: &SelectColumns,
 ) -> Vec<SearchResult> {
     let (named, include_score) = key_columns(columns);
+    let keys = aggregate_keys(columns);
+    let fields = named
+        .iter()
+        .map(|col| ProjectedField::group_input(&col.name))
+        .chain(keys.iter().map(|name| ProjectedField::Published(name)));
+    distinct_by(results, &fields, include_score)
+}
+
+/// The groups of a SQL `GROUP BY` whose selected fields differ, the first of
+/// equal ones kept. A group's row is all it outputs: it has no score, and a
+/// selected column that is no group key is NULL in every one.
+pub(super) fn distinct_groups(
+    groups: Vec<super::GroupOutput>,
+    columns: &SelectColumns,
+) -> Vec<super::GroupOutput> {
+    let (named, _) = key_columns(columns);
+    let mut names: Vec<_> = named.iter().map(|col| col.name.clone()).collect();
+    names.extend(aggregate_keys(columns));
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    let key = |row: &serde_json::Value| {
+        if names.is_empty() {
+            return canonical_payload(row);
+        }
+        let values = names.iter().map(|name| {
+            let value = super::row_field(row, name).unwrap_or(&serde_json::Value::Null);
+            canonical_value(normalise(std::borrow::Cow::Borrowed(value)))
+        });
+        values.collect::<Vec<_>>().join("\x1f")
+    };
+    let differs = |group: &super::GroupOutput| seen.insert(key(&group.row));
+    groups.into_iter().filter(differs).collect()
+}
+
+/// The fields a group's row holds its selected aggregates under.
+fn aggregate_keys(columns: &SelectColumns) -> Vec<String> {
     let aggregates = match columns {
         SelectColumns::Aggregations(items) => &items[..],
         _ => columns
@@ -66,15 +101,8 @@ pub fn apply_group_distinct(
             .filter(|p| p.qualified_wildcards.is_empty())
             .map_or(&[][..], |p| p.aggregations),
     };
-    let keys: Vec<_> = aggregates
-        .iter()
-        .map(super::AggregateFunction::result_key)
-        .collect();
-    let fields = named
-        .iter()
-        .map(|col| ProjectedField::group_input(&col.name))
-        .chain(keys.iter().map(|name| ProjectedField::Published(name)));
-    distinct_by(results, &fields, include_score)
+    let keys = aggregates.iter();
+    keys.map(super::AggregateFunction::result_key).collect()
 }
 
 fn distinct_by<'a>(
