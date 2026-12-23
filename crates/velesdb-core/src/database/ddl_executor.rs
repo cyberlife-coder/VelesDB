@@ -418,3 +418,7 @@ fn apply_auto_reindex(collection: &Collection, enabled: bool) {
     ));
     collection.attach_auto_reindex(manager);
 }
+
+#[cfg(test)]
+#[path = "ddl_truncate_gate_tests.rs"]
+mod truncate_gate_tests;
