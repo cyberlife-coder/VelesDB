@@ -2,6 +2,7 @@
 
 use super::HnswIndex;
 use crate::index::hnsw::native::PARALLEL_BATCH_MIN;
+use crate::index::hnsw::native_inner::{NativeHnswInner, Placed};
 use crate::index::hnsw::params::SearchQuality;
 use crate::pools;
 use crate::scored_result::ScoredResult;
@@ -99,45 +100,12 @@ impl HnswIndex {
     /// Returns an error if a vector has the wrong dimension or if the graph
     /// refuses the batch; it inserts nothing then.
     fn try_insert_batch(&self, items: &[(u64, &[f32])]) -> crate::error::Result<usize> {
-        if let Some(e) = items
+        items
             .iter()
-            .find_map(|(_, vector)| validate_dimension_match(self.dimension, vector.len()).err())
-        {
-            return Err(e);
-        }
+            .try_for_each(|(_, vector)| validate_dimension_match(self.dimension, vector.len()))?;
         if items.is_empty() {
             return Ok(0);
         }
-
-        // A batch large enough for `place_batch` to connect in parallel joins
-        // on rayon while the guard below is held, so it runs on the graph pool
-        // and never on the global pool: a global worker can take
-        // `inner.read()`, and under a pending `vacuum` writer that closes the
-        // deadlock cycle of #2343. A caller that is itself a rayon worker
-        // waits on no pool at all (`pools::on_graph_pool`): it places the
-        // batch in sub-threshold slices, node by node, on its own thread.
-        //
-        // A smaller batch places node by node and never enters rayon, so it
-        // needs no pool and must not pay for one. `install` costs a flat
-        // ~32 us of thread hand-off whatever the work inside, and what that
-        // is worth depends entirely on the batch: measured on this call at
-        // 16 dimensions, release, medians of 20 runs — n=1 places in 250 ns,
-        // so the hand-off would be 128x the work; n=10 in 7.96 us, 4x; n=50
-        // in 161 us, 20%; n=99 in 1.28 ms, 2.5%. So the skip earns its keep
-        // on tiny batches and almost nothing at the threshold, and it is
-        // worth stating that way rather than as one dramatic ratio. At a
-        // larger dimension the same batch costs more and the hand-off matters
-        // less still (`docs/BENCHMARKS.md` measures ~300 us per vector at
-        // 768D against ~6.5 us here). The threshold read here is
-        // `place_batch`'s own, so the two cannot drift apart.
-        // Standard is the only backend whose `place_batch` reaches rayon:
-        // RaBitQ and Sq8 insert one vector at a time at every length, to keep
-        // their positional code store consistent with NodeId order
-        // (`native_inner::parallel_insert`). They therefore never need the
-        // pool; the length test below still installs it for them, which costs
-        // the hand-off above and nothing else. Left as is rather than adding a
-        // backend test here: `place_batch` owns that decision, and duplicating
-        // it is how the two drift apart.
         let vectors: Vec<&[f32]> = items.iter().map(|(_, vector)| *vector).collect();
         // Held across the placement and the mappings: a sealed `vacuum` is
         // settling a frozen remainder, and this batch must land either wholly
@@ -148,29 +116,14 @@ impl HnswIndex {
         // renumber slots under the write lock, so each slot placed here is still
         // its vector's when the mapping names it.
         let inner = self.inner.read();
-        let placed = if vectors.len() >= PARALLEL_BATCH_MIN {
-            let graph = &*inner;
-            pools::on_graph_pool(
-                || graph.place_parallel(&vectors),
-                || {
-                    let mut slots = Vec::with_capacity(vectors.len());
-                    for slice in vectors.chunks(PARALLEL_BATCH_MIN - 1) {
-                        slots.extend(graph.place_parallel(slice)?);
-                    }
-                    Ok(slots)
-                },
-            )
-        } else {
-            inner.place_parallel(&vectors)
-        };
-        let outcome = placed.map(|placements| {
+        let outcome = place_on_graph_pool(&inner, &vectors).map(|placements| {
             for ((id, _), placed) in items.iter().zip(placements) {
                 self.mappings.assign(*id, placed);
             }
         });
-        // Batch placed: the O(N+E) CSR rebuild is amortized over the whole
-        // batch here instead of being paid per read (plan #2075 PR-A).
-        inner.rebuild_base_csr_when(outcome.is_ok());
+        // Batch placed: its writes count toward the same amortized CSR
+        // rebuild threshold a reader applies (plan #2075 PR-A).
+        inner.refresh_base_csr_when(outcome.is_ok());
         drop(inner);
         outcome.map(|()| items.len())
     }
@@ -557,4 +510,54 @@ impl HnswIndex {
     /// GPU buffer upload overhead.
     #[cfg(feature = "gpu")]
     const GPU_BRUTE_FORCE_THRESHOLD: usize = 100_000;
+}
+
+/// Places `vectors` in `graph`, returning each one's slot in input order.
+//
+// A batch large enough for `place_batch` to connect in parallel joins on
+// rayon while the caller holds `inner.read()`, so it runs on the graph pool
+// and never on the global pool: a global worker can take `inner.read()`,
+// and under a pending `vacuum` writer that closes the deadlock cycle of
+// #2343. A caller that is itself a rayon worker waits on no pool at all
+// (`pools::on_graph_pool`): it places the batch in sub-threshold slices,
+// node by node, on its own thread.
+//
+// A smaller batch places node by node and never enters rayon, so it needs
+// no pool and must not pay for one. `install` costs a flat ~32 us of thread
+// hand-off whatever the work inside, and what that is worth depends
+// entirely on the batch: measured on this call at 16 dimensions, release,
+// medians of 20 runs — n=1 places in 250 ns, so the hand-off would be 128x
+// the work; n=10 in 7.96 us, 4x; n=50 in 161 us, 20%; n=99 in 1.28 ms,
+// 2.5%. So the skip earns its keep on tiny batches and almost nothing at the
+// threshold, and it is worth stating that way rather than as one dramatic
+// ratio. At a larger dimension the same batch costs more and the hand-off
+// matters less still (`docs/BENCHMARKS.md` measures ~300 us per vector at
+// 768D against ~6.5 us here). The threshold read here is `place_batch`'s
+// own, so the two cannot drift apart.
+//
+// Standard is the only backend whose `place_batch` reaches rayon: RaBitQ
+// and Sq8 insert one vector at a time at every length, to keep their
+// positional code store consistent with NodeId order
+// (`native_inner::parallel_insert`). They therefore never need the pool;
+// the length test below still installs it for them, which costs the
+// hand-off above and nothing else. Left as is rather than adding a backend
+// test here: `place_batch` owns that decision, and duplicating it is how
+// the two drift apart.
+fn place_on_graph_pool<'g>(
+    graph: &'g NativeHnswInner,
+    vectors: &[&[f32]],
+) -> crate::error::Result<Vec<Placed<'g>>> {
+    if vectors.len() < PARALLEL_BATCH_MIN {
+        return graph.place_parallel(vectors);
+    }
+    pools::on_graph_pool(
+        || graph.place_parallel(vectors),
+        || {
+            let mut slots = Vec::with_capacity(vectors.len());
+            for slice in vectors.chunks(PARALLEL_BATCH_MIN - 1) {
+                slots.extend(graph.place_parallel(slice)?);
+            }
+            Ok(slots)
+        },
+    )
 }

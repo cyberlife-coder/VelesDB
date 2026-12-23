@@ -2740,6 +2740,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any, and the two edge reads ask first. Collection names stay listable
   without the gate (`SHOW COLLECTIONS`, `listCollections`).
 
+- **es-toolkit and semver patched in the Node binding's lockfile** (deps,
+  2026-12-22). The `npm advisories (crates/velesdb-node)` job failed on every
+  pull request: `es-toolkit 1.49.0` compiles attacker-controlled `template`
+  options into code (GHSA-mc5p-3gj7-h877, high). `semver 7.8.5` can be slow on
+  a crafted range (GHSA-rfgr-cjwv-66j6, moderate). Both come with
+  `@napi-rs/cli`, the build tool; the published package does not hold them.
+  Lockfile-only bump to es-toolkit 1.54.0 and semver 7.8.6. The same semver
+  advisory is closed in the development lockfiles of the TypeScript SDK and
+  of `examples/react-wasm-search`.
+
 - **serde_json patched for three RustSec advisories** (deps, 2026-12-12).
   The Security Audit job failed on every pull request: `serde_json 1.0.154`
   deserializes a `RawValue` from a map without validating the JSON
@@ -2834,6 +2844,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **Sequential HNSW inserts are no longer quadratic** (core, 2026-12-18).
+  Since the layer-0 CSR snapshot (#2674), an insert's own traversal rebuilt
+  the whole snapshot whenever 64 writes were pending, and every insert
+  records its own neighbour writes, so building an index one vector at a
+  time rebuilt it every few inserts; the same held for any batch insert,
+  which forced a full rebuild at its end whatever its size. After: a write
+  never rebuilds the snapshot. A search or the end of a batch insert rebuilds
+  it once the nodes written since the last build reach an eighth of the live
+  nodes, and at least 64. A live node is one holding a neighbour list; the
+  capacity the index is presized to does not count, nor do the empty slots a
+  reloaded index's file holds. The published rebuild work therefore stays
+  linear in the nodes written, each counted once per build epoch, and a build
+  copies only the live nodes. A write that leaves a neighbour list as it was
+  keeps its node on the snapshot. A build abandoned on a contended list backs
+  off, so at most one is abandoned per window. Whether a read may use the
+  snapshot is now decided node by node, by an epoch stamp each write leaves
+  under its list lock, and every build attempt opens its own epoch, so the
+  nodes written around an abandoned one are served by the next; this also closes a race in which a write landing
+  between a rebuild's read of its list and the publish was marked clean
+  while missing from the snapshot. Search results and the persisted format
+  are unchanged. Decision note:
+  `docs/decisions/hnsw-csr-amortized-rebuild.md`.
 
 - **Haystack: a refused write leaves the database as it was**
   (integrations, 2026-12-14). `write_documents`, `stream_insert` and

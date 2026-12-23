@@ -968,6 +968,42 @@ time; a build does not take `edge_ids`. A writer never takes the build lock, so
 no cycle can form. The caller of a build must hold neither `edge_ids` nor a
 shard lock.
 
+### HNSW Base-Layer CSR Snapshot
+
+The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
+(`index/hnsw/native/csr_adjacency.rs`) in an `ArcSwapOption`. Unlike the edge
+store, it has no dirty flag: freshness is judged per node.
+
+- **Write**: every mutation of a node's list stamps the node with the current
+  epoch (`AtomicU32` per live node, allocated by chunk on first write)
+  *while holding that list's write lock*. A write that leaves the list as it
+  was stamps and dirties nothing (`Layer::with_neighbors_mut` takes the
+  writer's report of whether it changed the list), and only a non-empty list
+  makes its node live.
+- **Build**: takes the non-blocking build lock, opens a fresh epoch — every
+  attempt, published or abandoned, opens its own — **before** reading any list,
+  copies the live nodes' lists with `try_read` (any contention abandons the
+  build, so it never waits on a neighbour lock while the caller holds
+  `Layers`), and publishes the snapshot tagged with that epoch. Nothing is
+  cleared at publish time.
+- **Read**: a node is read from the snapshot only when its stamp is older
+  than the snapshot's epoch (`CsrState::serve`, the single owner of that
+  decision); otherwise, and for nodes appended after the build, the reader
+  takes the node's read lock, which stays authoritative. A write the build
+  missed acquired its list lock after the build released it, so it observed
+  the new epoch: no completed write is ever served stale.
+- **Who rebuilds**: never a write. A search at entry, and the end of a batch
+  insert, rebuild once the nodes written since the last build reach an eighth
+  of the live nodes, and never fewer than 64; each asks again once it holds
+  the build lock, so of two that found the same rebuild due only one copies
+  the graph. A contended build backs off, a build that cannot succeed stops.
+  `remap_ids` resets the snapshot, epochs and stamps under the `Layers` write
+  guard and rebuilds; graph load resets the same state over the nodes its
+  lists hold, then builds once. A snapshot is only read under the `Layers`
+  guard it was loaded under, which is what makes that reset sound. The
+  decision and its sources:
+  [`hnsw-csr-amortized-rebuild.md`](decisions/hnsw-csr-amortized-rebuild.md).
+
 ## Performance vs Safety Tradeoffs
 
 ### Read-Heavy Workloads
