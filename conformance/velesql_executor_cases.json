@@ -1521,6 +1521,12 @@
       "expected_code": "VELES-010",
       "query": "MATCH (a:Person)-[r:KNOWS]->(b:Person) WHERE similarity(r.vector, $a) > 0.5 RETURN a",
       "note": "a similarity() threshold compares a node's own vector, and r is a relationship: it scored the row's node b"
+    },
+    {
+      "id": "R053",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs d JOIN docs t ON d.id = t.id ORDER BY similarity(t.vector, $a) DESC",
+      "note": "a joined side's own vector: a joined row carries that side's payload, not its vector, so every row had a NULL key"
     }
   ],
   "dml_cases": [

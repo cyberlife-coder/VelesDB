@@ -68,6 +68,24 @@ const REFUSED: &[(&str, &str)] = &[
          WHERE vector SPARSE_NEAR $s AND o.x = 1 AND vector SPARSE_NEAR $s",
         "2 SPARSE_NEAR clauses",
     ),
+    // A joined side's own vector, in a filter, a sort, an aggregate, and the
+    // sort of a compound.
+    (
+        "SELECT * FROM d JOIN o ON d.id = o.id WHERE NOT (similarity(o.vector, $v) > 0.5) OR d.x = 1",
+        "similarity(o.vector, ...) compares the own vector of a point of 'o'",
+    ),
+    (
+        "SELECT COUNT(*) FROM d JOIN o AS s ON d.id = s.id WHERE similarity(s.vector, $v) > 0.5",
+        "the own vector of a point of 's'",
+    ),
+    (
+        "SELECT * FROM d FULL JOIN o ON d.id = o.id ORDER BY d.x, similarity(o.vector, $v) DESC",
+        "the own vector of a point of 'o'",
+    ),
+    (
+        "SELECT * FROM d JOIN o ON d.id = o.id UNION SELECT * FROM d ORDER BY similarity(o.vector, $v)",
+        "the own vector of a point of 'o'",
+    ),
     // A score nothing computes: a joined side's threshold ranks no base row.
     (
         "SELECT similarity() FROM d JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) > 0.5",
@@ -205,6 +223,9 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SELECT * FROM d JOIN o USING (id) WHERE o.t MATCH 'a' AND d.t MATCH 'b'",
         "SELECT similarity() FROM d RIGHT JOIN o ON d.id = o.id WHERE vector NEAR $v",
         "LET s = 1.0 SELECT * FROM d LEFT JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) < 0.5",
+        "SELECT * FROM d JOIN o ON d.id = o.id WHERE similarity(d.vector, $v) > 0.5 ORDER BY similarity(o.meta.vector, $v)",
+        // On a table `o` qualifies nothing: a payload path.
+        "SELECT * FROM d ORDER BY similarity(o.vector, $v)",
         "SELECT * FROM d WHERE x = (SELECT x FROM o)",
         "SELECT * FROM d WHERE x = (SELECT c, MAX(x) FROM o)",
         "UPDATE d SET x = (SELECT MAX(x) FROM o) WHERE x = 1",

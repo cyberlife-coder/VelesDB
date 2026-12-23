@@ -490,8 +490,12 @@ JOIN, one beside an `IS NULL` that a missing FROM row makes true
 the WHERE, or run one statement per alternative.
 
 `similarity()` of a joined side's field (`similarity(c.embedding, $query) > 0.7`)
-is a test of the joined row. It ranks nothing, so beside it alone
-`similarity()` in SELECT or ORDER BY has no score (`V006`).
+is a test of the joined row, on a vector the joined point stores in its
+payload. It ranks nothing, so beside it alone `similarity()` in SELECT or
+ORDER BY has no score (`V006`). A joined row carries no joined point's own
+vector: `similarity(c.vector, $query)`, in WHERE or ORDER BY, is refused
+(`VELES-010`). Make that side the FROM one, or store the vector in a payload
+field under another name.
 
 ### JOIN Optimizations (v1.12+)
 
@@ -2787,8 +2791,8 @@ code and words, in core and in the WASM executor alike:
   exhaustive `similarity()` scan, or on a `MATCH` (given to
   a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
 - a JOIN with no single equality to match on (`USING (a, b)`), a text `MATCH`
-  naming none of its sides, and a vector predicate its FROM side cannot decide
-  alone ([JOIN with Vector Search](#join-with-vector-search));
+  naming none of its sides, a `similarity()` of a joined side's own vector, and
+  a vector predicate its FROM side cannot decide alone ([JOIN with Vector Search](#join-with-vector-search));
 - a scalar subquery that selects anything but one column, groups its rows, or
   nests more than 8 deep;
 - a `SELECT EDGES` `WHERE` outside `source = N`, `target = N`, `label = 'X'`

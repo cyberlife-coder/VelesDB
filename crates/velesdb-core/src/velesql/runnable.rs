@@ -17,7 +17,9 @@
 
 use super::condition_tree::any_subtree;
 use super::grouping::select_aggregations;
-use super::join_where::{resolve_join_text_matches, JoinWhere};
+use super::join_where::{
+    check_joined_vectors, check_sorted_vectors, resolve_join_text_matches, JoinWhere,
+};
 use super::similarity_route::needs_exact_similarity_scan;
 use super::text_match::{check_similarity_node, match_statement_id};
 use super::{
@@ -118,7 +120,11 @@ fn check_statement(query: &Query, depth: u32) -> Result<()> {
     }
     check_select(&query.select, binds_let)?;
     let mut operands = query.compound.iter().flat_map(|c| &c.operations);
-    operands.try_for_each(|(_, select)| check_select(select, false))
+    operands.try_for_each(|(_, select)| {
+        check_select(select, false)?;
+        // The ORDER BY after an operand names the first one's columns.
+        check_sorted_vectors(&query.select, select.order_by.as_deref())
+    })
 }
 
 /// Refuses a scalar subquery that can answer no scalar: one nested past
@@ -167,6 +173,8 @@ fn refuse(message: &str) -> Result<()> {
 /// Refuses a SELECT no engine runs. `binds_let`: the statement holds `LET`
 /// bindings, which its first SELECT evaluates.
 fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
+    check_joined_vectors(select)?;
+    check_sorted_vectors(select, select.order_by.as_deref())?;
     let searched = searched_where(select)?;
     if let Some(condition) = &searched {
         validate_vector_predicates(condition)?;

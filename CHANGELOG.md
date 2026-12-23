@@ -205,6 +205,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FROM collection reads that collection's rows, whatever sides are joined.
   Migration: qualify the joined side's column the WHERE filters on (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
 
+- **BREAKING (core, every surface): `similarity()` of a joined side's own
+  vector is refused** (core, REST, Python, CLI, WASM, 2026-12-23). A joined
+  row carries that side's payload, not its vector, so `SELECT * FROM docs d
+  JOIN tags t ON d.id = t.id WHERE similarity(t.vector, $v) > 0.5` answered
+  no row and `ORDER BY similarity(t.vector, $v)` sorted by nothing. Both are
+  refused with `VELES-010`, by the run and by `EXPLAIN`. A payload field
+  named `vector` on a joined side is refused too, as `similarity(vector, …)`
+  is the point's own on a table. Migration: make `tags` the FROM side, or
+  compare a vector it stores in its payload under another name
+  (`similarity(t.embedding, $v)`), which runs as before.
+
 - **BREAKING (core, every surface): in a `MATCH` statement, a text `MATCH` or
   a `similarity()` threshold whose qualifier names no node is refused** (core,
   REST, Python, CLI, WASM, 2026-12-23). In 8.2.0 `MATCH (d:Doc) WHERE

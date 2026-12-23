@@ -10,7 +10,10 @@ use super::condition_tree::{any_subtree, is_vector_leaf, leaf_column, top_level_
 use super::pushdown::{classify_where, pushable_join_tables, PushdownAnalysis};
 use super::side_qualifier::base_column;
 use super::text_match::{holds_text_match, map_text_matches};
-use super::{base_side, side_alias, Condition, MatchCondition, SelectStatement};
+use super::{
+    base_side, side_alias, Condition, MatchCondition, OrderByExpr, SelectOrderBy, SelectStatement,
+    PRIMARY_VECTOR_FIELD,
+};
 use crate::error::{Error, Result};
 
 /// The sides of a JOIN as its WHERE names them: the FROM side first, then
@@ -68,6 +71,51 @@ impl<'s> JoinSides<'s> {
                     self.names.join(", ")
                 ))
             })
+    }
+}
+
+/// Refuses a `similarity()` of a joined side's own vector in the WHERE of
+/// `select`: a joined row carries the FROM side's vector and every side's
+/// payload, never a joined point's own vector.
+///
+/// # Errors
+///
+/// [`Error::Query`] naming the side.
+pub(crate) fn check_joined_vectors(select: &SelectStatement) -> Result<()> {
+    match &select.where_clause {
+        Some(condition) if !select.joins.is_empty() => {
+            check_scored_vectors(&JoinSides::of(select), condition)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// [`check_joined_vectors`] of an ORDER BY over the rows of `select`.
+///
+/// # Errors
+///
+/// [`check_joined_vectors`]'s.
+pub(crate) fn check_sorted_vectors(
+    select: &SelectStatement,
+    order_by: Option<&[SelectOrderBy]>,
+) -> Result<()> {
+    let sides = JoinSides::of(select);
+    let mut items = order_by.unwrap_or_default().iter();
+    items.try_for_each(|item| match &item.expr {
+        OrderByExpr::Similarity(similarity) => sides.check_vector(&similarity.field),
+        _ => Ok(()),
+    })
+}
+
+fn check_scored_vectors(sides: &JoinSides<'_>, condition: &Condition) -> Result<()> {
+    match condition {
+        Condition::And(left, right) | Condition::Or(left, right) => {
+            check_scored_vectors(sides, left)?;
+            check_scored_vectors(sides, right)
+        }
+        Condition::Not(inner) | Condition::Group(inner) => check_scored_vectors(sides, inner),
+        Condition::Similarity(leaf) => sides.check_vector(&leaf.field),
+        _ => Ok(()),
     }
 }
 
@@ -230,8 +278,25 @@ impl JoinSides<'_> {
     fn reads_joined_side(&self, leaf: &Condition) -> bool {
         leaf_column(leaf)
             .and_then(|column| column.split_once('.'))
-            .and_then(|(qualifier, _)| self.names.iter().position(|name| *name == qualifier))
-            .is_some_and(|side| side != Self::BASE)
+            .is_some_and(|(qualifier, _)| self.is_joined(qualifier))
+    }
+
+    fn is_joined(&self, qualifier: &str) -> bool {
+        let side = self.names.iter().position(|name| *name == qualifier);
+        side.is_some_and(|side| side != Self::BASE)
+    }
+
+    fn check_vector(&self, field: &str) -> Result<()> {
+        match field.split_once('.') {
+            Some((side, PRIMARY_VECTOR_FIELD)) if self.is_joined(side) => {
+                Err(Error::Query(format!(
+                    "similarity({field}, ...) compares the own vector of a point of '{side}', \
+                     which a joined row does not carry: compare the FROM side's vector, or one \
+                     '{side}' stores in its payload under another name"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
