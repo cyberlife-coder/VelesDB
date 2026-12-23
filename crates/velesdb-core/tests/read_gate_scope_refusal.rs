@@ -160,6 +160,44 @@ fn an_unqualified_scope_still_applies_with_a_join() {
     assert_eq!(results.len(), 1);
 }
 
+/// GIVEN `d` rows that hold the tenant the scope asks for, or another, and
+/// a `d` point no `c` row matches
+/// WHEN a JOIN of any type reads the scoped `c`
+/// THEN the scope reads `c`'s own `tenant`, under whatever name the statement
+/// gives `c`: neither side's row is kept or dropped by what `d` holds.
+#[test]
+fn a_scope_reads_the_from_rows_of_every_join() {
+    for (scope, kept) in [
+        ("tenant = 'a'", 1),
+        ("c.tenant = 'a'", 1),
+        ("tenant = 'b'", 0),
+        ("tenant = 'b' OR tenant = 'z'", 0),
+    ] {
+        let (_dir, db) = db_with(ScopeObserver::scoped(scope));
+        let tenant = |id| {
+            let payload = serde_json::json!({"tenant": "b"});
+            Point::new(id, vec![1.0, 0.0, 0.0, 0.0], Some(payload))
+        };
+        let joined = db.get_vector_collection("d").expect("test: get d");
+        joined
+            .upsert([tenant(1), tenant(2)])
+            .expect("test: upsert d");
+        for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
+            for from in [
+                "c {} JOIN d ON c.id = d.id",
+                "c x {} JOIN d y ON x.id = y.id",
+            ] {
+                let from = from.replace("{}", kind);
+                let query = Parser::parse(&format!("SELECT * FROM {from}")).expect("test: parse");
+                let rows = db
+                    .execute_query(&query, &HashMap::new())
+                    .expect("test: a scoped join runs");
+                assert_eq!(rows.len(), kept, "{scope}: {from}");
+            }
+        }
+    }
+}
+
 /// GIVEN a database whose observer denies every read
 /// WHEN `SemanticMemory::count`/`is_empty` run — cardinality of the same
 /// `point_count` every other surface gates

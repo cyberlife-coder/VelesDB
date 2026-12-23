@@ -368,16 +368,27 @@ row: its id, score `0`, its fields flat and under its alias, and every
 earlier side's alias with a `null` id, so `WHERE o.id IS NULL` finds it.
 
 The FROM side is named by its alias, or by its table when it has none; an
-aliased table's own name names no side, as in SQL. A column that name
-qualifies is the base row's own column wherever it is read: `d.cat` in
-`FROM docs d JOIN tags t ON d.id = t.doc_id WHERE d.cat = 'y'` filters the
-base rows before the join as `cat` would, and `FROM docs JOIN tags t ON
-docs.id = t.doc_id WHERE docs.cat = 'y'` reads the joined row's `docs.cat`.
-Without a JOIN the same holds: `SELECT * FROM docs d WHERE d.cat = 'y'` and
-`SELECT COUNT(*) FROM docs d WHERE d.cat = 'y'` read the rows' `cat`
-(`velesql::resolve_base_qualifiers`, core and WASM). A qualifier naming no
-side is the payload path it spells — `meta.lang` reads a nested field —
-except in a JOIN's text `MATCH`, where it is refused (`VELES-010`).
+aliased table's own name names no side, as in SQL. What a column name means
+depends on the FROM alone, never on the clause that reads it, and is decided
+once for the whole statement (`velesql::resolve_names`, core and WASM):
+
+- **Without a JOIN**, a name the FROM side's name qualifies is the row's own
+  column in every clause: in `FROM docs d`, `d.cat` reads what `cat` reads in
+  the SELECT list, WHERE, GROUP BY, HAVING, an aggregate, ORDER BY
+  (`similarity(d.emb, $v)` included), DISTINCT and a window. The output keeps
+  the name the statement writes: `SELECT d.cat, COUNT(d.x)` returns `d.cat`
+  and `count_d.x`, and `GROUP BY d.cat` a group keyed `d.cat`. The ORDER BY
+  of a set operation reads the first operand's columns, by its qualifier.
+- **In a JOIN**, a name one side qualifies is that side's column in every
+  clause. A name no side qualifies is the FROM side's own column in the WHERE,
+  under every type of join, and in every clause after the WHERE the joined
+  row's flat field, which a later side overwrites. So `WHERE x > 5` filters
+  on the FROM row's `x`, and holds for no row a RIGHT or FULL JOIN adds without
+  one; qualify a joined side's column to filter on it (`o.x > 5`).
+- **A qualifier naming no side** is no qualifier: the name is the payload path
+  it spells — `meta.lang` reads a nested field, and `zz.cat` a `cat` nested
+  under `zz`, `null` in a row without one — except in a JOIN's text `MATCH`,
+  where it is refused (`VELES-010`).
 
 As in SQL, WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and
 LIMIT (10 by default) apply to them, and an aggregate groups them. A search of

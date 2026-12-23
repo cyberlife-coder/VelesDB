@@ -99,7 +99,7 @@ impl Collection {
             });
         }
         Ok(CountedExecution {
-            results: self.execute_query(query, params)?,
+            results: self.execute_compound(query, params)?,
             nodes_visited: 0,
             edges_traversed: 0,
             executed_filter_strategy: None,
@@ -190,7 +190,7 @@ impl Collection {
             ctx.set_client_timeout_ms(requested_ms);
         }
 
-        crate::velesql::ensure_runnable(query)?;
+        crate::velesql::check_runnable(query)?;
 
         Ok(ctx)
     }
@@ -232,11 +232,7 @@ impl Collection {
 
     /// Returns a copy of `query` whose WHERE is bound, or `None` when it has
     /// no WHERE clause: its scalar parameters and temporal operands resolved
-    /// for this execution, every
-    /// column its FROM side's name qualifies written as this collection's
-    /// own ([`crate::velesql::resolve_base_qualifiers`] — `d.cat` in
-    /// `FROM docs d` is the row's `cat`, as it is for a JOIN's base query),
-    /// then its text `MATCH` leaves bound to this collection's hits for
+    /// for this execution, then its text `MATCH` leaves bound to this collection's hits for
     /// `reader` ([`Self::bind_where_text_matches`]).
     ///
     /// Resolving once at pipeline entry guarantees every downstream
@@ -259,10 +255,7 @@ impl Collection {
         let Some(cond) = query.select.where_clause.as_ref() else {
             return Ok(None);
         };
-        let resolved = crate::velesql::resolve_base_qualifiers(
-            &crate::velesql::bind_query_condition(cond, params)?,
-            crate::velesql::base_side(&query.select),
-        );
+        let resolved = crate::velesql::bind_query_condition(cond, params)?;
         let bound = self.bind_where_text_matches(&resolved, reader);
         let mut select = query.select.clone();
         select.where_clause = Some(bound);
@@ -391,6 +384,7 @@ impl Collection {
     ) -> Result<crate::velesql::ExplainOutput> {
         use crate::velesql::{build_leaf_node_stats, ActualStats, ExplainOutput, QueryPlan};
 
+        let query = &*crate::velesql::resolve_names(query);
         // Thread the live indexed-field set and (for MATCH) the real graph
         // CollectionStats so the plan emits IndexLookup / a MatchTraversal node
         // with a calibrated strategy instead of a bare TableScan (backlog #14).

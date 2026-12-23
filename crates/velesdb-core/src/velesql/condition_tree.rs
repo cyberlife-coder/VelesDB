@@ -66,13 +66,13 @@ pub(crate) fn top_level_conjuncts(
 }
 
 /// `condition` with the column of each leaf that names one replaced by what
-/// `map` answers for it, kept where it answers `None`; its `AND`, `OR`,
+/// `map` answers for that leaf and column, kept where it answers `None`; its `AND`, `OR`,
 /// `NOT` and groups as they are, and every leaf without a column (a vector
 /// search, a graph pattern) unchanged. The vector field a `similarity()`
 /// scores is its column.
 pub(crate) fn map_leaf_columns(
     condition: &Condition,
-    map: &dyn Fn(&str) -> Option<String>,
+    map: &dyn Fn(&Condition, &str) -> Option<String>,
 ) -> Condition {
     let operand = |c: &Condition| Box::new(map_leaf_columns(c, map));
     match condition {
@@ -81,11 +81,10 @@ pub(crate) fn map_leaf_columns(
         Condition::Not(inner) => Condition::Not(operand(inner)),
         Condition::Group(inner) => Condition::Group(operand(inner)),
         leaf => {
+            let mapped = leaf_column(leaf).and_then(|column| map(leaf, column));
             let mut leaf = leaf.clone();
-            if let Some(column) = leaf_column_mut(&mut leaf) {
-                if let Some(mapped) = map(column) {
-                    *column = mapped;
-                }
+            if let Some((column, mapped)) = leaf_column_mut(&mut leaf).zip(mapped) {
+                *column = mapped;
             }
             leaf
         }

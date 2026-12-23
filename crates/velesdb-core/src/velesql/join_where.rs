@@ -10,7 +10,7 @@ use super::condition_tree::{any_subtree, is_vector_leaf, leaf_column, top_level_
 use super::pushdown::{classify_where, pushable_join_tables, PushdownAnalysis};
 use super::side_qualifier::base_column;
 use super::text_match::{holds_text_match, map_text_matches};
-use super::{base_alias, base_side, side_alias, Condition, MatchCondition, SelectStatement};
+use super::{base_side, side_alias, Condition, MatchCondition, SelectStatement};
 use crate::error::{Error, Result};
 
 /// The sides of a JOIN as its WHERE names them: the FROM side first, then
@@ -38,6 +38,13 @@ impl<'s> JoinSides<'s> {
     /// The name of the side at `side`.
     pub(crate) fn name(&self, side: usize) -> &'s str {
         self.names[side]
+    }
+
+    /// Whether a side's name qualifies `column`.
+    pub(crate) fn qualify(&self, column: &str) -> bool {
+        column
+            .split_once('.')
+            .is_some_and(|(qualifier, _)| self.names.contains(&qualifier))
     }
 
     /// Which side's text index `leaf` reads: the one its qualifier names,
@@ -284,7 +291,7 @@ fn classify(select: &SelectStatement, condition: &Condition) -> PushdownAnalysis
     // The base side only: a JOIN alias is a join side, never the base
     // collection, even under an outer join that keeps it out of the pushable
     // tables — its predicate then holds on the joined rows.
-    let base = base_alias(select).map(str::to_owned).into_iter().collect();
+    let base = std::iter::once(base_side(select).to_owned()).collect();
     classify_where(condition, &base, &pushable_join_tables(&select.joins))
 }
 

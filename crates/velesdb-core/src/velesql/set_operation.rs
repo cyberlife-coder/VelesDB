@@ -312,7 +312,10 @@ fn prepare_compound_rows(
         layout.redirect_slots(slots);
     }
     let rows = aligned_rows(combined, operands, query, layout.as_ref(), slots.as_ref());
-    let order = order.and_then(|order| layout.as_ref().map(|layout| layout.order(order)));
+    let order = order.map(|order| match &layout {
+        Some(layout) => layout.order(order),
+        None => super::statement_names::order_by_sources(&query.select, order),
+    });
     PreparedCompound { rows, order, slots }
 }
 

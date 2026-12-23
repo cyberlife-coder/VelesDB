@@ -100,6 +100,16 @@ impl Collection {
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        self.aggregate_resolved(&crate::velesql::resolve_names(query), params)
+    }
+
+    /// [`Self::execute_aggregate`] for a statement whose names are resolved
+    /// ([`crate::velesql::resolve_names`]).
+    pub(crate) fn aggregate_resolved(
+        &self,
+        query: &Query,
+        params: &HashMap<String, serde_json::Value>,
+    ) -> Result<serde_json::Value> {
         // Validate here too: the Tauri plugin and embedders call this entry
         // point directly, not through `Database::execute_aggregate`, and every
         // V0xx rule, a bad `mode` included (#2267), must hold on every path —
@@ -215,7 +225,7 @@ impl Collection {
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<()> {
-        crate::velesql::ensure_runnable(query)?;
+        crate::velesql::check_runnable(query)?;
         Self::check_whole_where(query)?;
         self.check_select_query_vectors(&query.select, params)
     }

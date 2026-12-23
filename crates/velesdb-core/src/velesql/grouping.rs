@@ -175,7 +175,10 @@ impl AggregateColumns {
 ///   results being bounded by its LIMIT.
 #[derive(Debug)]
 pub struct Grouper<'s> {
+    /// The GROUP BY columns as written, the names of a group's keys, and what
+    /// each reads in a row ([`super::statement_names::group_sources`]).
     group_columns: &'s [String],
+    sources: Vec<&'s str>,
     selected: &'s [AggregateFunction],
     having: Option<&'s HavingClause>,
     columns: AggregateColumns,
@@ -223,6 +226,7 @@ impl<'s> Grouper<'s> {
                 .group_by
                 .as_ref()
                 .map_or(&[][..], |group_by| group_by.columns.as_slice()),
+            sources: super::statement_names::group_sources(stmt),
             selected,
             having,
             columns: AggregateColumns::new(stmt, having),
@@ -245,9 +249,9 @@ impl<'s> Grouper<'s> {
         let vector = self.columns.vector;
         // The key is hashed and compared where the row holds it: a value is
         // cloned only when the row opens a group.
-        let key_value = |column: &String| read(&row, column, vector);
+        let key_value = |column: &str| read(&row, column, vector);
         let mut hasher = FxHasher::default();
-        for column in self.group_columns {
+        for column in &self.sources {
             hash_key_value(key_value(column).as_deref(), &mut hasher);
         }
         let hash = hasher.finish();
@@ -257,7 +261,7 @@ impl<'s> Grouper<'s> {
                 groups[slot]
                     .key
                     .iter()
-                    .zip(self.group_columns)
+                    .zip(&self.sources)
                     .all(|(stored, column)| same_key(stored, key_value(column).as_deref()))
             })
         });
@@ -272,7 +276,7 @@ impl<'s> Grouper<'s> {
             }
             let first_values = self.first_values(&row);
             let key = self
-                .group_columns
+                .sources
                 .iter()
                 .map(|column| key_value(column).map_or(serde_json::Value::Null, normalise))
                 .collect();

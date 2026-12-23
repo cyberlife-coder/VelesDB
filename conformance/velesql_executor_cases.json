@@ -472,6 +472,18 @@
       "expect_ids": [2, 10],
       "expect_scores": [1.0, 0.0],
       "note": "a matched base row scores 1 and a row the right side alone supplies scores 0, on both engines: in WASM the two tied at 0"
+    },
+    {
+      "id": "J021",
+      "query": "SELECT * FROM left_rj RIGHT JOIN right_rj ON left_rj.k = right_rj.k WHERE k = 'z'",
+      "expect_ids": [],
+      "note": "a bare column of the WHERE is the FROM side's own under every type of join: the row of the unmatched right point 10, whose k is 'z', has no base row. It was read flat on the joined row, right_rj's k"
+    },
+    {
+      "id": "J022",
+      "query": "SELECT * FROM left_rj l FULL JOIN right_rj r ON l.k = r.k WHERE k IS NULL OR l.k = 'x'",
+      "expect_ids": [1, 10],
+      "note": "the same bare k beside a qualified one, in an OR: the base row 1 by l.k, and the unmatched right point 10, whose base k is NULL"
     }
   ],
   "aggregate_cases": [
@@ -708,6 +720,12 @@
       "query": "SELECT orders.customer_id, COUNT(*) AS n, SUM(orders.amount) AS total FROM orders LEFT JOIN customers ON orders.customer_id = customers.id WHERE customers.id IS NULL GROUP BY orders.customer_id",
       "expect_groups": [{"orders.customer_id": 99, "n": 1, "total": 300.0}],
       "note": "a LEFT JOIN row without a match carries its alias with a null id, so WHERE customers.id IS NULL finds order 4, whose customer 99 does not exist"
+    },
+    {
+      "id": "G028",
+      "query": "SELECT d.category, COUNT(d.year), MAX(d.year) AS last FROM docs d GROUP BY d.category HAVING MAX(d.year) > 2021 ORDER BY d.category",
+      "expect_groups": [{"d.category": "tech", "count_d.year": 3, "last": 2023}],
+      "note": "GROUP BY, HAVING, the aggregates and ORDER BY read the row's own columns, and the group is output under the names the statement writes"
     }
   ],
   "setops_cases": [
@@ -2100,6 +2118,30 @@
       "query": "SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS v1 FROM set_vectors WHERE id=41 UNION SELECT id AS other, RANK() OVER (ORDER BY id) AS s FROM set_vectors WHERE id=41",
       "expect_rows": [{"picked": 1, "v1": 1}, {"picked": 41, "v1": 1}],
       "note": "The first operand's rank does not overwrite the second operand's projected point ID."
+    },
+    {
+      "id": "P087",
+      "query": "SELECT d.category, d.year FROM docs d ORDER BY d.year DESC LIMIT 2",
+      "expect_rows": [{"d.category": "tech", "d.year": 2023}, {"d.category": "tech", "d.year": 2022}],
+      "note": "the FROM side's qualifier names the row's own column in the select list and in ORDER BY, and the output keeps the name the statement writes. Both read a payload path `d.*`: nulls, in scan order"
+    },
+    {
+      "id": "P088",
+      "query": "SELECT DISTINCT docs.category AS c FROM docs ORDER BY docs.category",
+      "expect_rows": [{"c": "other"}, {"c": "tech"}],
+      "note": "an unaliased table's own name qualifies too, in DISTINCT as elsewhere"
+    },
+    {
+      "id": "P089",
+      "query": "SELECT d.year AS y, ROW_NUMBER() OVER (PARTITION BY d.category ORDER BY d.year) AS n FROM docs d WHERE d.year > 2019 ORDER BY y, d.year",
+      "expect_rows": [{"y": 2020, "n": 1}, {"y": 2021, "n": 1}, {"y": 2022, "n": 2}, {"y": 2023, "n": 3}],
+      "note": "a window partitions and orders by the row's own columns"
+    },
+    {
+      "id": "P090",
+      "query": "SELECT d.year FROM docs d WHERE d.category = 'tech' UNION SELECT e.year FROM docs e WHERE e.category = 'other' ORDER BY d.year DESC LIMIT 2",
+      "expect_rows": [{"d.year": 2023}, {"d.year": 2022}],
+      "note": "each operand reads its own qualifier, and the compound's ORDER BY the first operand's columns"
     }
   ],
   "vector_group_cases": [
@@ -2181,6 +2223,13 @@
       "group_column": "grp",
       "expect_order": [null, "y", "x"],
       "note": "and first in DESC"
+    },
+    {
+      "id": "V011",
+      "query": "SELECT d.grp, COUNT(*) AS n FROM docs_l2 d WHERE vector NEAR $e GROUP BY d.grp ORDER BY d.grp ASC",
+      "group_column": "d.grp",
+      "expect_order": ["x", "y", null],
+      "note": "a vector GROUP BY reads the FROM side's qualifier as V009 reads the bare column"
     }
   ],
   "null_order_cases": [

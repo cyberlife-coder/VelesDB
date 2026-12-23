@@ -285,7 +285,10 @@ impl Database {
             decisions,
             super::query_engine::PlanCaching::Skip,
         )?;
-        scalar_from_rows(&results, projected_subquery_column(&inner.select))
+        scalar_from_rows(
+            &results,
+            projected_subquery_column(&crate::velesql::resolve_names(inner).select),
+        )
     }
 }
 

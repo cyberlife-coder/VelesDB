@@ -21,9 +21,9 @@ use super::join_where::{resolve_join_text_matches, JoinWhere};
 use super::similarity_route::needs_exact_similarity_scan;
 use super::text_match::{holds_text_match, map_text_matches, match_statement_id};
 use super::{
-    base_side, check_dml_where, resolve_base_qualifiers, validate_vector_predicates, Condition,
-    DmlStatement, EdgeQuery, JoinKeys, MatchClause, Query, QueryValidator, ReadSite, SelectColumns,
-    SelectStatement, Subquery,
+    check_dml_where, resolve_names, validate_vector_predicates, Condition, DmlStatement, EdgeQuery,
+    JoinKeys, MatchClause, Query, QueryValidator, ReadSite, SelectColumns, SelectStatement,
+    Subquery,
 };
 use crate::error::{Error, Result};
 
@@ -52,9 +52,33 @@ const MAX_SUBQUERY_DEPTH: u32 = 8;
 /// [`Error::Query`] (`VELES-010`): [`QueryValidator`]'s refusal, else the
 /// first rule the statement breaks, its scalar subqueries before itself.
 pub fn ensure_runnable(query: &Query) -> Result<()> {
-    let query = query.explained().unwrap_or(query);
-    QueryValidator::validate(query)?;
-    check_statement(query, 0)
+    check_runnable(&resolve_names(query))
+}
+
+/// `query` as it runs, its names resolved ([`resolve_names`]), once nothing
+/// it alone decides refuses it: what a `Database` entry point runs.
+///
+/// # Errors
+///
+/// [`ensure_runnable`]'s.
+#[cfg(feature = "persistence")]
+pub(crate) fn runnable(query: &Query) -> Result<std::borrow::Cow<'_, Query>> {
+    let resolved = resolve_names(query);
+    check_runnable(&resolved)?;
+    Ok(resolved)
+}
+
+/// [`ensure_runnable`] for a statement whose names are resolved.
+///
+/// # Errors
+///
+/// [`ensure_runnable`]'s.
+pub(crate) fn check_runnable(resolved: &Query) -> Result<()> {
+    if let Some(explained) = resolved.explained() {
+        return ensure_runnable(explained);
+    }
+    QueryValidator::validate_resolved(resolved)?;
+    check_statement(resolved, 0)
 }
 
 /// [`ensure_runnable`] for a bare `MATCH` clause, which the entry points
@@ -106,7 +130,8 @@ fn check_subquery(subquery: &Subquery, depth: u32) -> Result<()> {
         )));
     }
     let inner = Query::from_select(subquery.select.clone());
-    QueryValidator::validate(&inner)?;
+    let inner = resolve_names(&inner);
+    QueryValidator::validate_resolved(&inner)?;
     check_statement(&inner, depth + 1)?;
     check_scalar_columns(&inner.select)
 }
@@ -157,12 +182,10 @@ fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
 }
 
 /// The WHERE the search of `select` runs: its own, or, beside a JOIN, the
-/// part its base read answers (`join_where.rs`); a column the FROM side's name
-/// qualifies is written as the row's own, as the run reads it.
+/// part its base read answers (`join_where.rs`).
 fn searched_where(select: &SelectStatement) -> Result<Option<Condition>> {
     if select.joins.is_empty() {
-        let own = |condition| resolve_base_qualifiers(condition, base_side(select));
-        return Ok(select.where_clause.as_ref().map(own));
+        return Ok(select.where_clause.clone());
     }
     let condition = resolve_join_text_matches(select)?;
     Ok(JoinWhere::split(select, condition.as_ref())?.base)

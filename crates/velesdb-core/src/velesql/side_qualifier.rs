@@ -55,7 +55,7 @@ pub(crate) fn base_column<'c>(column: &'c str, base: &str) -> Option<&'c str> {
 /// other column, and every leaf without one, as it is.
 #[must_use]
 pub fn resolve_base_qualifiers(condition: &Condition, base: &str) -> Condition {
-    map_leaf_columns(condition, &|column| {
+    map_leaf_columns(condition, &|_, column| {
         base_column(column, base).map(str::to_string)
     })
 }

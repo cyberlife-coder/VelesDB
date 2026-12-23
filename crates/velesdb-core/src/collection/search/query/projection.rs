@@ -32,6 +32,7 @@ pub fn project_query_results(
     results: &[SearchResult],
     query: &crate::velesql::Query,
 ) -> Vec<serde_json::Value> {
+    let query = &*crate::velesql::resolve_names(query);
     if query.compound.is_none() {
         let project = if query.select.is_vector_group_by() {
             |row: &SearchResult, columns: &SelectColumns| {

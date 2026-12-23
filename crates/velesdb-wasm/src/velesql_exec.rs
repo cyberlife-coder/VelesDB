@@ -71,7 +71,9 @@ pub(crate) fn execute(
     velesql_admission::admit(db, &parsed, &params)?;
 
     let kind = classify_query(&parsed);
-    match dispatch(db, &parsed, &params)? {
+    // Admitted as written; its names are read once, for every clause below.
+    let resolved = velesdb_core::velesql::resolve_names(&parsed);
+    match dispatch(db, &resolved, &params)? {
         DispatchOutcome::Rows(rows) => Ok(QueryResult::from_parts(kind, rows)),
         // Finding F13: DML paths carry a count without placeholder rows,
         // saving O(n) allocations per mutation.

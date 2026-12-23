@@ -67,12 +67,12 @@ impl Database {
         // engine sees a subquery-free AST. Each subquery runs through
         // `execute_query` / `execute_aggregate`, so it is decided by the read
         // gate on its own collection.
-        crate::velesql::ensure_runnable(query)?;
+        let query = &*crate::velesql::runnable(query)?;
         let resolved = self.resolve_subqueries(query, params, decisions)?;
         if let Some(resolved) = &resolved {
             // Asked again: a subquery's value can make a HAVING no threshold
             // compares with.
-            crate::velesql::ensure_runnable(resolved)?;
+            crate::velesql::check_runnable(resolved)?;
         }
         let query = resolved.as_ref().unwrap_or(query);
         let authorized = self.admit_statement(query, params, decisions)?;
@@ -80,7 +80,7 @@ impl Database {
         if !authorized.query().select.joins.is_empty() {
             return self.aggregate_joined(authorized.query(), &collection, params);
         }
-        collection.execute_aggregate(authorized.query(), params)
+        collection.aggregate_resolved(authorized.query(), params)
     }
 
     /// The executed read of `EXPLAIN ANALYZE`, counted: the rows the

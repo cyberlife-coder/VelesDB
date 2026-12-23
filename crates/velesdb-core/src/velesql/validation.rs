@@ -51,7 +51,16 @@ impl QueryValidator {
         if let Some(explained) = query.explained() {
             Self::validate_with_config(explained, config)?;
         }
+        Self::validate_names(&super::resolve_names(query), config)
+    }
 
+    /// [`Self::validate`] for a statement whose names are resolved
+    /// ([`super::resolve_names`]).
+    pub(super) fn validate_resolved(query: &Query) -> Result<(), ValidationError> {
+        Self::validate_names(query, &ValidationConfig::default())
+    }
+
+    fn validate_names(query: &Query, config: &ValidationConfig) -> Result<(), ValidationError> {
         // The scalar subqueries the database cannot resolve — a correlated
         // one, one in a graph clause — before any other rule
         // (`validation_subquery.rs`).

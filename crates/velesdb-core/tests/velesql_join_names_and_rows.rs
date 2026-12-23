@@ -92,7 +92,11 @@ fn join(rows: &[Row], tables: &[Side], left: usize, side: Side, kind: &str) -> V
     for row in rows {
         let key = row[left].and_then(|at| tables[left][at].1);
         let mut found = false;
-        for (at, _) in side.iter().enumerate().filter(|(_, r)| key.is_some() && r.1 == key) {
+        for (at, _) in side
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| key.is_some() && r.1 == key)
+        {
             matched[at] = true;
             found = true;
             joined.push(row.iter().copied().chain([Some(at)]).collect());
@@ -126,9 +130,7 @@ fn chain(first: &str, second: &str) -> Vec<Vec<Option<u64>>> {
 }
 
 fn from_chain(first: &str, second: &str) -> String {
-    format!(
-        "FROM docs d {first} JOIN other o ON d.k = o.k {second} JOIN third t ON o.k = t.k"
-    )
+    format!("FROM docs d {first} JOIN other o ON d.k = o.k {second} JOIN third t ON o.k = t.k")
 }
 
 /// `LIMIT` and `OFFSET` cut the rows of the whole chain, never those of one
@@ -165,9 +167,8 @@ fn a_page_of_a_searched_chain_keeps_the_searchs_order_and_scores() {
                 .filter(|ids| ids[0].is_some())
                 .collect();
             for (limit, offset) in [(100, 0), (1, 0), (2, 1)] {
-                let sql = format!(
-                    "SELECT * {from} WHERE vector NEAR $v LIMIT {limit} OFFSET {offset}"
-                );
+                let sql =
+                    format!("SELECT * {from} WHERE vector NEAR $v LIMIT {limit} OFFSET {offset}");
                 let rows = sides(&run(&db, &sql));
                 let ids: Vec<_> = rows.iter().map(|row| row.0.clone()).collect();
                 let page: Vec<_> = all.iter().skip(offset).take(limit).cloned().collect();
@@ -234,5 +235,121 @@ fn a_predicate_on_an_inner_side_survives_a_later_outer_join() {
                 assert_eq!(ids, expected, "{sql}");
             }
         }
+    }
+}
+
+/// Whether a WHERE holds for a row, by the `x` of its `docs` and `other`.
+type Kept<'a> = &'a dyn Fn(Option<i64>, Option<i64>) -> bool;
+
+/// The WHERE of a JOIN, by the value its bare `x` has: the FROM side's own,
+/// under every type of join, with or without an alias, a search beside it, or
+/// another side's predicate in the same `OR`.
+#[test]
+fn a_bare_column_of_the_where_is_the_from_sides_own() {
+    let (_dir, db) = fixture();
+    let x = |side: Side, id: Option<u64>| {
+        let row = side.iter().find(|row| Some(row.0) == id);
+        row.and_then(|row| row.2)
+    };
+    let over = |value: Option<i64>, bound: i64| value.is_some_and(|x| x > bound);
+    let kept: [(&str, Kept<'_>); 7] = [
+        ("x > 5", &|d, _| over(d, 5)),
+        ("x IS NULL", &|d, _| d.is_none()),
+        ("NOT (x > 5)", &|d, _| d.is_some_and(|x| x <= 5)),
+        ("d.x > 9 OR x > 5", &|d, _| over(d, 5)),
+        ("o.x > 15 OR x > 5", &|d, o| over(o, 15) || over(d, 5)),
+        ("o.x > 5 AND x > 5", &|d, o| over(o, 5) && over(d, 5)),
+        ("o.x > 15 OR meta.from = 'docs'", &|_, _| true),
+    ];
+    for first in TYPES {
+        for second in TYPES {
+            let rows = chain(first, second);
+            for (condition, holds) in &kept {
+                for search in [false, true] {
+                    let holds = |ids: &&Vec<Option<u64>>| {
+                        let nested = condition.contains("meta") && ids[0].is_none();
+                        let o = x(OTHER, ids[1]);
+                        let held = if nested {
+                            over(o, 15)
+                        } else {
+                            holds(x(DOCS, ids[0]), o)
+                        };
+                        held && (!search || ids[0].is_some())
+                    };
+                    let expected: Vec<_> = rows.iter().filter(holds).cloned().collect();
+                    let near = if search { "vector NEAR $v AND " } else { "" };
+                    for unaliased in [false, true] {
+                        let mut sql = format!(
+                            "SELECT * {} WHERE {near}({condition}) LIMIT 100",
+                            from_chain(first, second)
+                        );
+                        if unaliased {
+                            sql = sql.replace("docs d", "docs").replace("d.", "docs.");
+                        }
+                        let rows = run(&db, &sql);
+                        let ids: Vec<_> = sides(&rows).into_iter().map(|row| row.0).collect();
+                        let expected: Vec<_> = expected
+                            .iter()
+                            .map(|ids| {
+                                let mut ids = ids.clone();
+                                if unaliased {
+                                    ids[0] = None;
+                                }
+                                ids
+                            })
+                            .collect();
+                        assert_eq!(ids, expected, "{sql}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every clause after the WHERE reads a bare name on the joined row, flat,
+/// where a later side overwrites an earlier one.
+#[test]
+fn a_bare_column_after_the_where_is_the_joined_rows_flat_field() {
+    let (_dir, db) = fixture();
+    for kind in TYPES {
+        let from = format!("FROM docs d {kind} JOIN other o ON d.id = o.id");
+        let rows = run(&db, &format!("SELECT * {from} LIMIT 100"));
+        let flat =
+            |row: &SearchResult| row.point.payload.as_ref().expect("test: payload")["x"].clone();
+        let mut values: Vec<_> = rows.iter().map(flat).collect();
+        let largest = values.iter().filter_map(Value::as_f64).fold(0.0, f64::max);
+
+        let one = |sql: String| {
+            let query = Parser::parse(&sql).expect("test: parse");
+            db.execute_statement(&query, &HashMap::new())
+                .unwrap_or_else(|e| panic!("test: {sql}: {e}"))
+                .into_rows()
+        };
+        let max = one(format!("SELECT MAX(x) AS m {from}"));
+        let max = &max[0].point.payload.as_ref().expect("test: payload")["m"];
+        assert_eq!(max.as_f64(), Some(largest), "{kind}");
+        values.sort_by_key(|v| (v.is_null(), v.as_i64()));
+        let ordered = run(&db, &format!("SELECT * {from} ORDER BY x LIMIT 100"));
+        assert_eq!(
+            ordered.iter().map(flat).collect::<Vec<_>>(),
+            values,
+            "{kind}"
+        );
+        values.dedup();
+        let distinct = run(
+            &db,
+            &format!("SELECT DISTINCT x {from} ORDER BY x LIMIT 100"),
+        );
+        assert_eq!(
+            distinct.iter().map(flat).collect::<Vec<_>>(),
+            values,
+            "{kind}"
+        );
+        let groups = one(format!("SELECT x, COUNT(*) {from} GROUP BY x ORDER BY x"));
+        assert_eq!(
+            groups.iter().map(flat).collect::<Vec<_>>(),
+            values,
+            "{kind}"
+        );
     }
 }

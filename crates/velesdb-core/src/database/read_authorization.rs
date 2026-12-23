@@ -461,6 +461,7 @@ impl Database {
             {
                 require_join_free_scope(&query.select, &filter)?;
                 let owned = scoped.get_or_insert_with(|| query.clone());
+                let filter = crate::velesql::scope_condition(&query.select, &filter);
                 narrow_where(&mut owned.select.where_clause, filter);
             }
         }
@@ -513,7 +514,7 @@ impl Database {
             if let Some(filter) = &filter {
                 require_join_free_scope(operand, filter)?;
             }
-            filters.push(filter);
+            filters.push(filter.map(|f| crate::velesql::scope_condition(operand, &f)));
         }
         Ok(filters)
     }

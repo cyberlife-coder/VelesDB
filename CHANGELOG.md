@@ -192,6 +192,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `similarity()` threshold, run one statement per alternative and merge
   their rows.
 
+- **BREAKING (core, every surface): a column the WHERE of a JOIN does not
+  qualify is the FROM side's own, under every type of JOIN** (core, WASM,
+  2026-12-23). Its meaning depended on the statement around it. In 8.2.0 core
+  read a bare name on the FROM side, but answered no row to a nested path
+  (`meta.lang = 'en'`) and, over an unaliased table, to a bare name under `OR`
+  beside a qualified one (`docs.x > 9 OR x > 5`); WASM read every bare name on
+  the joined row, where a later side overwrites an earlier one. After: one
+  rule on both engines (`docs/VELESQL_SPEC.md`, Joined rows): the FROM side's
+  own in the WHERE, nested paths included, and the joined row's flat field in
+  every clause after it, as before. The row scope an observer sets on the
+  FROM collection reads that collection's rows, whatever sides are joined.
+  Migration: qualify the joined side's column the WHERE filters on (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
+
 - **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
   function answers one row per group** (core, 2026-12-23). In 8.2.0
   `SELECT cat FROM docs GROUP BY cat`, over a table or a JOIN, with or
@@ -1813,9 +1826,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `t`, which the join overwrote, and read nothing either. After: the FROM
   side goes by its alias, or its table's name when it has none
   (`velesql::base_side`), and every WHERE column that name qualifies is the
-  base row's column (`velesql::resolve_base_qualifiers`), in a SELECT and an
-  aggregate, with or without a JOIN, in core and the WASM executor — the one
-  resolver the JOIN text-`MATCH` qualifier rule uses. A qualifier naming no
+  base row's column, in a SELECT and an aggregate, with or without a JOIN, in
+  core and the WASM executor; the other clauses follow (the entry "the FROM
+  side's qualifier names the row's own column"). A qualifier naming no
   side is still the payload path it spells (`meta.lang`), and still refused
   in a JOIN's text `MATCH`. Migration: a payload field nested under a key
   equal to the FROM side's name reads as `name.key.field`.
@@ -3541,14 +3554,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row held another `b.x` came back alone, its other sides `null`. After:
   nothing is pushed below a join that a RIGHT or FULL one follows.
 
-- **`similarity()` reads a field qualified by the FROM side's name** (core,
-  WASM, 2026-12-23). `SELECT * FROM docs d WHERE similarity(d.embedding, $v)
-  > 0.7`, the form `docs/VELESQL_SPEC.md` shows for a JOIN, looked for a
-  field `d` in the payload and answered no row, with or without a JOIN; it now
-  reads `embedding`, as every other predicate reads a column so qualified
-  (`velesql::resolve_base_qualifiers`). A threshold on a joined side's field
-  (`similarity(o.embedding, $v) > 0.7`) is tested on the joined row, where an
-  INNER or LEFT JOIN answered no row.
+- **The FROM side's qualifier names the row's own column in every clause of a
+  SELECT** (core, REST, Python, CLI, WASM, 2026-12-23). Only the WHERE read it.
+  In `FROM docs d`, `SELECT d.cat` returned `null`, `GROUP BY d.cat` one `null`
+  group, `COUNT(d.x)` `0`, `MAX(d.x)` `null`, `SELECT DISTINCT d.cat` one row,
+  and `ORDER BY d.x`, `ORDER BY similarity(d.emb, $v)`, a `HAVING` and a
+  window's `PARTITION BY` / `ORDER BY` read nothing; `WHERE similarity(d.emb,
+  $v) > 0.7` answered no row, with or without a JOIN. It was so in 8.2.0.
+  After: a statement's names are resolved once, where it enters
+  (`velesql::resolve_names`, additive), for every clause, each operand of a
+  set operation and each scalar subquery; the output keeps the name the
+  statement writes (`d.cat`, `count_d.x`). In a JOIN, `ORDER BY
+  similarity(d.vector, $v)` ranks by the FROM row's own vector, and a
+  threshold on a joined side's field (`similarity(o.emb, $v) > 0.7`) is tested
+  on the joined row, where an INNER or LEFT JOIN answered no row. A qualifier
+  naming no side is still the payload path it spells. Migration: a payload
+  field nested under a key equal to the FROM side's name reads as
+  `name.key.field`, in every clause.
 
 - **A statement naming a collection that does not exist answers `VELES-002`
   when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
@@ -7481,7 +7503,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   join; the column-store copy it built per joined collection, which also
   dropped any field whose type varied across points, is gone. A query with a
   RIGHT or FULL join reads every base row and holds its whole WHERE on the
-  joined rows — a search of the FROM side excepted, whose entry is "a search
+  joined rows, a bare column being the FROM side's own — a search of the FROM side excepted, whose entry is "a search
   of the FROM side means the same under every type of JOIN" —, so a joined
   point is unmatched only when no base row matches
   it, whatever the LIMIT or the WHERE; a join after it never takes the id

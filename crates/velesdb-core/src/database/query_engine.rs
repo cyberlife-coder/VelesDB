@@ -366,7 +366,7 @@ impl Database {
         // and what no run of it would execute is refused with the run's own
         // words — before the gate, so a refusal reads nothing.
         let query = crate::velesql::planned_statement(query)?;
-        crate::velesql::ensure_runnable(query)?;
+        let query = &*crate::velesql::runnable(query)?;
         self.authorize_unscoped_statement(query, params, decisions)?;
         // After the gate, so a refused caller learns nothing about which
         // collections exist.
@@ -510,13 +510,13 @@ impl Database {
         decisions: &GateDecisions,
         caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
-        crate::velesql::ensure_runnable(query)?;
+        let query = &*crate::velesql::runnable(query)?;
         let resolved = self.resolve_subqueries(query, params, decisions)?;
         let (query, caching) = match &resolved {
             Some(resolved) => {
                 // Asked of the resolved statement too: a value a subquery
                 // returned can make a HAVING no threshold compares with.
-                crate::velesql::ensure_runnable(resolved)?;
+                crate::velesql::check_runnable(resolved)?;
                 (resolved, PlanCaching::Skip)
             }
             None => (query, caching),

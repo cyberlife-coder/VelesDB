@@ -128,7 +128,9 @@ impl Database {
                 params,
                 crate::velesql::compound_rank_inputs(leading.0, &query.select.columns),
             ),
-            None => collection.execute_query(query, params),
+            None => collection
+                .execute_query_traced(query, params, "default")
+                .map(|(rows, _)| rows),
         }
     }
 

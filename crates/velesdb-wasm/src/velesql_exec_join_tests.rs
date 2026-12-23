@@ -55,13 +55,18 @@ fn test_inner_join_filters_via_where_on_left_column() {
 #[test]
 fn test_inner_join_filters_via_where_on_right_column() {
     let mut db = db_with_users_orders();
-    let r = execute(
-        &mut db,
-        "SELECT * FROM users JOIN orders ON users.id = orders.user_id WHERE total > 40 LIMIT 10",
-        None,
-    )
-    .expect("test: where on right");
-    assert_eq!(r.row_count(), 2); // orders 10 and 11
+    let mut rows = |column: &str| {
+        let sql = format!(
+            "SELECT * FROM users JOIN orders ON users.id = orders.user_id WHERE {column} > 40"
+        );
+        execute(&mut db, &sql, None)
+            .expect("test: where on right")
+            .row_count()
+    };
+    assert_eq!(rows("orders.total"), 2); // orders 10 and 11
+
+    // A bare name is the FROM side's own, and `users` has no `total`.
+    assert_eq!(rows("total"), 0);
 }
 
 // =========================================================================

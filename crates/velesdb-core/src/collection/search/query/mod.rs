@@ -193,9 +193,18 @@ impl Collection {
         if query.compound.is_none() {
             return self.execute_query_with_client(query, params, "default");
         }
+        self.execute_compound(&crate::velesql::resolve_names(query), params)
+    }
+
+    /// Runs a compound statement whose names are resolved.
+    fn execute_compound(
+        &self,
+        query: &crate::velesql::Query,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<Vec<SearchResult>> {
         // The compound's own rules (an aggregation is no operand, `V019`)
         // before its operands run, each validated as the SELECT it is.
-        crate::velesql::ensure_runnable(query)?;
+        crate::velesql::check_runnable(query)?;
         // Compound semantics are velesql's (`velesql::execute_compound`),
         // shared with the `Database` executor and WASM; each operand runs here.
         self.execute_compound_read(query, params, &mut |operand| {
@@ -248,7 +257,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         client_id: &str,
     ) -> Result<Vec<SearchResult>> {
-        self.execute_query_traced(query, params, client_id)
+        self.execute_query_traced(&crate::velesql::resolve_names(query), params, client_id)
             .map(|(results, _)| results)
     }
 
@@ -269,8 +278,9 @@ impl Collection {
         Ok(results)
     }
 
-    /// Like [`execute_query_with_client`](Self::execute_query_with_client),
-    /// additionally returning the filter strategy the executor actually ran
+    /// Like [`execute_query_with_client`](Self::execute_query_with_client) for
+    /// a statement whose names are resolved
+    /// ([`crate::velesql::resolve_names`]), additionally returning the filter strategy the executor actually ran
     /// (recorded through the query context's probe — `None` when the query
     /// did not go through the filtered vector-search dispatch, e.g. MATCH).
     /// Consumed by EXPLAIN ANALYZE at both the Collection and Database level.
