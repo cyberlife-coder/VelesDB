@@ -279,3 +279,10 @@ fn the_visited_bound_still_caps_one_hub() {
         "the source counts"
     );
 }
+
+#[test]
+fn a_deadline_already_passed_stops_the_walk_before_its_first_node() {
+    let store = branching_store();
+    let expired = config(1, 5, 100).with_deadline(std::time::Instant::now());
+    assert!(dfs_traverse(&store, 1, &expired).is_empty());
+}

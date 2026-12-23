@@ -1,6 +1,6 @@
 //! Tests for `ParallelTraverser::dfs_parallel`.
 
-use super::{ParallelConfig, ParallelTraverser, TraversalResult};
+use super::{ParallelConfig, ParallelTraverser, TraversalResult, TraversalStats};
 
 /// `(node, depth)` of every result, sorted.
 fn reached(results: &[TraversalResult]) -> Vec<(u64, u32)> {
@@ -76,4 +76,38 @@ fn test_dfs_reaches_past_the_visited_bound_of_a_collection() {
     let (bfs, _) = traverser.bfs_parallel(&[0], adjacency);
     assert_eq!(dfs.len() as u64, spokes + 1, "the hub included");
     assert_eq!(reached(&dfs), reached(&bfs));
+}
+
+/// Two starts, one walk each: every result names the start it was reached
+/// from, and the counters add both walks up as `bfs_parallel`'s do.
+#[test]
+fn test_dfs_results_name_their_start_and_are_counted() {
+    // 1 -> 2 -> 3 and 10 -> 11, 10 -> 12.
+    let adjacency = |node: u64| -> Vec<(u64, u64)> {
+        match node {
+            1 => vec![(2, 100)],
+            2 => vec![(3, 101)],
+            10 => vec![(11, 102), (12, 103)],
+            _ => vec![],
+        }
+    };
+    let traverser =
+        ParallelTraverser::with_config(ParallelConfig::new().with_max_depth(5).with_limit(100));
+    let run = |results: Vec<TraversalResult>, stats: TraversalStats| {
+        let mut starts: Vec<_> = results.iter().map(|r| (r.start_node, r.end_node)).collect();
+        starts.sort_unstable();
+        (
+            starts,
+            stats.nodes_visited.into_inner(),
+            stats.edges_traversed.into_inner(),
+        )
+    };
+    let (results, stats) = traverser.dfs_parallel(&[1, 10], adjacency);
+    let dfs = run(results, stats);
+    let pairs = [(1, 1), (1, 2), (1, 3), (10, 10), (10, 11), (10, 12)];
+    assert_eq!(dfs.0, pairs);
+    assert_eq!(dfs.1, 6, "nodes visited");
+    assert_eq!(dfs.2, 4, "edges traversed");
+    let (results, stats) = traverser.bfs_parallel(&[1, 10], adjacency);
+    assert_eq!(dfs, run(results, stats));
 }

@@ -756,3 +756,33 @@ fn write_back_resolves_a_repeated_id_as_sequential_writes_do() {
         assert_eq!(collection.len(), 1, "{kind}");
     }
 }
+
+/// `write_back` stores a sparse vector in the form an upsert does: a repeated
+/// index scores its summed weight and a zero weight matches nothing, in the
+/// open collection as after a reopen, which replays the sparse WAL.
+#[test]
+fn write_back_stores_a_sparse_vector_in_its_normal_form() {
+    let score = |collection: &Collection, term: u32| -> Vec<f32> {
+        collection
+            .sparse_hits("", &SparseVector::new(vec![(term, 1.0)]), 10, None, None)
+            .expect("test: sparse search")
+            .iter()
+            .map(|hit| hit.score)
+            .collect()
+    };
+    for (kind, dir, collection) in rows_with_sparse() {
+        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let written = SparseVector {
+            indices: vec![5, 5, 9],
+            values: vec![1.0, 2.0, 0.0],
+        };
+        row.sparse_vectors = Some([(String::new(), written)].into());
+        collection.write_back([row]).expect("test: write back");
+        assert_eq!(score(&collection, 5), [3.0], "{kind}: live");
+        assert!(score(&collection, 9).is_empty(), "{kind}: live");
+        drop(collection);
+        let reopened = Collection::open(PathBuf::from(dir.path())).expect("test: reopen");
+        assert_eq!(score(&reopened, 5), [3.0], "{kind}: reopened");
+        assert!(score(&reopened, 9).is_empty(), "{kind}: reopened");
+    }
+}
