@@ -208,7 +208,7 @@ fn join_qualified_column<'c>(
     filter: &'c Condition,
     join_tables: &std::collections::HashSet<String>,
 ) -> Option<&'c str> {
-    let column = scope_leaf_column(filter);
+    let column = crate::velesql::condition_tree::leaf_column(filter);
     if let Some(c) = column {
         return c
             .split_once('.')
@@ -222,23 +222,6 @@ fn join_qualified_column<'c>(
         Condition::Not(inner) | Condition::Group(inner) => {
             join_qualified_column(inner, join_tables)
         }
-        _ => None,
-    }
-}
-
-/// The column a column-bearing leaf condition references, else `None`.
-fn scope_leaf_column(condition: &Condition) -> Option<&str> {
-    match condition {
-        Condition::Comparison(c) => Some(&c.column),
-        Condition::In(c) => Some(&c.column),
-        Condition::Between(c) => Some(&c.column),
-        Condition::Like(c) => Some(&c.column),
-        Condition::IsNull(c) => Some(&c.column),
-        Condition::Match(c) => Some(&c.column),
-        Condition::Contains(c) => Some(&c.column),
-        Condition::ContainsText(c) => Some(&c.column),
-        Condition::GeoDistance(c) => Some(&c.column),
-        Condition::GeoBbox(c) => Some(&c.column),
         _ => None,
     }
 }

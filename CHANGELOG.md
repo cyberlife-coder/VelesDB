@@ -3335,6 +3335,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`similarity()` reads a field qualified by the FROM side's name** (core,
+  WASM, 2026-12-23). `SELECT * FROM docs d WHERE similarity(d.embedding, $v)
+  > 0.7`, the form `docs/VELESQL_SPEC.md` shows for a JOIN, looked for a
+  field `d` in the payload and answered no row, with or without a JOIN; it now
+  reads `embedding`, as every other predicate reads a column so qualified
+  (`velesql::resolve_base_qualifiers`).
+
 - **A statement naming a collection that does not exist answers `VELES-002`
   when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
   `MATCH` that named no target and annotated a node with a missing

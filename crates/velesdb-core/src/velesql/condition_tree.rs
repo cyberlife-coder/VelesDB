@@ -50,7 +50,8 @@ pub(crate) fn is_vector_leaf(condition: &Condition) -> bool {
 /// `condition` with the column of each leaf that names one replaced by what
 /// `map` answers for it, kept where it answers `None`; its `AND`, `OR`,
 /// `NOT` and groups as they are, and every leaf without a column (a vector
-/// search, `similarity()`, a graph pattern) unchanged.
+/// search, a graph pattern) unchanged. The vector field a `similarity()`
+/// scores is its column.
 pub(crate) fn map_leaf_columns(
     condition: &Condition,
     map: &dyn Fn(&str) -> Option<String>,
@@ -73,11 +74,30 @@ pub(crate) fn map_leaf_columns(
     }
 }
 
-/// The column a leaf condition reads, if it names one.
+/// The column a leaf condition reads, if it names one ([`map_leaf_columns`]).
+pub(crate) fn leaf_column(leaf: &Condition) -> Option<&str> {
+    match leaf {
+        Condition::Comparison(c) => Some(&c.column),
+        Condition::In(c) => Some(&c.column),
+        Condition::Between(c) => Some(&c.column),
+        Condition::Like(c) => Some(&c.column),
+        Condition::IsNull(c) => Some(&c.column),
+        Condition::Match(c) => Some(&c.column),
+        Condition::Contains(c) => Some(&c.column),
+        Condition::ContainsText(c) => Some(&c.column),
+        Condition::GeoDistance(c) => Some(&c.column),
+        Condition::GeoBbox(c) => Some(&c.column),
+        Condition::Similarity(c) => Some(&c.field),
+        _ => None,
+    }
+}
+
+/// [`leaf_column`], to rewrite it.
 fn leaf_column_mut(leaf: &mut Condition) -> Option<&mut String> {
     use crate::velesql::{
         BetweenCondition, Comparison, ContainsCondition, ContainsTextCondition, GeoBboxCondition,
         GeoDistanceCondition, InCondition, IsNullCondition, LikeCondition, MatchCondition,
+        SimilarityCondition,
     };
     match leaf {
         Condition::Comparison(Comparison { column, .. })
@@ -89,7 +109,8 @@ fn leaf_column_mut(leaf: &mut Condition) -> Option<&mut String> {
         | Condition::Contains(ContainsCondition { column, .. })
         | Condition::ContainsText(ContainsTextCondition { column, .. })
         | Condition::GeoDistance(GeoDistanceCondition { column, .. })
-        | Condition::GeoBbox(GeoBboxCondition { column, .. }) => Some(column),
+        | Condition::GeoBbox(GeoBboxCondition { column, .. })
+        | Condition::Similarity(SimilarityCondition { field: column, .. }) => Some(column),
         _ => None,
     }
 }

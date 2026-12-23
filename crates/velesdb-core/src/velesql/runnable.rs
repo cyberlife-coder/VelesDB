@@ -23,8 +23,9 @@ use super::join_where::{analyze_join_where, base_where, resolve_join_text_matche
 use super::similarity_route::needs_exact_similarity_scan;
 use super::text_match::{holds_text_match, map_text_matches, match_statement_id};
 use super::{
-    check_dml_where, validate_vector_predicates, Condition, DmlStatement, EdgeQuery, JoinKeys,
-    MatchClause, Query, QueryValidator, ReadSite, SelectColumns, SelectStatement, Subquery,
+    base_side, check_dml_where, resolve_base_qualifiers, validate_vector_predicates, Condition,
+    DmlStatement, EdgeQuery, JoinKeys, MatchClause, Query, QueryValidator, ReadSite, SelectColumns,
+    SelectStatement, Subquery,
 };
 use crate::error::{Error, Result};
 
@@ -154,10 +155,12 @@ fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
 }
 
 /// The WHERE the search of `select` runs: its own, or, beside a JOIN, the
-/// part its base read answers (`join_where.rs`).
+/// part its base read answers (`join_where.rs`); a column the FROM side's name
+/// qualifies is written as the row's own, as the run reads it.
 fn searched_where(select: &SelectStatement) -> Result<Option<Cow<'_, Condition>>> {
     if select.joins.is_empty() {
-        return Ok(select.where_clause.as_ref().map(Cow::Borrowed));
+        let own = |condition| resolve_base_qualifiers(condition, base_side(select));
+        return Ok(select.where_clause.as_ref().map(own).map(Cow::Owned));
     }
     let condition = resolve_join_text_matches(select)?;
     let analysis = analyze_join_where(select, condition.as_ref());
