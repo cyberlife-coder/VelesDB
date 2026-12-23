@@ -89,7 +89,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a `batch_size` of 0 is core's refusal too: in Python `scroll()` raises
   it with the first batch, not when it is called. A scroll that names no
   `batch_size` is not a request for 100 rows: it pages 100 rows, or
-  `search.max_results` when that is lower (`SearchConfig::scroll_batch_size`)
+  `search.max_results` when that is lower (`SearchConfig::scroll_batch_size`).
+  In Rust, `velesdb_core::api_types::ScrollRequest::batch_size` therefore
+  no longer holds 100 when the body omits it but "not given" (`u32::MAX`):
+  read the page with `ScrollRequest::page_size()`, `None` in that case. This
+  covers every scroll
   — REST with `batch_size` omitted, Python's `Collection.scroll()` and the
   `scroll_batch()` of a `Collection` and of a `GraphCollection`, the
   LangChain and LlamaIndex `scroll()` (the `batch_size` of all five now

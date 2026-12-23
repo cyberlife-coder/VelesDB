@@ -7,6 +7,7 @@
 mod requests;
 mod responses;
 mod responses_explain;
+mod scroll_fields;
 pub mod serde_id;
 #[cfg(test)]
 mod serde_id_collection_tests;
