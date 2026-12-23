@@ -958,6 +958,8 @@ builds, it reads the shards. A caller without a fallback (`get_csr_snapshot`,
 `traverse_bfs_csr`, `traverse_bfs_filtered`, `build_read_snapshot`) waits for
 the lock, then asks again whether the snapshot is current, since the build it
 waited for may have begun before its own last write.
+`label_count`, which plans a `MATCH`, is one of them only while no published
+snapshot holds a label; after that it reads the last one published.
 
 The neighbor-id index `build_read_snapshot()` also publishes is copied from the
 CSR snapshot, under the same lock and with the same count, and read by the same
@@ -972,7 +974,8 @@ shard lock.
 
 The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
 (`index/hnsw/native/csr_adjacency.rs`) in an `ArcSwapOption`. Unlike the edge
-store, it has no dirty flag: freshness is judged per node.
+store, whose snapshot is current or not as a whole, freshness is judged per
+node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
