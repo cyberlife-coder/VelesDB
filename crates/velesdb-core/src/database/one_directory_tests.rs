@@ -31,7 +31,7 @@ fn data_with_docs_and_alias() -> tempfile::TempDir {
 /// once, under the directory's own name, whatever order the entries are
 /// listed in.
 #[test]
-fn a_directory_and_a_link_to_it_are_loaded_once_under_the_directorys_name() {
+fn a_directory_and_a_link_to_it_are_loaded_once_under_the_name_of_the_directory() {
     let dir = data_with_docs_and_alias();
 
     let db = Database::open(dir.path()).expect("test: database");
