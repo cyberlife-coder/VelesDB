@@ -135,9 +135,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` beside a
   search that evaluates none or on a `MATCH`, a `JOIN … USING (a, b)`, a
   scalar subquery of several columns, a `SELECT EDGES` predicate other than
-  `=`. Core ran one of them: a `LET` beside an aggregate over an exhaustive
+  `=`. Core ran two of them: a `LET` beside an aggregate over an exhaustive
   `similarity()` scan, a `SPARSE_NEAR` or a `NEAR_FUSED` (`LET k = 1.0
-  SELECT COUNT(*) FROM docs WHERE vector SPARSE_NEAR $s`) was ignored. WASM
+  SELECT COUNT(*) FROM docs WHERE vector SPARSE_NEAR $s`) was ignored, and
+  so was the window function of a scalar subquery selecting one beside its
+  aggregate (`x = (SELECT MIN(x), ROW_NUMBER() OVER (ORDER BY x) …)`). WASM
   ignored a `LET` on a `MATCH`, and answered no row, over an empty
   collection, to shapes its executor refuses once it reaches a row (a graph
   or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate, a
@@ -158,7 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
   lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
   so fix the statement as for a run; drop the `LET` of an aggregate over one
-  of these searches, which nothing read, and in WASM that of a `MATCH`; in
+  of these searches, which nothing read, and in WASM that of a `MATCH`;
+  select the aggregate alone in a scalar subquery; in
   Rust, run a `SELECT EDGES` or a JOIN through `Database::execute_query` or
   `Database::execute_aggregate`, not through a collection handle; in WASM,
   expect a refusal in place of an empty answer for the shapes
@@ -197,8 +200,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQL and as the browser engine did, its `HAVING`, window functions, ORDER BY
   and LIMIT applied to the groups; it is an aggregation, which core answers
   through `Database::execute_statement` or `Database::execute_aggregate` and
-  Python through a collection's `query`. Migration: drop the `GROUP BY` for
-  one row per point.
+  Python through a collection's `query`. Called for window functions with
+  neither an aggregate nor a `GROUP BY`, `execute_aggregate` answered one
+  object that held no row's values (`{}`); it now refuses them.
+  Migration: drop the `GROUP BY` for one row per point; run a windowed
+  `SELECT` through `execute_query`.
 
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,
@@ -1835,7 +1841,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `execute_aggregate`): a second AND-required `MATCH` where one would rank,
   an AND-required `MATCH` beside `SPARSE_NEAR`, `NEAR_FUSED`, or a `NEAR`
   with a `similarity()` threshold, a `MATCH` on a MATCH statement's
-  relationship alias, and a `SPARSE_NEAR` under `NOT`, which ran without its
+  relationship alias or on a node annotated with an `@collection`, and a `SPARSE_NEAR` under `NOT`, which ran without its
   negation. Migration: expect BM25 hits (case-folded words) where a graph
   post-filter, an aggregate, a JOIN or a MATCH statement matched substrings
   — use `CONTAINS_TEXT` for a substring test; qualify a JOIN's `MATCH` by a
@@ -6385,7 +6391,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UPDATE ... SET vector = $v` replaces the embedding, as core's does, instead
   of refusing it (D008).
 
-- **A `similarity()` threshold filters the whole collection** (core,
+- **BREAKING (core, every binding): a `similarity()` threshold filters the
+  whole collection, and the row carries the score it is ranked by** (core,
   2026-11-15). It filtered a window of `LIMIT × 10` points nearest the query
   vector, so a selective metadata filter returned fewer rows than `LIMIT`
   (often none), and a threshold on a named vector filtered points chosen by
@@ -6397,8 +6404,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searched until `LIMIT` rows pass or no closer point remains, and every
   other shape is one exact scan through the shared WHERE evaluator, ranked by
   the first `similarity()`, each leaf read on its own vector. The scan keeps
-  the 5 000 000-vector ceiling of the former `NOT` scan; the LET refusal
-  names it "exhaustive similarity() scan".
+  the 5 000 000-vector ceiling of the former `NOT` scan. Two answers differ
+  from 8.2.0 for the same rows. A row's score: a lone threshold on a named
+  vector returned its rows in the order of the point's own vector, and a
+  threshold beside a `NEAR` replaced the `NEAR`'s score by its own; the rows
+  now come back by the score they carry, the `NEAR`'s when there is one. And
+  a `LET` beside a lone threshold on a named vector, or compared by `<`,
+  `<=`, `=` or `!=`, was evaluated on the rows; it is refused with
+  `VELES-010`, as 8.2.0 refused it under `OR` and `NOT`, and the refusal
+  names an "exhaustive similarity() scan". Migration: select the fields the
+  `LET` reads and compute its value from the returned rows, or keep the `LET`
+  beside a `vector NEAR $v`, which then ranks them; to read a threshold's own
+  score beside a `NEAR`, run the threshold as its own query.
 
 - **Window functions run on every SELECT path** (core, 2026-11-16). The
   sparse, `NEAR_FUSED` and exact `similarity()` paths finalized their rows
