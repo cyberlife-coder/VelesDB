@@ -510,7 +510,7 @@ impl CsrState {
             .is_some_and(|building| self.attempt(&building, lists, observe))
     }
 
-    /// One build under the build lock, which `_building` proves is held.
+    /// One build. `_building` is the guard of [`Self::build`], held throughout.
     fn attempt(
         &self,
         _building: &MutexGuard<'_, ()>,
