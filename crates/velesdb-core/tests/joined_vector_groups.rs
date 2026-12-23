@@ -1,7 +1,7 @@
 #![cfg(feature = "persistence")]
 //! Vector GROUP BY consumes the rows produced by the JOIN.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -135,23 +135,57 @@ fn a_compound_operand_groups_its_join_matches_before_the_union() {
     assert_eq!(groups, [("A", 2), ("A", 3), ("B", 1), ("B", 1)]);
 }
 
+/// Each group of a ranked search over a RIGHT or FULL JOIN is the group of
+/// the rows the same statement joins without the GROUP BY: a hit's row each,
+/// since a search holds for no row without a base point.
 #[test]
-fn right_and_full_joins_refuse_vector_groups_even_without_a_score_projection() {
+fn right_and_full_joins_group_the_rows_they_join() {
     let (_dir, db) = fixture();
-    for join in ["RIGHT", "FULL"] {
-        for columns in ["COUNT(*) AS n", "FIRST(score) AS distance"] {
-            let operand = format!(
-                "SELECT team, {columns} FROM docs d {join} JOIN sides t ON d.id = t.id \
-                 WHERE vector NEAR [9.0, 0.0] GROUP BY team"
-            );
-            let compound = format!(
-                "SELECT team, {columns} FROM docs WHERE vector NEAR [9.0, 0.0] GROUP BY team \
-                 UNION ALL {operand}"
-            );
-            for sql in [&operand, &compound] {
-                let query = Parser::parse(sql).unwrap();
-                let error = db.execute_query(&query, &HashMap::new()).unwrap_err();
-                assert!(error.to_string().contains("[V020]"), "{sql}: {error}");
+    let params = HashMap::from([
+        ("v".to_string(), json!([9.0, 0.0])),
+        ("w".to_string(), json!([5.0, 0.0])),
+    ]);
+    let run = |sql: &str| {
+        let query = Parser::parse(sql).unwrap();
+        db.explain_query_with_params(&query, &params).unwrap();
+        db.execute_query(&query, &params).unwrap()
+    };
+    for search in ["vector NEAR $v", "vector NEAR_FUSED [$v, $w]"] {
+        for join in ["RIGHT", "FULL"] {
+            for key in ["d.id = t.id", "d.code = t.code"] {
+                let from = format!("FROM docs d {join} JOIN sides t ON {key} WHERE {search}");
+                let mut groups: BTreeMap<String, (u64, f64)> = BTreeMap::new();
+                let mut hits = BTreeSet::new();
+                for row in run(&format!("SELECT * {from} LIMIT 1000")) {
+                    let payload = row.point.payload.as_ref().unwrap();
+                    assert!(payload["d"]["id"].is_u64(), "{from}: {payload}");
+                    hits.insert(row.point.id);
+                    let group = groups.entry(payload["d"]["team"].to_string()).or_default();
+                    group.0 += 1;
+                    group.1 += f64::from(row.score);
+                }
+                // Points 1 to 4; 1 matches no side, on either key.
+                let first = if join == "FULL" { 1 } else { 2 };
+                assert_eq!(hits, (first..=4).collect(), "{from}");
+                let sql =
+                    format!("SELECT team, COUNT(*) AS n, SUM(score) AS total {from} GROUP BY team");
+                let sql = sql.replace("team", "d.team");
+                let got: BTreeMap<String, (u64, f64)> = run(&sql)
+                    .iter()
+                    .map(|r| {
+                        let row = r.point.payload.as_ref().unwrap();
+                        let total = row["total"].as_f64().unwrap();
+                        (
+                            row["d.team"].to_string(),
+                            (row["n"].as_u64().unwrap(), total),
+                        )
+                    })
+                    .collect();
+                assert_eq!(got.len(), groups.len(), "{sql}");
+                for (team, (n, total)) in groups {
+                    assert_eq!(got[&team].0, n, "{sql}: {team}");
+                    assert!((got[&team].1 - total).abs() < 1e-4, "{sql}: {team}");
+                }
             }
         }
     }

@@ -169,7 +169,10 @@ fn refuse(message: &str) -> Result<()> {
 fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
     let searched = searched_where(select)?;
     if let Some(condition) = &searched {
-        check_search(condition, binds_let)?;
+        validate_vector_predicates(condition)?;
+        if binds_let {
+            check_aggregated_lets(select, condition)?;
+        }
     }
     // The validator read the whole WHERE; a JOIN's base read scores by its
     // own part only.
@@ -192,35 +195,25 @@ fn searched_where(select: &SelectStatement) -> Result<Option<Condition>> {
     Ok(JoinWhere::split(select, condition.as_ref())?.base)
 }
 
-/// Refuses a WHERE whose vector predicates no search runs as written
-/// ([`validate_vector_predicates`]), or that computes no component scores
-/// for the `LET` bindings beside it. A collection asks it about the WHERE it
-/// is about to run.
-///
-/// # Errors
-///
-/// [`Error::Query`] naming the refused shape.
-pub(crate) fn check_search(condition: &Condition, binds_let: bool) -> Result<()> {
-    validate_vector_predicates(condition)?;
-    match unbindable_shape(condition).filter(|_| binds_let) {
-        Some(shape) => Err(Error::Query(format!(
-            "LET bindings are not supported with {shape} queries in this version"
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// The search `LET` bindings cannot read, when `condition` runs one: its
-/// executor returns its rows without the pass that evaluates them.
-fn unbindable_shape(condition: &Condition) -> Option<&'static str> {
-    let holds = |leaf: fn(&Condition) -> bool| any_subtree(condition, &leaf);
-    if holds(|c| matches!(c, Condition::SparseVectorSearch(_))) {
-        Some("SPARSE_NEAR")
+/// Refuses the `LET` bindings of an aggregation over one of the searches that
+/// hold no row back for them: an aggregate's rows are not the search's, so it
+/// reads no binding.
+fn check_aggregated_lets(select: &SelectStatement, searched: &Condition) -> Result<()> {
+    let holds = |leaf: fn(&Condition) -> bool| any_subtree(searched, &leaf);
+    let shape = if !select.is_aggregation_query() {
+        return Ok(());
+    } else if holds(|c| matches!(c, Condition::SparseVectorSearch(_))) {
+        "a SPARSE_NEAR"
     } else if holds(|c| matches!(c, Condition::VectorFusedSearch(_))) {
-        Some("NEAR_FUSED")
+        "a NEAR_FUSED"
+    } else if needs_exact_similarity_scan(searched) {
+        "an exhaustive similarity() scan"
     } else {
-        needs_exact_similarity_scan(condition).then_some("exhaustive similarity() scan")
-    }
+        return Ok(());
+    };
+    refuse(&format!(
+        "LET bindings are not supported beside an aggregate over {shape}: it reads none of them"
+    ))
 }
 
 fn check_match(clause: &MatchClause, binds_let: bool) -> Result<()> {

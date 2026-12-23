@@ -20,7 +20,7 @@ impl Collection {
     /// guard-rail fires.
     pub(super) fn dispatch_fused_query(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
@@ -41,8 +41,8 @@ impl Collection {
             .map(|c| crate::filter::Filter::new(crate::filter::Condition::from(c)));
         let source = super::WindowScoreSource::fused(&strategy);
         let results = self.multi_query_search(&slices, limit, strategy, filter.as_ref())?;
-        self.warn_if_window_capped(stmt, results.len());
-        self.finalize_ranked_and_check(stmt, params, results, ctx, source)
+        self.warn_if_window_capped(&query.select, results.len());
+        self.finalize_ranked_and_check(query, params, results, ctx, source)
     }
 }
 

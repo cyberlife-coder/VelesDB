@@ -10,7 +10,7 @@ use crate::point::SearchResult;
 
 /// Context for the early-return similarity() scan.
 pub(super) struct EarlyReturnCtx<'a> {
-    pub(super) stmt: &'a crate::velesql::SelectStatement,
+    pub(super) query: &'a crate::velesql::Query,
     pub(super) params: &'a std::collections::HashMap<String, serde_json::Value>,
     pub(super) cond: &'a crate::velesql::Condition,
     pub(super) has_graph_predicates: bool,
@@ -24,14 +24,14 @@ impl Collection {
     /// Returns `Ok(Some(results))` if an early path was taken, `Ok(None)` otherwise.
     pub(super) fn try_early_return_path(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &super::ExtractedComponents,
         limit: usize,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Option<Vec<SearchResult>>> {
         if let Some(results) =
-            self.try_not_similarity_or_union(stmt, params, extracted, limit, ctx)?
+            self.try_not_similarity_or_union(query, params, extracted, limit, ctx)?
         {
             return Ok(Some(results));
         }
@@ -39,13 +39,13 @@ impl Collection {
         // Phase 5: Sparse-only or hybrid dense+sparse execution.
         if let Some(ref svs) = extracted.sparse_vector_search {
             let results =
-                self.dispatch_sparse_query::<MAX_LIMIT>(stmt, params, extracted, svs, limit, ctx)?;
+                self.dispatch_sparse_query::<MAX_LIMIT>(query, params, extracted, svs, limit, ctx)?;
             return Ok(Some(results));
         }
 
         // NEAR_FUSED multi-vector fusion, routed to multi_query_search.
         if extracted.fused_search.is_some() {
-            let results = self.dispatch_fused_query(stmt, params, extracted, limit, ctx)?;
+            let results = self.dispatch_fused_query(query, params, extracted, limit, ctx)?;
             return Ok(Some(results));
         }
 
@@ -56,20 +56,20 @@ impl Collection {
     /// one under `OR` — by the exact scan.
     fn try_not_similarity_or_union(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &super::ExtractedComponents,
         limit: usize,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Option<Vec<SearchResult>>> {
-        let cond = match stmt.where_clause.as_ref() {
+        let cond = match query.select.where_clause.as_ref() {
             Some(c) if extracted.similarity_scan => c,
             _ => return Ok(None),
         };
 
         let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
         let early_ctx = EarlyReturnCtx {
-            stmt,
+            query,
             params,
             cond,
             has_graph_predicates,
@@ -93,7 +93,7 @@ impl Collection {
             self.compute_required_anchor_ids(
                 early.cond,
                 early.params,
-                &early.stmt.from_alias,
+                &early.query.select.from_alias,
                 &mut graph_cache,
             )?
         } else {
@@ -130,20 +130,20 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         let mut results = execute_fn(self)
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
-        self.warn_if_window_capped(early.stmt, results.len());
+        self.warn_if_window_capped(&early.query.select, results.len());
         if early.has_graph_predicates {
             results = self
                 .apply_where_condition_to_results_with_cache(
                     results,
                     early.cond,
                     early.params,
-                    &early.stmt.from_alias,
+                    &early.query.select.from_alias,
                     graph_cache,
                 )
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         }
         self.finalize_ranked_and_check(
-            early.stmt,
+            early.query,
             early.params,
             results,
             early.ctx,

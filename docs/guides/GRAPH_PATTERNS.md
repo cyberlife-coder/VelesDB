@@ -443,9 +443,8 @@ Error: LET bindings are not supported with MATCH queries in this version
 ```
 
 Rank graph rows with `RETURN ... ORDER BY` instead. `LET` bindings are supported
-only on `SELECT` queries (dense `NEAR`, text `MATCH '...'`, hybrid, scalar-filter);
-see the LET Clause section of `docs/VELESQL_SPEC.md` for the full list of
-unsupported shapes.
+only on `SELECT` queries, whatever their search; see the LET Clause section of
+`docs/VELESQL_SPEC.md`.
 
 ### Hybrid fusion entry points
 

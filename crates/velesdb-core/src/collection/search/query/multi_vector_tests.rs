@@ -457,21 +457,19 @@ fn assert_joined_vector_buckets(full: &[u64]) {
 }
 
 #[test]
-fn joined_window_rejects_an_unsupported_let_search_shape() {
+fn joined_window_binds_the_let_of_a_fused_search() {
     let (_dir, db) = named_vector_sides();
     let sql = "LET k = 1 SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn \
-               FROM docs d JOIN tags t ON d.id = t.id WHERE vector SPARSE_NEAR {1: 1.0} \
+               FROM docs d JOIN tags t ON d.id = t.id WHERE vector NEAR_FUSED [$q, $q] \
                ORDER BY similarity(t.tag_emb, $q) DESC";
     let query = crate::velesql::Parser::parse(sql).expect("test: parse");
     let params = std::collections::HashMap::from([("q".to_owned(), serde_json::json!([1.0, 0.0]))]);
-    let err = db
-        .execute_query(&query, &params)
-        .expect_err("test: unsupported LET");
-    assert!(
-        err.to_string()
-            .contains("LET bindings are not supported with SPARSE_NEAR"),
-        "{err}"
-    );
+    let rows = db.execute_query(&query, &params).expect("test: LET");
+    assert!(!rows.is_empty());
+    for row in rows {
+        let payload = row.point.payload.expect("test: payload");
+        assert_eq!(payload["k"].as_f64(), Some(1.0), "{payload}");
+    }
 }
 
 #[test]

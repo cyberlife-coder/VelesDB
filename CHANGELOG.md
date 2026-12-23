@@ -132,8 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (core, every surface, 2026-12-23). `EXPLAIN` planned statements every run
   refuses: a `NEAR_FUSED` beside another vector predicate or under `OR` /
   `NOT`, two `SPARSE_NEAR` or one under `NOT`, a text `MATCH` AND-ed with a
-  ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` beside a
-  search that evaluates none or on a `MATCH`, a `JOIN … USING (a, b)`, a
+  ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` on a
+  `MATCH`, a `JOIN … USING (a, b)`, a
   scalar subquery of several columns, a `SELECT EDGES` predicate other than
   `=`. Core ran two of them: a `LET` beside an aggregate over an exhaustive
   `similarity()` scan, a `SPARSE_NEAR` or a `NEAR_FUSED` (`LET k = 1.0
@@ -3075,6 +3075,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`LET` runs beside every SELECT search** (core, REST, Python, CLI,
+  2026-12-23). A `LET` beside a `SPARSE_NEAR`, a `NEAR_FUSED`, or a
+  `similarity()` threshold under `OR` or `NOT` was refused with `VELES-010`,
+  although the statement's window functions already read those rows. Its
+  bindings are now evaluated on them, over a table or a JOIN and on the
+  groups of a vector `GROUP BY`, in the projection and in `ORDER BY`. Beside
+  an aggregate over such a search, which reads no binding, a `LET` is
+  refused.
+
 - **`EXPLAIN MATCH …` and `EXPLAIN SELECT EDGES …` parse, through the
   grammar** (core, every surface, 2026-12-18). The grammar took
   `EXPLAIN <select or compound>` only, so the statement text
@@ -5898,8 +5907,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now groups the rows that survive an inner or left join and its filters. Each matching
   partner contributes to aggregates, and `FIRST` uses the best surviving
   hit. `HAVING`, ordering and pagination apply to the resulting groups.
-  Ranked groups with a right or full join return `V020`: a right-side row
-  without a matching base point has no vector distance.
+  A right or full join groups the rows it joins, none of them without a
+  matching base point: a search holds for no such row.
 
 - **A sparse vector with no terms no longer leaves a phantom document in the
   sparse index** (core, WASM, 2026-12-09). An upsert carrying an empty sparse
@@ -7575,18 +7584,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searched until `LIMIT` rows pass or no closer point remains, and every
   other shape is one exact scan through the shared WHERE evaluator, ranked by
   the first `similarity()`, each leaf read on its own vector. The scan keeps
-  the 5 000 000-vector ceiling of the former `NOT` scan. Two answers differ
-  from 8.2.0 for the same rows. A row's score: a lone threshold on a named
+  the 5 000 000-vector ceiling of the former `NOT` scan. The score
+  differs from 8.2.0 for the same rows: a lone threshold on a named
   vector returned its rows in the order of the point's own vector, and a
   threshold beside a `NEAR` replaced the `NEAR`'s score by its own; the rows
-  now come back by the score they carry, the `NEAR`'s when there is one. And
-  a `LET` beside a lone threshold on a named vector, or compared by `<`,
-  `<=`, `=` or `!=`, was evaluated on the rows; it is refused with
-  `VELES-010`, as 8.2.0 refused it under `OR` and `NOT`, and the refusal
-  names an "exhaustive similarity() scan". Migration: select the fields the
-  `LET` reads and compute its value from the returned rows, or keep the `LET`
-  beside a `vector NEAR $v`, which then ranks them; to read a threshold's own
-  score beside a `NEAR`, run the threshold as its own query.
+  now come back by the score they carry, the `NEAR`'s when there is one.
+  Migration: to read a threshold's own score beside a `NEAR`, run the
+  threshold as its own query.
 
 - **Window functions run on every SELECT path** (core, 2026-11-16). The
   sparse, `NEAR_FUSED` and exact `similarity()` paths finalized their rows

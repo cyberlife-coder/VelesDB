@@ -17,13 +17,14 @@ impl Collection {
     /// Dispatches sparse-only or hybrid dense+sparse search.
     pub(super) fn dispatch_sparse_query<const CEILING: usize>(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         svs: &crate::velesql::SparseVectorSearch,
         limit: usize,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Vec<SearchResult>> {
+        let stmt = &query.select;
         let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
 
         // GraphFirst by anchor ids (sparse-only): AND-required MATCH
@@ -55,7 +56,7 @@ impl Collection {
         }
 
         self.finalize_ranked_and_check(
-            stmt,
+            query,
             params,
             results,
             ctx,
@@ -206,21 +207,23 @@ impl Collection {
     /// Apply the statement's output limit to sparse, fused and exact
     /// similarity searches through the shared SELECT post-processing path.
     /// A vector GROUP BY aggregates all their ranked matches before this
-    /// limit. [`crate::velesql::check_search`] refuses a LET beside them.
+    /// limit, and its `LET` bindings read the rows they are given.
     pub(super) fn finalize_ranked_results(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         results: Vec<SearchResult>,
         rank_inputs: super::WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
+        let stmt = &query.select;
         // Intentional saturating clamp: a missing or out-of-range limit collapses
         // to `MAX_LIMIT` rather than erroring.
         let final_limit =
             usize::try_from(stmt.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
                 .unwrap_or(MAX_LIMIT)
                 .min(MAX_LIMIT);
-        self.apply_select_postprocessing(stmt, results, params, final_limit, &[], rank_inputs)
+        let lets = &query.let_bindings;
+        self.apply_select_postprocessing(stmt, results, params, final_limit, lets, rank_inputs)
     }
 
     /// The SELECT post-processing of a ranked fetch's rows
@@ -234,7 +237,7 @@ impl Collection {
     /// A post-processing error or a guard-rail violation.
     pub(super) fn finalize_ranked_and_check(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         results: Vec<SearchResult>,
         ctx: &crate::guardrails::QueryContext,
@@ -242,7 +245,7 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         let results = self
             .finalize_ranked_results(
-                stmt,
+                query,
                 params,
                 results,
                 super::WindowRankInputs::new(source, &ctx.window_rank_inputs),

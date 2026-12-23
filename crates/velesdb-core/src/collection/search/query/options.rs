@@ -162,12 +162,6 @@ impl ExtractedComponents {
         self.vector_search.is_some()
             || (!self.similarity_scan && !self.similarity_conditions.is_empty())
     }
-
-    /// Whether the SELECT takes an early-return path
-    /// (`Collection::try_early_return_path`).
-    pub(super) fn returns_early(&self) -> bool {
-        self.sparse_vector_search.is_some() || self.fused_search.is_some() || self.similarity_scan
-    }
 }
 
 pub(super) struct OrderedPrefilter {

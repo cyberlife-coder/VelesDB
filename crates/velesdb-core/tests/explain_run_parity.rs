@@ -221,8 +221,10 @@ fn a_collection_handle_refuses_the_search_it_runs() {
             "2 text MATCH clauses",
         ),
         (
-            format!("LET k = 1.0 SELECT * FROM docs {self_join} similarity(b.emb, $v) < 0.5"),
-            "LET bindings are not supported with exhaustive similarity()",
+            format!(
+                "SELECT * FROM docs {self_join} vector NEAR_FUSED [$v] AND b.title MATCH 'rust'"
+            ),
+            "a text MATCH AND-ed with the WHERE",
         ),
     ] {
         let query = Parser::parse(&sql).expect(&sql);

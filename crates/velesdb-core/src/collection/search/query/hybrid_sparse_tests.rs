@@ -384,23 +384,26 @@ fn test_sparse_near_rows_read_their_sparse_score_for_every_component() {
     }
 }
 
-/// A LET clause on the same SPARSE_NEAR query is rejected with an explicit
-/// error (not silently dropped) — the counterpart to the positive test above.
+/// A `LET` binding of the sparse score ranks a SPARSE_NEAR's rows as the
+/// variable itself does, and shows its value.
 #[test]
-fn test_sparse_near_let_binding_returns_error() {
+fn test_sparse_near_let_binding_reads_the_sparse_score() {
     let (_dir, col) = setup_hybrid_collection();
+    let run = |sql: &str| {
+        col.execute_query_str(sql, &HashMap::new())
+            .expect("test: SPARSE_NEAR")
+    };
 
-    let result = col.execute_query_str(
-        "LET s = sparse_score SELECT * FROM docs WHERE vector SPARSE_NEAR {1: 1.0} ORDER BY s DESC LIMIT 5",
-        &HashMap::new(),
-    );
-
-    assert!(result.is_err(), "LET + SPARSE_NEAR must return an error");
-    let msg = result.expect_err("checked is_err").to_string();
-    assert!(
-        msg.contains("SPARSE_NEAR"),
-        "expected SPARSE_NEAR rejection, got: {msg}"
-    );
+    let search = "SELECT * FROM docs WHERE vector SPARSE_NEAR {1: 1.0} ORDER BY";
+    let bound = run(&format!("LET s = sparse_score * 2 {search} s DESC LIMIT 5"));
+    let plain = run(&format!("{search} sparse_score DESC LIMIT 5"));
+    assert_eq!(bound.len(), 5);
+    for (bound, plain) in bound.iter().zip(&plain) {
+        assert_eq!(bound.point.id, plain.point.id);
+        let payload = bound.point.payload.as_ref().expect("test: payload");
+        let s = payload["s"].as_f64().expect("test: binding");
+        assert!((s - f64::from(plain.score) * 2.0).abs() < 1e-5, "{payload}");
+    }
 }
 
 // -----------------------------------------------------------------------

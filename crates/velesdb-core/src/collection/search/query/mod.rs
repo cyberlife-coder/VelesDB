@@ -405,15 +405,10 @@ impl Collection {
             }
         };
 
-        // Early-return paths or LET-binding guard for special query shapes.
-        if let Some(results) = self.try_early_return_without_let(
-            query,
-            stmt,
-            params,
-            args.extracted,
-            args.fetch_limit,
-            args.ctx,
-        )? {
+        // The searches with a finalization of their own.
+        if let Some(results) =
+            self.try_early_return_path(query, params, args.extracted, args.fetch_limit, args.ctx)?
+        {
             return Ok(results);
         }
 
@@ -484,7 +479,7 @@ impl Collection {
         self.execute_query(&query, params)
     }
 
-    // NOTE: try_dispatch_match, compute_fetch_limit, try_early_return_without_let,
+    // NOTE: try_dispatch_match, compute_fetch_limit,
     // prepare_query_context, finalize_query_results,
     // extract_query_components, apply_vector_group_by,
     // check_guardrails_and_record, explain_analyze_query

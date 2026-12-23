@@ -472,7 +472,7 @@ same under every type of join. ANDed in the WHERE, they run on the FROM
 collection before the join: the joined rows carry that search's scores and its
 order, whatever the LIMIT. Such a predicate holds for no row without a FROM
 row, so a RIGHT or FULL JOIN beside one returns no row that a joined point
-supplies alone.
+supplies alone, and a vector `GROUP BY` over it groups the rows it returns.
 
 What the FROM side cannot decide alone is refused (`VELES-010`), by the run
 and by `EXPLAIN`: a vector predicate under `OR` or `NOT` beside a predicate of
@@ -2032,25 +2032,23 @@ LET <name> = <arithmetic_expression>
 
 #### Unsupported query shapes
 
-LET bindings are evaluated in the SELECT finalization stage. Query shapes that
-take a dedicated early-return execution path bypass that stage, so the engine
-**rejects** (rather than silently dropping) a LET clause on any of these:
+A LET binding reads the rows a SELECT returns, or the groups of a vector
+`GROUP BY`, whatever its search: dense `NEAR`, `SPARSE_NEAR`, `NEAR_FUSED`,
+hybrid, text `MATCH '...'`, a `similarity()` threshold in any form, or a plain
+filter. Two shapes have no such row, and the engine **rejects** a LET clause
+on them:
 
 | Shape | Trigger | Error |
 |-------|---------|-------|
 | Graph pattern | `MATCH (...) RETURN ...` | `LET bindings are not supported with MATCH queries in this version` |
-| Sparse vector | `WHERE vector SPARSE_NEAR ...` | `LET bindings are not supported with SPARSE_NEAR queries in this version` |
-| Multi-vector fusion | `WHERE vector NEAR_FUSED ...` | `LET bindings are not supported with NEAR_FUSED queries in this version` |
-| Exhaustive similarity scan | `WHERE NOT similarity(...)`, `similarity(...) OR ...`, or, without `NEAR`, a first `similarity()` on a named vector or not of the form `> t` / `>= t` | `LET bindings are not supported with exhaustive similarity() scan queries in this version` |
+| Aggregate over a search | Aggregates or a SQL `GROUP BY` over a `SPARSE_NEAR`, a `NEAR_FUSED`, or an exhaustive `similarity()` scan (`NOT similarity(...)`, `similarity(...) OR ...`, or, without `NEAR`, a first `similarity()` on a named vector or not of the form `> t` / `>= t`) | `LET bindings are not supported beside an aggregate over a SPARSE_NEAR: it reads none of them` (or `a NEAR_FUSED`, `an exhaustive similarity() scan`) |
 
-LET **is** supported on dense `NEAR`, text `MATCH '...'`, hybrid `NEAR + MATCH`
-text, and scalar-filter SELECTs.
+Beside any other aggregate a LET is accepted and read by nothing.
 
-##### Ordering by a built-in score on the excluded shapes
+##### Ordering by a built-in score without a vector component
 
-These shapes reject only the `LET ... = ...` clause, but `ORDER BY` still runs
-in their own finalization. On the three `SELECT` shapes a **bare** built-in
-score variable in `ORDER BY` (`vector_score`, `bm25_score`, `sparse_score`,
+On a `SPARSE_NEAR`, a `NEAR_FUSED` or an exhaustive `similarity()` scan, a
+**bare** built-in score variable in `ORDER BY` (`vector_score`, `bm25_score`, `sparse_score`,
 `graph_score`, `fused_score`) ranks by the score the arithmetic form reads
 (see the table of [Score Variables](#score-variables): on a `SPARSE_NEAR` or
 `NEAR_FUSED` row every one of them reads the row's primary score, and a row
@@ -2113,12 +2111,11 @@ LIMIT 5
 --   -> Error: LET bindings are not supported with MATCH queries in this version
 -- Rank graph rows with RETURN ... ORDER BY instead.
 
--- Sparse vector queries also reject LET, but `ORDER BY` runs: rank by the
--- built-in sparse_score variable directly (the bare form resolves the component
--- score, just like the arithmetic form `ORDER BY sparse_score * 1.0 DESC`):
+-- A LET over a sparse search: rank by its score and a payload field
+LET boosted = sparse_score * 2 + priority
 SELECT * FROM docs
 WHERE vector SPARSE_NEAR $sparse
-ORDER BY sparse_score DESC
+ORDER BY boosted DESC
 LIMIT 5
 ```
 
@@ -2778,8 +2775,8 @@ code and words, in core and in the WASM executor alike:
   vector predicate or under `OR` / `NOT`, two `SPARSE_NEAR` or one under
   `NOT`, a text `MATCH` AND-ed with a ranking other than a lone `NEAR`, two
   AND-ed text `MATCH`;
-- `LET` beside a search that evaluates no binding (`SPARSE_NEAR`,
-  `NEAR_FUSED`, an exhaustive `similarity()` scan) or on a `MATCH` (given to
+- `LET` beside an aggregate over a `SPARSE_NEAR`, a `NEAR_FUSED` or an
+  exhaustive `similarity()` scan, or on a `MATCH` (given to
   a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
 - a JOIN with no single equality to match on (`USING (a, b)`), a text `MATCH`
   naming none of its sides, and a vector predicate its FROM side cannot decide

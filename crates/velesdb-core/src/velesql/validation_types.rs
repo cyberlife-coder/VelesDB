@@ -172,9 +172,6 @@ pub enum ValidationErrorKind {
     /// and the aggregate engine runs one SELECT, so it would answer for the
     /// first operand alone.
     CompoundAggregation,
-    /// Vector groups need ranked base rows. A RIGHT or FULL JOIN can emit
-    /// rows without a base point to score.
-    UnscoredOuterGroup,
     /// A vector or graph predicate in a MATCH `WHERE` that no MATCH runs: a
     /// `vector NEAR` under `OR` / `NOT`, a second `NEAR`, a `NEAR` beside
     /// `similarity()` or over a pattern with a relationship, a `NEAR_FUSED`,
@@ -215,7 +212,7 @@ macro_rules! kind_texts {
 }
 
 // `validation_types_tests` checks the rows follow the declaration order
-// and the codes run `V001..` without a gap.
+// and the codes run `V001..`, V020 left unassigned.
 kind_texts! {
     MultipleSimilarity => "V001", "Multiple similarity() conditions not supported";
     SimilarityWithOr => "V002", "OR operator not supported with similarity()";
@@ -236,7 +233,6 @@ kind_texts! {
     DuplicateOutputColumn => "V017", "Two output columns share a name";
     InvalidHaving => "V018", "Invalid HAVING clause";
     CompoundAggregation => "V019", "An aggregation cannot be an operand of a compound query";
-    UnscoredOuterGroup => "V020", "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point";
     UnsupportedMatchPredicate => "V021", "Vector or graph predicate a MATCH WHERE cannot run";
     InvalidWithOption => "V022", "WITH option the statement does not read, or a value it cannot take";
     UnrankableNear => "V023", "vector NEAR that cannot rank the rows";

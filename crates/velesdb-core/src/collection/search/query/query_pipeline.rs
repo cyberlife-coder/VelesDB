@@ -124,39 +124,15 @@ impl Collection {
         (limit, fetch_limit)
     }
 
-    /// Attempts the early-return paths of a statement without `LET`: they
-    /// return their rows without the pass that evaluates its bindings
-    /// ([`Self::finalize_query_results`]), and the shapes that need one were
-    /// refused beside a `LET` ([`crate::velesql::check_search`]).
-    ///
-    /// Returns `Ok(Some(results))` if an early path was taken, `Ok(None)` to continue
-    /// to the main dispatch.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_early_return_without_let(
-        &self,
-        query: &crate::velesql::Query,
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-        extracted: &ExtractedComponents,
-        fetch_limit: usize,
-        ctx: &crate::guardrails::QueryContext,
-    ) -> Result<Option<Vec<SearchResult>>> {
-        if query.let_bindings.is_empty() {
-            return self.try_early_return_path(stmt, params, extracted, fetch_limit, ctx);
-        }
-        debug_assert!(!extracted.returns_early());
-        Ok(None)
-    }
-
     /// The search of the WHERE a bare collection runs
-    /// ([`crate::velesql::check_search`]): it knows no other collection, so it
+    /// ([`crate::velesql::validate_vector_predicates`]): it knows no other collection, so it
     /// reads a SELECT with a JOIN as its own rows under the whole WHERE, where
     /// the statement was checked on the part its base read answers. Without a
     /// JOIN the two are the same WHERE.
     pub(super) fn check_whole_where(query: &crate::velesql::Query) -> Result<()> {
         match &query.select.where_clause {
             Some(condition) if !query.select.joins.is_empty() => {
-                crate::velesql::check_search(condition, !query.let_bindings.is_empty())
+                crate::velesql::validate_vector_predicates(condition)
             }
             _ => Ok(()),
         }

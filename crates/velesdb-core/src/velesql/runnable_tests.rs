@@ -41,18 +41,18 @@ const REFUSED: &[(&str, &str)] = &[
         "SELECT * FROM d WHERE t MATCH 'a' AND t MATCH 'b'",
         "ANDs 2 text MATCH clauses",
     ),
-    // LET beside a search that evaluates no binding, or on a MATCH.
+    // LET beside an aggregate over a search, or on a MATCH.
     (
-        "LET s = 1.0 SELECT * FROM d WHERE vector SPARSE_NEAR $s",
-        "not supported with SPARSE_NEAR queries",
+        "LET s = 1.0 SELECT COUNT(*) FROM d WHERE vector SPARSE_NEAR $s",
+        "beside an aggregate over a SPARSE_NEAR",
     ),
     (
-        "LET s = 1.0 SELECT * FROM d WHERE vector NEAR_FUSED [$v, $w]",
-        "not supported with NEAR_FUSED queries",
+        "LET s = 1.0 SELECT MAX(x) FROM d WHERE vector NEAR_FUSED [$v, $w]",
+        "beside an aggregate over a NEAR_FUSED",
     ),
     (
-        "LET s = 1.0 SELECT * FROM d WHERE NOT (similarity(vector, $v) > 0.5)",
-        "not supported with exhaustive similarity() scan queries",
+        "LET s = 1.0 SELECT c, COUNT(*) FROM d WHERE NOT (similarity(vector, $v) > 0.5) GROUP BY c",
+        "beside an aggregate over an exhaustive similarity() scan",
     ),
     (
         "LET s = 1.0 MATCH (a)-[:R]->(b) RETURN a",
@@ -60,8 +60,8 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     // The search of a JOIN's base read, whatever the type of the JOIN.
     (
-        "LET s = 1.0 SELECT * FROM d RIGHT JOIN o ON d.id = o.id WHERE vector SPARSE_NEAR $s",
-        "not supported with SPARSE_NEAR queries",
+        "LET s = 1.0 SELECT COUNT(*) FROM d RIGHT JOIN o ON d.id = o.id WHERE vector SPARSE_NEAR $s",
+        "beside an aggregate over a SPARSE_NEAR",
     ),
     (
         "SELECT * FROM d FULL JOIN o ON d.id = o.id \
@@ -191,6 +191,9 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SELECT * FROM d WHERE vector NEAR $v AND t MATCH 'a'",
         "SELECT * FROM d WHERE t MATCH 'a' OR t MATCH 'b'",
         "LET s = 1.0 SELECT * FROM d WHERE similarity(vector, $v) > 0.5 AND vector NEAR $v",
+        "LET s = 1.0 SELECT * FROM d WHERE vector SPARSE_NEAR $s",
+        "LET s = 1.0 SELECT c, COUNT(*) FROM d WHERE vector NEAR_FUSED [$v, $w] GROUP BY c",
+        "LET s = 1.0 SELECT * FROM d RIGHT JOIN o ON d.id = o.id WHERE NOT (similarity(vector, $v) > 0.5)",
         // The first SELECT evaluates the LET; an operand's search does not.
         "LET s = 1.0 SELECT * FROM d UNION SELECT * FROM d WHERE vector SPARSE_NEAR $s",
         "SELECT c, COUNT(*) FROM d GROUP BY c",

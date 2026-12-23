@@ -220,7 +220,7 @@ impl Database {
         // `ensure_runnable` asked this of the same split (`JoinWhere::split`)
         // of the same WHERE: binding its parameters changes no shape.
         debug_assert!(query.select.where_clause.as_ref().is_none_or(|searched| {
-            crate::velesql::check_search(searched, !query.let_bindings.is_empty()).is_ok()
+            crate::velesql::validate_vector_predicates(searched).is_ok()
         }));
         collection.execute_select_in_context(query, params, ctx)
     }
