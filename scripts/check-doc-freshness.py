@@ -17,17 +17,25 @@ red on the current tree can be wired as a warning while the others block:
     never counts as a link to ``./FOO.md``.
 
 ``versions``
-    No hardcoded VelesDB version in the documentation contradicts the Cargo
-    manifests. Two sources of truth:
+    No version on a page of the tree contradicts the manifest that owns it.
+    Two sources of truth, read by ``doc_sources.train_versions`` (a manifest
+    that is missing, a directory, or declares no version is refused by its
+    path, exit 1):
       * ``[workspace.package].version`` in ``Cargo.toml``      -> velesdb-core
       * ``version`` in ``crates/velesdb-memory/Cargo.toml``    -> velesdb-memory
-    Declarative and prose claim shapes are policed (see ``VERSION_CLAIMS``):
-    ``Applies to`` stamps, Cargo dependency pins, memory git-tag references,
-    published-package prose, and product versions presented as current.
+    The pages are the registry (``bump_version.stamp_pages``: the tracked
+    pages, and those git would track), every one of them, with no file-name
+    list: every stamp shape and every install pin of both trains is read on
+    each, and the prose claims (published-package prose, a product version
+    presented as current) on its Markdown pages (see ``VERSION_CLAIMS``).
+    A manifest is no such page: the root one's pin of ``velesdb-core`` in
+    ``[workspace.dependencies]`` is read as TOML (``doc_sources.core_pin``),
+    so a comment quoting the pin is no claim.
     Dependency pins are allowed to be shorter than the full triple
     (``velesdb-core = "4.0"`` is fine for 4.0.0) but never to disagree.
     Explicitly historical prose (for example ``introduced in v1.2.0``) is
-    retained, while an unqualified old product version is refused.
+    retained, a line marked ``<!-- veles:history -->`` is history whatever
+    it holds, and nothing above the current version of its train is history.
 
 ``tracked``
     Every document an entry document designates is itself tracked by git. A
@@ -44,12 +52,14 @@ red on the current tree can be wired as a warning while the others block:
     directory would disarm the guard while CI stayed green.
 
 This script deliberately does NOT replace ``scripts/check-version-sync.py``:
-that one pins a curated list of files to exact readers for the release bump.
-This one is a broad sweep whose job is to catch a version claim in a file
-nobody thought to register.
+that one pins a curated list of files to exact readers for the release bump,
+and reports what this guard's version sweep refuses. This one is the reader
+of every page, so a version claim on a page nobody thought to name is read.
 
 Exit codes: 0 = all selected guards passed (or ran in ``--mode warn``),
-1 = at least one guard failed in strict mode, 2 = usage/IO error.
+1 = at least one guard failed in strict mode, or a file a guard reads
+cannot be read (named, with its path), 2 = a usage error or a missing
+precondition (the docs index, ``docs/decisions/``).
 """
 
 from __future__ import annotations
@@ -59,6 +69,16 @@ import datetime as _dt
 import re
 import sys
 from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# The claim shapes, and the reading of history and floors the bumper and the
+# sync check share, live in a sibling module.
+from doc_sources import MANIFESTS, core_pin_span, read_page, run as boundary, train_versions  # noqa: E402  (a sibling module, not a package)
+from doc_version_claims import VERSION_CLAIMS, WORKSPACE, claim_matches, false_claim, page_claims  # noqa: E402,F401  (VERSION_CLAIMS: the guard's claim list, read by the bumper)
+from git_paths import git_fields  # noqa: E402
+from utf8_console import utf8_streams  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -76,38 +96,6 @@ DECISIONS_SUBDIR = "decisions"
 # Same structural reason as above: an index cannot be a row of itself.
 DECISION_DOC_EXEMPTIONS: "frozenset[str]" = frozenset({DOCS_INDEX})
 
-# Directories whose docs legitimately pin OLD versions (historical migration
-# notes, archived releases). Paths are relative to the repository root.
-VERSION_SCAN_EXCLUDED_DIRS: "tuple[str, ...]" = (
-    "docs/archive",
-)
-
-# Filename patterns that legitimately pin OLD versions wherever they live.
-VERSION_SCAN_EXCLUDED_NAMES = re.compile(r"^(MIGRATION_v|CHANGELOG)", re.IGNORECASE)
-
-# Vendored/installed trees: their READMEs describe someone else's package
-# version, and the sweep reads the filesystem (not the git index), so a
-# populated `node_modules` under sdks/typescript would bury every real
-# finding. CI never sees these — a clean checkout has none — but the local-ci
-# replay runs the guard where `npm install` has already run.
-VERSION_SCAN_EXCLUDED_DIR_NAMES: "frozenset[str]" = frozenset(
-    {"node_modules", ".venv", "venv", "site-packages"}
-)
-
-# Point-in-time measurements that deliberately preserve old package versions.
-# Their entry page must link to them with a freshness caveat; changing the
-# captured versions would falsify the historical result rather than freshen it.
-VERSION_SCAN_EXCLUDED_FILES: "frozenset[str]" = frozenset(
-    {
-        "docs/quickstart/timing-results.md",
-        # A dated benchmark report states the versions its numbers were taken
-        # under. Refreshing those stamps would not update the report, it would
-        # falsify it: the measurement stays attached to the release that
-        # produced it, exactly as for the timing results above.
-        "benchmarks/results/2026-08-16-memory-extraction-report.md",
-    }
-)
-
 # `Last updated: 2026-07-25`, `**Last Updated**: 2026-06-12`,
 # `*Last updated: 2026-07-25 · ...*`, `> Last updated: ...`.
 STAMP_RE = re.compile(r"last\s+updated[*_]{0,2}\s*:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
@@ -116,161 +104,6 @@ STAMP_RE = re.compile(r"last\s+updated[*_]{0,2}\s*:\s*(\d{4}-\d{2}-\d{2})", re.I
 # (`[label]: target`) are matched separately.
 MD_INLINE_LINK_RE = re.compile(r"\]\(\s*<?([^)>\s]+)")
 MD_REF_LINK_RE = re.compile(r"(?m)^\s*\[[^\]]+\]:\s*<?([^>\s]+)")
-
-
-class VersionClaim:
-    """One shape of hardcoded version claim found in documentation."""
-
-    def __init__(
-        self,
-        name: str,
-        crate: str,
-        pattern: "re.Pattern[str]",
-        exact: bool,
-        description: str = "",
-        allow_historical: bool = False,
-    ) -> None:
-        self.name = name
-        self.crate = crate
-        self.pattern = pattern
-        # exact=True  -> the captured X.Y.Z must equal the manifest version.
-        # exact=False -> the captured pin may be a prefix (4, 4.0, 4.0.0).
-        self.exact = exact
-        self.description = description
-        self.allow_historical = allow_historical
-
-
-# Old versions remain useful when the prose makes their historical role
-# explicit. A bare old product version has no such protection: readers see it
-# as the version this current page describes.
-HISTORICAL_VERSION_CONTEXT_RE = re.compile(
-    r"\b(?:"
-    r"before|since|introduced|fixed|resolved|removed|deprecated|legacy|"
-    r"up\s+to(?:\s+and\s+including)?|first\s+reproducible\s+run|"
-    r"frozen\s+reference|historical|shipped\s+(?:in|on|up\s+to)"
-    r")\b",
-    re.IGNORECASE,
-)
-
-# Sentence and paragraph boundaries, used to scope the search above. A version
-# number is `1.2.3`, never `1. 2. 3`, so a sentence break cannot fall inside
-# one: the period must be followed by whitespace.
-SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s")
-PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
-
-
-VERSION_CLAIMS: "tuple[VersionClaim, ...]" = (
-    VersionClaim(
-        "applies-to-core",
-        "velesdb-core",
-        re.compile(r"Applies to:\s*velesdb-core\s+(\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`Applies to: velesdb-core X.Y.Z` doc stamp",
-    ),
-    VersionClaim(
-        "applies-to-memory",
-        "velesdb-memory",
-        re.compile(r"Applies to:\s*velesdb-memory\s+(\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`Applies to: velesdb-memory X.Y.Z` doc stamp",
-    ),
-    VersionClaim(
-        "workspace-version-stamp",
-        "velesdb-core",
-        re.compile(r"workspace\s+(\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`workspace X.Y.Z` doc stamp",
-    ),
-    VersionClaim(
-        "cargo-pin-core",
-        "velesdb-core",
-        re.compile(
-            # Every crate that versions with the workspace: the Tauri tutorial
-            # pinned tauri-plugin-velesdb 4.3.0 beside velesdb-core 8.0.0, two
-            # majors apart, and its sample could not compile.
-            r'(?:velesdb-(?:core|server|cli|migrate|mobile)|tauri-plugin-velesdb)'
-            r'\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?"[\^~=]?(\d+(?:\.\d+){0,2})"'
-        ),
-        exact=False,
-        description="Cargo dependency pin `velesdb-core = \"...\"` (or a sibling workspace crate) in a doc snippet",
-    ),
-    VersionClaim(
-        "cargo-pin-memory",
-        "velesdb-memory",
-        re.compile(
-            r'velesdb-memory\s*=\s*(?:\{[^}\n]*?version\s*=\s*)?"[\^~=]?(\d+(?:\.\d+){0,2})"'
-        ),
-        exact=False,
-        description="Cargo dependency pin `velesdb-memory = \"...\"` in a doc snippet",
-    ),
-    VersionClaim(
-        "memory-git-tag",
-        "velesdb-memory",
-        re.compile(r"velesdb-memory-v(\d+\.\d+\.\d+)"),
-        exact=True,
-        description="`velesdb-memory-vX.Y.Z` git tag reference",
-    ),
-    VersionClaim(
-        "published-packages-core",
-        "velesdb-core",
-        re.compile(r"\bpublished\s+v(\d+\.\d+\.\d+)\s+packages?\b", re.IGNORECASE),
-        exact=True,
-        description="published VelesDB package version in prose",
-    ),
-    VersionClaim(
-        "prose-core-version",
-        "velesdb-core",
-        re.compile(
-            r"\b(?:VelesDB|velesdb-(?:core|server|cli|wasm|python|migrate|mobile|sdk)|tauri-plugin-velesdb)"
-            # A closing backtick and a table cell border may sit between the
-            # name and its version: `velesdb-core` | 5.0.0 survived 8.0.0 in
-            # the server README because the version was one cell over.
-            r"`?\s*(?:\|\s*)?(?:@|v\s*)?(\d+\.\d+\.\d+)\b",
-            re.IGNORECASE,
-        ),
-        exact=True,
-        description="current VelesDB product version in prose",
-        allow_historical=True,
-    ),
-    VersionClaim(
-        "prose-memory-version",
-        "velesdb-memory",
-        re.compile(
-            r"\b(?:velesdb-memory(?:-node)?|velesdb-node)"
-            r"\s*(?:@|v\s*)?(\d+\.\d+\.\d+)\b",
-            re.IGNORECASE,
-        ),
-        exact=True,
-        description="current velesdb-memory product version in prose",
-        allow_historical=True,
-    ),
-)
-
-
-# --------------------------------------------------------------------------
-# Manifest readers
-# --------------------------------------------------------------------------
-
-
-def read_workspace_version(root: Path) -> str:
-    """`[workspace.package].version` from the root Cargo.toml."""
-    text = (root / "Cargo.toml").read_text(encoding="utf-8")
-    idx = text.find("[workspace.package]")
-    if idx == -1:
-        raise RuntimeError("no [workspace.package] section in Cargo.toml")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text[idx:], re.MULTILINE)
-    if not match:
-        raise RuntimeError("no version field under [workspace.package] in Cargo.toml")
-    return match.group(1)
-
-
-def read_memory_version(root: Path) -> str:
-    """`version` from crates/velesdb-memory/Cargo.toml (versioned independently)."""
-    text = (root / "crates" / "velesdb-memory" / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    if not match:
-        raise RuntimeError("no version field in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
 
 
 # --------------------------------------------------------------------------
@@ -332,48 +165,15 @@ def decision_docs(root: Path) -> "list[Path]":
     ]
 
 
-def scanned_doc_files(root: Path) -> "list[Path]":
-    """Every markdown file the version guard sweeps."""
-    excluded_dirs = tuple((root / d).resolve() for d in VERSION_SCAN_EXCLUDED_DIRS)
-    out: "list[Path]" = []
-    # The repository root, then `docs/`. The root used to contribute README.md
-    # alone, so every other page a newcomer or an agent opens first --
-    # ARCHITECTURE.md, QUALITY_BAR.md, CONTRIBUTING.md, ROADMAP.md, AGENTS.md
-    # -- claimed versions nothing compared against the manifests. Measured on
-    # 6.0.0: ARCHITECTURE.md still stamped `workspace 4.3.0`, two majors
-    # behind, while every guard was green. Sweeping the root as a whole rather
-    # than naming pages keeps the next file added there inside the guard, and
-    # the exclusions below already handle what is historical by construction:
-    # CHANGELOG.md matches VERSION_SCAN_EXCLUDED_NAMES, which is the only one
-    # the widened sweep reports (13 entries, all of them past releases).
-    candidates = sorted(root.glob("*.md")) + sorted((root / DOCS_DIRNAME).rglob("*.md"))
-    # The doc-bearing product directories carry the same claims — an SDK or
-    # integration README is the page its package registry sends a user to,
-    # and a stale pin there is just as published as one in docs/. Only
-    # directories that exist are swept: an absent one is nothing's business.
-    for dirname in ("sdks", "integrations", "demos", "benchmarks"):
-        if (root / dirname).is_dir():
-            candidates += sorted((root / dirname).rglob("*.md"))
-    for path in candidates:
-        relative = path.relative_to(root).as_posix()
-        if relative in VERSION_SCAN_EXCLUDED_FILES:
-            continue
-        if VERSION_SCAN_EXCLUDED_DIR_NAMES.intersection(path.relative_to(root).parts):
-            continue
-        resolved = path.resolve()
-        if any(resolved.is_relative_to(d) for d in excluded_dirs):
-            continue
-        if VERSION_SCAN_EXCLUDED_NAMES.match(path.name):
-            continue
-        out.append(path)
-    # A crate's own README is the page a user lands on from crates.io, npm or
-    # PyPI — its version claim is the FIRST one anybody reads, and it was
-    # outside every sweep. Measured on 4.2.0: seven of the nine stamped READMEs
-    # still announced `Applies to: velesdb-core 4.1.0`, one two minors behind.
-    # `check-version-sync.py` pins exactly two of them (:43, :46), which is why
-    # those two were the only correct ones.
-    out.extend(sorted((root / "crates").glob("*/README.md")))
-    return out
+def scanned_pages(root: Path) -> "dict[str, str]":
+    """Every page the version guard sweeps, with its kind: the registry of the
+    pages that carry stamps (`bump_version.stamp_pages`), every one of them;
+    on a manifest of the kind `MANIFEST` no claim is read.
+    No file-name list decides history; the `<!-- veles:history -->` marker
+    does, on the line (docs round 20 item 36)."""
+    import bump_version  # noqa: PLC0415  (a sibling that loads this one: imported when used)
+
+    return bump_version.stamp_pages(root)
 
 
 def index_links(index: Path) -> "list[tuple[str, Path, int]]":
@@ -383,7 +183,7 @@ def index_links(index: Path) -> "list[tuple[str, Path, int]]":
     returned. Asking whether a row points at NOTHING needs the raw text to
     quote back and the line to point at, and a set of paths carries neither.
     """
-    text = index.read_text(encoding="utf-8")
+    text = read_page(index)
     out: "list[tuple[str, Path, int]]" = []
     for match in list(MD_INLINE_LINK_RE.finditer(text)) + list(MD_REF_LINK_RE.finditer(text)):
         raw = match.group(1).strip()
@@ -406,16 +206,6 @@ def index_link_targets(root: Path) -> "set[Path]":
     return {resolved for _raw, resolved, _line in index_links(index)}
 
 
-def pin_agrees(pin: str, actual: str) -> bool:
-    """A dependency pin may be shorter than the manifest version but must not
-    contradict it: `4` and `4.0` agree with `4.0.0`, `3.2` does not."""
-    pin_parts = pin.split(".")
-    actual_parts = actual.split(".")
-    if len(pin_parts) > len(actual_parts):
-        return False
-    return actual_parts[: len(pin_parts)] == pin_parts
-
-
 def rel(root: Path, path: Path) -> str:
     try:
         return str(path.resolve().relative_to(root.resolve()))
@@ -425,35 +215,6 @@ def rel(root: Path, path: Path) -> str:
 
 def line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
-
-
-def historical_context_window(text: str, match: "re.Match[str]") -> str:
-    """The prose a historical qualifier is allowed to live in, for one match.
-
-    Scoped to the sentence around the match, not to the physical line. Prose
-    wraps: `supported since velesdb-memory` can end one line and `0.14.1` open
-    the next, and a line-scoped window reads that second line alone, finds no
-    qualifier, and calls a correctly-framed reference stale. Bounded by the
-    enclosing paragraph so a qualifier in a neighbouring one never leaks in.
-    """
-    para_start = 0
-    for brk in PARAGRAPH_BREAK_RE.finditer(text, 0, match.start()):
-        para_start = brk.end()
-    para_break = PARAGRAPH_BREAK_RE.search(text, match.end())
-    para_end = para_break.start() if para_break else len(text)
-
-    start = para_start
-    for boundary in SENTENCE_BREAK_RE.finditer(text, para_start, match.start()):
-        start = boundary.end()
-    boundary = SENTENCE_BREAK_RE.search(text, match.end(), para_end)
-    end = boundary.start() if boundary else para_end
-    return text[start:end]
-
-
-def is_historical_version_reference(text: str, match: "re.Match[str]") -> bool:
-    """Whether nearby prose explicitly frames a version as historical."""
-    window = historical_context_window(text, match)
-    return HISTORICAL_VERSION_CONTEXT_RE.search(window) is not None
 
 
 # --------------------------------------------------------------------------
@@ -466,7 +227,7 @@ def guard_stamp(root: Path) -> "tuple[list[str], list[str]]":
     info: "list[str]" = []
     docs = root_docs(root)
     for path in docs:
-        text = path.read_text(encoding="utf-8")
+        text = read_page(path)
         match = STAMP_RE.search(text)
         name = rel(root, path)
         if not match:
@@ -563,40 +324,59 @@ def _inside(root: Path, path: Path) -> bool:
     return True
 
 
-def guard_versions(root: Path) -> "tuple[list[str], list[str]]":
+MANIFEST_OF = {"velesdb-core": "Cargo.toml [workspace.package]", "velesdb-memory": "crates/velesdb-memory/Cargo.toml"}
+
+
+def guard_versions(root: Path, stamps_only: bool = False) -> "tuple[list[str], list[str]]":
+    """Every version claim of every page of the registry against its train's
+    manifest: the one reader of the swept shapes and the install pins of
+    both trains on every page, and of the prose claims on a Markdown page.
+    `stamps_only` leaves the prose out: the stamp guard and the sync check
+    refuse through this reader what is a stamp or a pin."""
+    expected = train_versions(root)
+    info = ["Manifest versions: " + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()) if ver)]
+    pages = scanned_pages(root)
     failures: "list[str]" = []
-    info: "list[str]" = []
-    expected = {
-        "velesdb-core": read_workspace_version(root),
-        "velesdb-memory": read_memory_version(root),
-    }
-    info.append(
-        "Manifest versions: "
-        + ", ".join(f"{crate} {ver}" for crate, ver in sorted(expected.items()))
-    )
-    files = scanned_doc_files(root)
     claims_seen = 0
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        name = rel(root, path)
-        for claim in VERSION_CLAIMS:
-            actual = expected[claim.crate]
-            for match in claim.pattern.finditer(text):
-                claims_seen += 1
-                found = match.group(1)
-                ok = found == actual if claim.exact else pin_agrees(found, actual)
-                if ok:
-                    continue
-                if claim.allow_historical and is_historical_version_reference(text, match):
-                    continue
-                failures.append(
-                    f"{name}:{line_of(text, match.start())}: {claim.description} "
-                    f"says {found}, but {claim.crate} is {actual} "
-                    f"({'Cargo.toml [workspace.package]' if claim.crate == 'velesdb-core' else 'crates/velesdb-memory/Cargo.toml'}). "
-                    f"Fix the doc or the manifest. [{claim.name}]"
-                )
-    info.append(f"Scanned {len(files)} markdown file(s), {claims_seen} version claim(s).")
-    return failures, info
+    for rel, kind in pages.items():
+        found, seen = _page_failures(read_page(root / rel), rel, page_claims(kind, stamps_only), expected)
+        failures += found
+        claims_seen += seen
+    info.append(f"Scanned {len(pages)} page(s), {claims_seen} version claim(s).")
+    return failures + ([] if stamps_only else core_pin_failures(root, expected[WORKSPACE])), info
+
+
+def _page_failures(text: str, rel: str, claims: list, expected: "dict[str, str]") -> "tuple[list[str], int]":
+    """Each false claim of `claims` on the page `rel`, and how many claims it holds."""
+    failures: "list[str]" = []
+    seen = 0
+    for claim in claims:
+        actual = expected[claim.crate]
+        matches = claim_matches(claim, text, rel) if actual else []
+        seen += len(matches)
+        failures += [
+            f"{rel}:{line_of(text, m.start())}: {claim.description} says {m.group('version')}, but {claim.crate} "
+            f"is {actual} ({MANIFEST_OF[claim.crate]}). Fix the doc or the manifest. [{claim.name}]"
+            for m in matches
+            if false_claim(claim, text, m, actual, rel)
+        ]
+    return failures, seen
+
+
+def core_pin_failures(root: Path, actual: str) -> "list[str]":
+    """The root manifest's pin of the workspace's own path dependency
+    against the workspace's version `actual`, read as TOML through
+    `doc_sources.core_pin_span`, the pin's one reader: no claim reads a
+    manifest (review r17 L1)."""
+    path = root / MANIFESTS[WORKSPACE]
+    text = read_page(path)
+    span = core_pin_span(text, path)
+    if text[span[0] : span[1]] == actual:
+        return []
+    return [
+        f"{MANIFESTS[WORKSPACE]}:{line_of(text, span[0])}: the velesdb-core pin of [workspace.dependencies] says "
+        f"{text[span[0] : span[1]]}, but velesdb-core is {actual} ({MANIFEST_OF[WORKSPACE]}). Fix the manifest. [core-pin]"
+    ]
 
 
 #: Documents an agent or a contributor is told to read FIRST. Everything they
@@ -631,15 +411,9 @@ def tracked_files(root: Path) -> "set[str] | None":
     import subprocess
 
     try:
-        listing = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", "-C", str(root), "ls-files"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+        return set(git_fields(root, "ls-files", "-z"))
     except (OSError, subprocess.CalledProcessError):
         return None
-    return {line for line in listing.splitlines() if line}
 
 
 def _is_tracked(relative: str, resolved: Path, tracked: "set[str]") -> bool:
@@ -671,21 +445,19 @@ def guard_tracked(root: Path) -> "tuple[list[str], list[str]]":
 
     A contract only its author can read is not a contract.
     """
-    failures: "list[str]" = []
-    info: "list[str]" = []
     tracked = tracked_files(root)
     if tracked is None:
-        info.append("  (skipped -- not a git work tree)")
-        return failures, info
+        return [], ["  (skipped -- not a git work tree)"]
 
     present = [name for name in ENTRY_DOCUMENTS if (root / name).is_file()]
     if not present:
-        failures.append(
+        return [
             "no entry document found at the root: this guard would sweep "
             f"nothing. Expected one of {', '.join(ENTRY_DOCUMENTS)}."
-        )
-        return failures, info
+        ], []
 
+    failures: "list[str]" = []
+    info: "list[str]" = []
     for name in present:
         if name not in tracked:
             failures.append(
@@ -693,23 +465,34 @@ def guard_tracked(root: Path) -> "tuple[list[str], list[str]]":
                 "is told to start here, and no clone has it."
             )
             continue
-        text = (root / name).read_text(encoding="utf-8", errors="replace")
-        targets = sorted({match.group(1) for match in ENTRY_LINK_RE.finditer(text)})
-        for target in targets:
-            resolved = (root / name).parent / target
-            try:
-                relative = resolved.resolve().relative_to(root.resolve()).as_posix()
-            except ValueError:
-                continue  # Escapes the tree; another repository's business.
-            if not resolved.exists():
-                failures.append(f"{name}: links `{target}`, which does not exist.")
-            elif not _is_tracked(relative, resolved, tracked):
-                failures.append(
-                    f"{name}: links `{target}`, which exists but is NOT tracked "
-                    "— absent from every clone, every CI run and every worktree."
-                )
-        info.append(f"  ok  {name} ({len(targets)} relative link(s))")
+        found, links = _entry_link_failures(root, name, tracked)
+        failures += found
+        info.append(f"  ok  {name} ({links} relative link(s))")
     return failures, info
+
+
+def _entry_link_failures(root: Path, name: str, tracked: "set[str]") -> "tuple[list[str], int]":
+    """Why each relative link of the entry document `name` fails, and how many it has."""
+    text = (root / name).read_text(encoding="utf-8", errors="replace")
+    targets = sorted({match.group(1) for match in ENTRY_LINK_RE.finditer(text)})
+    return [failure for target in targets for failure in _link_failure(root, name, target, tracked)], len(targets)
+
+
+def _link_failure(root: Path, name: str, target: str, tracked: "set[str]") -> "list[str]":
+    """Why the link `target` of `name` fails: it does not exist, or it exists untracked."""
+    resolved = (root / name).parent / target
+    try:
+        relative = resolved.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return []  # Escapes the tree; another repository's business.
+    if not resolved.exists():
+        return [f"{name}: links `{target}`, which does not exist."]
+    if not _is_tracked(relative, resolved, tracked):
+        return [
+            f"{name}: links `{target}`, which exists but is NOT tracked "
+            "— absent from every clone, every CI run and every worktree."
+        ]
+    return []
 
 
 GUARDS = {
@@ -730,24 +513,9 @@ def run(root: Path, names: "list[str]", mode: str, verbose: bool) -> int:
         func, blurb = GUARDS[name]
         print(f"== guard '{name}': {blurb}")
         failures, info = func(root)
-        if verbose:
-            for line in info:
-                print(f"   {line}")
-        else:
-            print(f"   {info[0]}")
-        if not failures:
-            print(f"   PASS ({name})\n")
-            continue
-        label = "FAIL" if mode == "strict" else "WARN"
-        annotation = "error" if mode == "strict" else "warning"
-        print(f"   {label} ({name}): {len(failures)} problem(s)")
-        for line in failures:
-            print(f"     - {line}")
-            file_part = line.split(":", 1)[0]
-            print(f"::{annotation} file={file_part}::{line}")
-        print()
-        if mode == "strict":
-            failed_strict = True
+        for line in info if verbose else info[:1]:
+            print(f"   {line}")
+        failed_strict |= _report_failures(name, failures, mode)
     if failed_strict:
         print("Doc freshness guards FAILED.")
         return 1
@@ -755,7 +523,34 @@ def run(root: Path, names: "list[str]", mode: str, verbose: bool) -> int:
     return 0
 
 
+def _report_failures(name: str, failures: "list[str]", mode: str) -> bool:
+    """Print the verdict of guard `name`; whether it fails the run (strict mode)."""
+    if not failures:
+        print(f"   PASS ({name})\n")
+        return False
+    label, annotation = ("FAIL", "error") if mode == "strict" else ("WARN", "warning")
+    print(f"   {label} ({name}): {len(failures)} problem(s)")
+    for line in failures:
+        print(f"     - {line}")
+        print(_annotation(annotation, line))
+    print()
+    return mode == "strict"
+
+
+#: The path a finding opens with (`docs/A.md: ...`, `docs/A.md:12: ...`):
+#: no space before its first colon. A finding that opens with prose has none.
+FINDING_PATH_RE = re.compile(r"([^\s:]+):")
+
+
+def _annotation(kind: str, line: str) -> str:
+    """The workflow command that annotates the finding `line`, on its file
+    when it opens with one: prose before a colon is no file name."""
+    path = FINDING_PATH_RE.match(line)
+    return f"::{kind} file={path.group(1)}::{line}" if path else f"::{kind}::{line}"
+
+
 def main(argv: "list[str] | None" = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--guard",
@@ -795,11 +590,9 @@ def main(argv: "list[str] | None" = None) -> int:
     if "decisions" in names and not decisions_index.is_file():
         print(f"ERROR: {decisions_index} not found", file=sys.stderr)
         return 2
-    try:
-        return run(root, names, args.mode, args.verbose)
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    # A file a guard cannot read is one refusal named by its path, exit 1,
+    # never a traceback: `doc_sources.run`, the boundary of every version tool.
+    return boundary("check-doc-freshness", lambda: run(root, names, args.mode, args.verbose))
 
 
 if __name__ == "__main__":

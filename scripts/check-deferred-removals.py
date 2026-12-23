@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -59,18 +58,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: vector for it in `scripts/guards.json`.
 DEFERRED_REMOVALS: "list[dict]" = []
 
-#: Anchored inside `[workspace.package]`, and matching any version string
-#: rather than a strict triple.
-#:
-#: Both details are borrowed from `check-version-sync.py`, which already carries
-#: the scar: an unanchored search reads the FIRST line-initial `version =` in the
-#: file, which a long-form `[workspace.dependencies.x]` table above the package
-#: section would win. And `"7.0.0-rc.1"` is a version this repository ships —
-#: `create-release-tag.sh` accepts a prerelease suffix — so a pattern demanding
-#: a closing quote after the patch number would refuse to read a real manifest
-#: and report it as a missing version.
-_PACKAGE_SECTION = "[workspace.package]"
-_VERSION_LINE = re.compile(r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
+# The one manifest reader: the `version` key of `[workspace.package]`, read
+# as TOML. A text search for the header and the first `version =` line after
+# it read a comment naming the section, or a dependency table's version when
+# the section declares none, and gated on a major nobody declared.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from doc_sources import UnreadableSource, owned_version  # noqa: E402
+from doc_version_claims import WORKSPACE, release_parts  # noqa: E402
 
 
 def workspace_major(root: Path) -> int:
@@ -79,22 +75,11 @@ def workspace_major(root: Path) -> int:
     Raises `RuntimeError` rather than guessing: a guard that cannot read the
     version it gates on must say so, not pass.
     """
-    manifest = root / "Cargo.toml"
     try:
-        text = manifest.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"cannot read {manifest}: {exc}") from exc
-    section_at = text.find(_PACKAGE_SECTION)
-    if section_at == -1:
-        raise RuntimeError(f"no {_PACKAGE_SECTION} section in {manifest}")
-    match = _VERSION_LINE.search(text, section_at)
-    if match is None:
-        raise RuntimeError(f"no version under {_PACKAGE_SECTION} in {manifest}")
-    major, _, _ = match.group(1).partition(".")
-    try:
-        return int(major)
-    except ValueError as exc:
-        raise RuntimeError(f"unreadable major in version {match.group(1)!r}") from exc
+        version = owned_version(root, WORKSPACE)
+    except UnreadableSource as error:
+        raise RuntimeError(f"cannot read {error}") from None
+    return release_parts(version)[0]
 
 
 def validate_entry(entry: "dict") -> None:
@@ -107,9 +92,9 @@ def validate_entry(entry: "dict") -> None:
     """
     if not isinstance(entry, dict):
         raise RuntimeError(f"a deferred-removal entry must be an object, got {entry!r}")
-    for key in ("what", "remove_at_major", "issue", "sites"):
-        if key not in entry:
-            raise RuntimeError(f"deferred-removal entry is missing {key!r}: {entry}")
+    missing = [key for key in ("what", "remove_at_major", "issue", "sites") if key not in entry]
+    if missing:
+        raise RuntimeError(f"deferred-removal entry is missing {missing[0]!r}: {entry}")
     if not isinstance(entry["remove_at_major"], int):
         raise RuntimeError(
             f"remove_at_major must be an int, got {entry['remove_at_major']!r}"
@@ -120,14 +105,19 @@ def validate_entry(entry: "dict") -> None:
             "would pass the day its major arrives while the code is untouched"
         )
     for site in entry["sites"]:
-        if (
-            not isinstance(site, (list, tuple))
-            or len(site) != 2
-            or not all(isinstance(part, str) for part in site)
-        ):
-            raise RuntimeError(
-                f"a site must be a (path, needle) pair of strings, got {site!r}"
-            )
+        _validate_site(site)
+
+
+def _validate_site(site: object) -> None:
+    """Refuses a site that is not a `(path, needle)` pair of strings."""
+    if (
+        not isinstance(site, (list, tuple))
+        or len(site) != 2
+        or not all(isinstance(part, str) for part in site)
+    ):
+        raise RuntimeError(
+            f"a site must be a (path, needle) pair of strings, got {site!r}"
+        )
 
 
 def load_registry(path: Path) -> "list[dict]":
@@ -183,7 +173,12 @@ def run(root: Path, removals: "list[dict] | None" = None) -> int:
             f"{len(pending)} deferred removal(s) not yet due, none overdue."
         )
         return 0
+    _report_overdue(major, overdue)
+    return 1
 
+
+def _report_overdue(major: int, overdue: "list[tuple[dict, list[str]]]") -> None:
+    """Names every overdue removal and the sites it left behind, on stderr."""
     print(
         f"FAILED: workspace major is {major} and "
         f"{len(overdue)} deferred removal(s) are overdue:",
@@ -203,7 +198,6 @@ def run(root: Path, removals: "list[dict] | None" = None) -> int:
         "guard exists to stop.",
         file=sys.stderr,
     )
-    return 1
 
 
 def main(argv: "list[str] | None" = None) -> int:

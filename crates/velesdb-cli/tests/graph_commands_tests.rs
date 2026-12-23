@@ -6,8 +6,10 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+mod common;
+
 fn cmd() -> Command {
-    Command::cargo_bin("velesdb").expect("velesdb binary not found")
+    common::velesdb()
 }
 
 /// Helper: create a graph collection in a temp directory via CLI.

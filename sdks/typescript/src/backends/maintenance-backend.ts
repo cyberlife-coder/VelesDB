@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath } from './shared';
+import { answerOf } from './response-fields';
 
 /** Minimal transport interface for maintenance operations. */
 export type MaintenanceTransport = BaseTransport;
@@ -47,13 +48,16 @@ interface DiagnosticsWire {
   index_health_detail?: string | null;
 }
 
+/** What `/health` and `/ready` answer: `{ status, version }`. */
+const HEALTH_FIELDS = { status: 'text', version: 'text' } as const;
+
 /** `GET /health` — liveness probe. */
 export async function healthCheck(
   transport: MaintenanceTransport
 ): Promise<HealthStatus> {
   const response = await transport.requestJson<HealthStatus>('GET', '/health');
   throwOnError(response);
-  return response.data!;
+  return answerOf<HealthStatus>(response.data, 'the health check', HEALTH_FIELDS);
 }
 
 /**
@@ -69,7 +73,7 @@ export async function readyCheck(
 ): Promise<HealthStatus> {
   const response = await transport.requestJson<HealthStatus>('GET', '/ready');
   throwOnError(response);
-  return response.data!;
+  return answerOf<HealthStatus>(response.data, 'the readiness check', HEALTH_FIELDS);
 }
 
 /** `POST /collections/{name}/vacuum` — compact tombstoned index entries. */
@@ -82,7 +86,11 @@ export async function vacuumCollection(
     `${collectionPath(collection)}/vacuum`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<VacuumWire>(response.data, `the vacuum of collection '${collection}'`, {
+    message: 'text',
+    collection: 'text',
+    compacted_entries: 'count',
+  });
   return {
     message: data.message,
     collection: data.collection,
@@ -100,7 +108,11 @@ export async function compactCollection(
     `${collectionPath(collection)}/compact`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<CompactWire>(response.data, `the compaction of collection '${collection}'`, {
+    message: 'text',
+    collection: 'text',
+    bytes_reclaimed: 'count',
+  });
   return {
     message: data.message,
     collection: data.collection,
@@ -118,7 +130,10 @@ export async function reorderForLocality(
     `${collectionPath(collection)}/locality/reorder`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<ReorderWire>(response.data, `the reordering of collection '${collection}'`, {
+    message: 'text',
+    collection: 'text',
+  });
   return { message: data.message, collection: data.collection };
 }
 
@@ -132,7 +147,13 @@ export async function collectionDiagnostics(
     `${collectionPath(collection)}/diagnostics`
   );
   throwOnError(response, `Collection '${collection}'`);
-  const data = response.data!;
+  const data = answerOf<DiagnosticsWire>(response.data, `the diagnostics of collection '${collection}'`, {
+    has_vectors: 'flag',
+    search_ready: 'flag',
+    dimension_configured: 'flag',
+    point_count: 'count',
+    index_health: 'text',
+  });
   return {
     hasVectors: data.has_vectors,
     searchReady: data.search_ready,

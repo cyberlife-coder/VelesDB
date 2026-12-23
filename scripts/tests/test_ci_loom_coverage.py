@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
-from scripts.tests.test_ci_toolchain_pin import REPO_ROOT, _ci_loom_commands, _tracked
+from scripts.tests.ci_toolchain_docker import _tracked
+from scripts.tests.ci_toolchain_fixture import _ci_loom_commands
+from scripts.tests.ci_toolchain_workflow import REPO_ROOT
 
 INTEGRATION = shlex.split("RUSTFLAGS='--cfg loom' cargo test --features loom,persistence -p velesdb-core "
                           "--test loom_tests -- --test-threads=1")
@@ -254,16 +256,16 @@ class LoomCoverageTests(unittest.TestCase):
                 self.assertFalse(all(any(selects(other, path) for other in rest) for path in files))
 
     def test_a_loom_command_selects_only_what_its_target_or_filter_names(self) -> None:
-        validity = "crates/velesdb-core/src/collection/graph/edge_concurrent/validity_loom_tests.rs"
         self.assertTrue(selects(INTEGRATION, "crates/velesdb-core/tests/loom_tests.rs"))
         self.assertFalse(selects(INTEGRATION, "crates/velesdb-core/src/storage/loom_tests.rs"))
         self.assertTrue(selects(BY_NAME, "crates/velesdb-core/src/storage/loom_tests.rs"))
         self.assertFalse(selects(BY_NAME, "crates/velesdb-core/tests/loom_tests.rs"))
-        self.assertFalse(selects(BY_NAME, validity))
 
 
-VALIDITY = "crates/velesdb-core/src/collection/graph/edge_concurrent/validity_loom_tests.rs"
-LOOM_FILES = ("crates/velesdb-core/tests/loom_tests.rs", "crates/velesdb-core/src/storage/loom_tests.rs", VALIDITY)
+STORAGE = "crates/velesdb-core/src/storage/loom_tests.rs"
+LOOM_FILES = ("crates/velesdb-core/tests/loom_tests.rs", STORAGE)
+# A test file mounted by `#[path]` under another name than its own.
+MOUNTED = "crates/velesdb-core/src/collection/graph/edge_concurrent/csr_state_tests.rs"
 
 
 def _ci_command(word: str) -> list[str]:
@@ -284,10 +286,12 @@ class LoomCommandsThatRunNothingTests(unittest.TestCase):
                 self.assertFalse(selects(command, path))
 
     def test_a_filter_must_name_the_module_the_path_attribute_mounts(self) -> None:
-        command = _ci_command("validity_loom")
-        self.assertTrue(selects(command, VALIDITY))
-        self.assertTrue(selects(_replaced(command, "validity_loom", "validity::validity_loom_tests"), VALIDITY))
-        self.assertFalse(selects(_replaced(command, "validity_loom", "edge_concurrent::validity_loom"), VALIDITY))
+        command = _ci_command("storage::loom")
+        self.assertTrue(selects(command, STORAGE))
+        self.assertTrue(selects(_replaced(command, "storage::loom", "storage::loom_tests"), STORAGE))
+        self.assertFalse(selects(_replaced(command, "storage::loom", "index::loom"), STORAGE))
+        self.assertTrue(selects(_replaced(command, "storage::loom", "csr_state::tests"), MOUNTED))
+        self.assertFalse(selects(_replaced(command, "storage::loom", "edge_concurrent::csr_state_tests"), MOUNTED))
 
     def test_a_command_without_the_loom_cfg_runs_no_loom_test(self) -> None:
         for command in _ci_loom_commands():
@@ -311,8 +315,8 @@ class ModulePathTests(unittest.TestCase):
     def test_each_loom_file_is_mounted_where_rustc_mounts_it(self) -> None:
         crate = (REPO_ROOT / "crates/velesdb-core").resolve()
         paths = module_paths(crate)
-        self.assertEqual(paths[(REPO_ROOT / VALIDITY).resolve()],
-                         "collection::graph::edge_concurrent::validity::validity_loom_tests")
+        self.assertEqual(paths[(REPO_ROOT / MOUNTED).resolve()],
+                         "collection::graph::edge_concurrent::csr_state::tests")
         self.assertEqual(paths[(crate / "src/storage/loom_tests.rs").resolve()], "storage::loom_tests")
         self.assertEqual(paths[(crate / "src/lib.rs").resolve()], "")
 

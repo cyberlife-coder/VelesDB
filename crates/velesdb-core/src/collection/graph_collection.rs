@@ -498,6 +498,10 @@ impl GraphCollection {
     }
 
     /// Performs DFS traversal from a source node.
+    ///
+    /// Reaches the nodes [`Self::traverse_bfs`] reaches, at the same depths,
+    /// in depth-first order. `config.limit` caps the results, not what is
+    /// read: bound that with `max_depth` or a `deadline`.
     #[must_use]
     pub fn traverse_dfs(&self, source_id: u64, config: &TraversalConfig) -> Vec<TraversalResult> {
         self.inner.traverse_dfs_config(source_id, config)

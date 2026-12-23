@@ -43,14 +43,19 @@ python3 scripts/sync-agent-hooks.py --install --client codex
 python3 scripts/sync-skills.py --install --client codex
 ```
 
-The first installer atomically replaces only its script tree and reconciles
-only entries under `${CODEX_HOME:-~/.codex}/hooks/velesdb-memory/`, preserving foreign hooks.
+The first installer atomically replaces only its script tree,
+`${CODEX_HOME:-~/.codex}/hooks/velesdb-memory/`, and reconciles only the
+entries of `hooks.json` that are ours: a command byte-identical to one an
+installer wrote, or a release's by-hand instructions gave, for a script of that
+tree ([the rule](../README.md#install--claude-code)). It preserves foreign hooks.
 The second installs the versioned policy that governs the three steps the edit
 sentinel cannot prove. Then open `/hooks`, review the exact non-managed
 definitions, and trust them. Hook trust is a Codex security boundary; neither
 installer bypasses it.
 
-The same wiring in `config.toml` form, if you prefer one file:
+The same wiring in `config.toml` form, if you prefer one file. Use one or the
+other: the installer reads and writes `hooks.json` only, so it neither replaces
+nor removes these tables.
 
 ```toml
 [[hooks.SessionStart]]

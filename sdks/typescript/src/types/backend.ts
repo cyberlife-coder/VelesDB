@@ -26,6 +26,7 @@ import type {
 } from './search';
 import type {
   GraphEdge,
+  GraphNodeId,
   AddEdgeRequest,
   AddEdgesBatchResponse,
   GetEdgesOptions,
@@ -237,7 +238,7 @@ export interface IVelesDBBackend {
   traverseParallel(collection: string, request: TraverseParallelRequest): Promise<TraverseResponse>;
 
   /** Get the in-degree and out-degree of a node */
-  getNodeDegree(collection: string, nodeId: number): Promise<DegreeResponse>;
+  getNodeDegree(collection: string, nodeId: GraphNodeId): Promise<DegreeResponse>;
 
   // Sparse / PQ / Streaming (v1.5)
 
@@ -258,7 +259,7 @@ export interface IVelesDBBackend {
     options?: SparseSearchNamedOptions
   ): Promise<SearchResult[]>;
 
-  /** Train Product Quantization on a collection */
+  /** Train Product Quantization on a collection; resolves to the server's status (`'trained'`). */
   trainPq(collection: string, options?: PqTrainOptions): Promise<string>;
 
   /**
@@ -277,7 +278,8 @@ export interface IVelesDBBackend {
    * Batch upsert points via the NDJSON streaming endpoint.
    *
    * Sends all documents as a single NDJSON request to
-   * `POST /collections/{name}/points/stream` (up to 100 MB).
+   * `POST /collections/{name}/points/stream`. That route has no body
+   * limit, only a per-line bound (`[server] max_body_size`).
    * Returns server-side processing statistics.
    */
   streamUpsertPoints(collection: string, docs: VectorDocument[]): Promise<StreamUpsertResponse>;
@@ -393,17 +395,17 @@ export interface IVelesDBBackend {
   /** Get edges adjacent to a node (filterable by direction + label). */
   getNodeEdges(
     collection: string,
-    nodeId: number,
+    nodeId: GraphNodeId,
     options?: GetNodeEdgesOptions
   ): Promise<GraphEdge[]>;
 
   /** Read the JSON payload attached to a graph node. */
-  getNodePayload(collection: string, nodeId: number): Promise<NodePayloadResponse>;
+  getNodePayload(collection: string, nodeId: GraphNodeId): Promise<NodePayloadResponse>;
 
   /** Upsert (create or replace) the JSON payload of a graph node. */
   upsertNodePayload(
     collection: string,
-    nodeId: number,
+    nodeId: GraphNodeId,
     payload: Record<string, unknown>
   ): Promise<void>;
 

@@ -46,13 +46,13 @@ mod graph_api_node_payload;
 #[cfg(test)]
 mod graph_api_tests;
 #[cfg(all(test, feature = "persistence"))]
-mod graph_bfs_rebuild_tests;
-#[cfg(all(test, feature = "persistence"))]
 mod graph_edge_endpoint_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_edge_wal_recovery_tests;
 mod graph_nodes;
 mod graph_property_index_wiring;
+#[cfg(test)]
+mod graph_traversal_source_tests;
 mod index_management;
 #[cfg(test)]
 mod index_management_tests;

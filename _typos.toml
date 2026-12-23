@@ -26,6 +26,7 @@ extend-exclude = [
 extend-ignore-re = [
     '\b[0-9a-f]{0,39}[0-9][0-9a-f]{0,39}\b',
     '/FO\b',  # tasklist /FO CSV switch (Windows), not a typo of "of"
+    'Prefix\("fo"',  # `time`'s two options that take a value, -f and -o, not a typo of "of"
 ]
 
 [default.extend-words]
@@ -46,6 +47,7 @@ branche = "branche"
 caf = "caf"
 candidats = "candidats"
 celle = "celle"
+celles = "celles"
 certificat = "certificat"
 colinear = "colinear"
 collapsable = "collapsable"
@@ -67,6 +69,7 @@ employeur = "employeur"
 enveloppe = "enveloppe"
 exemple = "exemple"
 exemples = "exemples"
+exclues = "exclues"
 explicite = "explicite"
 fille = "fille"
 fils = "fils"
@@ -89,6 +92,7 @@ mis = "mis"
 moteur = "moteur"
 nd = "nd"
 ned = "ned"
+nin = "nin"
 objet = "objet"
 origines = "origines"
 parametre = "parametre"

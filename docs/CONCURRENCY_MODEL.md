@@ -154,11 +154,12 @@ before they answer from what was remembered.
 
 **Default shards**: 256 (configurable via `with_shards()` or `with_estimated_edges()`)
 
-**Shard selection**:
-- Small graphs (< 1K edges): 1 shard
-- Medium graphs (1K-64K): 16-64 shards
-- Large graphs (64K-1M): 64-128 shards
-- Very large graphs (> 1M): 256 shards
+**Shard selection** by `with_estimated_edges(n)`: the smallest power of two that
+is at least `n / 1000` (integer division), between 1 and 512:
+- fewer than 2 000 edges: 1 shard
+- 2 000 to 64 999 edges: 2 to 64 shards (16 000 edges give 16)
+- 65 000 to 256 999 edges: 128, then 256 shards from 129 000
+- 257 000 edges and more: 512 shards, the maximum
 
 ### Lock Types
 
@@ -172,7 +173,7 @@ before they answer from what was remembered.
 | HNSW max layer | `AtomicUsize` + promotion `Mutex` | None on reads | Moves with the entry point, under the same lock |
 | Metrics counters | `AtomicU64` | None | Lock-free |
 | Edge ID registry | `RwLock<HashMap>` | Low | Global, for existence checks |
-| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild on dirty flag |
+| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild, current while its mutation count is the store's |
 | Quantizer (RaBitQ/SQ8) | `parking_lot::RwLock` | None (after training) | Write-once then read-only |
 | Code store (RaBitQ/SQ8) | `parking_lot::RwLock` | Low | Write per insert (held for one append) |
 | Training buffer (RaBitQ/SQ8) | `parking_lot::Mutex` | Low | Pre-training only |
@@ -223,6 +224,7 @@ const _: () = {
 When multiple locks are needed, acquire them in this order:
 
 ```
+0. the CSR build lock (snapshot builds only, never a writer)
 1. edge_ids (global registry)
 2. shards[0]
 3. shards[1]
@@ -1227,95 +1229,94 @@ neighbor access during BFS/DFS traversal.
    disk and after `flush()`.
 2. **Read**: `csr_snapshot().neighbors(source_id)` returns `&[u64]` -- a
    zero-copy slice into the contiguous target array.
-3. **Invalidate**: Every write operation (`add_edge`, `remove_edge`,
-   `remove_node_edges`) marks the CSR snapshot stale
-   (`SnapshotValidity::mark_stale`) and increments a pending-write counter.
-   The snapshot stays installed, but is not current: reads that need a
-   current one fall back to per-shard edge lookup until it is rebuilt.
+3. **Outdate**: a write (`add_edge`, `remove_edge`, `remove_node_edges`)
+   drops the snapshot of an `EdgeStore`. On a `ConcurrentEdgeStore` it raises
+   the store's mutation count, which makes the published snapshot outdated.
+   Traversals read the shards until the snapshot is rebuilt.
 
-**Debounced rebuild** (#905): The actual O(N+E) CSR rebuild (which clones every
+**Debounced rebuild** (#905): the actual O(N+E) CSR rebuild (which clones every
 edge into a fresh `EdgeStore`) is **debounced** rather than run on the first
-read after any write. A mutation only flips the dirty flag and bumps
-`pending_writes`; the rebuild is deferred until the accumulated write count
-reaches `CSR_REBUILD_WRITE_THRESHOLD` (64). Batch writes count their full size
-toward the threshold. While dirty-but-below-threshold, reads remain correct by
-falling back to per-shard lookup — debouncing trades a slightly slower fallback
-read for avoiding a full rebuild on every interleaved read/write. A rebuild
-clears the stale flag before it reads the shards and, once it installed its
-snapshot, subtracts from the counter only the writes it observed before the
-read: a write counted meanwhile stays counted.
+read after any write. A traversal rebuilds only once
+`CSR_REBUILD_WRITE_THRESHOLD` (64) mutations have been counted since the last
+build; a batch counts every edge it inserted. Below that, it reads the shards:
+debouncing trades a slightly slower read for avoiding a full rebuild on every
+interleaved read/write.
 
-**Thread safety** (ConcurrentEdgeStore): The read snapshots are **not**
-stored under the shard `RwLock`s. The CSR snapshot lives in a lock-free
-`ArcSwap<CsrSnapshot>` (`csr_snapshot`), the clustered neighbour snapshot in
-an `RwLock<Option<ClusteredIndex>>` (`clustered_snapshot`). Each has a
-`SnapshotValidity` (`edge_concurrent/validity.rs`; fields `csr` and
-`clustered`): a stale flag, the counts of the rebuilds started and ended,
-and the mutex a rebuild holds from its read of the shards to its install.
-The CSR snapshot also has an `AtomicU64` write counter (`pending_writes`).
-Readers `load()` the current `Arc<CsrSnapshot>` with zero contention. Every
-mutation (`add_edge`, `add_edges_batch`, `remove_edge`,
-`remove_node_edges`), once the shards hold it, marks both snapshots stale,
-drops the clustered one and bumps `pending_writes`; the CSR rebuild is
-deferred (issue #905 debounce) and `store`s a fresh snapshot into the
-`ArcSwap`.
+**Freshness** (`ConcurrentEdgeStore`, `edge_concurrent/csr_state.rs`): the
+snapshot is not stored under the shard `RwLock`s. It lives in an
+`ArcSwap<CsrSnapshot>`, read with one atomic load, beside one `AtomicU64` that
+counts the edge mutations. There is one rule, and one place that decides it:
 
-**When a snapshot is current.** One protocol, with one owner
-(`SnapshotValidity`), for both snapshots. The stale flag alone does not say
-that a snapshot is current: a rebuild clears it *before* it reads the
-shards, so that a write landing during the read sets it again. Between that
-clear and the install the flag is clear and the installed snapshot is the
-old one; and a rebuild that fails sets it again only as it ends. A rebuild
-therefore counts itself started before it clears the flag, and ended after
-it set it again, and a snapshot is current only when **as many rebuilds
-ended as started, then the flag is clear, then none started since** — read
-in that order (`SnapshotValidity::is_current`; loom models run that very
-type, `edge_concurrent/validity_loom_tests.rs`). Read the other way — the
-flag, then a count of rebuilds in progress — a reader could read the flag a
-failing rebuild had cleared, and the count once it had ended, and take the
-old snapshot for a current one. Every change of the flag is a swap — a
-write's mark and a rebuild's clear alike — so the changes take effect in
-one order: a clear reads the last mark and synchronizes with the write
-behind it, so the shards it reads next hold that write, and a mark that
-comes after a clear is the flag's last value. A plain store could
-overwrite a mark without seeing the write behind it. A full rebuild that a write raced installs
-a clustered snapshot that lacks the write, and the write's flag keeps it
-from being taken for current: `get_neighbors`, `with_neighbors`,
-`outgoing_degree` and `has_read_snapshot` read the shards until the next
-full rebuild. The collection's BFS asks `authoritative_csr()` and reads the
-shards when it answers `None`. `get_csr_snapshot`, `traverse_bfs_csr`,
-`traverse_bfs_filtered` and `label_count` rebuild a due snapshot first but
-can still return the one a concurrent rebuild is replacing; their rustdoc
-says so. A delete's edge cascade never decides on a snapshot: it reads
-which nodes have edges from the shards (`has_stored_edges`), under
-`edge_wal_lock`.
+- a writer changes its shards, releases its locks, raises the count, and
+  returns;
+- a build reads the count **before** it reads the first shard, and the
+  snapshot carries that count, so both are published in one store;
+- the snapshot is **current** when its count is the store's, and a rebuild is
+  **due** when the store's is ahead by the threshold.
 
-Every rebuild — `ensure_csr_fresh()` (`query.rs`, the lazy CSR one) and
-`build_read_snapshot()` (`snapshot.rs`, both snapshots, after a load, a
-flush or a bulk write) — follows the protocol, carried by an RAII guard
-(`Rebuilding`):
+A write is counted after its shard change, so a build that read the count of a
+write reads the shards after it; a write the build did not count leaves the
+store's count ahead. No flag is cleared and nothing is subtracted when a build
+publishes, so a write that lands during a build cannot be forgotten.
 
-1. count the rebuild, then clear the stale flag — a lazy rebuild that finds
-   it clear owes nothing; a full one owes a snapshot either way;
-2. take the snapshot's build mutex, read the shards and install the new
-   snapshot under it — two rebuilds cannot install in the wrong order. The
-   CSR rebuild first takes the observed `pending_writes` and, once it
-   installed, subtracts only that count (`fetch_update` with
-   `saturating_sub`): a concurrent `fetch_add` landing during the rebuild
-   is preserved, so the next reader still sees the snapshot as due;
-3. on the way out — returned, failed or panicked — **set the stale flag
-   again unless a snapshot was installed**, then count the rebuild ended. A
-   rebuild that fails or panics never leaves a stale snapshot looking
-   current; the next reader retries it.
+**One builder at a time**: builds hold a mutex (`CsrState::build`) and read the
+count under it, so an older build never replaces a newer one. A traversal has
+the shards to fall back on and only *tries* the lock: while another thread
+builds, it reads the shards. A caller without a fallback (`get_csr_snapshot`,
+`traverse_bfs_csr`, `traverse_bfs_filtered`, `build_read_snapshot`) waits for
+the lock, then asks again whether the snapshot is current, since the build it
+waited for may have begun before its own last write.
+`label_count`, which plans a `MATCH`, is one of them only while no published
+snapshot holds a label; after that it reads the last one published.
 
-The locks of a rebuild: its build mutex is taken with no lock of the edge
-store held, and is the outermost lock of the rebuild. Under it the CSR read
-(`rebuild_snapshot`) takes each shard's read lock in turn, and never
-`edge_ids`; the clustered read (`build_read_snapshot`) takes `edge_ids`
-**read-only** (never write) and, under it, each shard's read lock in turn,
-then releases `edge_ids` before it takes the `clustered_snapshot` write lock
-to install. Neither breaks the `edge_ids → shards` ordering; a caller must
-not hold an `edge_ids` write lock or a shard lock across a rebuild.
+The neighbor-id index `build_read_snapshot()` also publishes is copied from the
+CSR snapshot, under the same lock and with the same count, and read by the same
+rule. A write drops it to free its memory, not to keep readers from it.
+
+A delete's edge cascade decides on no snapshot: it reads which nodes have edges
+from the shards (`has_stored_edges`), under `edge_wal_lock`.
+
+**Lock order**: the build lock comes first, then one shard **read** lock at a
+time; a build does not take `edge_ids`. A writer never takes the build lock, so
+no cycle can form. The caller of a build must hold neither `edge_ids` nor a
+shard lock.
+
+### HNSW Base-Layer CSR Snapshot
+
+The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
+(`index/hnsw/native/csr_adjacency.rs`) in an `ArcSwapOption`. Unlike the edge
+store, whose snapshot is current or not as a whole, freshness is judged per
+node.
+
+- **Write**: every mutation of a node's list stamps the node with the current
+  epoch (`AtomicU32` per live node, allocated by chunk on first write)
+  *while holding that list's write lock*. A write that leaves the list as it
+  was stamps and dirties nothing (`Layer::with_neighbors_mut` takes the
+  writer's report of whether it changed the list), and only a non-empty list
+  makes its node live.
+- **Build**: takes the non-blocking build lock, opens a fresh epoch — every
+  attempt, published or abandoned, opens its own — **before** reading any list,
+  copies the live nodes' lists with `try_read` (any contention abandons the
+  build, so it never waits on a neighbour lock while the caller holds
+  `Layers`), and publishes the snapshot tagged with that epoch. Nothing is
+  cleared at publish time.
+- **Read**: a node is read from the snapshot only when its stamp is older
+  than the snapshot's epoch (`CsrState::serve`, the single owner of that
+  decision); otherwise, and for nodes appended after the build, the reader
+  takes the node's read lock, which stays authoritative. A write the build
+  missed acquired its list lock after the build released it, so it observed
+  the new epoch: no completed write is ever served stale.
+- **Who rebuilds**: never a write. A search at entry, and the end of a batch
+  insert, rebuild once the nodes written since the last build reach an eighth
+  of the live nodes, and never fewer than 64; each asks again once it holds
+  the build lock, so of two that found the same rebuild due only one copies
+  the graph. A contended build backs off, a build that cannot succeed stops.
+  `remap_ids` resets the snapshot, epochs and stamps under the `Layers` write
+  guard and rebuilds; graph load resets the same state over the nodes its
+  lists hold, then builds once. A snapshot is only read under the `Layers`
+  guard it was loaded under, which is what makes that reset sound. The
+  decision and its sources:
+  [`hnsw-csr-amortized-rebuild.md`](decisions/hnsw-csr-amortized-rebuild.md).
 
 ## Performance vs Safety Tradeoffs
 
@@ -1352,7 +1353,7 @@ for neighbor in neighbors {
 - **CsrSnapshot fast-path**: When a CSR read snapshot is available (built
   after load or after `build_read_snapshot()`), BFS/DFS reads neighbors via
   a contiguous `&[u64]` slice instead of per-shard edge lookup. Falls back
-  to the shard-based path when the snapshot is invalidated by writes.
+  to the shard-based path when writes have outdated the snapshot.
 
 - **Parent-pointer path reconstruction**: BFS traversal uses a
   `FxHashMap<u64, (u64, u64)>` parent-pointer map instead of cloning path

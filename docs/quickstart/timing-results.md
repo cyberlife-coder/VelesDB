@@ -35,9 +35,9 @@ Each scenario was run **three times** in a freshly created Docker container, wit
 | Scenario | Base image | What's pre-installed | What the timer covers |
 |----------|------------|----------------------|-----------------------|
 | **A. Python** | `ubuntu:24.04` + `python3` + `python3-venv` + `python3-pip` | minimal CPython stack | `python3 -m venv` → `pip install velesdb numpy` → import + open + create + upsert + search |
-| **B. Rust** | `rust:1-slim` | latest stable Rust toolchain (≥ 1.95) | `cargo new` → `cargo add velesdb-core@1.13.7 serde_json` → `cargo run --release` |
+| **B. Rust** | `rust:1-slim` | latest stable Rust toolchain (≥ 1.95) | `cargo new` → `cargo add velesdb-core@1.13.7 serde_json` → `cargo run --release` <!-- veles:history --> |
 | **C. TypeScript** | `node:20-slim` | Node 20 + npm | `mkdir` → `npm install @wiscale/velesdb-sdk` → `node index.mjs` (WASM init + upsert + search) |
-| **D. Server** | `rust:1-slim` (with `pkg-config`, `libssl-dev`, `curl`) | Rust toolchain ready to compile | `cargo install --locked velesdb-server@1.13.7` → start binary → wait `/health` → POST collection + points + search via REST |
+| **D. Server** | `rust:1-slim` (with `pkg-config`, `libssl-dev`, `curl`) | Rust toolchain ready to compile | `cargo install --locked velesdb-server@1.13.7` → start binary → wait `/health` → POST collection + points + search via REST <!-- veles:history --> |
 
 Timing harness: [`scripts/dx-timing/run_all.sh`](../../scripts/dx-timing/run_all.sh). Per-scenario scripts: [`scenario_python.sh`](../../scripts/dx-timing/scenario_python.sh), [`scenario_rust.sh`](../../scripts/dx-timing/scenario_rust.sh), [`scenario_node.sh`](../../scripts/dx-timing/scenario_node.sh), [`scenario_server.sh`](../../scripts/dx-timing/scenario_server.sh).
 
@@ -73,11 +73,11 @@ The Rust scenario initially failed to compile with `rust:1.86-slim` (499 errors)
 
 ### 3. The repo `Dockerfile` carried a stale `LABEL version="1.12.0"` — **resolved in v1.14.0**
 
-The `docs/getting-started.md` Docker section instructs users to `docker build -t velesdb .` from the repo root. Up to and including v1.13.7 the resulting image was labelled `1.12.0` (seven patch releases of drift) because `scripts/bump-version.ps1` did not touch the `LABEL version=` line and `scripts/check-version-sync.py` did not verify it. **Resolved in v1.14.0**: `bump-version.ps1` now rewrites the `LABEL version=` line on every release across the root `Dockerfile` and `benchmarks/Dockerfile.{optimized,nightly,bench}`, and `check-version-sync.py` fails fast on any future drift. The DX measurement still uses the published `velesdb-server` binary rather than a locally-built image because no public Docker image is published yet; that is a separate tracker.
+The `docs/getting-started.md` Docker section instructs users to `docker build -t velesdb .` from the repo root. Up to and including v1.13.7 the resulting image was labelled `1.12.0` (seven patch releases of drift) because the PowerShell version bumper of the time did not touch the `LABEL version=` line and `scripts/check-version-sync.py` did not verify it. **Resolved in v1.14.0**: that bumper was taught to rewrite the `LABEL version=` line across the root `Dockerfile` and `benchmarks/Dockerfile.{optimized,nightly,bench}`, and `check-version-sync.py` fails fast on any future drift. The PowerShell bumper has since been removed; `scripts/bump_version.py`, the only bumper today, rewrites the four lines through its `dockerfile_label` rule. The DX measurement still uses the published `velesdb-server` binary rather than a locally-built image because no public Docker image is published yet; that is a separate tracker.
 
 ### 4. WASM SDK in Node was broken before v1.13.7
 
-While building the Node scenario, `new VelesDB({ backend: 'wasm' }).init()` crashed 100% of the time on Node 20 because wasm-pack's default initializer relies on `fetch('file://...')`, which Node's stdlib `fetch` does not support. Fixed in v1.13.7 (PR [#709](https://github.com/cyberlife-coder/VelesDB/pull/709) + PR [#710](https://github.com/cyberlife-coder/VelesDB/pull/710)). The scenario now works on the published `@wiscale/velesdb-sdk@1.13.7`.
+While building the Node scenario, `new VelesDB({ backend: 'wasm' }).init()` crashed 100% of the time on Node 20 because wasm-pack's default initializer relies on `fetch('file://...')`, which Node's stdlib `fetch` does not support. Fixed in v1.13.7 (PR [#709](https://github.com/cyberlife-coder/VelesDB/pull/709) + PR [#710](https://github.com/cyberlife-coder/VelesDB/pull/710)). The scenario now works on the published `@wiscale/velesdb-sdk@1.13.7`. <!-- veles:history -->
 
 ## Cache behaviour caveat
 

@@ -154,14 +154,13 @@ describe('search', () => {
     expect(body.sparse_index).toBeUndefined();
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<{ results: [] }>
     );
 
-    const result = await search(transport, 'docs', [0.1]);
-    expect(result).toEqual([]);
+    await expect(search(transport, 'docs', [0.1])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -204,14 +203,13 @@ describe('searchBatch', () => {
     expect(results[0]).toEqual([{ id: 1, score: 0.9 }]);
   });
 
-  it('returns [] when data is absent', async () => {
+  it('refuses an answer that carries no body', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       {} as TransportResponse<unknown>
     );
 
-    const result = await searchBatch(transport, 'docs', [{ vector: [0.1] }]);
-    expect(result).toEqual([]);
+    await expect(searchBatch(transport, 'docs', [{ vector: [0.1] }])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -271,14 +269,13 @@ describe('textSearch', () => {
     expect(body.filter).toEqual({ condition: { type: 'eq', field: 'f', value: 1 } });
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await textSearch(transport, 'docs', 'q');
-    expect(result).toEqual([]);
+    await expect(textSearch(transport, 'docs', 'q')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -333,14 +330,13 @@ describe('hybridSearch', () => {
     expect(Array.isArray(body.vector)).toBe(true);
   });
 
-  it('returns [] when data is missing', async () => {
+  it('refuses an answer that carries no body', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await hybridSearch(transport, 'docs', [0.1], 'q');
-    expect(result).toEqual([]);
+    await expect(hybridSearch(transport, 'docs', [0.1], 'q')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -428,14 +424,13 @@ describe('multiQuerySearch', () => {
     expect(body.sparse_weight).toBe(0.3);
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await multiQuerySearch(transport, 'docs', [[0.1]]);
-    expect(result).toEqual([]);
+    await expect(multiQuerySearch(transport, 'docs', [[0.1]])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -523,14 +518,13 @@ describe('multiQuerySearchIds', () => {
     expect(vectors[1]).toEqual([0.2]);
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await multiQuerySearchIds(transport, 'docs', [[0.1]]);
-    expect(result).toEqual([]);
+    await expect(multiQuerySearchIds(transport, 'docs', [[0.1]])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -583,14 +577,13 @@ describe('searchIds', () => {
     expect(Array.isArray(body.vector)).toBe(true);
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await searchIds(transport, 'docs', [0.1]);
-    expect(result).toEqual([]);
+    await expect(searchIds(transport, 'docs', [0.1])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {
@@ -649,14 +642,13 @@ describe('sparseSearchNamed', () => {
     expect(body.vector).toEqual([0.25]);
   });
 
-  it('returns [] when data.results is missing', async () => {
+  it('refuses an answer that carries no results', async () => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       { data: {} } as TransportResponse<unknown>
     );
 
-    const result = await sparseSearchNamed(transport, 'docs', { 1: 1 }, 'idx');
-    expect(result).toEqual([]);
+    await expect(sparseSearchNamed(transport, 'docs', { 1: 1 }, 'idx')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
   it('throws CollectionNotFoundError on VELES-002', async () => {

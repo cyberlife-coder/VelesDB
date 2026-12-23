@@ -15,6 +15,7 @@ import type {
 } from '../types';
 import type { BaseTransport } from './shared';
 import { throwOnError, returnNullOnNotFound, collectionPath } from './shared';
+import { answerOf, type WireKind } from './response-fields';
 
 /** Minimal transport interface for admin operations. */
 export type AdminTransport = BaseTransport;
@@ -45,6 +46,24 @@ interface StatsApiResponse {
     depth: number;
     size_bytes: number;
   }>;
+}
+
+/** The fields of a stats answer the SDK returns as required values. */
+const STATS_FIELDS: Readonly<Record<string, WireKind>> = {
+  total_points: 'count',
+  total_size_bytes: 'count',
+  row_count: 'count',
+  deleted_count: 'count',
+  avg_row_size_bytes: 'count',
+  payload_size_bytes: 'count',
+  last_analyzed_epoch_ms: 'count or null',
+};
+
+/** Read a stats answer: every required field is there, or `INVALID_RESPONSE`. */
+function statsOf(data: unknown, collection: string): CollectionStatsResponse {
+  return mapStatsResponse(
+    answerOf<StatsApiResponse>(data, `the statistics of collection '${collection}'`, STATS_FIELDS)
+  );
 }
 
 export function mapStatsResponse(data: StatsApiResponse): CollectionStatsResponse {
@@ -106,7 +125,7 @@ export async function getCollectionStats(
     return null;
   }
 
-  return mapStatsResponse(response.data!);
+  return statsOf(response.data, collection);
 }
 
 export async function analyzeCollection(
@@ -120,7 +139,7 @@ export async function analyzeCollection(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return mapStatsResponse(response.data!);
+  return statsOf(response.data, collection);
 }
 
 /** Raw wire shape of `/collections/{name}/config` — matches `velesdb_core::api_types::CollectionConfigResponse`. */
@@ -175,5 +194,14 @@ export async function getCollectionConfig(
 
   throwOnError(response, `Collection '${collection}'`);
 
-  return mapConfigResponse(response.data!);
+  return mapConfigResponse(
+    answerOf<CollectionConfigWire>(response.data, `the configuration of collection '${collection}'`, {
+      name: 'text',
+      dimension: 'count',
+      metric: 'text',
+      storage_mode: 'text',
+      point_count: 'count',
+      metadata_only: 'flag',
+    })
+  );
 }

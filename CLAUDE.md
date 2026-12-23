@@ -15,7 +15,9 @@ The three things worth knowing before you read it:
 
 - **Git Flow.** Branch off and target `develop`, never `main`. Branch prefixes
   are enforced by CI: `feat/`, `fix/`, `refactor/`, `chore/`, `docs/`, `test/`,
-  `perf/`, `ci/`, `style/`, `build/`. A `claude/*` branch is rejected.
+  `perf/`, `ci/`, `style/`, `build/` (the common ones; the gate's own list is
+  `DEVELOP_PREFIXES` in `scripts/check-pr-governance.py`). A `claude/*` branch
+  is rejected.
 - **No AI/assistant attribution — ever.** Not in code, comments, commits, PR
   titles or bodies, issues, or docs. The `commit-msg` hook enforces it against
   the *message text*: a `Co-Authored-By`-style trailer at the start of any line

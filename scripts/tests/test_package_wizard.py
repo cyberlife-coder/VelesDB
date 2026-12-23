@@ -65,6 +65,18 @@ class PackagePlanTests(unittest.TestCase):
         self.assertRegex(pkg.memory_version(), r"^\d+\.\d+\.\d+")
         self.assertEqual(pkg.plan("x86_64-unknown-linux-gnu", "0.18.0", Path("/tmp/d"))["version"], "0.18.0")
 
+    def test_the_version_is_the_memory_crate_s_own_and_never_a_dependency_s(self):
+        # Read by the one manifest reader of the version tools (review r15 L1).
+        manifest = '[dependencies.libc]\nversion = "0.2.186"\n\n[package]\nname = "velesdb-memory"\nversion = "0.18.0"\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "crates" / "velesdb-memory" / "Cargo.toml"
+            path.parent.mkdir(parents=True)
+            path.write_text(manifest, encoding="utf-8")
+            self.assertEqual(pkg.memory_version(Path(tmp)), "0.18.0")
+            path.write_text(manifest.replace('version = "0.18.0"', "version.workspace = true"), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, f"cannot read {path}: inherits the workspace version"):
+                pkg.memory_version(Path(tmp))
+
     def test_every_runtime_resource_and_skill_is_bundled_at_its_repo_path(self):
         bundled = {(src.relative_to(pkg.REPO_ROOT).as_posix(), dest) for src, dest in pkg.bundled_data()}
         self.assertIn(("scripts/install-memory-daemon.sh", "scripts"), bundled)
@@ -92,7 +104,8 @@ class PackagePlanTests(unittest.TestCase):
             self.assertNotIn("--version-file", linux)
 
     def test_imports_of_dynamically_loaded_scripts_are_hidden_imports(self):
-        # sync-agent-hooks.py imports shlex, which the wizard itself never does
+        # agent_hooks_registry.py (imported by sync-agent-hooks.py) imports
+        # shlex, which the wizard itself never does
         self.assertIn("shlex", pkg.resource_imports())
         self.assertNotIn("__future__", pkg.resource_imports())
         with tempfile.TemporaryDirectory() as d:

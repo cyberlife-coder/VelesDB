@@ -685,7 +685,8 @@ impl Collection {
         results
     }
 
-    /// BFS traversal using the core `concurrent_bfs_stream` iterator.
+    /// BFS traversal using `TraversalConfig`, over the CSR snapshot or the
+    /// per-shard edges.
     ///
     /// Wraps [`Self::traverse_bfs_config_inner`] with traversal metrics timing.
     #[must_use]
@@ -706,19 +707,8 @@ impl Collection {
     ) -> Vec<TraversalResult> {
         use crate::collection::graph::{concurrent_bfs_stream, StreamingConfig, MAX_VISITED_SIZE};
 
-        // Issue #905 debounce: the CSR snapshot is read only when it is
-        // authoritative — no write pending and no rebuild replacing it —
-        // and a rebuild is paid for only once enough writes have
-        // accumulated. While the snapshot is stale below the threshold, or
-        // another thread is rebuilding it, we serve from the per-shard
-        // streaming path instead: correct results, no stale data.
-        if let Some(snapshot) = self.graph.edge_store.authoritative_csr() {
-            // Guard: only use the CSR path when the snapshot has been populated
-            // (node_count > 0). An empty snapshot means no edges have been
-            // ingested yet, so we fall through to the per-shard streaming BFS.
-            if snapshot.node_count() > 0 {
-                return crate::collection::graph::bfs_traverse_csr(&snapshot, source_id, config);
-            }
+        if let Some(snapshot) = self.graph.edge_store.traversal_snapshot() {
+            return crate::collection::graph::bfs_traverse_csr(&snapshot, source_id, config);
         }
 
         // Fallback: streaming BFS via per-shard locks (also the correctness
@@ -755,16 +745,15 @@ impl Collection {
     /// Inner DFS traversal without metrics (see [`Self::traverse_dfs_config`]).
     ///
     /// Runs the loop [`crate::collection::graph::dfs_traverse`] runs on a
-    /// standalone `EdgeStore`, over this collection's sharded edge store.
+    /// standalone `EdgeStore`, over the edges this collection's BFS reads
+    /// ([`dfs_traverse_concurrent`](crate::collection::graph::dfs_traverse_concurrent)).
     #[must_use]
     fn traverse_dfs_config_inner(
         &self,
         source_id: u64,
         config: &TraversalConfig,
     ) -> Vec<TraversalResult> {
-        crate::collection::graph::dfs_traverse_with(source_id, config, |node| {
-            self.graph.edge_store.get_outgoing(node)
-        })
+        crate::collection::graph::dfs_traverse_concurrent(&self.graph.edge_store, source_id, config)
     }
 
     /// Parallel BFS traversal from multiple start nodes using rayon.

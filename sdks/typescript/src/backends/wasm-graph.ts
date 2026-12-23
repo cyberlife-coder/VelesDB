@@ -78,7 +78,7 @@ export class WasmGraph {
     // Every id travels as its exact decimal string: a JSON number rounds
     // past 2^53, which a derived edge id routinely is.
     const json = JSON.stringify({
-      id: exactGraphId(edge.id, 'Edge id'),
+      id: exactGraphId(edge.id, 'Edge ID'),
       source: exactGraphId(edge.source, 'Edge source'),
       target: exactGraphId(edge.target, 'Edge target'),
       label: edge.label,
@@ -94,7 +94,7 @@ export class WasmGraph {
 
   removeEdge(collection: string, id: GraphNodeId): boolean {
     this.requireCollection(collection);
-    const edgeId = exactGraphId(id, 'Edge id');
+    const edgeId = exactGraphId(id, 'Edge ID');
     return call(() => this.db.removeEdge(collection, edgeId));
   }
 

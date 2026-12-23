@@ -388,15 +388,10 @@ fn loom_payload_guard_excludes_delete_during_edge_write() {
     });
 }
 
-// The snapshot validity protocol of the edge store (`SnapshotValidity`) is
-// modelled in the crate, on the production type: its atomics and build lock
-// come from `velesdb_core::sync`, so under `cfg(loom)` they are loom's
-// (`collection/graph/edge_concurrent/validity_loom_tests.rs`).
-
-// =========================================================================
-// `NameLocks`: one holder per collection name, and a waiter woken when it
-// is released.
-// =========================================================================
+// ============================================================================
+// Test 7: `NameLocks`: one holder per collection name, and a waiter woken when
+// it is released
+// ============================================================================
 //
 // Models `database/name_locks.rs` with loom's mutex and condvar: `lock`
 // waits on the condvar while the name is held, the guard's drop removes the
@@ -477,5 +472,126 @@ fn loom_name_locks_two_names_do_not_wait_for_each_other() {
             }
         });
         other.join().unwrap();
+    });
+}
+
+// ============================================================================
+// Test 8: freshness of the CSR snapshot
+// ============================================================================
+//
+// Models `collection/graph/edge_concurrent/csr_state.rs`: a writer counts its
+// mutation after its shard change, a build reads that count before the shards
+// and publishes both together, one build at a time. `ArcSwap` has no loom
+// version, so the published pair sits behind a lock here.
+mod loom_csr_state {
+    use loom::sync::atomic::{AtomicU64, Ordering};
+    use loom::sync::{Mutex, MutexGuard, RwLock};
+
+    /// `edges` stands for one shard: its number of edges.
+    pub struct CsrModel {
+        edges: RwLock<u64>,
+        mutations: AtomicU64,
+        build: Mutex<()>,
+        /// The edges a build read, and the count it read before them.
+        published: RwLock<(u64, u64)>,
+    }
+
+    impl CsrModel {
+        pub fn new() -> Self {
+            Self {
+                edges: RwLock::new(0),
+                mutations: AtomicU64::new(0),
+                build: Mutex::new(()),
+                published: RwLock::new((0, 0)),
+            }
+        }
+
+        pub fn write(&self) {
+            *self.edges.write().unwrap() += 1;
+            self.mutations.fetch_add(1, Ordering::AcqRel);
+        }
+
+        pub fn published(&self) -> (u64, u64) {
+            *self.published.read().unwrap()
+        }
+
+        fn current(&self) -> Option<u64> {
+            let (edges, counted) = self.published();
+            (counted == self.mutations.load(Ordering::Acquire)).then_some(edges)
+        }
+
+        fn attempt(&self, _building: &MutexGuard<'_, ()>) {
+            let counted = self.mutations.load(Ordering::Acquire);
+            let edges = *self.edges.read().unwrap();
+            *self.published.write().unwrap() = (edges, counted);
+        }
+
+        /// Edges a traversal sees: it builds only when no one else does, and
+        /// reads the shard unless the snapshot is current.
+        pub fn traverse(&self) -> u64 {
+            if self.current().is_none() {
+                if let Ok(building) = self.build.try_lock() {
+                    self.attempt(&building);
+                }
+            }
+            self.current()
+                .unwrap_or_else(|| *self.edges.read().unwrap())
+        }
+
+        /// Edges in the snapshot a caller without a fallback is given.
+        pub fn snapshot(&self) -> u64 {
+            if self.current().is_none() {
+                let building = self.build.lock().unwrap();
+                if self.current().is_none() {
+                    self.attempt(&building);
+                }
+            }
+            self.published().0
+        }
+    }
+}
+
+use loom_csr_state::CsrModel;
+
+#[test]
+fn loom_csr_readers_see_their_own_write_during_another_build() {
+    loom::model(|| {
+        let store = Arc::new(CsrModel::new());
+        let threads: Vec<_> = [CsrModel::traverse, CsrModel::snapshot]
+            .into_iter()
+            .map(|read| {
+                let store = Arc::clone(&store);
+                thread::spawn(move || {
+                    store.write();
+                    assert!(read(&store) >= 1, "the caller's own write");
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(store.traverse(), 2);
+        assert_eq!(store.snapshot(), 2);
+    });
+}
+
+#[test]
+fn loom_csr_snapshot_never_goes_back() {
+    loom::model(|| {
+        let store = Arc::new(CsrModel::new());
+        store.write();
+        let builder = Arc::clone(&store);
+        let builds = thread::spawn(move || builder.snapshot());
+        let writer = Arc::clone(&store);
+        let writes = thread::spawn(move || {
+            writer.write();
+            writer.traverse()
+        });
+        let first = store.published();
+        let second = store.published();
+        assert!(second.0 >= first.0 && second.1 >= first.1);
+        assert!(builds.join().unwrap() >= 1);
+        assert_eq!(writes.join().unwrap(), 2);
+        assert_eq!(store.snapshot(), 2);
     });
 }

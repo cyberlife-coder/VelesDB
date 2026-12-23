@@ -14,7 +14,9 @@ not be allowed to make untestable.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -175,6 +177,36 @@ class VersionReadingTests(unittest.TestCase):
                 '[workspace.package]\nversion = "7.0.0-rc.1"\n', encoding="utf-8"
             )
             self.assertEqual(guard.workspace_major(root), 7)
+
+    def test_the_section_named_in_a_comment_is_not_the_section(self) -> None:
+        # The version is the `version` key of the `[workspace.package]` table,
+        # read as TOML (`doc_sources.owned_version`): a text search for the
+        # header lands on a comment naming it and reads the dependency below.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                "# [workspace.package] stays last\n[workspace]\n"
+                '[workspace.dependencies.some-crate]\nversion = "1.2.3"\n'
+                '[workspace.package]\nversion = "7.0.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(guard.workspace_major(root), 7)
+
+    def test_a_later_table_does_not_lend_the_package_section_its_version(self) -> None:
+        # `[workspace.package]` declares none; the `version` below belongs to
+        # a dependency. Read as the workspace's, it gates on a major nobody
+        # declared. The guard answers 2 and names the manifest instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nedition = "2021"\n'
+                '[workspace.dependencies.some-crate]\nversion = "7.0.0"\n',
+                encoding="utf-8",
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(guard.main(["--root", tmp]), 2)
+            self.assertEqual(err.getvalue(), f"ERROR: cannot read {root / 'Cargo.toml'}: declares no version\n")
 
     def test_a_prerelease_at_the_due_major_still_refuses(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

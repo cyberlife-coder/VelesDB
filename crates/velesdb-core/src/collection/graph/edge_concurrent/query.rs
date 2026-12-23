@@ -79,11 +79,9 @@ impl ConcurrentEdgeStore {
     /// Falls back to per-shard edge lookup otherwise.
     #[must_use]
     pub fn get_neighbors(&self, node_id: u64) -> Vec<u64> {
-        let snapshot = self.current_clustered();
-        if let Some(idx) = snapshot.as_deref() {
-            return idx.get_neighbors(node_id).to_vec();
+        if let Some(clustered) = self.csr.clustered() {
+            return clustered.index.get_neighbors(node_id).to_vec();
         }
-        drop(snapshot);
         self.get_outgoing(node_id)
             .iter()
             .map(GraphEdge::target)
@@ -103,11 +101,9 @@ impl ConcurrentEdgeStore {
     where
         F: FnOnce(&[u64]) -> R,
     {
-        let snapshot = self.current_clustered();
-        if let Some(idx) = snapshot.as_deref() {
-            return f(idx.get_neighbors(node_id));
+        if let Some(clustered) = self.csr.clustered() {
+            return f(clustered.index.get_neighbors(node_id));
         }
-        drop(snapshot);
         let fallback: Vec<u64> = self
             .get_outgoing(node_id)
             .iter()
@@ -255,27 +251,23 @@ impl ConcurrentEdgeStore {
     /// forcing a full CSR rebuild on every call — the pre-fix behavior made
     /// a single edge insert charge the NEXT `MATCH` query an O(E) clone of
     /// the whole edge set just to refresh this count. The value may lag live
-    /// writes by up to `CSR_REBUILD_WRITE_THRESHOLD` mutations, which is
-    /// well inside what a selectivity heuristic tolerates.
+    /// writes by up to `CSR_REBUILD_WRITE_THRESHOLD` mutations, plus those
+    /// applied while another thread builds, which is well inside what a
+    /// selectivity heuristic tolerates.
     ///
     /// The one forced rebuild left is the bootstrap: a store that has edges
     /// but has never built a snapshot (label table still empty) rebuilds
     /// once so small graphs — and every fresh collection — report exact
     /// counts immediately.
-    ///
-    /// While another thread's rebuild is in progress the count is that of
-    /// the snapshot being replaced.
     #[must_use]
     pub fn label_count(&self) -> usize {
-        let bootstrap_needed = {
-            let snapshot = self.csr_snapshot.load();
-            snapshot.distinct_label_count() == 0 && !self.edge_ids.read().is_empty()
-        };
-        if bootstrap_needed || self.csr_rebuild_due() {
-            self.ensure_csr_fresh();
+        let bootstrap_needed =
+            self.csr.latest().distinct_label_count() == 0 && !self.edge_ids.read().is_empty();
+        if bootstrap_needed {
+            return self.get_csr_snapshot().distinct_label_count();
         }
-        let snapshot = self.csr_snapshot.load();
-        snapshot.distinct_label_count()
+        self.csr.refresh(&self.shards);
+        self.csr.latest().distinct_label_count()
     }
 
     /// Returns all edges across all shards (cloned).
@@ -304,16 +296,13 @@ impl ConcurrentEdgeStore {
 
     /// Returns the out-degree of a node without materializing edge vectors.
     ///
-    /// Uses the clustered snapshot when it is current for O(1) lookup
-    /// without shard locking.
+    /// Uses CSR snapshot when available for O(1) lookup without shard locking.
     #[must_use]
     #[inline]
     pub fn outgoing_degree(&self, node_id: u64) -> usize {
-        let snapshot = self.current_clustered();
-        if let Some(idx) = snapshot.as_deref() {
-            return idx.neighbor_count(node_id);
+        if let Some(clustered) = self.csr.clustered() {
+            return clustered.index.neighbor_count(node_id);
         }
-        drop(snapshot);
         let shard_idx = self.shard_index(node_id);
         self.shards[shard_idx].read().outgoing_degree(node_id)
     }
@@ -335,119 +324,64 @@ impl ConcurrentEdgeStore {
         self.shards[shard_idx].read().incoming_degree(node_id)
     }
 
-    /// Rebuilds the CSR snapshot if it is marked stale.
-    ///
-    /// One thread clears the flag and rebuilds. A caller that finds the
-    /// flag clear returns at once — also while that rebuild is still
-    /// running, when the snapshot is the one being replaced. This method
-    /// does not wait for a rebuild in progress: a caller that must not read
-    /// a stale snapshot asks [`Self::authoritative_csr`], and reads the
-    /// shards when it answers `None`.
-    ///
-    /// The write-count debounce (issue #905) is applied one level up, in
-    /// `authoritative_csr`, which rebuilds only once enough writes have
-    /// accumulated.
-    #[inline]
-    pub(super) fn ensure_csr_fresh(&self) {
-        if !self.csr.is_marked_stale() {
-            return;
-        }
-        let mut rebuilding = self.csr.begin();
-        if rebuilding.clear_stale_flag() {
-            self.rebuild_csr_for(&mut rebuilding);
-        }
-    }
-
-    /// Returns `true` when the CSR snapshot reflects every committed write,
-    /// i.e. it is safe to traverse without first rebuilding: no write is
-    /// pending **and** no rebuild is replacing the snapshot — the one
-    /// validity protocol of the edge store's snapshots
-    /// ([`SnapshotValidity::is_current`](super::validity::SnapshotValidity::is_current)).
-    ///
-    /// When the snapshot is not authoritative this returns `false`
-    /// **without** triggering a rebuild, so callers with an authoritative
-    /// per-shard fallback (issue #905 debounce) can avoid the O(N+E)
-    /// rebuild on every read after a write.
-    #[inline]
-    #[must_use]
+    /// Returns `true` when the CSR snapshot holds every acknowledged write,
+    /// without building anything.
+    #[cfg(test)]
     pub(crate) fn csr_is_authoritative(&self) -> bool {
-        self.csr.is_current()
+        self.csr.snapshot_is_current()
     }
 
-    /// The CSR snapshot, if it reflects every committed write; `None` when
-    /// the caller must read the shards instead.
-    ///
-    /// Pays for a rebuild first when enough writes have accumulated
-    /// ([`Self::csr_rebuild_due`]). While another thread's rebuild runs,
-    /// and while the snapshot is stale below the debounce threshold, the
-    /// answer is `None`: the snapshot at hand is not current.
-    #[must_use]
-    pub(crate) fn authoritative_csr(&self) -> Option<Guard<Arc<CsrSnapshot>>> {
-        if self.csr_rebuild_due() {
-            self.ensure_csr_fresh();
-        }
-        self.csr_is_authoritative()
-            .then(|| self.csr_snapshot.load())
-    }
-
-    /// Returns `true` when enough writes have accumulated that the next CSR
-    /// read should pay for a rebuild rather than continue serving from the
-    /// per-shard fallback (issue #905 debounce threshold reached).
-    #[inline]
-    #[must_use]
+    /// Returns `true` when enough writes have accumulated that the next
+    /// traversal rebuilds the CSR snapshot (issue #905 debounce threshold
+    /// reached).
+    #[cfg(test)]
     pub(crate) fn csr_rebuild_due(&self) -> bool {
-        self.pending_writes
-            .load(std::sync::atomic::Ordering::Acquire)
-            >= super::CSR_REBUILD_WRITE_THRESHOLD
+        self.csr.due()
     }
 
-    /// Returns the current CSR snapshot (lock-free read).
+    /// Returns a CSR snapshot holding every write acknowledged before the
+    /// call.
     ///
     /// The returned `Guard` dereferences to `Arc<CsrSnapshot>` and keeps
-    /// the snapshot alive for the duration of the borrow. No locks are
-    /// acquired — this is a single atomic load.
+    /// the snapshot alive for the duration of the borrow.
     ///
-    /// If the snapshot is dirty (mutation occurred since last rebuild),
-    /// triggers a lazy rebuild before returning.
-    ///
-    /// While another thread's rebuild is in progress this returns the
-    /// snapshot that rebuild is replacing, without waiting for it: it can
-    /// lack the latest writes. A caller that needs every committed write
-    /// uses `authoritative_csr` and falls back to the shards.
+    /// When the published snapshot is current this takes no lock. Otherwise
+    /// it builds one, after waiting for a build another thread has under way,
+    /// so the caller must hold no lock of this store.
     #[must_use]
     pub fn get_csr_snapshot(&self) -> Guard<Arc<CsrSnapshot>> {
-        self.ensure_csr_fresh();
-        self.csr_snapshot.load()
+        self.csr.current(&self.shards)
     }
 
-    /// BFS traversal on the CSR snapshot (lock-free, zero-copy).
+    /// The CSR snapshot a traversal should read, or `None` when it should read
+    /// the per-shard edges, which are authoritative.
     ///
-    /// Loads the current snapshot atomically and delegates to
-    /// [`bfs_traverse_csr`] for the actual traversal.
-    /// Triggers a lazy CSR rebuild if dirty.
+    /// Issue #905 debounce: the O(N+E) rebuild is only paid once enough writes
+    /// have accumulated to make it worthwhile. Never waits for a build another
+    /// thread has under way. An empty snapshot has no edge to read
+    /// (Issue #491).
+    #[must_use]
+    pub(crate) fn traversal_snapshot(&self) -> Option<Guard<Arc<CsrSnapshot>>> {
+        let snapshot = self.csr.for_traversal(&self.shards)?;
+        (snapshot.node_count() > 0).then_some(snapshot)
+    }
+
+    /// BFS traversal on the CSR snapshot (zero-copy).
     ///
-    /// While another thread's rebuild is in progress this returns the
-    /// snapshot that rebuild is replacing, without waiting for it: it can
-    /// lack the latest writes. A caller that needs every committed write
-    /// uses `authoritative_csr` and falls back to the shards.
+    /// Takes a current snapshot ([`get_csr_snapshot`](Self::get_csr_snapshot))
+    /// and delegates to [`bfs_traverse_csr`] for the actual traversal.
     #[must_use]
     pub fn traverse_bfs_csr(&self, source: u64, config: &TraversalConfig) -> Vec<TraversalResult> {
-        self.ensure_csr_fresh();
-        let snapshot = self.csr_snapshot.load();
+        let snapshot = self.get_csr_snapshot();
         bfs_traverse_csr(&snapshot, source, config)
     }
 
     /// BFS traversal with predicate pushdown on the CSR snapshot.
     ///
-    /// Loads the current snapshot atomically and delegates to
-    /// [`bfs_traverse_csr_filtered`] which applies the predicate at the
-    /// CSR level, avoiding materialisation of non-matching edges.
-    /// Triggers a lazy CSR rebuild if dirty.
-    ///
-    /// While another thread's rebuild is in progress this returns the
-    /// snapshot that rebuild is replacing, without waiting for it: it can
-    /// lack the latest writes. A caller that needs every committed write
-    /// uses `authoritative_csr` and falls back to the shards.
+    /// Takes a current snapshot ([`get_csr_snapshot`](Self::get_csr_snapshot))
+    /// and delegates to [`bfs_traverse_csr_filtered`] which applies the
+    /// predicate at the CSR level, avoiding materialisation of non-matching
+    /// edges.
     #[must_use]
     pub fn traverse_bfs_filtered<P: EdgePredicate>(
         &self,
@@ -455,8 +389,7 @@ impl ConcurrentEdgeStore {
         config: &TraversalConfig,
         predicate: &P,
     ) -> Vec<TraversalResult> {
-        self.ensure_csr_fresh();
-        let snapshot = self.csr_snapshot.load();
+        let snapshot = self.get_csr_snapshot();
         bfs_traverse_csr_filtered(&snapshot, source, config, predicate)
     }
 }

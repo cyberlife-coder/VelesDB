@@ -4038,71 +4038,8 @@ fn a_write_in_the_save_window_never_names_a_slot_the_graph_lacks() {
     );
 }
 
-/// A save never straddles a vacuum's swap (#2262): the swap renumbers under
-/// the write guard, and a save copies the mappings and dumps the graph under
-/// one read guard, so it persists the old numbering or the new, never the one
-/// beside the other. Each round races one vacuum, which renumbers every id of
-/// a fresh index, against saves in a loop, each into its own directory, so a
-/// swap waiting on a save lands right after it; every save is reloaded once
-/// the rounds are over.
-#[test]
-fn a_save_racing_a_vacuum_reloads_consistent() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    const IDS: u64 = 1_000;
-    const ROUNDS: usize = 10;
-    let dir = tempfile::tempdir().unwrap();
-    let mut saves = Vec::new();
-    for round in 0..ROUNDS {
-        let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
-        for id in 0..IDS {
-            index.insert(id, &racing_vector(id, 0));
-        }
-        let vacuumed = AtomicBool::new(false);
-        let vacuum = std::thread::scope(|scope| {
-            let vacuum = scope.spawn(|| {
-                let result = index.vacuum();
-                vacuumed.store(true, Ordering::Release);
-                result
-            });
-            // Recorded, not asserted, like every check made while the vacuum
-            // runs.
-            while !vacuumed.load(Ordering::Acquire) {
-                let path = dir.path().join(saves.len().to_string());
-                let saved = index.save(&path);
-                saves.push((round, path, saved));
-            }
-            vacuum.join()
-        });
-        let vacuum = vacuum.expect("test: the vacuuming thread panicked");
-        assert_eq!(vacuum, Ok(IDS as usize), "round {round}");
-        // The positive control: a fresh index maps id `n` to slot `n`, so a
-        // vacuum that left every id there would give the race nothing to show.
-        assert!(
-            (0..IDS).any(|id| index.mappings.get_idx(id) != Some(id as usize)),
-            "round {round}: the vacuum renumbered nothing"
-        );
-    }
-    let made = saves.len();
-    assert!(made >= ROUNDS, "{made} saves overlapped a vacuum");
-    let inconsistent: Vec<_> = saves
-        .into_iter()
-        .filter_map(|(round, path, saved)| {
-            let own = |id, stored: Option<&[f32]>| stored == Some(racing_vector(id, 0).as_slice());
-            match saved.and_then(|()| check_reload(&path, 0..IDS, own)) {
-                Ok((ids, (count, dead))) if ids.is_empty() && count == dead => None,
-                outcome => Some((round, outcome.map(|(ids, counts)| (ids.len(), counts)))),
-            }
-        })
-        .collect();
-    assert!(
-        inconsistent.is_empty(),
-        "{} of the {made} saves made during a vacuum reloaded inconsistent \
-         (round, misresolved ids and (tombstone count, dead slots), or error): \
-         {inconsistent:?}",
-        inconsistent.len()
-    );
-}
+#[path = "save_race_tests.rs"]
+mod save_race_tests;
 
 /// After deletes race a vacuum, the tombstone count is every slot of the new
 /// graph that no id names, and the next vacuum leaves none (#2262). `vacuum`

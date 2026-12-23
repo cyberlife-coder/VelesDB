@@ -113,38 +113,12 @@ fn expand_csr_node(
     rel_filter: &FxHashSet<&str>,
     ctx: &mut BfsContext<'_>,
 ) {
-    let targets = snapshot.neighbors(state.node_id);
-    let edge_ids = snapshot.edge_ids(state.node_id);
-
-    for (i, (&target, &eid)) in targets.iter().zip(edge_ids.iter()).enumerate() {
+    for (target, edge_id) in snapshot.followed_edges(state.node_id, rel_filter) {
         if ctx.results.len() >= ctx.config.limit {
             break;
         }
-
-        if !label_passes_csr_filter(snapshot, state.node_id, i, rel_filter) {
-            continue;
-        }
-
-        ctx.visit_candidate(target, eid, state.node_id, state.depth);
+        ctx.visit_candidate(target, edge_id, state.node_id, state.depth);
     }
-}
-
-/// Checks whether the edge at index `i` from `node_id` passes the rel-type filter.
-///
-/// Returns `true` if the filter is empty or the label matches.
-#[inline]
-fn label_passes_csr_filter(
-    snapshot: &CsrSnapshot,
-    node_id: u64,
-    edge_index: usize,
-    rel_filter: &FxHashSet<&str>,
-) -> bool {
-    if rel_filter.is_empty() {
-        return true;
-    }
-    snapshot
-        .label_at(node_id, edge_index)
-        .is_some_and(|label| rel_filter.contains(label))
 }
 
 /// BFS traversal on a `CsrSnapshot` with predicate pushdown filtering.

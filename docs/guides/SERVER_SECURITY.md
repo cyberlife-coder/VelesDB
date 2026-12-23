@@ -35,6 +35,11 @@ The server starts on `127.0.0.1:8080` with data stored in `./velesdb_data/`. No 
 cargo run -p velesdb-server
 ```
 
+Run from a checkout this way, the server never sends the update check: the
+repository's `.cargo/config.toml` turns it off for every process cargo
+starts. A binary built with `cargo build -p velesdb-server` and started
+directly (`./target/debug/velesdb-server`) behaves as a released one.
+
 ### With a configuration file
 
 ```bash

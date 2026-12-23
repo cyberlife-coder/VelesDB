@@ -77,8 +77,6 @@ mod traversal_tests;
 #[cfg(test)]
 mod clustered_index_tests;
 #[cfg(test)]
-mod csr_rebuild_tests;
-#[cfg(test)]
 mod csr_tests;
 #[cfg(test)]
 mod edge_concurrent_tests;
@@ -99,8 +97,6 @@ pub use edge::{EdgeStore, GraphEdge};
 // Re-exported for use by ConcurrentEdgeStore (Task 5) and other internal consumers.
 #[allow(unused_imports)]
 pub(crate) use csr_snapshot::SnapshotBuilder;
-#[cfg(test)]
-pub(crate) use edge_concurrent::csr_hooks;
 pub use edge_concurrent::ConcurrentEdgeStore;
 pub(crate) use edge_outcome::EdgeRemoval;
 pub use label_index::LabelIndex;
@@ -121,4 +117,4 @@ pub use traversal::{
 pub use traversal_bidir::bfs_traverse_both;
 pub use traversal_csr::{bfs_traverse_csr, bfs_traverse_csr_filtered};
 pub use traversal_dfs::dfs_traverse;
-pub(crate) use traversal_dfs::dfs_traverse_with;
+pub(crate) use traversal_dfs::{dfs_traverse_concurrent, dfs_traverse_with};

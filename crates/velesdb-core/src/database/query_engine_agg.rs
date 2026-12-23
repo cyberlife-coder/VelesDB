@@ -62,9 +62,8 @@ impl Database {
         // so the aggregate engine sees a subquery-free AST. Each subquery runs
         // through `execute_query` / `execute_aggregate`, so it is decided by
         // the read gate on its own collection.
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_aggregate_gated(&rewritten, params, decisions);
-        }
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        let query = resolved.as_ref().unwrap_or(query);
         crate::velesql::QueryValidator::validate(query)?;
         let authorized = self.authorize_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;

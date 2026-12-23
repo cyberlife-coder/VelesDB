@@ -11,8 +11,9 @@
 use std::collections::BTreeMap;
 
 use tempfile::TempDir;
+use velesdb_core::fusion::FusionStrategy;
 use velesdb_core::sparse_index::SparseVector;
-use velesdb_core::{Database, DistanceMetric, Point, VectorCollection};
+use velesdb_core::{Database, DistanceMetric, Point, SearchResult, VectorCollection};
 
 fn docs() -> (TempDir, Database, VectorCollection) {
     let dir = TempDir::new().expect("test: tempdir");
@@ -127,4 +128,146 @@ fn a_non_finite_sparse_query_weight_is_refused() {
         .sparse_search(&SparseVector::new(vec![(7, f32::NAN)]), 10, "")
         .expect_err("a NaN query weight must be refused");
     assert_eq!(err.code(), "VELES-005", "{err}");
+}
+
+/// A vector built field by field, which `SparseVector::new` would normalize.
+fn raw(indices: &[u32], values: &[f32]) -> SparseVector {
+    SparseVector {
+        indices: indices.to_vec(),
+        values: values.to_vec(),
+    }
+}
+
+/// `(id, score)` of every document holding term 5.
+fn scores_on_five(docs: &VectorCollection) -> Vec<(u64, f32)> {
+    docs.sparse_search(&SparseVector::new(vec![(5, 1.0)]), 10, "")
+        .expect("test: sparse search")
+        .into_iter()
+        .map(|r| (r.point.id, r.score))
+        .collect()
+}
+
+/// Writes `vectors` as points 1, 2, ... through `write`, and checks that term
+/// 5 scores `expected` in the live collection and after a reopen.
+fn assert_live_and_reopened(
+    write: impl Fn(&VectorCollection, &[Point]),
+    vectors: &[SparseVector],
+    expected: &[(u64, f32)],
+) {
+    let (dir, db, docs) = docs();
+    let points: Vec<Point> = (1..)
+        .zip(vectors)
+        .map(|(id, vector)| {
+            let map = BTreeMap::from([(String::new(), vector.clone())]);
+            Point::with_sparse(id, vec![1.0, 0.0], None, Some(map))
+        })
+        .collect();
+    write(&docs, &points);
+    assert_eq!(scores_on_five(&docs), expected, "live");
+    drop(docs);
+    drop(db);
+    let db = Database::open(dir.path()).expect("test: reopen");
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    assert_eq!(scores_on_five(&docs), expected, "reopened");
+}
+
+fn upsert(docs: &VectorCollection, points: &[Point]) {
+    docs.upsert(points.to_vec()).expect("test: upsert");
+}
+
+fn upsert_bulk(docs: &VectorCollection, points: &[Point]) {
+    docs.upsert_bulk(points).expect("test: upsert_bulk");
+}
+
+#[test]
+fn a_repeated_index_scores_its_summed_weight_live_and_after_a_reopen() {
+    let vectors = [raw(&[5, 5], &[1.0, 2.0])];
+    assert_live_and_reopened(upsert, &vectors, &[(1, 3.0)]);
+    assert_live_and_reopened(upsert_bulk, &vectors, &[(1, 3.0)]);
+}
+
+#[test]
+fn a_zero_weight_matches_nothing_live_and_after_a_reopen() {
+    // Point 2 holds term 5 at zero beside a real term, point 3 nothing else.
+    let vectors = [
+        raw(&[5], &[1.0]),
+        raw(&[5, 9], &[0.0, 1.0]),
+        raw(&[5], &[0.0]),
+    ];
+    assert_live_and_reopened(upsert, &vectors, &[(1, 1.0)]);
+    assert_live_and_reopened(upsert_bulk, &vectors, &[(1, 1.0)]);
+}
+
+#[test]
+fn a_repeated_index_whose_weights_sum_past_f32_is_refused() {
+    let (_dir, _db, docs) = docs();
+    let map = BTreeMap::from([(String::new(), raw(&[5, 5], &[f32::MAX, f32::MAX]))]);
+    let point = Point::with_sparse(1, vec![1.0, 0.0], None, Some(map));
+    let refused = |result: velesdb_core::Result<()>| {
+        let err = result.expect_err("test: an infinite stored weight");
+        assert_eq!(err.code(), "VELES-005", "{err}");
+    };
+    refused(docs.upsert(vec![point.clone()]));
+    refused(docs.upsert_bulk(&[point]).map(|_| ()));
+    assert_eq!(docs.len(), 0, "nothing was written");
+}
+
+/// Every typed sparse query path, run with `query`.
+fn query_paths(
+    docs: &VectorCollection,
+    query: &SparseVector,
+) -> [(&'static str, velesdb_core::Result<Vec<SearchResult>>); 4] {
+    let filter = velesdb_core::Filter::new(velesdb_core::Condition::eq("k", 1));
+    let (dense, rrf) = ([1.0, 0.0], FusionStrategy::rrf_default());
+    [
+        ("search", docs.sparse_search(query, 10, "")),
+        (
+            "filter",
+            docs.sparse_search_with_filter(query, 10, "", &filter),
+        ),
+        (
+            "hybrid",
+            docs.hybrid_sparse_search(&dense, query, 10, "", &rrf),
+        ),
+        (
+            "filtered hybrid",
+            docs.hybrid_sparse_search_filtered(&dense, query, 10, "", &rrf, Some(&filter)),
+        ),
+    ]
+}
+
+#[test]
+fn an_unpaired_query_is_refused_on_every_path_with_the_stored_vectors_error() {
+    let (_dir, _db, docs) = docs();
+    docs.upsert(vec![sparse_point(1, &[(5, 1.0)])])
+        .expect("test: upsert");
+    for query in [raw(&[5, 9], &[1.0]), raw(&[5], &[1.0, 2.0])] {
+        let map = BTreeMap::from([(String::new(), query.clone())]);
+        let stored = docs
+            .upsert(vec![Point::with_sparse(2, vec![1.0, 0.0], None, Some(map))])
+            .expect_err("test: an unpaired stored vector");
+        for (path, result) in query_paths(&docs, &query) {
+            let err = result.expect_err(path);
+            assert_eq!(err.to_string(), stored.to_string(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn a_query_scores_as_its_normal_form_on_every_path() {
+    let (_dir, _db, docs) = docs();
+    let mut point = sparse_point(1, &[(5, 1.0), (9, 1.0)]);
+    point.payload = Some(serde_json::json!({ "k": 1 }));
+    docs.upsert(vec![point]).expect("test: upsert");
+    let scores = |query: &SparseVector| {
+        query_paths(&docs, query).map(|(path, hits)| {
+            let hits = hits.expect(path);
+            assert_eq!(hits.len(), 1, "{path}");
+            hits[0].score.to_bits()
+        })
+    };
+    assert_eq!(
+        scores(&raw(&[9, 5, 5], &[0.0, 1.0, 2.0])),
+        scores(&SparseVector::new(vec![(5, 3.0)]))
+    );
 }

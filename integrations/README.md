@@ -22,9 +22,9 @@ its **own payload schema** — a collection populated through one framework is
 
 | Connector | Text key | ID key(s) in payload | Metadata |
 |-----------|----------|----------------------|----------|
-| LangChain | `text` | none (numeric point id only) | flattened into payload |
-| LlamaIndex | `text` | `node_id`, `ref_doc_id` | scalar fields flattened |
-| Haystack | `content` | `_doc_id` | flattened (reserved keys stripped) |
+| LangChain | `text` | `_doc_id` | stored whole beside them; `text` and `_doc_id` are the store's and refused as metadata keys |
+| LlamaIndex | `text` | `node_id`, `ref_doc_id` (a node with a source document) | stored whole beside them; `text`, `node_id` and `ref_doc_id` are the store's and refused as metadata keys |
+| Haystack | `content` | `_doc_id` (and `_blob`, a document's `blob`) | stored whole beside them; `_doc_id`, `content` and `_blob` are the store's and refused as `meta` keys |
 
 For example, a Haystack-written collection opened from LangChain yields
 documents with empty `page_content` (LangChain reads the `text` key, Haystack
@@ -39,6 +39,20 @@ target connector or re-map the payload keys with the raw `velesdb` API.
 | 3.11 (CI) | ✅ | ✅ | ✅ |
 | 3.12 | ✅ | ✅ | ✅ |
 
+### Lowest supported framework versions
+
+Each adapter declares the lowest version of its framework that its whole
+suite passes on, and CI runs the suite at exactly those versions (the
+"lowest declared versions" legs of the propagation guard,
+`scripts/run-integration-suite.py --lowest`):
+
+| Package | Framework floor |
+|---------|-----------------|
+| `langchain-velesdb` | `langchain-core>=0.2.30` (the first whose `add_documents` passes `Document.id` on); `langchain>=0.2.0` for the chat memory |
+| `llama-index-vector-stores-velesdb` | `llama-index-core>=0.14.23` (the first whose in-memory filter treats `!=` on a missing key as the store does) |
+| `haystack-velesdb` | `haystack-ai>=2.0.1` (the first whose `Document` has the `sparse_embedding` the store writes) |
+| `langgraph-velesdb` | `langchain-core>=0.3.0`; `langgraph>=0.2.17` (the first that installs beside that `langchain-core`) |
+
 Python 3.9 is **not supported** since v1.14.4 — the underlying core packages
 (`langchain-core`, `llama-index-core`, `haystack-ai`) all require ≥3.10 in
 their current major versions, and the integration CI only exercises 3.11.
@@ -47,10 +61,13 @@ core package that lacked the API surface the connectors call into.
 
 ## Shared building blocks
 
-- [`common/`](common) — `velesdb-common` Python package: payload validation,
-  filter normalisation, security helpers (`validate_path`,
-  `validate_collection_name`, `validate_metric`) used by all three
-  connectors. Published as `velesdb-common` on PyPI.
+- [`common/`](common) — `velesdb-common` Python package: the rules the
+  connectors share and none of them restates — point ids, the filter
+  vocabulary, score direction, payload merging, argument contracts, what a
+  VelesQL statement may do, the one database handle per path per process
+  (which the LangGraph tools use too), security helpers (`validate_path`,
+  `validate_collection_name`, `validate_metric`).
+  Published as `velesdb-common` on PyPI.
 
 ## Cross-framework parity matrix
 
@@ -59,18 +76,35 @@ core package that lacked the API surface the connectors call into.
 | Add documents (with embedding) | ✅ | ✅ | ✅ |
 | Vector similarity search | ✅ | ✅ | ✅ |
 | Metadata filtering | ✅ | ✅ | ✅ |
-| Score normalisation (cosine → [0,1]) | ✅ `similarity_search_with_score` | ❌ raw cosine scores | ✅ `scale_score=True` (default) |
-| Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ not surfaced (dense `embedding_retrieval` only) |
-| Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks) | ✅ by document ID |
+| Scores, higher is closer | ✅ `similarity_search_with_relevance_scores` (`similarity_search_with_score` returns the store's own score: see below) | ✅ `similarities` on every search path | ✅ `scale_score=True` (default) |
+| Hybrid search (vector + BM25) | ✅ `hybrid_search` | ✅ `hybrid_query` | ❌ vector + BM25 not surfaced; vector + sparse is: `hybrid_retrieval` / `VelesDBHybridRetriever`, and sparse alone `sparse_embedding_retrieval` / `VelesDBSparseEmbeddingRetriever` |
+| Delete | ✅ by document ID | ✅ by `ref_doc_id` (removes all chunks), `delete_nodes` (ids and/or filters), `clear` | ✅ by document ID |
 | `DuplicatePolicy.FAIL` enforcement | N/A | N/A | ✅ |
 | Pipeline serialisation (`to_dict`/`from_dict`) | ❌ no such protocol in LangChain | ✅ | ✅ |
 | Persistence path support | ✅ | ✅ | ✅ |
 | MMR search | ✅ `max_marginal_relevance_search` | ❌ | ❌ |
 
-**Pass-through limitations** (apply to all three integrations): named sparse
-indexes, RSF / Weighted fusion, and `@collection` cross-collection MATCH are
-not surfaced in the connector APIs yet. Drop down to the raw `velesdb`
-Python wrapper if you need them — see [`docs/reference/ECOSYSTEM_PARITY.md`](../docs/reference/ECOSYSTEM_PARITY.md)
+**What the returned number is**, per metric (probed on the `velesdb` floor
+wheel and on the current engine; `sim` is the engine's similarity, `d` its
+distance):
+
+| Metric | LangChain `similarity_search_with_score` | LangChain `similarity_search_with_relevance_scores` | LlamaIndex `similarities` | Haystack `scale_score=True` | Haystack `scale_score=False` |
+|--------|------|------|------|------|------|
+| `cosine` | `(sim + 1) / 2`, in [0,1] | `(sim + 1) / 2`, in [0,1] | `sim`, in [-1,1] | `(sim + 1) / 2`, in [0,1] | `sim`, in [-1,1] |
+| `dot` | `sim`, unbounded | `sim`, unbounded | `sim`, unbounded | `expit(sim / 100)`, in [0,1] | `sim`, unbounded |
+| `euclidean`, `hamming` | `d` — a distance, **lower is closer** | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `1 / (1 + d)`, in (0,1] | `d` — lower is closer |
+| `jaccard` | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] | `sim`, in [0,1] |
+
+Higher is closer in every cell but the two marked. A fused score (multi-query
+or hybrid fusion) is the engine's fused score, made higher-is-closer and not
+rescaled to [0,1] by any of the three.
+
+**Pass-through limitation** (applies to all three integrations):
+`@collection` cross-collection MATCH is not surfaced in the connector APIs —
+a store is bound to one collection. Drop down to the raw `velesdb` Python
+wrapper for it. Named sparse indexes and RSF / Weighted fusion *are*
+surfaced: see each connector's README, and
+[`docs/reference/ECOSYSTEM_PARITY.md`](../docs/reference/ECOSYSTEM_PARITY.md)
 for the full feature matrix.
 
 Before writing integration code, read the
@@ -102,7 +136,7 @@ Each connector persists into the same kind of `./data` directory, but use
 one framework per collection — payload schemas differ across connectors
 (see the table above).
 
-## Agent hooks (Claude Code, Codex)
+## Agent hooks (Claude Code, Codex, Devin, Windsurf)
 
 [`agent-hooks/`](agent-hooks) is a different kind of integration: not a
 vector-store connector, but the wiring that makes a coding agent actually
@@ -110,6 +144,14 @@ vector-store connector, but the wiring that makes a coding agent actually
 before stopping/compacting) instead of only on request. See
 [`agent-hooks/README.md`](agent-hooks/README.md) for the mono-process
 constraint that shapes its design and the install steps.
+
+## License
+
+Everything under `integrations/` is MIT: the five Python packages and the
+agent hooks each carry their own `LICENSE`. None of them contains the engine.
+The `velesdb` wheel the connectors import and the `velesdb-memory` server the
+hooks point an agent at are under the VelesDB Core License 1.0;
+[`docs/LICENSING.md`](../docs/LICENSING.md) is the authoritative map.
 
 ## Reporting issues
 

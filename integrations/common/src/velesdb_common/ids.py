@@ -22,15 +22,61 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
+from typing import Any, Mapping, Union
 
-try:
-    # velesdb-core's canonical string -> u64 derivation, through the binding
-    # (velesdb >= 8.0.0). This package keeps no copy of it.
-    from velesdb import hash_id as _core_hash_id
-except ImportError:
-    _core_hash_id = None
+from velesdb_common._binding import binding_names
+
+# velesdb-core's canonical string -> u64 derivation, through the binding.
+# This package keeps no copy of it.
+(_core_hash_id,) = binding_names("hash_id")
+
+
+#: Largest point id VelesDB stores (``u64::MAX``).
+U64_MAX = 2**64 - 1
+
+# The one spelling of an integer: ASCII digits, no sign, no padding.
+_CANONICAL_DECIMAL = re.compile(r"0|[1-9][0-9]*")
+
+
+def point_id(external_id: Union[str, int]) -> int:
+    """The VelesDB point id a caller's document id is stored under.
+
+    The one rule of every integration: a store inserts, reads and deletes a
+    document under it, and a graph loader or retriever names a node by it,
+    so the same id is the same point whichever package wrote it.
+
+    - An integer that is a ``u64`` is that point.
+    - A string that is the *canonical* decimal of a ``u64`` — ASCII digits,
+      no sign, no leading zero, no whitespace — is the integer it writes:
+      ``"42"`` is point 42, the point a REST client or the binding calls 42.
+    - Any other string is hashed (:func:`stable_hash_id`, SHA-256):
+      ``"007"``, ``" 7 "``, ``"+7"``, ``"-1"``, a non-ASCII digit, one past
+      ``u64::MAX``. Two spellings are two documents; none is read as
+      another's integer.
+
+    A hashed id can equal the integer a canonical string names; that is the
+    collision every hashed 63-bit id space has, not one this rule adds.
+
+    Raises:
+        TypeError: for a value that is neither a string nor an integer —
+            ``bool``, ``float`` and ``bytes`` included.
+        ValueError: for an integer that is not a ``u64``.
+    """
+    if isinstance(external_id, bool) or not isinstance(external_id, (str, int)):
+        raise TypeError(
+            "A point id is a string or an integer, got "
+            f"{type(external_id).__name__}: {external_id!r}"
+        )
+    if isinstance(external_id, int):
+        if 0 <= external_id <= U64_MAX:
+            return external_id
+        raise ValueError(f"An integer point id must be a u64 (0..{U64_MAX}), got {external_id}")
+    if _CANONICAL_DECIMAL.fullmatch(external_id) and int(external_id) <= U64_MAX:
+        return int(external_id)
+    return stable_hash_id(external_id)
 
 
 def make_initial_id_counter() -> int:
@@ -73,7 +119,7 @@ def stable_hash_id(value: str, *, algorithm: str = "sha256") -> int:
               must agree with the ID core or ``velesdb-migrate`` would derive
               for the same string — e.g. correlating a document ingested via
               LangChain/LlamaIndex/Haystack with the same document migrated
-              via ``velesdb-migrate``. Needs velesdb >= 8.0.0.
+              via ``velesdb-migrate``.
 
     Returns:
         A deterministic non-negative integer ID; see `algorithm` above for
@@ -81,18 +127,54 @@ def stable_hash_id(value: str, *, algorithm: str = "sha256") -> int:
 
     Raises:
         ValueError: if `algorithm` is not ``"sha256"`` or ``"fnv1a"``.
-        ImportError: for ``"fnv1a"``, when the installed ``velesdb`` predates
-            ``velesdb.hash_id`` (or is not installed).
     """
     if algorithm == "sha256":
         hash_bytes = hashlib.sha256(value.encode("utf-8")).digest()
         # Use 8 bytes (64 bits) and clear the sign bit to stay in positive i64 range.
         return int.from_bytes(hash_bytes[:8], byteorder="big") & 0x7FFFFFFFFFFFFFFF
     if algorithm == "fnv1a":
-        if _core_hash_id is None:
-            raise ImportError(
-                "stable_hash_id(algorithm='fnv1a') is velesdb.hash_id, which needs "
-                "velesdb >= 8.0.0; the installed velesdb does not provide it"
-            )
         return _core_hash_id(value)
     raise ValueError(f"Unknown stable_hash_id algorithm: {algorithm!r} (expected 'sha256' or 'fnv1a')")
+
+
+def stored_id(point: Mapping[str, Any], field: str) -> str:
+    """The document or node id a stored point stands for.
+
+    The one rule of every read: the payload's ``field`` (``node_id``,
+    ``_doc_id``), which every point a store writes carries; else the decimal
+    of the point id — a point written by another path (the binding's
+    ``upsert``, a REST client, a migration) — the string :func:`point_id`
+    reads back as that same point, so a delete or a rewrite by that id
+    reaches it.
+    """
+    payload = point.get("payload") or {}
+    found = payload.get(field)
+    return str(point["id"]) if found is None else str(found)
+
+
+def refuse_filtered_ids_without_field(collection: Any, field: str) -> None:
+    """Refuse a filter that selects by id where a point carries no ``field``.
+
+    :func:`stored_id` reads such a point under its point id, and a lookup or
+    a delete by ids reaches it through :func:`point_id`. A filter cannot:
+    the engine's filter reads payload fields and has no point-id field, so a
+    filter on ``field`` would answer "nothing" for that id, or select it
+    under "differs". The selection is refused rather than answered wrong.
+
+    Args:
+        collection: The stored collection (``scroll_batch`` is read).
+        field: The payload field the store keeps its ids in.
+
+    Raises:
+        ValueError: The collection holds a point without ``field``.
+    """
+    missing = {"condition": {"type": "is_null", "field": field}}
+    points, _cursor = collection.scroll_batch(None, 1, missing)
+    if points:
+        raise ValueError(
+            f"Point {points[0]['id']} of this collection carries no '{field}' field "
+            "(it was written outside the store): it is read under its point id, "
+            f"and a filter on '{field}' cannot select it — the engine's filter has "
+            "no point-id field. Select such points by id alone, or rewrite them "
+            "through the store."
+        )

@@ -39,17 +39,372 @@ done
 python3 scripts/check-version-sync.py  # must report: All versions match
 ```
 
-The `bump_version.py` script automatically updates:
-- `Cargo.toml` (workspace)
-- `sdks/typescript/package.json`
-- `crates/velesdb-python/pyproject.toml`
-- `crates/tauri-plugin-velesdb/guest-js/package.json`
-- `integrations/common/pyproject.toml`
-- `integrations/langchain/pyproject.toml`
-- `integrations/llamaindex/pyproject.toml`
-- `integrations/haystack/pyproject.toml`
-- `integrations/langgraph/pyproject.toml`
-- `demos/rag-pdf-demo/pyproject.toml`
+The script writes three sets of locations and prints one line per file it
+changes, `OK   <file>: N`, with the number of places it changed there; a file
+it leaves as it is prints nothing. A place is a word the release changed,
+counted once: a run of letters, digits and `_.+-` (a version, a date), as
+`git diff --word-diff` reads one, and in each run of words replaced, the
+larger of the two counts. The script writes:
+
+- the root `Cargo.toml`: the `[workspace.package]` version and the version of
+  the `velesdb-core` pin in `[workspace.dependencies]` (`velesdb-core = { path
+  = "crates/velesdb-core", version = "X.Y.Z" }`), and no other dependency's;
+- every entry of `TARGETS` in
+  [`scripts/bump_version.py`](../../scripts/bump_version.py). An entry is a
+  file and the form the version takes in it: a manifest, a lockfile, a
+  Dockerfile label, a `__version__` string, the stamp of a page. That list is
+  the owner, and the place to read the files: this page used to copy ten of its
+  entries under a sentence that read as all of them;
+- the version claims about the engine on every page of the registry
+  (`stamp_pages`, see "Which pages carry stamps" below), the set the docs
+  freshness guard
+  ([`scripts/check-doc-freshness.py`](../../scripts/check-doc-freshness.py))
+  sweeps, so the two cannot disagree on it. It asks the guard which claims are
+  current, too: a version a sentence of prose frames as history (`since`,
+  `fixed in`) or states as a minimum (`X or later`, `at least X`, `>= X`) is
+  true at every later release, and the script leaves it as it is. A line in
+  a stamp's shape is read otherwise: see "Stamp shapes" below. An install
+  command in code is read as a command, token by token
+  ([`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py)): every
+  requirement it pins (`velesdb[all]==X`, a second package, `X.post1` and
+  `X+local` in any case current only when whole, ordered on their release parts by the
+  one comparison of `doc_version_claims.release_parts`), each `crate@X` of `cargo install`, `binstall`
+  or `add` (`crate@=X` too, a pre-release `crate@X-rc.1` compared whole,
+  `crate@X.Y` a release line, read as a prefix), the crate
+  version `--version` (or `--version =X`) gives the crates of one train,
+  each `@wiscale/<package>@X` of `npm install`, `pnpm add`, `yarn add` or
+  `npx`, the tag of each declared image a container pull or run, or a
+  compose file's `image:` key in code, names (`X.Y.Z`, or the `X.Y` release
+  line read as a prefix and written at its precision; a `-suffix` is
+  kept). A tag a digest follows (`:X.Y.Z@sha256:…`) is read and refused
+  when stale or future, and written by no release: the digest of the image
+  it would name is not known before that image is built, so a person moves
+  both. An image named by its digest alone, a major alone (`:8`,
+  `crate@8`) and a range are not pins.
+  `check-version-sync.py` reads the `X.Y.Z` tags only. A command continues
+  across a `\` before LF or CRLF, a fence may open in a blockquote or a
+  list item, and the floor grammar of a stamp or a pin stops at the closing
+  backtick of its code. A minimum or a history
+  above the current version of its train names a release that has not run:
+  the guard flags it as false. A page therefore cannot announce an upcoming
+  minimum (`requires X.Y.Z or later`) or an upcoming feature (`introduced in
+  X.Y.Z`) before that release: write it in the release's own change, once
+  its manifest declares the version.
+
+An existing file whose pattern matches nothing is printed as `MISS`, and the
+script exits 1 having written nothing. A release reads its train's manifest and every file it
+writes before its first write: a file it cannot read (a page that is not
+UTF-8, a `server.json` that is not JSON or holds a list where an object
+is expected, a root manifest without its `[workspace.package]` section,
+a manifest that declares no version for its train, a memory manifest
+whose version inherits the workspace's, a manifest whose version is no
+version) is one refusal naming
+the path (and the key, for a JSON document in another shape), `bump_version: cannot read …`,
+exit 1, and nothing is written. A file it writes keeps its line ends (a
+CRLF page stays CRLF) and is replaced at once, through a temporary file
+beside it, so an interrupted write leaves it as it was (a run killed between
+the sync and the rename may leave a `.<page>.*.tmp` beside the page, which is
+intact, and one interrupted while it checks a page's owner may leave an empty
+one: delete it, git ignores it). A page that is a symbolic link is written through it (a
+page and a link to it are one file, written once and counted once). A page
+the release may not replace is refused by name, `bump_version: cannot write
+…`, before the release writes anything: a page whose mode grants no write
+(even when the runner is root, who could write it), a page in a directory
+the runner may not write and search (the replacement is a rename there), a
+page with more than one hard link (the rename would leave the others on the
+old text), a page on a read-only filesystem, root's included, and a page whose
+owner and group the runner cannot give its replacement (another user's page,
+one in a sticky directory included, or one of a group the runner is not in).
+A page keeps its mode, its owner and its group. One case is not seen
+beforehand: an append-only file (`chattr +a`) is refused by name, as it was,
+only when its turn comes, after the files before it are written. The release as a
+whole is not atomic: a run interrupted between two files leaves the first
+written and the second not. Run the same command again: a rerun leaves a
+written file as it is and completes the others. The count a run prints,
+`Bumped N location(s)`, is the sum of its file lines, so the rerun of a
+complete release prints no file line and `Bumped 0`. A release changes the versions it writes, the date
+of a line a rule dates, only where its version moves (the rule for dates is
+stated once, under "One rule for both trains" below: any
+other `Last updated:` date is the content's review date, which a release
+leaves as it is and a pull request moves forward) and, on a workspace release, the clause of the `ROADMAP.md`
+header on the packages published before (below); every other byte of a file, its line ends included, stays
+as it was. The stamp guard, the sync check, the
+docs freshness guard and the release check (`scripts/check-release-version.py`,
+for the train's manifest) refuse such a file the same way, through the one
+reader `scripts/doc_sources.py`. A train's version is its manifest's table's
+`version` key, read as TOML: `[workspace.package]` for the workspace,
+`[package]` for `velesdb-memory` and its Node addon; a bumper writes that key
+and no dependency's `version` line but one: in the root manifest, a workspace
+release also moves the pin of the workspace's own path dependency
+(`velesdb-core = { path = "crates/velesdb-core", version = "X.Y.Z" }`), read
+as TOML too, which `check-version-sync.py` holds to the workspace
+(`cargo_dep_pin`). A pin written another way (a literal string, a bare
+`velesdb-core = "X.Y.Z"`, a requirement such as `=X.Y.Z` or `^X.Y`), or
+none in `[workspace.dependencies]`, is refused by name, by the sync check, the docs freshness guard, the stamp guard (in both its
+modes) and the script alike, before the script writes. The script does not write `docs/openapi.{json,yaml}`, which the next
+command regenerates, nor the versions of `velesdb-memory` and of its Node
+addon, which move on their own cadence: a memory release runs the same script
+on that train,
+
+```bash
+python3 scripts/bump_version.py --memory X.Y.Z
+python3 scripts/check-version-sync.py  # must report: All versions match
+```
+
+which writes `crates/velesdb-memory/Cargo.toml`, every line
+`check-version-sync.py` holds to the memory crate (its `MEMORY_TARGETS`, each
+read there and written here under the same format name: the Node addon's
+manifest, lockfile and README footer, the memory crate's README, their entries
+in `Cargo.lock`, `server.json`, the header of the parity matrix, the memory
+line of `ROADMAP.md` and of `ARCHITECTURE.md`, the crates.io row of the
+channel table below), and the memory claims the docs freshness guard reads as current, such
+as the `Applies to: velesdb-memory X.Y.Z` footers of the guides. A version
+prose names as history (the release a change came in, the version a
+benchmark measured) or as a floor (`X or later`) is no target of either run.
+`server.json` moves
+its root `version` and each `packages[*].version`, the keys
+`check-version-sync.py` reads, and no other.
+
+A third thing it does not write is the supported-versions table of
+[`SECURITY.md`](../../SECURITY.md): which rows follow the first one is a support
+decision. At a minor or major release, edit the table by hand, new minor first.
+`check-version-sync.py` refuses a tree whose first `X.Y.x` row is not the
+workspace `major.minor`, so the step cannot be forgotten.
+
+**A stamp moves with the version that owns it, and only with it.** The `lint`
+job runs [`scripts/check-version-stamps.py`](../../scripts/check-version-stamps.py)
+on every pull request into `main` or `develop`, a docs-only one included, and
+on every push to either branch that starts CI. What it reads is one diff: the
+whole pull request against its base, or the whole push against the commit the
+branch was on, however many commits that is.
+
+A stamp is an occurrence the bumpers' own locators find on a Markdown page:
+a line a rule of the script above writes for the workspace train, or of the
+same script with `--memory` for the memory train. The guard does not keep its
+own description of one: it loads `bump_version.py`, takes each changed page's
+rules (the page's targets, and the sweep's rules when the docs freshness
+guard reads the page), and runs each rule alone, so a stamp is known by its
+train and its rule. The train is the rule's, never a name read on the line:
+a `velesdb-memory-vX.Y.Z` tag after a `velesdb-core` name is the memory
+train's. A rule added to the script is a stamp the guard holds, with nothing
+else to edit. The rules are read from the head, so an entry may leave a
+`TARGETS` table (`MINOR_TARGETS` and `MEMORY_TARGETS` too) only with its
+stamp or its page: a diff that drops an entry while its file still carries a
+line that rule writes is refused by name, as dropping the cheat sheet's
+entry and editing its label in the same diff would otherwise pass. Each
+table is written as a literal list of (path, format) pairs; one built at run
+time cannot be compared and is refused by name.
+
+**Stamp shapes.** A version span of a page has one owner, which reads it
+and writes it. One table, `STAMP_SHAPES` in
+[`scripts/doc_version_claims.py`](../../scripts/doc_version_claims.py),
+holds the shapes of every such span a release writes on a page a person
+reads: the `Applies to: velesdb-core` and `Applies to: velesdb-memory`
+footers, the `**VelesDB version:**` label, the `# Version:` header of a TOML
+sample, the `*Version X.Y.Z` guide banner, the `# Title — vX.Y.Z` H1
+(outside code: a `#` comment in a fence is no heading), the `**vX.Y.Z**`
+banner of the TypeScript SDK README, the two halves of the Node addon's
+README footer, the `"version": "X.Y.Z"` response bodies, the wasm CDN URL,
+the `.deb` asset and its release URL, the `covers vX.Y.Z (current)` header
+of `ROADMAP.md`, the memory train's cadence lines, the `Last updated:`
+header of each train (right after its date: `(vX.Y.Z` or `VelesDB
+vX.Y.Z` for the workspace, `velesdb-memory X.Y.Z` in that parenthesis for
+the memory crate; a version later on the line is no header; the release
+dates the line it moves), the `workspace X.Y.Z` stamp and the `applies to vN.x` major before
+it (a major alone, read as a prefix; each in any case), and the
+`velesdb-memory-vX.Y.Z` tag where a reader is told to fetch it, in code
+only (a fenced block or an inline span): a `git` command that checks the
+tag out, switches to it, clones, fetches it or adds a worktree on it
+(options, `-C <dir>`, `tags/` and a `\` continuation between), `gh release
+download`, `cargo install --git … --tag`, or a `/releases/tag/`,
+`/releases/download/`, `/archive/refs/tags/` or `/tree/` URL. A crate README's
+`` `<crate> vX.Y.Z` `` footer is one more on that README. An install command
+in code (a fenced block or an inline span; a script throughout) has its own
+reader, [`scripts/doc_install_pins.py`](../../scripts/doc_install_pins.py),
+which reads each pin against the version of its package's train:
+`cargo install velesdb-memory@X.Y.Z` and `npm install
+@wiscale/velesdb-memory-node@X.Y.Z` against the memory crate, the workspace
+packages and images against the workspace. A span a shape or a pin covers is
+never prose: no prose claim reads it, whatever the sentence around it says,
+and no other pattern writes it (the bumper keeps patterns of its own for
+manifests only). Each shape names its version in a `version` group, and
+each tool that reads a shape takes that span.
+
+**Who reads which shape.** The table's entries are named as in
+`STAMP_SHAPES`:
+
+- `bump_version.py` writes every workspace shape on the pages of its
+  targets and on every page of the registry a person reads (Markdown,
+  html), and the swept ones on its scripts and manifests too, but on a
+  Cargo manifest `scripts/doc_sources.py` reads as TOML (the `manifest`
+  kind, below); `bump_version.py --memory` does the same for the memory
+  shapes.
+- `check-version-sync.py` reads, on the pages of its targets:
+  `md_version_label`, `doc_toml_header`, `doc_guide_version_header`,
+  `md_title_version`, `ts_sdk_banner`, `applies_to_core`, `wasm_cdn_url`,
+  `doc_health_snippet`, `deb_download_tag`, `deb_asset`,
+  `roadmap_current`, `node_readme_crate`, `node_readme_npm`,
+  `memory_cadence`, `roadmap_memory_line`, `release_memory_cadence`,
+  `last_updated_core`, `last_updated_memory`; and each crate README footer.
+- The docs freshness guard reads, as claims on every page of the
+  registry a person reads, every shape of the table and each crate README
+  footer; on a script or a manifest, the swept shapes `applies_to_core`,
+  `wasm_cdn_url`, `applies_to_memory`, `node_readme_crate`,
+  `node_readme_npm`, `memory_git_tag`, `workspace_stamp`, `workspace_major`,
+  `last_updated_core` and `last_updated_memory` (the others name a page's
+  own structure, such as a JSON body, which in a manifest is another
+  package's version); and the install pins of both trains on every page
+  but such a Cargo manifest, on which it reads no claim.
+- `check-version-stamps.py`, in its structural mode, and
+  `check-version-sync.py` refuse what that one reader refuses on every page
+  of the registry, stamps and pins only; the stamp guard reads every shape
+  and pin for the marker and the floor above the current version too, runs
+  the bumpers' rules for the manifests a release writes (the root one, its
+  velesdb-core pin included) at the tree's versions in both its modes, and
+  every rule of both bumpers in diff mode.
+
+A line in one of these shapes is
+current, whatever words surround it: a qualifier before it (`Since 8.0`,
+`Before you start`) or a sentence beside it changes nothing. It is not
+current in two cases only, and the release leaves it in both:
+
+- a floor, known by the grammar right at its version: `X or later`,
+  `X or newer`, `X+`, `>= X`, `at least X`;
+- a line that carries `<!-- veles:history -->`, written by hand where a
+  page names an older release on purpose: an install command of the last
+  release before an API change, written in code on a line of prose that
+  ends with the marker. The marker stands outside code: inside a code span
+  or a fence it is text a reader copies and marks nothing.
+
+**Which pages carry stamps.** One registry, `stamp_pages` in
+[`scripts/bump_version.py`](../../scripts/bump_version.py), lists them:
+every Markdown page git tracks, or would (untracked, not ignored), but a
+CHANGELOG, and every page of a `*TARGETS` table, each with its kind
+(`page_kind` in `scripts/doc_version_claims.py`: markdown, html or script,
+and `manifest` for a manifest whose version, or the root one's core pin,
+`scripts/doc_sources.py` reads and writes as TOML).
+The docs freshness guard sweeps every page of it but a manifest, which no
+version claim reads, and the bumpers write every page of it; the stamp guard and the sync check refuse what the sweep
+refuses there. No file-name list exempts a page: a migration guide, an
+archived page, a dated timing or benchmark report is read like any page,
+and the line that names an older release carries the marker. Nothing above
+the current version of its train is history, marked or not. The history marker and the floor are
+Markdown only: on an html page (the wasm demo's CDN URLs) or a script (the
+DX timing scripts' `cargo add`, a Dockerfile label) every stamp and pin is
+current, and a marker there is refused by name. A stale CDN fallback or
+`cargo add` in a script is a bug, never history.
+
+On a Markdown page the marker is the author's word, so the stamp guard
+prints each marked line (`path:line`), and refuses a marker on a line whose
+stamp is at the current version of its train (under a `.postN` or `+local`
+label too; a pre-release of it, `X.Y.Z-rc.1`, `X.Y.ZrcN` or `X.Y.Z.devN`,
+sorts below it and is history), on a line that holds no shape
+of the table, pin or version claim, and a marker inside code on a line that
+holds a stamp. A marked line of prose, a sentence that names an older
+release, is history to every reader, a dependency pin's line too. It
+refuses a floor or a marked line above the current version of its train
+too, on every shape and pin of a Markdown page: it names a release that has
+not run. A
+`velesdb-memory-vX.Y.Z` tag outside code (`the velesdb-memory-v0.14.0 tag
+introduced the facet split`, a bare URL) names a release: it is prose, no
+target, and needs no marker.
+
+**One rule for both trains: a version named in prose is prose.** Only a
+stamp's shape is owned: a footer, a label, a header, a pin, an install
+command, a named memory stamp such as the roadmap's cadence line. A version a
+sentence names is not a stamp on either train, whether the sweep keeps it
+current (`The velesdb-wasm X.Y.Z package`, `velesdb-memory X.Y.Z ships it`)
+or the page names it as history (`since velesdb-memory X.Y.Z`, the
+`velesdb-memory-vX.Y.Z` tag a fix shipped in, a migration note, an ADR) or
+as a floor (`Requires velesdb-memory X.Y.Z or later`). So an older version
+in a migration note is accepted, bullets that name history may be
+reordered, and a sentence naming the current version may be deleted, as a
+whole page may. A stale current claim in prose is still refused wherever it
+stands: the docs freshness guard reads it, and the bumpers' idempotence run
+below rewrites it. The versions of a `Last updated` footer are stamps, and
+only the bumpers write them; its date, when no rule dates the line, is the
+one part of a stamp line a docs pull request moves by hand, forward only
+(below). Every other line is prose, and the guard does not read it: a sentence written next to a
+stamp, or a paragraph moved past one, is no stamp edit.
+
+The head page holds the stamps of the page the bumpers write from the base,
+in the same order (a release may drop one: the workspace release drops the
+roadmap header's clause on the packages published before, and the memory
+version it names): a stamp removed (an edit that rewords a stamp until no
+rule matches it is one), or moved past another stamp, is refused. A stamp
+the head adds (a second copy of a footer, a new sample pinning
+`velesdb-core = "X.Y.Z"`, a new page that carries one) is accepted when it
+is exactly what the bumpers write at the head's versions: a line both
+bumpers leave as it is, and a date not after the UTC day the guard runs. Any
+other added stamp is refused: a stale or foreign value, a day not yet come. The rule that a stamp is never
+set by hand exists to stop wrong values; a current stamp is the bumpers' own
+output, and refusing it would block every new page with an `Applies to:`
+footer. Where the head holds more stamps of a rule than the bumpers write
+from the base, the added ones are those on lines the diff inserts, then the
+last ones.
+Each other stamp of the head is the line the bumpers write from the same stamp
+of the base, for the version each owner declares at the head: the workspace
+version of the root `Cargo.toml`, and the version
+`crates/velesdb-memory/Cargo.toml` declares for the memory train. On a line
+both trains write (the Node addon's README footer names both), the two runs
+are composed. A line a rule dates takes the day the bumper runs, and only
+where its version moves. Two rules date a line, one per train, each reading
+what comes right after `Last updated: <date>`. The workspace's: a parenthesis
+that opens with `vX.Y.Z` or holds `VelesDB vX.Y.Z`, or a dash followed at
+once by `vX.Y.Z` or `VelesDB vX.Y.Z`. The memory train's: a parenthesis that
+holds `velesdb-memory X.Y.Z`. A line with another word between the date and
+the version (the `— covers vX.Y.Z (current)` header of `ROADMAP.md`, an
+`Applies to:` footer) is in neither form. Every such other `Last updated:`
+date is the date the content was last reviewed: no release moves it, and a
+pull request may, on its own or beside a release. The stamp guard accepts the
+edit when the date is all that differs from the line the bumpers write, and
+the new date exists, is not earlier than the one the page had and is not after
+the UTC day the guard runs. The docs freshness guard checks that the pages at
+the root of `docs/` carry such a date (`--guard stamp`). One clock dates and
+checks: the bumpers write the UTC day, and the day is accepted if it exists,
+is not before the day the page had and not after the UTC day the guard runs (a
+commit's date is no bound: a pull request is checked on GitHub's merge commit,
+and a release can be bumped and checked before it is committed). On a line the
+rule writes no date on, such as a guide's `*Version X.Y.Z -- Last updated: …*`
+header, and on a dated line whose version does not move, the bumpers keep the
+date the page had. A release of either train is therefore accepted, since it
+is what the script writes.
+
+So is a stale stamp brought up to date by running the bumper at the current
+version: a line a release missed is fixed by the tool that owns it, never by
+hand. The memory line of `ROADMAP.md` was one: the memory release to 0.18.0,
+done by hand before the memory train had a bumper, left it naming 0.17.1.
+Either bumper run at the current version writes the stale lines and nothing
+else: a line already current is left as it is, its date and the rest of its
+sentence included, and a dated line takes the day of the run only where its
+version moves, whichever train runs. A stale stamp of a changed page is
+refused until that run writes it. Any other edit of a stamp line is refused,
+on `main` and on `develop` alike: a stamp set by hand to any value but the
+one its bumper writes, half of a line brought up, a date changed on a
+line a rule dates, a review date set back or to a day not yet come,
+a word added on a stamped line, a stamp set to the other train's version, a
+line that names a memory version as history, an owner going back, a stamp
+added, removed or moved past another. So the manifest and the stamps go in
+the same pull request or push.
+
+A stamp the bump leaves on the previous version sits on a line the diff does
+not touch, so it is caught where it stands, by the guards that read the whole
+tree on that same pull request:
+[`check-doc-freshness.py --guard versions`](../../scripts/check-doc-freshness.py)
+for every current-version claim of the pages it sweeps (a footer, `workspace
+X.Y.Z`, a package name beside its version in a sentence or a table),
+`check-version-sync.py` for the `covers vX.Y.Z` of `ROADMAP.md`, the
+manifests it lists and the memory train's lines it holds (`MEMORY_TARGETS`),
+and the stamp guard's own pass over the tree for an `Applies to: velesdb-core
+X.Y.Z` footer. On a pull request or a push the stamp guard also runs both
+bumpers at the head's own versions over every page of the registry of
+pages that carry stamps (below), in memory, and refuses each line they would
+rewrite (`<page>:<line>: version stamp '…' differs from the tree's version`,
+whether the stamp is below or above it): a
+stale stamp is refused wherever it stands, on a page the diff does not touch
+too. A stamp found stale that way is fixed by running its bumper at the
+current version, which the refusal names (`python3 scripts/bump_version.py
+X.Y.Z`, or `--memory X.Y.Z` for the memory train); history is left as it is.
 
 ### 2. Update CHANGELOG.md
 
@@ -226,7 +581,7 @@ the same for the MCP registry.
 | **GitHub Release** | Binaries Linux/Windows/macOS + .deb |
 | **GHCR** | `ghcr.io/cyberlife-coder/velesdb` multi-arch image (`publish-docker`, also for a pre-release) |
 | **crates.io** | velesdb-core, velesdb-cli, velesdb-server, velesdb-migrate, velesdb-mobile, tauri-plugin-velesdb |
-| **crates.io (independent `velesdb-memory-v*` tag)** | velesdb-memory (0.1.0 cadence, via `release-memory.yml`) |
+| **crates.io (independent `velesdb-memory-v*` tag)** | velesdb-memory (0.18.0 cadence, via `release-memory.yml`) |
 | **PyPI** | velesdb |
 | **npm** | @wiscale/velesdb-wasm, @wiscale/velesdb-sdk, @wiscale/velesdb-memory-node (napi prebuilds; `publish-npm` job in `release-memory.yml`) |
 

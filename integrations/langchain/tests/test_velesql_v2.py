@@ -11,12 +11,9 @@ from typing import List
 
 import pytest
 
-try:
-    from langchain_velesdb import VelesDBVectorStore
-    from langchain_core.documents import Document
-    from langchain_core.embeddings import Embeddings
-except ImportError:
-    pytest.skip("Dependencies not installed", allow_module_level=True)
+from langchain_velesdb import VelesDBVectorStore
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 
 
 class FakeEmbeddings(Embeddings):
@@ -73,19 +70,13 @@ class TestVelesQLv2GroupBy:
         assert all(isinstance(doc, Document) for doc in results)
 
     def test_similarity_search_with_filter_syntax(self, vectorstore):
-        """Similarity search accepts filter parameter."""
-        # Test that filter parameter is accepted (server handles VelesQL v2.0)
+        """Similarity search applies the filter it is given."""
         results = vectorstore.similarity_search(
             "AI",
             k=10,
-            filter={"category": "ai"},
+            filter={"condition": {"type": "eq", "field": "category", "value": "ai"}},
         )
-        # similarity_search drops the `filter` kwarg (filtering lives on
-        # similarity_search_with_filter); here we only assert the dispatch
-        # tolerates the kwarg and returns valid Documents.
-        assert isinstance(results, list)
-        assert len(results) >= 1
-        assert all(isinstance(doc, Document) for doc in results)
+        assert {doc.page_content for doc in results} == {"AI document 1", "AI document 2"}
 
 
 class TestVelesQLv2OrderBy:
@@ -136,13 +127,15 @@ class TestVelesQLv2Integration:
             ],
         )
 
-        # Search with category filter (API accepts filter param)
+        # Search with category filter
         python_docs = vs.similarity_search(
             "programming",
             k=10,
-            filter={"category": "python"},
+            filter={"condition": {"type": "eq", "field": "category", "value": "python"}},
         )
-        assert isinstance(python_docs, list)
+        assert {doc.page_content for doc in python_docs} == {
+            "Python programming guide", "Python data science",
+        }
 
         # Basic search without filter
         all_docs = vs.similarity_search("tutorial", k=10)
@@ -213,17 +206,9 @@ class TestVelesQLv2Documentation:
             ],
         )
 
-        # Filter parameter is accepted by API
         results = vectorstore.similarity_search(
             "article",
             k=10,
-            filter={"category": "tech"},
+            filter={"condition": {"type": "eq", "field": "category", "value": "tech"}},
         )
-        # NOTE: similarity_search() does not forward `filter` to the engine
-        # (only similarity_search_with_filter does), so the filter is currently
-        # a no-op here and both documents are returned. Assert real content was
-        # converted end-to-end rather than only the list type.
-        assert isinstance(results, list)
-        assert len(results) == 2
-        contents = {doc.page_content for doc in results}
-        assert contents == {"Tech article", "Science paper"}
+        assert [doc.page_content for doc in results] == ["Tech article"]

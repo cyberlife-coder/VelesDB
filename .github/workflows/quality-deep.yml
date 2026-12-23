@@ -270,16 +270,6 @@ jobs:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: 3
 
-      # The edge store's snapshot validity, on the production type
-      - name: Run Loom snapshot validity tests
-        run: |
-          cargo test --features loom,persistence \
-            -p velesdb-core validity_loom \
-            -- --test-threads=1
-        env:
-          RUSTFLAGS: "--cfg loom"
-          LOOM_MAX_PREEMPTIONS: 3
-
   # ===========================================================================
   # Fuzzing - Robustesse des parsers et APIs exposées
   # ===========================================================================

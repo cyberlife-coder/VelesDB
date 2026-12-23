@@ -12,11 +12,10 @@ use std::net::TcpListener;
 #[cfg(feature = "serve")]
 use tempfile::TempDir;
 
+mod common;
+
 fn velesdb() -> Command {
-    let mut cmd = Command::cargo_bin("velesdb").unwrap();
-    cmd.env_remove("VELESDB_CONFIG")
-        .env("VELESDB_NO_UPDATE_CHECK", "1");
-    cmd
+    common::velesdb()
 }
 
 #[test]
@@ -65,13 +64,10 @@ fn serve_answers_rest_and_stops_on_sigterm() {
         .success();
 
     let port = free_port();
-    let bin = assert_cmd::cargo::cargo_bin("velesdb");
-    let mut child = std::process::Command::new(bin)
+    let mut child = common::velesdb_process()
         .arg("serve")
         .args(["-d", &db.to_string_lossy()])
         .args(["--host", "127.0.0.1", "-p", &port.to_string()])
-        .env_remove("VELESDB_CONFIG")
-        .env("VELESDB_NO_UPDATE_CHECK", "1")
         .spawn()
         .unwrap();
 

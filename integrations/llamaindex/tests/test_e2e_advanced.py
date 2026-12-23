@@ -23,25 +23,13 @@ import tempfile
 import numpy as np
 import pytest
 
-try:
-    from llamaindex_velesdb import VelesDBVectorStore
-    from llama_index.core.schema import TextNode
-    from llama_index.core.vector_stores.types import (
-        MetadataFilter,
-        MetadataFilters,
-        VectorStoreQuery,
-        VectorStoreQueryResult,
-    )
-    from llamaindex_velesdb.errors import VelesDBCapabilityError
-
-    VELESDB_LLAMAINDEX_AVAILABLE = True
-except ImportError:
-    VELESDB_LLAMAINDEX_AVAILABLE = False
-
-
-pytestmark = pytest.mark.skipif(
-    not VELESDB_LLAMAINDEX_AVAILABLE,
-    reason="llama-index-vector-stores-velesdb not installed",
+from llamaindex_velesdb import VelesDBVectorStore
+from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.types import (
+    MetadataFilter,
+    MetadataFilters,
+    VectorStoreQuery,
+    VectorStoreQueryResult,
 )
 
 _DIM = 64
@@ -84,7 +72,6 @@ class TestE2EAdvancedQueries:
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="meta_filter_adv",
-            dimension=_DIM,
             metric="cosine",
         )
 
@@ -137,7 +124,6 @@ class TestE2EAdvancedQueries:
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="del_ref_adv",
-            dimension=_DIM,
         )
 
         # GIVEN: 3 'parent doc' chunks + 2 unrelated
@@ -167,8 +153,7 @@ class TestE2EAdvancedQueries:
         store.add(parent_nodes + other_nodes)
 
         # WHEN: delete all 3 parent nodes by their IDs
-        for node in parent_nodes:
-            store.delete(node.id_)
+        store.delete_nodes([node.id_ for node in parent_nodes])
 
         # THEN: deleted nodes are absent; at least one unrelated node remains
         query = VectorStoreQuery(
@@ -198,7 +183,6 @@ class TestE2EAdvancedQueries:
             s = VelesDBVectorStore(
                 path=path,
                 collection_name="persist_test",
-                dimension=_DIM,
             )
             nodes: list[BaseNode] = [
                 TextNode(
@@ -221,7 +205,6 @@ class TestE2EAdvancedQueries:
         reloaded = VelesDBVectorStore(
             path=temp_dir,
             collection_name="persist_test",
-            dimension=_DIM,
         )
         query = VectorStoreQuery(
             query_embedding=vecs[0],
@@ -238,20 +221,11 @@ class TestE2EAdvancedQueries:
     # Edge tests
     # ------------------------------------------------------------------
 
-    def test_query_with_hybrid_mode_falls_back_gracefully(self, temp_dir):
-        """hybrid_query does not raise a bare Exception; shape is always valid.
-
-        GIVEN: a store with 3 nodes.
-        WHEN: hybrid_query is called.
-        THEN: if hybrid is supported, returns a valid VectorStoreQueryResult
-              with matching nodes/similarities/ids lengths.
-              If hybrid is NOT supported, raises VelesDBCapabilityError, which
-              is a subclass of NotImplementedError — never a bare Exception.
-        """
+    def test_hybrid_query_returns_a_result_of_consistent_shape(self, temp_dir):
+        """hybrid_query returns nodes, similarities and ids of one length."""
         store = VelesDBVectorStore(
             path=temp_dir,
             collection_name="hybrid_fallback_adv",
-            dimension=_DIM,
         )
         nodes = [
             TextNode(
@@ -263,19 +237,14 @@ class TestE2EAdvancedQueries:
         ]
         store.add(nodes)
 
-        # WHEN: attempt hybrid query
-        try:
-            result = store.hybrid_query(
-                query_str="hybrid test",
-                query_embedding=_make_vec(30),
-                similarity_top_k=3,
-                vector_weight=0.6,
-            )
-            # THEN (hybrid supported): result shape is correct
-            assert isinstance(result, VectorStoreQueryResult)
-            assert len(result.similarities) == len(result.nodes)
-            assert len(result.ids) == len(result.nodes)
-        except VelesDBCapabilityError as exc:
-            # THEN (hybrid not supported): typed error, not a bare Exception
-            assert isinstance(exc, NotImplementedError)
-            assert exc.capability  # capability attribute must be non-empty
+        result = store.hybrid_query(
+            query_str="hybrid test",
+            query_embedding=_make_vec(30),
+            similarity_top_k=3,
+            vector_weight=0.6,
+        )
+
+        assert isinstance(result, VectorStoreQueryResult)
+        assert len(result.nodes) == 3
+        assert len(result.similarities) == len(result.nodes)
+        assert len(result.ids) == len(result.nodes)

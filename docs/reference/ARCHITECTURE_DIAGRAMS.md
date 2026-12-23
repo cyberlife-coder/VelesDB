@@ -303,7 +303,9 @@ graph TD
 ### SIMD files (avx512.rs=1294, neon.rs=774) are exempt
 These are hand-written SIMD kernels — splitting them would break instruction scheduling and cache locality. They are performance-critical hot paths that were specifically optimized. Codacy should be configured to exclude `simd_native/*.rs` from NLOC checks.
 
-## 8. Quality Gate Status
+## 8. Quality Gate Status (historical — the same v1.14.0 snapshot)
+
+The table records the gates as they stood after that refactoring. Today's measure of the files over 500 NLOC is in [TECH_DEBT_REGISTRY.md](../TECH_DEBT_REGISTRY.md#production-files-over-500-nloc), and the gates of the current tree are in [QUALITY_BAR.md](../../QUALITY_BAR.md).
 
 | Gate | Status | Details |
 |------|--------|---------|

@@ -199,7 +199,7 @@ impl Collection {
     /// to a row's sparse vectors.
     pub(super) fn write_row_sparse(&self, rows: &[Point], absent: AbsentFields) -> Result<()> {
         if absent.keeps_sparse() {
-            self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows))
+            self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows)?)
         } else {
             self.apply_sparse_batch_upsert(rows)
         }

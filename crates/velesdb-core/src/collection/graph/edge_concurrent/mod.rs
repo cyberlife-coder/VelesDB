@@ -11,29 +11,24 @@
 #![allow(clippy::cast_possible_truncation)]
 
 mod cascade;
-#[cfg(test)]
-pub(crate) mod csr_hooks;
+mod csr_state;
 mod persistence;
 mod query;
 mod snapshot;
-mod validity;
 
-use super::clustered_index::ClusteredIndex;
-use super::csr_snapshot::{CsrSnapshot, SnapshotBuilder};
 use super::edge::{EdgeStore, GraphEdge};
 use super::edge_outcome::EdgeRemoval;
 use super::metrics::GraphMetrics;
 use crate::error::{Error, Result};
-use arc_swap::ArcSwap;
+use csr_state::CsrState;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
-/// Number of pending edge mutations that may accumulate before the lazy CSR
-/// rebuild is forced (issue #905 debounce).
+/// Number of edge mutations since the last CSR build that make a traversal
+/// rebuild the snapshot (issue #905 debounce).
 ///
-/// Below this threshold a dirty CSR snapshot is **not** rebuilt on read;
+/// Below this threshold an outdated CSR snapshot is **not** rebuilt on read;
 /// callers fall back to the always-correct per-shard traversal path instead
 /// (see `traverse_bfs_config`). This amortises the O(N+E) clone-and-rebuild
 /// across many writes rather than paying it on every single read that follows
@@ -76,35 +71,9 @@ pub struct ConcurrentEdgeStore {
     /// Maps edge_id -> source_node_id for O(1) shard lookup during removal.
     /// F-19: FxHashMap rather than std HashMap for u64 keys (no SipHash).
     pub(super) edge_ids: RwLock<FxHashMap<u64, u64>>,
-    /// CSR-like read snapshot for zero-copy neighbor lookups during BFS/DFS.
-    ///
-    /// Built on demand via [`build_read_snapshot()`](Self::build_read_snapshot).
-    /// Marked stale and invalidated to `None` on every write (`add_edge`,
-    /// `remove_edge`, `remove_node_edges`). Read methods fall back to shard
-    /// lookup when the snapshot is absent or not current (`clustered`).
-    clustered_snapshot: RwLock<Option<ClusteredIndex>>,
-    /// Whether `clustered_snapshot` holds every write that completed
-    /// ([`validity::SnapshotValidity`]).
-    clustered: validity::SnapshotValidity,
-    /// Lock-free CSR snapshot for zero-copy reads via `ArcSwap`.
-    ///
-    /// Rebuilt lazily on the next read after a mutation marks it stale.
-    /// Readers load the current `Arc<CsrSnapshot>` without contention.
-    csr_snapshot: ArcSwap<CsrSnapshot>,
-    /// Whether `csr_snapshot` holds every write that completed: marked
-    /// stale by every mutation, rebuilt by the next read via
-    /// `get_csr_snapshot()` or `traverse_bfs_csr()`, or once enough writes
-    /// accumulated ([`Self::authoritative_csr`]) — and the lock its
-    /// rebuilds install under ([`validity::SnapshotValidity`]).
-    csr: validity::SnapshotValidity,
-    /// Number of edge mutations accumulated since the last CSR rebuild.
-    ///
-    /// Used to debounce the lazy rebuild (issue #905): the next reader only
-    /// pays for a full O(N+E) rebuild once this reaches
-    /// [`CSR_REBUILD_WRITE_THRESHOLD`]. While dirty-but-below-threshold the
-    /// CSR snapshot is intentionally stale and callers must consult the
-    /// authoritative per-shard data (see [`Self::csr_is_authoritative`]).
-    pending_writes: AtomicU64,
+    /// Read snapshots of the outgoing edges, and the count of edge mutations
+    /// that says whether they are current.
+    csr: CsrState,
     /// Lock-free operational metrics (edge inserts/deletes, traversals).
     ///
     /// Atomic counters and histograms only; observed on the Ok tail of each
@@ -144,11 +113,7 @@ impl ConcurrentEdgeStore {
             shards,
             num_shards,
             edge_ids: RwLock::new(FxHashMap::default()),
-            clustered_snapshot: RwLock::new(None),
-            clustered: validity::SnapshotValidity::new(),
-            csr_snapshot: ArcSwap::from_pointee(SnapshotBuilder::empty()),
-            csr: validity::SnapshotValidity::new(),
-            pending_writes: AtomicU64::new(0),
+            csr: CsrState::new(),
             metrics: GraphMetrics::new(),
         })
     }
@@ -255,8 +220,7 @@ impl ConcurrentEdgeStore {
                 ids.insert(edge_id, source_id);
             }
         } // All locks dropped here.
-        self.invalidate_snapshot();
-        self.rebuild_snapshot_best_effort();
+        self.csr.record_mutations(1);
         // Record after all shard locks drop so the atomic ops never overlap a held lock.
         self.metrics.record_edge_insert();
         Ok(())
@@ -265,8 +229,8 @@ impl ConcurrentEdgeStore {
     /// Adds multiple edges in batch with a single lock acquisition cycle.
     ///
     /// Acquires the `edge_ids` write lock once for the entire batch,
-    /// inserts all edges into their respective shards, then invalidates
-    /// the CSR snapshot once at the end. This is much faster than
+    /// inserts all edges into their respective shards, then counts the
+    /// inserted edges once at the end. This is much faster than
     /// calling `add_edge` in a loop for large batches.
     ///
     /// Edges that already exist (duplicate IDs) are silently skipped.
@@ -306,12 +270,7 @@ impl ConcurrentEdgeStore {
         }
 
         if count > 0 {
-            self.invalidate_snapshot();
-            // Count every inserted edge toward the CSR rebuild debounce
-            // (issue #905 follow-up). Reporting a flat `1` per batch would
-            // keep a bulk-loaded graph permanently below the rebuild
-            // threshold, so the CSR fast path would never engage.
-            self.record_pending_writes(count as u64);
+            self.csr.record_mutations(count as u64);
             // Counters bumped by count, batch latency observed once (no
             // per-edge Instant::now()).
             self.metrics
@@ -439,8 +398,7 @@ impl ConcurrentEdgeStore {
 
             ids.remove(&edge_id);
         } // All locks dropped here.
-        self.invalidate_snapshot();
-        self.rebuild_snapshot_best_effort();
+        self.csr.record_mutations(1);
         // Record after all shard locks drop (removed path only).
         self.metrics.record_edge_delete();
         EdgeRemoval::Removed
@@ -503,14 +461,14 @@ impl ConcurrentEdgeStore {
 
             self.deregister_edge_ids(&mut ids, &outgoing_edges, &incoming_edges);
         }
-        self.invalidate_snapshot();
-        self.rebuild_snapshot_best_effort();
+        self.csr.record_mutations(1);
     }
 }
 
 // Node-cascade helpers are in cascade.rs
 // Persistence (from_edge_store, save_to_file, load_from_file) is in persistence.rs
-// CSR snapshot management (invalidate, rebuild, build) is in snapshot.rs
+// Read snapshots: when they are built is in snapshot.rs, when they are current
+// in csr_state.rs
 
 impl Default for ConcurrentEdgeStore {
     fn default() -> Self {

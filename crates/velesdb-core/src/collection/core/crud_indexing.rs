@@ -9,6 +9,7 @@ use crate::index::sparse::persistence::BatchAppends;
 use crate::point::Point;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 impl Collection {
@@ -462,6 +463,7 @@ impl Collection {
     #[expect(clippy::significant_drop_tightening)]
     pub(super) fn apply_sparse_batch_upsert(&self, points: &[Point]) -> Result<()> {
         let latest = latest_versions(points);
+        let stored = sparse_entries(&latest)?;
         // Keep WAL append and in-memory apply indivisible with respect to
         // compaction, which takes this lock exclusively through the reset.
         let mut indexes = self.query.sparse_indexes.write();
@@ -470,20 +472,20 @@ impl Collection {
             for (name, ids) in &dropped {
                 batch.deletes(&self.sparse_wal_path(name), ids)?;
             }
-            self.append_sparse_wal_entries(batch, sparse_entries(&latest))
+            self.append_sparse_wal_entries(
+                batch,
+                stored.iter().map(|(name, id, sv)| (*name, *id, &**sv)),
+            )
         })?;
         for (name, ids) in &dropped {
-            if let Some(idx) = indexes.get(name) {
-                for &id in ids {
-                    idx.delete(id);
-                }
+            let index = indexes.entry(name.clone()).or_default();
+            for &id in ids {
+                index.delete(id);
             }
         }
-        for (name, point_id, sv) in sparse_entries(&latest) {
-            indexes
-                .entry(name.to_owned())
-                .or_default()
-                .insert(point_id, sv);
+        for (name, point_id, sv) in &stored {
+            let index = indexes.entry((*name).to_owned()).or_default();
+            index.insert(*point_id, sv);
         }
         Ok(())
     }
@@ -601,21 +603,20 @@ fn latest_versions(points: &[Point]) -> BTreeMap<u64, &Point> {
     points.iter().map(|point| (point.id, point)).collect()
 }
 
-/// `(index name, point id, vector)` for every sparse vector of `latest`.
-fn sparse_entries<'a, 'b>(
-    latest: &'b BTreeMap<u64, &'a Point>,
-) -> impl Iterator<Item = (&'a str, u64, &'a crate::index::sparse::SparseVector)> + 'b
-where
-    'a: 'b,
-{
-    latest.values().flat_map(|point| {
-        point
-            .sparse_vectors
-            .iter()
-            .flatten()
-            .map(move |(name, sv)| (name.as_str(), point.id, sv))
-    })
+/// `(index name, point id, vector)` for every sparse vector of `latest`, in
+/// its normal form, so the WAL and the index hold the same one.
+fn sparse_entries<'a>(latest: &BTreeMap<u64, &'a Point>) -> Result<Vec<SparseEntry<'a>>> {
+    let mut entries = Vec::new();
+    for &point in latest.values() {
+        for (name, sv) in point.sparse_vectors.iter().flatten() {
+            entries.push((name.as_str(), point.id, sv.normal_form()?));
+        }
+    }
+    Ok(entries)
 }
+
+/// One sparse vector to store: its index's name, its point's id, itself.
+type SparseEntry<'a> = (&'a str, u64, Cow<'a, crate::index::sparse::SparseVector>);
 
 /// Per existing sparse index, the points of `latest` it holds although
 /// their new version carries no vector for it.
