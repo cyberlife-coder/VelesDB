@@ -227,8 +227,29 @@ fn a_collection_handle_refuses_the_search_it_runs() {
             "{sql}"
         );
     }
-    let count = format!("SELECT COUNT(*) FROM docs {self_join} OR vector SPARSE_NEAR $s");
-    let query = Parser::parse(&count).expect("test: count");
-    let refused = refusal(docs.execute_aggregate(&query, &params));
-    assert!(refused.is_some_and(|(_, text)| text.contains("2 SPARSE_NEAR clauses")));
+    for (sql, words) in [
+        (
+            format!("SELECT COUNT(*) FROM docs {self_join} OR vector SPARSE_NEAR $s"),
+            "2 SPARSE_NEAR clauses",
+        ),
+        (
+            "SELECT COUNT(*) FROM docs JOIN other USING (id, x)".to_string(),
+            "USING(single_column)",
+        ),
+        (
+            "SELECT COUNT(*) FROM docs JOIN other ON docs.id = other.id WHERE z.title MATCH 'a'"
+                .to_string(),
+            "'z' names no side",
+        ),
+    ] {
+        let query = Parser::parse(&sql).expect(&sql);
+        let refused = refusal(docs.execute_aggregate(&query, &params));
+        assert!(
+            refused.is_some_and(|(_, text)| text.contains(words)),
+            "{sql}"
+        );
+    }
+    let edges = Parser::parse("SELECT EDGES FROM docs WHERE label != 'R'").expect("test: edges");
+    let refused = refusal(docs.execute_query(&edges, &params));
+    assert!(refused.is_some_and(|(_, text)| text.contains("only supports '=' operator")));
 }

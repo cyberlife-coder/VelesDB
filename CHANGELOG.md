@@ -133,25 +133,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses: a `NEAR_FUSED` beside another vector predicate or under `OR` /
   `NOT`, two `SPARSE_NEAR` or one under `NOT`, a text `MATCH` AND-ed with a
   ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` beside a
-  search that evaluates none or on a `MATCH`, a `JOIN … USING (a, b)`, a scalar
-  subquery of several columns, a `SELECT EDGES` predicate other than `=`.
-  WASM ignored a `LET` on a `MATCH`, and answered no row, over an empty collection, to
-  shapes its executor refuses once it reaches a row (a graph or full-text
-  `MATCH` predicate, `CONTAINS`, a geospatial predicate, a variable-length
-  relationship). It was so in 8.2.0. After: one core rule decides what the
-  statement alone does (`velesql::ensure_runnable`, additive), asked by the
-  run and the plan of every surface before the read gate and before any
-  collection is looked up, with the code and words the run gave
-  (`VELES-010`); WASM's one admission adds the shapes core runs and it does
-  not, for `executeQuery`, its `EXPLAIN` and `executeMatch`, whatever the
-  collection holds. What a run refuses for a value or for what a collection
-  holds — a missing parameter, a vector of another dimension, a missing
-  sparse index in core, a subquery returning several rows, a `MATCH` that
-  names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
+  search that evaluates none or on a `MATCH`, a `JOIN … USING (a, b)`, a
+  scalar subquery of several columns, a `SELECT EDGES` predicate other than
+  `=`. Core ran one of them: a `LET` beside an aggregate over an exhaustive
+  `similarity()` scan, a `SPARSE_NEAR` or a `NEAR_FUSED` (`LET k = 1.0
+  SELECT COUNT(*) FROM docs WHERE vector SPARSE_NEAR $s`) was ignored. WASM
+  ignored a `LET` on a `MATCH`, and answered no row, over an empty
+  collection, to shapes its executor refuses once it reaches a row (a graph
+  or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate, a
+  variable-length relationship). A Rust collection handle's `execute_query`
+  ignored a `SELECT EDGES` predicate other than `source = N`, `target = N`,
+  `label = 'X'` and `AND` and returned the collection's points, and its
+  `execute_aggregate` ignored a `JOIN … USING (a, b)` and a text `MATCH`
+  naming no side; both refuse them now. It was so in 8.2.0. After: one core
+  rule decides what the statement alone does (`velesql::ensure_runnable`,
+  additive), asked by the run and the plan of every surface — a bare `MATCH`
+  clause (`Database::match_query`, REST `/match`) included — before the read
+  gate and before any collection is looked up, with the code and words the
+  run gave (`VELES-010`); WASM's one admission adds the shapes core runs and
+  it does not, for `executeQuery`, its `EXPLAIN` and `executeMatch`,
+  whatever the collection holds. What a run refuses for a value or for what
+  a collection holds — a missing parameter, a vector of another dimension, a
+  missing sparse index in core, a subquery returning several rows, a `MATCH`
+  that names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
   lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
-  so fix the statement as for a run; in WASM,
-  drop the `LET` of a `MATCH`, and expect a refusal in place of an empty
-  answer for the shapes `docs/guides/WASM_VELESQL.md` lists as rejected.
+  so fix the statement as for a run; drop the `LET` of an aggregate over one
+  of these searches, which nothing read, and in WASM that of a `MATCH`; in
+  Rust, run a `SELECT EDGES` or a JOIN through `Database::execute_query` or
+  `Database::execute_aggregate`, not through a collection handle; in WASM,
+  expect a refusal in place of an empty answer for the shapes
+  `docs/guides/WASM_VELESQL.md` lists as rejected.
 
 - **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
   function answers one row per group** (core, 2026-12-23). In 8.2.0

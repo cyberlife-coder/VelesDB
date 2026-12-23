@@ -149,6 +149,38 @@ fn a_denied_handle_read_gets_the_denial_whether_the_collection_exists_or_not() {
     }
 }
 
+/// What the statement alone refuses says nothing about a collection: it is
+/// answered before the read gate and before a scalar subquery is read, on
+/// every entry point.
+#[test]
+fn a_statement_no_engine_runs_is_refused_before_the_gate() {
+    let (_dir, db) = fixture();
+    let two = "vector SPARSE_NEAR {1: 0.5} AND vector SPARSE_NEAR {2: 0.5}";
+    for name in [HELD, ABSENT] {
+        let params = Params::from([("_collection".to_string(), json!(name))]);
+        for sql in [
+            format!("SELECT * FROM {name} WHERE {two}"),
+            format!("SELECT COUNT(*) FROM {name} WHERE {two}"),
+            format!("SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM {name}) AND {two}"),
+            format!("SELECT COUNT(*) FROM docs WHERE x = (SELECT MAX(x) FROM {name}) AND {two}"),
+            format!("SELECT COUNT(*) FROM docs JOIN {name} USING (id, x)"),
+            "MATCH (a)-[r:R]->(b) WHERE r.t MATCH 'a' RETURN a".to_string(),
+        ] {
+            let query = Parser::parse(&sql).expect(&sql);
+            let mut answers = answers(&db, &query, &params);
+            let handle = db.execute_handle_read("docs", &query, &Params::new());
+            answers.push(("handle", handle.map(drop)));
+            for (entry, answer) in answers {
+                assert_eq!(
+                    answer.expect_err(&sql).code(),
+                    "VELES-010",
+                    "{entry}: {sql}"
+                );
+            }
+        }
+    }
+}
+
 /// The control: with every named collection readable, the missing one is the
 /// answer.
 #[test]

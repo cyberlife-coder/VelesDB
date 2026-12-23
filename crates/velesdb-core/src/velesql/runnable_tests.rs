@@ -64,6 +64,10 @@ const REFUSED: &[(&str, &str)] = &[
         "must use ON condition or USING(single_column)",
     ),
     (
+        "SELECT * FROM d JOIN o ON d.id = o.id JOIN p USING (id, x)",
+        "must use ON condition or USING(single_column)",
+    ),
+    (
         "SELECT * FROM d UNION SELECT * FROM o JOIN d USING (id, x)",
         "must use ON condition or USING(single_column)",
     ),
