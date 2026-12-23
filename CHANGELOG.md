@@ -41,7 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the hint; a `MATCH` that names no collection, or a statement `/aggregate`
   does not take, is refused for that first. In Rust such a refusal is the
   new `Error::InvalidQuery`, which keeps the `ValidationError`; its message
-  and code (`VELES-010`) are those `Error::Query` gave it. `/query`
+  and code (`VELES-010`) are those `Error::Query` gave it. Migration
+  (Rust): `Error` is `#[non_exhaustive]`, so a `match` with an
+  `Error::Query(_)` arm and a wildcard still compiles, but a validator's
+  refusal now takes the wildcard: add an `Error::InvalidQuery(_)` arm beside
+  it, or test `error.code() == "VELES-010"`, true of both. `/query`
   runs `SELECT EDGES` as the read it is (core's `Query::read_limit`): its
   errors carry `VELESQL_EXECUTION_ERROR`, a write's
   `VELESQL_MUTATION_ERROR` before. An engine without a `Database` (a collection opened on
