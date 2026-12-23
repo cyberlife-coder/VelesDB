@@ -1,7 +1,15 @@
-//! The page contract of every ranked read: a page whose `OFFSET + LIMIT` is
-//! within the candidate floor (100 rows) is a window of one ranking.
-//! `LIMIT 5 OFFSET 5` is rows 5 to 9 of `LIMIT 10` and of `LIMIT 40`, and
-//! twenty one-row pages are `LIMIT 20`.
+//! The page contract of every ranked read. One that takes its candidates at
+//! the one depth of `fusion::candidate_depth` is a window of one ranking on
+//! every page whose `OFFSET + LIMIT` is within the candidate floor (100
+//! rows): `LIMIT 5 OFFSET 5` is rows 5 to 9 of `LIMIT 10` and of `LIMIT 40`,
+//! and twenty one-row pages are `LIMIT 20`. One that scores every row it can
+//! return is a window of the exact ranking at any depth. Any other `NEAR`
+//! walks the graph as wide as its page is deep: its rows are in the exact
+//! ranking's order, but a longer page may hold one a shorter one missed.
+//!
+//! On these few rows a walk finds them all, so every read is a window;
+//! `ranked_pages_of_an_approximate_graph.rs` holds each to its own contract
+//! over a graph whose walks miss some.
 #![cfg(feature = "persistence")]
 
 use std::collections::{BTreeMap, HashMap};

@@ -1026,14 +1026,27 @@ oversampling:
 | The pool of a `NEAR` under `WITH (rerank = true)` | 4 |
 | The rows a graph `MATCH` under `OR` or `NOT` is judged on (at most 10 000) | 10 |
 
-A plain `NEAR`, and one with a metadata filter, rank each row by its own
-vector's score: how many candidates they read sets how many rows they find,
-never the order of those they return. Rows tied on their score rank by
-ascending id. So every page whose `OFFSET + LIMIT` is at most 100 is a window of one
+Every page of such a read whose `OFFSET + LIMIT` is at most 100 ranks the
+same candidates, a score tie by ascending id, so it is a window of one
 ranking: `LIMIT 5 OFFSET 5` returns rows 5 to 9 of `LIMIT 10` and of
-`LIMIT 40`. A deeper page ranks the candidates of its own depth; the search
-stays approximate, so a deeper page can surface a row a shallower one
-missed.
+`LIMIT 40`. A deeper page ranks the candidates of its own depth.
+
+A read that scores every row it can return is a window of one ranking at any
+depth: a `NEAR` whose filter a secondary index answers with at most 1 % of
+the collection, a `NEAR` under `WITH (mode = 'perfect')`, and a `SPARSE_NEAR`
+that is not fused.
+
+**Every other `NEAR` is approximate, and its pages are not windows of one
+ranking**: a plain one, one with any other metadata filter (`WITH (rerank =
+true)` included), one with a `similarity()` threshold, one within the anchors
+of a graph `MATCH`. Its walk of the graph is as wide as its page is deep, with
+no floor: 100 candidates for every page would slow every small search. Each
+row it returns carries its own vector's score, and the rows are in the order of
+those scores, ties by ascending id. But a longer page can find a row, nearer
+than some it returns, that a shorter page missed: `LIMIT 5` is then not the
+head of `LIMIT 40`, and a row can appear on two `OFFSET` pages or on none.
+Read the depth you need with one `LIMIT`, or page under one of the options
+above.
 
 ### Multi-Vector Fusion (NEAR_FUSED, v2.2+)
 

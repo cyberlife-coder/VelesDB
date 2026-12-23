@@ -288,11 +288,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   product-quantized pool); a score tie ranks by ascending id on every `NEAR` read and typed
   search. velesdb-memory's fused recall seeds its graph walk from the first
   such row, so of two equally similar memories the one with the lower id is
-  the seed. Every page whose `OFFSET + LIMIT` is at most 100 is a window of
-  one ranking; a deeper page ranks the candidates of its own depth, and the
-  search stays approximate. A metadata filter keeps its own headroom, read
-  from its selectivity: its rows carry their own vector's score, so it
-  finds fewer or more of them and never reorders them. Cost: a small page
+  the seed. Every page of those reads whose `OFFSET + LIMIT` is at most 100
+  is a window of one ranking; a deeper page ranks the candidates of its own
+  depth. A read that scores every row it can return (an indexed filter at
+  most 1 % of the rows match, `mode = 'perfect'`, a `SPARSE_NEAR` alone) is
+  one at any depth. Any other `NEAR`, plain or filtered, is not: its walk is
+  as wide as its page is deep, so a longer page can find a row a shorter one
+  missed, and an `OFFSET` page can repeat or skip one; the rows it returns
+  are in the order of their own vectors' scores. Cost: a small page
   reads more candidates than before; one within anchors past 25 rows reads
   fewer. A rank fusion places a row both branches hold above the
   first row of one branch alone, and a small page now finds more rows in
