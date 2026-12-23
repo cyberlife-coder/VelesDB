@@ -10,13 +10,13 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
+mod common;
+
 fn config_cmd(workdir: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("velesdb").unwrap();
+    let mut cmd = common::velesdb();
     cmd.current_dir(workdir)
-        .env_remove("VELESDB_CONFIG")
         .env_remove("VISUAL")
         .env_remove("EDITOR")
-        .env("VELESDB_NO_UPDATE_CHECK", "1")
         .arg("config");
     cmd
 }

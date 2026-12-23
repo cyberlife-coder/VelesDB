@@ -425,7 +425,7 @@ docker run -v velesdb_data:/data velesdb
 
 ## 📚 Next Steps
 
-- **[Quick Start](../README.md#getting-started-in-60-seconds)** - Your first vector search
+- **[Quick Start](../getting-started.md)** - Your first vector search
 - **[VelesQL Guide](../VELESQL_SPEC.md)** - SQL-like query language
 - **[API Reference](../reference/api-reference.md)** - REST API documentation
 - **[Benchmarks](../BENCHMARKS.md)** - Performance metrics

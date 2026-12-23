@@ -17,6 +17,14 @@ on:
       - 'docs/VELESQL_SPEC.md'
       - 'docs/reference/promise-contract.json'
       - 'scripts/check-promise-contract.py'
+      # Every module of scripts/ the guard reads (test_doc_version_claims
+      # derives the list from its imports), and the manifest whose version
+      # the stale-major check compares against.
+      - 'scripts/promise_contract_families.py'
+      - 'scripts/doc_sources.py'
+      - 'scripts/doc_version_claims.py'
+      - 'scripts/doc_install_pins.py'
+      - 'Cargo.toml'
 
 permissions:
   contents: read
