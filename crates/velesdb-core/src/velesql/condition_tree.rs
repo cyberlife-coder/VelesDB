@@ -3,7 +3,11 @@
 //! Eliminates per-module duplication of the `And/Or -> recurse, Group/Not -> recurse, _ -> base`
 //! pattern that appears across validation, extraction, where_eval, and hybrid_sparse modules.
 
-use crate::velesql::Condition;
+use crate::velesql::{
+    BetweenCondition, Comparison, Condition, ContainsCondition, ContainsTextCondition,
+    GeoBboxCondition, GeoDistanceCondition, InCondition, IsNullCondition, LikeCondition,
+    MatchCondition, SimilarityCondition,
+};
 
 /// Returns `true` if any subtree of `condition` satisfies `predicate`.
 ///
@@ -88,45 +92,35 @@ pub(crate) fn map_leaf_columns(
     }
 }
 
+/// The column of `$leaf`, borrowed as `$leaf` is: the one list of the leaves
+/// that name a column.
+macro_rules! column_of {
+    ($leaf:expr) => {
+        match $leaf {
+            Condition::Comparison(Comparison { column, .. })
+            | Condition::In(InCondition { column, .. })
+            | Condition::Between(BetweenCondition { column, .. })
+            | Condition::Like(LikeCondition { column, .. })
+            | Condition::IsNull(IsNullCondition { column, .. })
+            | Condition::Match(MatchCondition { column, .. })
+            | Condition::Contains(ContainsCondition { column, .. })
+            | Condition::ContainsText(ContainsTextCondition { column, .. })
+            | Condition::GeoDistance(GeoDistanceCondition { column, .. })
+            | Condition::GeoBbox(GeoBboxCondition { column, .. })
+            | Condition::Similarity(SimilarityCondition { field: column, .. }) => Some(column),
+            _ => None,
+        }
+    };
+}
+
 /// The column a leaf condition reads, if it names one ([`map_leaf_columns`]).
 pub(crate) fn leaf_column(leaf: &Condition) -> Option<&str> {
-    match leaf {
-        Condition::Comparison(c) => Some(&c.column),
-        Condition::In(c) => Some(&c.column),
-        Condition::Between(c) => Some(&c.column),
-        Condition::Like(c) => Some(&c.column),
-        Condition::IsNull(c) => Some(&c.column),
-        Condition::Match(c) => Some(&c.column),
-        Condition::Contains(c) => Some(&c.column),
-        Condition::ContainsText(c) => Some(&c.column),
-        Condition::GeoDistance(c) => Some(&c.column),
-        Condition::GeoBbox(c) => Some(&c.column),
-        Condition::Similarity(c) => Some(&c.field),
-        _ => None,
-    }
+    column_of!(leaf).map(String::as_str)
 }
 
 /// [`leaf_column`], to rewrite it.
 fn leaf_column_mut(leaf: &mut Condition) -> Option<&mut String> {
-    use crate::velesql::{
-        BetweenCondition, Comparison, ContainsCondition, ContainsTextCondition, GeoBboxCondition,
-        GeoDistanceCondition, InCondition, IsNullCondition, LikeCondition, MatchCondition,
-        SimilarityCondition,
-    };
-    match leaf {
-        Condition::Comparison(Comparison { column, .. })
-        | Condition::In(InCondition { column, .. })
-        | Condition::Between(BetweenCondition { column, .. })
-        | Condition::Like(LikeCondition { column, .. })
-        | Condition::IsNull(IsNullCondition { column, .. })
-        | Condition::Match(MatchCondition { column, .. })
-        | Condition::Contains(ContainsCondition { column, .. })
-        | Condition::ContainsText(ContainsTextCondition { column, .. })
-        | Condition::GeoDistance(GeoDistanceCondition { column, .. })
-        | Condition::GeoBbox(GeoBboxCondition { column, .. })
-        | Condition::Similarity(SimilarityCondition { field: column, .. }) => Some(column),
-        _ => None,
-    }
+    column_of!(leaf)
 }
 
 #[cfg(test)]

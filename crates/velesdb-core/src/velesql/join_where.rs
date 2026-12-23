@@ -143,9 +143,8 @@ impl JoinWhere {
         let by_column = classify(select, condition);
         let outer = select.keeps_unmatched_side_rows();
         let (searches, others) = sides.base_searches(condition)?;
-        let needs_base_row = searches.iter().any(|p| without_base_row(p) != Some(true));
-        if outer && !searches.is_empty() && !needs_base_row {
-            return Err(undecided_by_the_base_side());
+        if outer {
+            check_decided_without_base_row(&searches)?;
         }
         let on_joined_row = |predicate: &&Condition| {
             outer
@@ -162,7 +161,7 @@ impl JoinWhere {
             #[cfg(feature = "persistence")]
             pushed: by_column.column_store_filters,
             #[cfg(feature = "persistence")]
-            needs_base_row,
+            needs_base_row: searches.into_iter().any(rejects_a_missing_base_row),
         })
     }
 }
@@ -226,6 +225,21 @@ impl JoinSides<'_> {
             .and_then(|(qualifier, _)| self.names.iter().position(|name| *name == qualifier))
             .is_some_and(|side| side != Self::BASE)
     }
+}
+
+/// Refuses `searches`, the base search's predicates, when none of them rejects
+/// the row a RIGHT or FULL join keeps for a joined point without a base row.
+fn check_decided_without_base_row(searches: &[&Condition]) -> Result<()> {
+    if searches.is_empty() || searches.iter().any(|p| rejects_a_missing_base_row(p)) {
+        return Ok(());
+    }
+    Err(undecided_by_the_base_side())
+}
+
+/// Whether `predicate`, on the base side only, rejects a joined row without a
+/// base row.
+fn rejects_a_missing_base_row(predicate: &Condition) -> bool {
+    without_base_row(predicate) != Some(true)
 }
 
 /// What `predicate`, on the base side only, answers for a joined row without
