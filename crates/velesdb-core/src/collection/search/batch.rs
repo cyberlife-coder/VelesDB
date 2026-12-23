@@ -348,3 +348,7 @@ impl Collection {
         Ok(fused.into_iter().take(top_k).collect())
     }
 }
+
+#[cfg(test)]
+#[path = "configured_quality_tests.rs"]
+mod configured_quality_tests;
