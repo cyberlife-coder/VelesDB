@@ -72,7 +72,7 @@
 //! channel.
 
 use arc_swap::ArcSwapOption;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -453,7 +453,19 @@ impl CsrState {
     /// otherwise a few atomic loads.
     pub(crate) fn refresh(&self, lists: &[RwLock<Vec<NodeId>>]) {
         if self.due() {
-            self.rebuild(lists);
+            self.refresh_admitted(lists);
+        }
+    }
+
+    /// The rest of [`Self::refresh`] once it found a rebuild due. Asks again
+    /// under the build lock: another build may have published, or failed and
+    /// backed off, since that first look, and this one would then copy the
+    /// graph for nothing.
+    fn refresh_admitted(&self, lists: &[RwLock<Vec<NodeId>>]) {
+        if let Some(building) = self.build.try_lock() {
+            if self.due() {
+                self.attempt(&building, lists, |_| {});
+            }
         }
     }
 
@@ -492,14 +504,19 @@ impl CsrState {
     }
 
     /// [`Self::rebuild`], with `observe` called after each list is copied.
-    fn rebuild_observed(
+    fn rebuild_observed(&self, lists: &[RwLock<Vec<NodeId>>], observe: impl FnMut(NodeId)) -> bool {
+        self.build
+            .try_lock()
+            .is_some_and(|building| self.attempt(&building, lists, observe))
+    }
+
+    /// One build under the build lock, which `_building` proves is held.
+    fn attempt(
         &self,
+        _building: &MutexGuard<'_, ()>,
         lists: &[RwLock<Vec<NodeId>>],
         mut observe: impl FnMut(NodeId),
     ) -> bool {
-        let Some(guard) = self.build.try_lock() else {
-            return false;
-        };
         if self.stopped.load(Ordering::Acquire) {
             return false;
         }
@@ -519,7 +536,7 @@ impl CsrState {
             })
         });
         self.record_attempt(copied);
-        let published = match built {
+        match built {
             Ok(snapshot) => {
                 self.publish(snapshot);
                 true
@@ -528,9 +545,7 @@ impl CsrState {
                 self.fail(error, dirty);
                 false
             }
-        };
-        drop(guard);
-        published
+        }
     }
 
     /// Opens a fresh epoch for an attempt about to read the lists — every

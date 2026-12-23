@@ -281,6 +281,42 @@ fn a_contended_build_backs_off_instead_of_retrying_on_every_refresh() {
     assert_eq!(state.stats().builds, 1);
 }
 
+/// Two readers find the same rebuild due; the second reaches the build lock
+/// only once the first has published.
+#[test]
+fn a_refresh_that_comes_after_the_build_it_wanted_does_not_build_again() {
+    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
+    assert!(state.due(), "both readers find a rebuild due");
+    state.refresh(&lists);
+    let first = state.stats();
+    assert_eq!((first.attempts, first.builds), (1, 1));
+
+    state.refresh_admitted(&lists);
+    let second = state.stats();
+    assert_eq!(
+        (second.attempts, second.work),
+        (first.attempts, first.work),
+        "the late reader copied the graph again"
+    );
+}
+
+/// As above, but the first reader's build met a contended list: the late
+/// reader keeps to the back-off that failure set.
+#[test]
+fn a_refresh_that_comes_after_a_contended_build_backs_off_too() {
+    let (lists, state) = ring(CSR_REBUILD_MIN_DIRTY as usize);
+    assert!(state.due(), "both readers find a rebuild due");
+    let held = lists[5].write();
+    state.refresh(&lists);
+    state.refresh_admitted(&lists);
+    drop(held);
+    assert_eq!(
+        state.stats().attempts,
+        1,
+        "the late reader tried again at once"
+    );
+}
+
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn an_id_past_u32_stops_the_attempts_until_a_reset() {

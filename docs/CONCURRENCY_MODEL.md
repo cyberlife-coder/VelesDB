@@ -988,8 +988,10 @@ store, it has no dirty flag: freshness is judged per node.
   the new epoch: no completed write is ever served stale.
 - **Who rebuilds**: never a write. A search at entry, and the end of a batch
   insert, rebuild once the nodes written since the last build reach an
-  eighth of the live nodes, and never fewer than 64; a contended build backs
-  off, a build that cannot succeed stops. `remap_ids` resets the snapshot,
+  eighth of the live nodes, and never fewer than 64; each asks again once it
+  holds the build lock, so of two that found the same rebuild due only one
+  copies the graph. A contended build backs off, a build that cannot succeed
+  stops. `remap_ids` resets the snapshot,
   epochs and stamps under the `Layers` write guard and rebuilds; graph load
   resets the same state over the nodes its lists hold, then builds once. A
   snapshot is only read under the `Layers` guard it was loaded under, which
