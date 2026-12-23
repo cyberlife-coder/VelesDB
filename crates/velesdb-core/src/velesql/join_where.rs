@@ -105,8 +105,9 @@ pub(crate) struct JoinWhere {
     /// The predicates the joined rows answer.
     #[cfg(feature = "persistence")]
     pub(crate) joined: Vec<Condition>,
-    /// Those of `joined` that read INNER join sides only: each is also pushed
-    /// below its join, as an optimization.
+    /// Those of `joined` that read only INNER join sides no later RIGHT or
+    /// FULL join follows ([`pushable_join_tables`]): each is also pushed below
+    /// its join, as an optimization.
     #[cfg(feature = "persistence")]
     pub(crate) pushed: Vec<Condition>,
     /// Whether `base` rejects a missing base row, so that a RIGHT or FULL

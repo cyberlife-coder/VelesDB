@@ -3525,6 +3525,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`LIMIT` and `OFFSET` cut the rows of the whole chain of joins** (core,
+  2026-12-23). `LIMIT + OFFSET` also bounded the rows of every join before
+  the last one, so `FROM a JOIN b ... JOIN c ... LIMIT 1` could answer no row
+  when the first pair of `a` and `b` had no match in `c`, and a `RIGHT` or
+  `FULL JOIN` in the chain returned as unmatched a point whose row the bound
+  had cut. After: the page bounds the last join alone; an earlier one is held
+  to the 100,000-row ceiling of a JOIN stage, and a stage that reaches it is
+  logged as a warning (`docs/VELESQL_SPEC.md`, Joined rows).
+
+- **A predicate on an INNER side no longer makes a later `RIGHT` or `FULL
+  JOIN` return matched points as unmatched** (core, 2026-12-23). It was
+  pushed below its join whatever followed, so in
+  `FROM a JOIN b ... RIGHT JOIN c ... WHERE b.x IS NULL` a point of `c` whose
+  row held another `b.x` came back alone, its other sides `null`. After:
+  nothing is pushed below a join that a RIGHT or FULL one follows.
+
 - **`similarity()` reads a field qualified by the FROM side's name** (core,
   WASM, 2026-12-23). `SELECT * FROM docs d WHERE similarity(d.embedding, $v)
   > 0.7`, the form `docs/VELESQL_SPEC.md` shows for a JOIN, looked for a

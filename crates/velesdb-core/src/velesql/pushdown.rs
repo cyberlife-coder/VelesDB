@@ -71,10 +71,16 @@ pub fn extract_join_tables(joins: &[JoinClause]) -> HashSet<String> {
 /// predicate may be pushed below. Under a LEFT, RIGHT or FULL join a
 /// predicate on the outer side must see the null-filled row — pushed below,
 /// `WHERE c.id IS NULL` would filter the join side before the join and the
-/// unmatched rows it means to find would all pass.
+/// unmatched rows it means to find would all pass. Nor is anything pushed
+/// below an INNER join a RIGHT or FULL one follows: the row the predicate
+/// drops there is one a later joined point matches.
 #[must_use]
 pub fn pushable_join_tables(joins: &[JoinClause]) -> HashSet<String> {
-    let inner: Vec<JoinClause> = joins
+    let past_outer = joins
+        .iter()
+        .rposition(JoinClause::keeps_unmatched_side_rows)
+        .map_or(0, |last| last + 1);
+    let inner: Vec<JoinClause> = joins[past_outer..]
         .iter()
         .filter(|join| matches!(join.join_type, crate::velesql::JoinType::Inner))
         .cloned()

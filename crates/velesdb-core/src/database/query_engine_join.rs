@@ -236,7 +236,8 @@ impl Database {
         let mut results = scope_base_rows(base, from_alias);
         let mut prior_aliases = vec![from_alias];
         let mut after_outer_join = false;
-        for join in plan.joins {
+        warn_at_ceiling(results.len());
+        for (at, join) in plan.joins.iter().enumerate() {
             // Each join side is filtered by the pushed predicates on ITS
             // columns only: another side's predicate would empty its store.
             let sides = pushdown::extract_join_tables(std::slice::from_ref(join));
@@ -248,11 +249,12 @@ impl Database {
                 .collect();
             let step = JoinStep {
                 pushed: &pushed,
-                row_budget: plan.row_budget,
+                row_budget: plan.row_budget_of(at),
                 prior_aliases: &prior_aliases,
                 after_outer_join,
             };
             results = self.execute_single_join(results, join, &step)?;
+            warn_at_ceiling(results.len());
             prior_aliases.push(crate::velesql::side_alias(
                 join.alias.as_deref(),
                 &join.table,
@@ -354,11 +356,36 @@ struct JoinPlan<'a> {
     pushed: &'a [crate::velesql::Condition],
     /// The predicates that hold on the joined rows.
     post_join_filters: &'a [crate::velesql::Condition],
-    /// Joined rows needed at most.
+    /// Joined rows needed at most, of the last join.
     row_budget: usize,
     /// The base collection, which evaluates the cross-source filters.
     collection: &'a crate::collection::Collection,
     params: &'a std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl JoinPlan<'_> {
+    /// How many rows the join at position `at` may emit: what the window
+    /// needs from the last one, whose rows are the answer; the ceiling from
+    /// an earlier one, whose rows a later join may drop.
+    fn row_budget_of(&self, at: usize) -> usize {
+        if at + 1 == self.joins.len() {
+            self.row_budget
+        } else {
+            crate::collection::search::query::JOIN_ROW_CEILING
+        }
+    }
+}
+
+/// Logs a stage of a JOIN — its base read or one of its joins — that reached
+/// the row ceiling: the rows past it are not joined.
+fn warn_at_ceiling(rows: usize) {
+    let ceiling = crate::collection::search::query::JOIN_ROW_CEILING;
+    if rows >= ceiling {
+        tracing::warn!(
+            ceiling,
+            "a JOIN stage reached the row ceiling; rows past it may be missing"
+        );
+    }
 }
 
 /// What one JOIN of a chain reads besides the rows and the clause

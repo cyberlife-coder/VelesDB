@@ -388,9 +388,16 @@ join of the query is RIGHT or FULL (there it would hide the base row a joined
 point matches, so it holds on the joined rows); every predicate that reads a
 join side — an OR across two sides, a `NOT`, a predicate on a LEFT join's outer
 side — holds or fails on the joined row. A predicate on one INNER join side is also pushed below the join, to
-that side only, as an optimization. So `LEFT JOIN c ... WHERE c.id IS NULL`
+that side only, as an optimization, unless a RIGHT or FULL join follows it in
+the chain (the row it drops is one a later joined point matches). So `LEFT JOIN c ... WHERE c.id IS NULL`
 finds the rows without a match, `WHERE c.name = 'x'` keeps the rows whose
 match is named `x`, and `WHERE c.price > 10` drops the unmatched rows.
+
+OFFSET and LIMIT cut the rows of the whole chain of joins: `LIMIT 1` over
+three tables returns the first row that survives the last join. Each stage of a
+JOIN — the base read, then every join — holds at most `MAX_SELECT_LIMIT`
+(100,000) rows; a stage that reaches this ceiling is logged as a warning, since
+rows past it may be missing from the answer.
 
 ### ON Condition
 
