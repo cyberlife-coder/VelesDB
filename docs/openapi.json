@@ -3949,7 +3949,7 @@
           "query"
         ],
         "summary": "Explain a VelesQL query, optionally executing it with instrumentation.",
-        "description": "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics.",
+        "description": "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics.\n\nA read is planned: a SELECT, a MATCH, a SELECT EDGES, or the read an\n`EXPLAIN` statement carries. A write is refused (`422`), with `analyze`\ntoo, so it never runs; so are `DESCRIBE` and `SHOW`, which have nothing\nto plan.",
         "operationId": "explain",
         "requestBody": {
           "content": {

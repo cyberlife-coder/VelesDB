@@ -20,10 +20,11 @@ use velesdb_core::Error as CoreError;
 /// When `analyze` is false (default), returns the estimated plan only.
 /// When `analyze` is true, executes the query and returns actual statistics.
 ///
-/// Core owns what is planned (`VELESQL_SPEC`, EXPLAIN): a read — a SELECT,
-/// a MATCH, a SELECT EDGES, or the read an `EXPLAIN` statement carries. A
-/// write is refused (`422`), with `analyze` too, so it never runs; so are
-/// `DESCRIBE` and `SHOW`, which have nothing to plan.
+/// A read is planned: a SELECT, a MATCH, a SELECT EDGES, or the read an
+/// `EXPLAIN` statement carries. A write is refused (`422`), with `analyze`
+/// too, so it never runs; so are `DESCRIBE` and `SHOW`, which have nothing
+/// to plan.
+// What is planned is core's to decide (`velesql::planned_statement`).
 #[utoipa::path(
     post,
     path = "/query/explain",
