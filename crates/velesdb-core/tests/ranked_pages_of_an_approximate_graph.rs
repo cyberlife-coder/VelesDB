@@ -13,7 +13,10 @@ use serde_json::json;
 use tempfile::TempDir;
 use velesdb_core::sparse_index::SparseVector;
 use velesdb_core::velesql::Parser;
-use velesdb_core::{Database, DistanceMetric, Point, StorageMode, VelesConfig};
+use velesdb_core::{
+    Condition, Database, DistanceMetric, Filter, FusionStrategy, Point, StorageMode,
+    VectorCollection, VelesConfig,
+};
 
 fn small(value: u64) -> f32 {
     f32::from(u16::try_from(value).expect("test: fits"))
@@ -279,4 +282,114 @@ fn a_walked_page_is_in_the_exact_order_and_approximate() {
         a_longer_page_found_more,
         "CONTROL: no walk of this graph missed a row"
     );
+}
+
+/// A typed search: the ids of its `k` best rows for the query numbered so.
+type Typed = Box<dyn Fn(&VectorCollection, u64, usize) -> Vec<u64>>;
+
+fn ids(rows: Vec<velesdb_core::SearchResult>) -> Vec<u64> {
+    rows.into_iter().map(|row| row.point.id).collect()
+}
+
+/// Whether the `k` best rows of `search` are the head of its hundred best,
+/// for every `k` and query; which are not.
+fn broken_heads(docs: &VectorCollection, name: &str, search: &Typed) -> Vec<String> {
+    let mut broken = Vec::new();
+    for query in 0..QUERIES {
+        let whole = search(docs, query, 100);
+        assert_eq!(whole.len(), 100, "{name} finds a hundred rows");
+        for k in [1, 5, 40] {
+            if search(docs, query, k) != whole[..k] {
+                broken.push(format!("{name}: k = {k}, query {query}"));
+            }
+        }
+    }
+    broken
+}
+
+/// Every typed search that fuses branches or judges a filter on a pool.
+fn fused_searches() -> Vec<(&'static str, Typed)> {
+    let odd = || Filter::new(Condition::eq("g", 1));
+    let rrf = || FusionStrategy::RRF { k: 60 };
+    let near = |query: u64| vector(9_000 + query);
+    let wanted = || sparse(4_321);
+    vec![
+        (
+            "hybrid_search",
+            Box::new(move |docs, query, k| {
+                let rows = docs.hybrid_search(&near(query), "alpha", k, None);
+                ids(rows.expect("test: hybrid"))
+            }),
+        ),
+        (
+            "hybrid_search_with_filter",
+            Box::new(move |docs, query, k| {
+                let rows = docs.hybrid_search_with_filter(&near(query), "alpha", k, None, &odd());
+                ids(rows.expect("test: filtered hybrid"))
+            }),
+        ),
+        (
+            "hybrid_sparse_search",
+            Box::new(move |docs, query, k| {
+                let rows = docs.hybrid_sparse_search(&near(query), &wanted(), k, "", &rrf());
+                ids(rows.expect("test: dense + sparse"))
+            }),
+        ),
+        (
+            "multi_query_search",
+            Box::new(move |docs, query, k| {
+                let rows =
+                    docs.multi_query_search(&[&near(query), &near(query + 50)], k, rrf(), None);
+                ids(rows.expect("test: fused"))
+            }),
+        ),
+        (
+            "multi_query_search_ids",
+            Box::new(move |docs, query, k| {
+                let rows =
+                    docs.multi_query_search_ids(&[&near(query), &near(query + 50)], k, rrf());
+                let rows = rows.expect("test: fused ids");
+                rows.into_iter().map(|(id, _)| id).collect()
+            }),
+        ),
+    ]
+}
+
+/// A typed fused search takes its branches at the one candidate depth too:
+/// its `k` best rows are the head of a deeper search.
+#[test]
+fn a_typed_fused_search_returns_the_head_of_a_deeper_one() {
+    let (_dir, db) = sparsely_linked(StorageMode::Full);
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let broken: Vec<String> = fused_searches()
+        .iter()
+        .flat_map(|(name, search)| broken_heads(&docs, name, search))
+        .collect();
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+}
+
+/// The pool a product-quantized search ranks has a floor too: without it, a
+/// small page would walk with a narrower beam than a page of a hundred and
+/// miss rows that one returns.
+#[test]
+fn a_product_quantized_search_returns_the_head_of_a_deeper_one() {
+    let (_dir, db) = sparsely_linked(StorageMode::ProductQuantization);
+    let train = "TRAIN QUANTIZER ON docs WITH (m=4, k=16, oversampling=2, type=pq, force=true)";
+    run(&db, train, &HashMap::new());
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let search: Typed = Box::new(|docs, query, k| {
+        let rows = docs.search(&vector(9_000 + query), k);
+        ids(rows.expect("test: search"))
+    });
+    let search_ids: Typed = Box::new(|docs, query, k| {
+        let rows = docs.search_ids(&vector(9_000 + query), k);
+        let rows = rows.expect("test: search ids");
+        rows.into_iter().map(|row| row.id).collect()
+    });
+    let near: Typed =
+        Box::new(move |_, query, k| page(&db, query, "vector NEAR $v", "", &format!("LIMIT {k}")));
+    let mut broken = broken_heads(&docs, "search", &search);
+    broken.extend(broken_heads(&docs, "search_ids", &search_ids));
+    broken.extend(broken_heads(&docs, "NEAR", &near));
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
 }
