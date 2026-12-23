@@ -9,17 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING (core, mobile): a `SparseVector` is deserialized through its
-  validating constructor** (core, 2026-12-22). `SparseVector` derived
-  `Deserialize`, so its documented invariants (sorted unique indices,
-  non-zero weights, as many weights as indices) held only for a vector
-  built with `SparseVector::new`: a `Point` read from JSON with indices
-  `[5, 5]`, `[9, 3]` or a zero weight reached `Collection::upsert` as
-  given. After: deserialization runs `SparseVector::try_from_parallel`. It
-  refuses unpaired arrays and a non-finite weight with `InvalidVector`,
+- **BREAKING (core, VelesQL, REST server, mobile, WASM): a `SparseVector` is
+  checked wherever it enters: when it is deserialized, stored or searched
+  with** (core, VelesQL, REST server, mobile, WASM, 2026-12-22).
+  `SparseVector` derived `Deserialize`, so its documented invariants (sorted
+  unique indices, non-zero weights, as many weights as indices) held only
+  for a vector built with `SparseVector::new`: a `Point` read from JSON with
+  indices `[5, 5]`, `[9, 3]` or a zero weight reached `Collection::upsert`
+  as given. After: deserialization runs `SparseVector::try_from_parallel`.
+  It refuses unpaired arrays and a non-finite weight with `InvalidVector`,
   where 8.2.0 deserialized them, and normalizes the rest as
   `SparseVector::new` does: indices sorted, a repeated index's weights
-  summed, zero weights dropped. The mobile `upsert_with_sparse`,
+  summed, zero weights dropped. `Collection::upsert` and `upsert_bulk`
+  refuse a vector built field by field that is unpaired or has a non-finite
+  weight, where 8.2.0 stored it, and normalize the rest before storing it. A
+  repeated index whose weights sum past `f32` is refused too, where 8.2.0
+  accepted it: by deserialization, by both writes, by every sparse and
+  hybrid search, by a VelesQL `SPARSE_NEAR` literal or parameter, and by the
+  REST body, mobile and WASM sparse calls. Points that 8.2.0 already flushed
+  keep the form they were stored in, a repeated index or a zero weight
+  included, until they are written again. The mobile `upsert_with_sparse`,
   `sparse_search` and `hybrid_sparse_search` refuse unpaired arrays where
   8.2.0 truncated them to the shorter one, and core's `sparse_search`,
   `hybrid_sparse_search` and `hybrid_sparse_search_filtered` refuse them
@@ -27,9 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body and the WASM sparse calls report unpaired arrays with core's text
   (`sparse vector has 3 indices but 1 values`), and an unpaired VelesQL
   `SPARSE_NEAR` parameter is a `VELES-005` where it was a `VELES-010`.
-  Migration: send as many weights as indices, each finite; read a
-  deserialized vector back in its normalized order; match those errors on
-  the code, not the text.
+  Migration: send as many weights as indices, each finite, and finite once a
+  repeated index is summed; write again the points whose sparse vectors were
+  built field by field, if their scores matter; read a deserialized vector
+  back in its normalized order; match those errors on the code, not the
+  text.
 
 - **BREAKING — Haystack: `filter_documents` returns every matching
   document** (integrations, 2026-12-14). It stopped at `scroll_limit`
@@ -3706,16 +3717,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one scratch `HOME` with every variable that moves a client's config unset, so
   no test reads the developer's own configs.
 
-- **A sparse vector whose indices and values differ in length is refused
-  on every surface, with one error** (core, REST server, WASM, mobile,
-  Python, 2026-12-14). `SparseVector` has public fields and a derived
-  `Deserialize`. A `Point` deserialized from `{"sparse_vector": {"indices":
-  [1, 2, 3], "values": [0.5]}}` and handed to `Collection::upsert` was
-  accepted: the sparse WAL declared a three-pair frame and wrote one pair,
-  so on the next replay the frame extends over the bytes of whatever was
-  appended after it. The mobile binding zipped the two arrays and kept the
-  shorter length without a word; the REST request parser, VelesQL and WASM
-  each refused with an error of their own, and a `sparse_search` or
+- **A sparse vector whose indices and values differ in length is refused on
+  every surface, with one error** (core, REST server, WASM, mobile, Python,
+  2026-12-14). `SparseVector` has public fields and a derived `Deserialize`.
+  A `Point` deserialized from `{"sparse_vector": {"indices": [1, 2, 3],
+  "values": [0.5]}}` and handed to `Collection::upsert` was accepted: the
+  sparse WAL declared a three-pair frame and wrote one pair, so on the next
+  replay the frame took in the bytes of whatever was appended after it: with
+  no flush in between, the points written since were missing from sparse
+  search after a reopen. The mobile binding zipped the two arrays and kept
+  the shorter length without a word; the REST request parser, VelesQL and
+  WASM each refused with an error of their own, and a `sparse_search` or
   `hybrid_sparse_search` handed such a query ignored the unpaired rest.
   After: one core rule (`SparseVector::try_from_parallel`) refuses it with
   `InvalidVector` (`sparse vector has 3 indices but 1 values`):
@@ -3723,25 +3735,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search, deserialization, the REST parallel-array body, a VelesQL
   `SPARSE_NEAR` parameter, the WASM `SparseIndex` and `VectorStore` sparse
   calls, the mobile `sparse_search`, `hybrid_sparse_search` and
-  `upsert_with_sparse`, and a Python scipy sparse query. The REST, VelesQL and WASM error texts
-  change to that one; a VelesQL parameter error is now a `VELES-005` rather
-  than a parameter error. The Python dictionary formats and the CLI's
-  `[[index, weight], …]` pair an index with its weight by construction. The
-  replay consequence is read from the frame code, not reproduced in a
-  test; the tests pin the refusals.
+  `upsert_with_sparse`, and a Python scipy sparse query. The REST, VelesQL
+  and WASM error texts change to that one; a VelesQL parameter error is now
+  a `VELES-005` rather than a parameter error. The Python dictionary formats
+  and the CLI's `[[index, weight], …]` pair an index with its weight by
+  construction.
 
 - **A sparse vector scores the same before and after a reopen** (core,
-  2026-12-22). `SparseVector::new` sorts the indices, sums a repeated
-  one's weights and drops zero weights, but the fields are public: a vector
-  built field by field with indices `[5, 5]` and weights `[1.0, 2.0]`, or
-  with a zero weight, was indexed as given, while the replay of the sparse
-  WAL normalized it. A query on term 5 could then score a document one way
-  in the running process and another after a reopen, and a document whose
-  only weight for a term is zero matched until the reopen. After: `upsert`,
+  2026-12-22). `SparseVector::new` sorts the indices, sums a repeated one's
+  weights and drops zero weights, but the fields are public: a vector built
+  field by field with indices `[5, 5]` and weights `[1.0, 2.0]`, or with a
+  zero weight, was indexed as given, while the replay of the sparse WAL
+  normalized it. A query on term 5 could then score a document one way in
+  the running process and another after a reopen, and a document whose only
+  weight for a term is zero matched until the reopen. After: `upsert`,
   `upsert_bulk` and every other write of a point's sparse vectors log and
   index the form `SparseVector::new` gives, and every sparse or hybrid
   search takes its query to that form. A repeated index whose weights sum
-  past `f32` is refused with `InvalidVector`.
+  past `f32` is refused with `InvalidVector`. A point 8.2.0 flushed in
+  another form keeps it until it is written again.
 
 - **A scalar subquery in a `UNION` / `INTERSECT` / `EXCEPT` operand is
   resolved** (core, 2026-12-14). Subquery resolution walked the first
@@ -3809,19 +3821,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one from each start node, without the 100 000-node bound: like
   `bfs_parallel`, it is bounded by `max_depth` and `limit` alone.
 
-- **A limited graph traversal returns the same nodes whichever path
-  answers, and after every reopen** (core, 2026-12-22). A collection reads
-  its edges from the shards while few writes are pending, and from the CSR
-  snapshot otherwise.
-  The snapshot listed a node's edges in hash order, the shards in insertion
-  order, so `traverse_bfs` with a `limit` below what it reaches could return
-  other nodes, and other paths, once the snapshot was rebuilt, with no write
-  in between. A reopen put the edges back in hash order too, another one
-  each time. After: a node's edges are followed in insertion order while the
-  collection is open, whichever path answers, and in ascending edge id once
-  it is reopened, the same at every reopen. Edges written since the last
-  flush come from the edge log and follow the saved ones, in the order they
-  were written, until a flush saves them and the collection is reopened.
+- **A limited graph traversal returns the same nodes whichever path answers,
+  and after every reopen** (core, 2026-12-22). A collection reads its edges
+  from the shards while few writes are pending, and from the CSR snapshot
+  otherwise. The snapshot listed a node's edges in hash order, the shards in
+  insertion order, so `traverse_bfs` with a `limit` below what it reaches
+  could return other nodes, and other paths, once the snapshot was rebuilt,
+  with no write in between. A reopen put the edges back in hash order too,
+  another one each time. After: a node's edges are followed in insertion
+  order while the collection is open, whichever path answers, and in
+  ascending edge id once it is reopened, the same at every reopen. Edges
+  written since the last flush come from the edge log and follow the saved
+  ones, in the order they were written, until a flush saves them and the
+  collection is reopened.
 
 - **A graph read no longer misses an acknowledged edge while the read
   snapshot is rebuilt** (core, 2026-12-23). A thread that had just added
