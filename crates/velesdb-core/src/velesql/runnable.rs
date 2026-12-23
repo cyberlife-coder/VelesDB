@@ -19,7 +19,7 @@ use super::condition_tree::any_subtree;
 use super::grouping::select_aggregations;
 use super::join_where::{resolve_join_text_matches, JoinWhere};
 use super::similarity_route::needs_exact_similarity_scan;
-use super::text_match::{holds_text_match, map_text_matches, match_statement_id};
+use super::text_match::{check_similarity_node, match_statement_id};
 use super::{
     check_dml_where, resolve_names, validate_vector_predicates, Condition, DmlStatement, EdgeQuery,
     JoinKeys, MatchClause, Query, QueryValidator, ReadSite, SelectColumns, SelectStatement,
@@ -87,11 +87,12 @@ pub(crate) fn check_runnable(resolved: &Query) -> Result<()> {
 /// # Errors
 ///
 /// [`QueryValidator::validate_match_clause`]'s refusal, then that of a text
-/// `MATCH` on what has no indexed text ([`match_statement_id`]).
+/// `MATCH` or a `similarity()` naming no node that holds what it reads
+/// ([`match_statement_id`], [`check_similarity_node`]).
 #[cfg(feature = "persistence")]
 pub(crate) fn ensure_match_runnable(clause: &MatchClause) -> Result<()> {
     QueryValidator::validate_match_clause(clause)?;
-    check_match_text(clause)
+    check_match_where(clause)
 }
 
 fn check_statement(query: &Query, depth: u32) -> Result<()> {
@@ -226,17 +227,27 @@ fn check_match(clause: &MatchClause, binds_let: bool) -> Result<()> {
     if binds_let {
         return refuse("LET bindings are not supported with MATCH queries in this version");
     }
-    check_match_text(clause)
+    check_match_where(clause)
 }
 
-fn check_match_text(clause: &MatchClause) -> Result<()> {
-    let Some(condition) = clause.where_clause.as_ref().filter(|c| holds_text_match(c)) else {
-        return Ok(());
-    };
-    map_text_matches(condition, &mut |leaf| {
-        match_statement_id(clause, leaf).map(|_| Condition::Match(leaf.clone()))
-    })
-    .map(|_| ())
+fn check_match_where(clause: &MatchClause) -> Result<()> {
+    let condition = clause.where_clause.as_ref();
+    condition.map_or(Ok(()), |condition| check_match_nodes(clause, condition))
+}
+
+/// Refuses a predicate on what a node holds outside its payload — its
+/// indexed text, its own vector — that names no node holding it.
+fn check_match_nodes(clause: &MatchClause, condition: &Condition) -> Result<()> {
+    match condition {
+        Condition::And(left, right) | Condition::Or(left, right) => {
+            check_match_nodes(clause, left)?;
+            check_match_nodes(clause, right)
+        }
+        Condition::Not(inner) | Condition::Group(inner) => check_match_nodes(clause, inner),
+        Condition::Match(leaf) => match_statement_id(clause, leaf).map(|_| ()),
+        Condition::Similarity(leaf) => check_similarity_node(clause, &leaf.field),
+        _ => Ok(()),
+    }
 }
 
 fn check_dml(dml: &DmlStatement) -> Result<()> {

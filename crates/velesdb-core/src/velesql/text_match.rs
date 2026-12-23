@@ -174,10 +174,11 @@ pub(crate) fn holds_text_match(condition: &Condition) -> bool {
 
 /// The column a bound `MATCH` reads in a MATCH statement's WHERE: the id
 /// of the node its alias binds (`a.content MATCH` → `a.id`), or of the
-/// row's node for a column no alias qualifies — as every other WHERE leaf
-/// resolves its column. A relationship has no text, and an annotated node
-/// (`(a@other)`) reads another collection's, which this text index does not
-/// hold: both are refused, by the statement alone (`runnable.rs`).
+/// row's node for a column without a qualifier. A relationship has no text, an
+/// annotated node (`(a@other)`) reads another collection's, which this text
+/// index does not hold, and a qualifier binding no node names no text: each
+/// is refused, by the statement alone (`runnable.rs`). A leaf over the payload
+/// reads such a name as the path it spells (`meta.lang`); an index holds none.
 ///
 /// # Errors
 ///
@@ -205,8 +206,49 @@ pub(crate) fn match_statement_id(clause: &MatchClause, leaf: &MatchCondition) ->
             ))),
             None => Ok(format!("{alias}.id")),
         },
-        None => Ok("id".to_string()),
+        None => Err(names_no_node(
+            clause,
+            alias,
+            "a text MATCH reads its indexed text",
+        )),
     }
+}
+
+/// Refuses a `similarity()` threshold of a MATCH statement's WHERE whose
+/// qualifier binds no node: it compares a node's own vector, whatever field
+/// it spells, and would score the row's node in the place of the one named.
+///
+/// # Errors
+///
+/// [`Error::Query`] naming the qualifier and the nodes the pattern binds.
+pub(crate) fn check_similarity_node(clause: &MatchClause, field: &str) -> Result<()> {
+    match field.split_once('.') {
+        Some((alias, _)) if !node_aliases(clause).any(|node| node == alias) => Err(names_no_node(
+            clause,
+            alias,
+            "a similarity() threshold compares its own vector",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn node_aliases(clause: &MatchClause) -> impl Iterator<Item = &str> {
+    let nodes = clause.patterns.iter().flat_map(|pattern| &pattern.nodes);
+    nodes.filter_map(|node| node.alias.as_deref())
+}
+
+fn names_no_node(clause: &MatchClause, alias: &str, reads: &str) -> Error {
+    let mut nodes: Vec<&str> = node_aliases(clause).collect();
+    nodes.dedup();
+    let bound = if nodes.is_empty() {
+        "no node has an alias".to_string()
+    } else {
+        format!("the nodes are: {}", nodes.join(", "))
+    };
+    Error::Query(format!(
+        "'{alias}' names no node of the pattern ({bound}), and {reads}: qualify the column by \
+         a node's alias, a nested field included, or drop the qualifier for the row's node"
+    ))
 }
 
 #[cfg(all(test, feature = "persistence"))]

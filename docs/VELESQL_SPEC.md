@@ -2509,6 +2509,7 @@ When using `@collection`:
 - **WHERE, ORDER BY, RETURN and the pattern's inline properties** all read the union, during the walk: `WHERE w.price < 100` filters on the annotated collection, and three-valued logic applies to it as to any property.
 - **The node's own fields win a collision**, so an annotation adds properties and never overwrites the node's identity. Labels are always the graph's own: `(w:Product@inventory)` matches only nodes labelled `Product` in the graph.
 - A column without an alias (`WHERE price < 100`) reads the traversal target's own payload; qualify it (`w.price`) to read the annotation.
+- A qualifier that names nothing the pattern binds is no alias: `meta.lang = 'en'` reads the field nested under `meta` in the traversal target's payload. A text `MATCH` and a `similarity()` threshold read no such path, only a node's indexed text and its vector, so there a qualifier naming no node is refused (`VELES-010`): write `d.meta.title MATCH 'x'` or `title MATCH 'x'`.
 - RETURN projects with the alias prefix (`w.price`); `RETURN w` projects every property of the union.
 - An annotation naming no collection refuses the query (`VELES-002`), and the read gate decides every annotated collection as a graph-traversal read of its own. A denied one refuses the query.
 - REST `/collections/{name}/match` runs a bare clause the same way: the same gate, the same properties, the same ordering.
@@ -2786,8 +2787,9 @@ code and words, in core and in the WASM executor alike:
 - a scalar subquery that selects anything but one column, groups its rows, or
   nests more than 8 deep;
 - a `SELECT EDGES` `WHERE` outside `source = N`, `target = N`, `label = 'X'`
-  and `AND`; a text `MATCH` on a relationship or on an `@collection` node of a
-  `MATCH`.
+  and `AND`; in a `MATCH`, a text `MATCH` on a relationship or on an
+  `@collection` node, and a text `MATCH` or a `similarity()` threshold whose
+  qualifier names no node of the pattern.
 
 What a run refuses for a value or for what a collection holds stays with the
 run, and `EXPLAIN` plans the read: a parameter that is missing or cannot take

@@ -139,6 +139,27 @@ const REFUSED: &[(&str, &str)] = &[
         "MATCH (a)-[r:R]->(b@o) WHERE b.t MATCH 'a' RETURN a",
         "'b' reads @o",
     ),
+    // What a node holds outside its payload is read through its alias.
+    (
+        "MATCH (a:P) WHERE a.x = 1 OR NOT (zz.t MATCH 'a') RETURN a",
+        "'zz' names no node of the pattern (the nodes are: a)",
+    ),
+    (
+        "MATCH (a)-[:R]->(b)-[:R*1..2]->(c) WHERE zz.t MATCH 'a' RETURN a",
+        "'zz' names no node of the pattern (the nodes are: a, b, c)",
+    ),
+    (
+        "MATCH (:P) WHERE zz.t MATCH 'a' RETURN *",
+        "'zz' names no node of the pattern (no node has an alias)",
+    ),
+    (
+        "MATCH (a)-[:R]->(b) WHERE similarity(zz.emb, $v) > 0.5 RETURN a",
+        "'zz' names no node of the pattern (the nodes are: a, b)",
+    ),
+    (
+        "MATCH (a)-[r:R]->(b) WHERE similarity(r.emb, $v) > 0.5 RETURN a",
+        "'r' names no node of the pattern (the nodes are: a, b)",
+    ),
 ];
 
 #[test]
@@ -186,6 +207,9 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "UPDATE d SET x = (SELECT MAX(x) FROM o) WHERE x = 1",
         "SELECT EDGES FROM d WHERE source = 1 AND label = 'R'",
         "MATCH (a)-[r:R]->(b@o) WHERE a.t MATCH 'a' AND t MATCH 'b' RETURN a",
+        "MATCH (a)-[:R]->(c) WHERE c.t MATCH 'a' AND similarity(c.emb, $v) > 0.5 RETURN a",
+        // A payload path: `meta` is a field, as `zz` may be.
+        "MATCH (a) WHERE meta.t = 'a' AND zz.t IS NULL RETURN a",
         "DROP COLLECTION d",
         "SHOW COLLECTIONS",
     ] {

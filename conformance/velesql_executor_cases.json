@@ -1509,6 +1509,18 @@
       "expected_code": "VELES-010",
       "query": "MATCH (a) RETURN a",
       "note": "a MATCH that names no collection: no `_collection` param, and no default `graph` store in WASM. Core refuses it by name; WASM answered VELES-002, collection 'graph' not found, for a name the caller never wrote"
+    },
+    {
+      "id": "R051",
+      "expected_code": "VELES-010",
+      "query": "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE zz.bio MATCH 'rust' RETURN a",
+      "note": "a text MATCH reads the indexed text of the node its qualifier names, and zz names none: it read the row's node, as an unqualified one does"
+    },
+    {
+      "id": "R052",
+      "expected_code": "VELES-010",
+      "query": "MATCH (a:Person)-[r:KNOWS]->(b:Person) WHERE similarity(r.vector, $a) > 0.5 RETURN a",
+      "note": "a similarity() threshold compares a node's own vector, and r is a relationship: it scored the row's node b"
     }
   ],
   "dml_cases": [

@@ -205,6 +205,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FROM collection reads that collection's rows, whatever sides are joined.
   Migration: qualify the joined side's column the WHERE filters on (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
 
+- **BREAKING (core, every surface): in a `MATCH` statement, a text `MATCH` or
+  a `similarity()` threshold whose qualifier names no node is refused** (core,
+  REST, Python, CLI, WASM, 2026-12-23). In 8.2.0 `MATCH (d:Doc) WHERE
+  similarity(zz.vector, $v) > 0.5 RETURN d` compared the vector of the row's
+  last node, as if the qualifier were not there, a relationship's alias
+  included; `zz.title MATCH 'java'` answered no row, and `meta.title MATCH
+  'java'` searched the field nested under `meta`, where a text `MATCH` now
+  reads the index. After: both are refused with
+  `VELES-010`, by the run and by `EXPLAIN`, naming the nodes the pattern
+  binds. Every other predicate reads such a name as the payload path it
+  spells, as before (`meta.lang = 'en'`), so one that is a typo still
+  answers no row. Migration: qualify the column by a node's alias
+  (`d.meta.title MATCH 'java'`), or drop the qualifier for the last node.
+
 - **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
   function answers one row per group** (core, 2026-12-23). In 8.2.0
   `SELECT cat FROM docs GROUP BY cat`, over a table or a JOIN, with or
