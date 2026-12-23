@@ -845,7 +845,7 @@ fn test_with_unknown_option_key_refused() {
     let (_dir, col) = setup_with_options_collection();
     let mut params = HashMap::new();
     params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
-    for option in ["bogus_option=42", "ef_serach=128", "quantization='dual'"] {
+    for option in ["bogus_option=42", "no_option=128", "quantization='dual'"] {
         let query = format!(
             "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (ef_search=128, {option})"
         );

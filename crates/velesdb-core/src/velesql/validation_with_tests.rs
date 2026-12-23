@@ -24,7 +24,7 @@ fn test_an_option_no_statement_reads_is_refused() {
     for option in [
         "quantization = 'dual'",
         "oversampling = 4",
-        "ef_serach = 64",
+        "not_an_option = 64",
     ] {
         let statement = format!("{NEAR} WITH ({option})");
         let err = refusal(&statement);

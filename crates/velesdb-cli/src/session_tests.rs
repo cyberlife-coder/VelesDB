@@ -136,7 +136,7 @@ fn test_get_setting() {
 #[test]
 fn test_an_unknown_setting_is_refused() {
     let mut session = SessionSettings::new();
-    for key in ["custom_key", "ef_serach", "collection"] {
+    for key in ["custom_key", "not_an_option", "collection"] {
         let refusal = session
             .set(key, "42")
             .expect_err("a setting nothing reads must not be stored");
@@ -165,9 +165,9 @@ fn test_an_unknown_setting_is_refused() {
 fn test_reset_of_an_unknown_setting_is_refused() {
     let mut session = SessionSettings::new();
     let refusal = session
-        .reset(Some("ef_serach"))
+        .reset(Some("not_an_option"))
         .expect_err("no such setting to reset");
-    assert!(refusal.contains("ef_serach"), "got: {refusal}");
+    assert!(refusal.contains("not_an_option"), "got: {refusal}");
     session.use_collection(Some("docs".to_string()));
     session.reset(Some("collection")).unwrap();
     assert!(session.active_collection().is_none());

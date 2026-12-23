@@ -299,8 +299,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (CLI REPL): `\set timeout_ms` and `\set rerank` reach the
   query, and `\set <unknown key>` is refused** (cli, 2026-12-14). The REPL
   stored `timeout_ms` and `rerank`, printed them in `\show` and noted that
-  nothing applied them; any other key was stored too (`\set ef_serach 512`
-  printed `ef_serach = 512` and changed nothing), and the session's `mode`
+  nothing applied them; any other key was stored too (`\set not_an_option 512`
+  printed `not_an_option = 512` and changed nothing), and the session's `mode`
   was added to the first `SELECT` of a statement only, whatever it was.
   After: each setting the session holds is added as a `WITH` option to
   every `SELECT` of the statement that reads it and names none of its own
@@ -324,7 +324,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING (VelesQL): a `WITH` option is read by its statement or
   refused (`V022`)** (core, WASM, 2026-12-14). `WITH` took any
-  `key = value`: a misspelt key (`ef_serach = 512`), `quantization` and
+  `key = value`: an unknown key (`not_an_option = 512`), `quantization` and
   `oversampling` (documented, read by no query), and a real option on a
   statement that does not read it (`max_groups` without a `GROUP BY`,
   `ef_search` on a `SELECT` with no vector search, `mode` on a

@@ -50,7 +50,7 @@ fn test_an_option_is_read_or_refused() {
     for option in [
         "quantization = 'dual'",
         "max_groups = 10",
-        "ef_serach = 64",
+        "not_an_option = 64",
         "mode = 'perfect', rerank = true",
     ] {
         let statement = format!("{NEAR} WITH ({option})");
