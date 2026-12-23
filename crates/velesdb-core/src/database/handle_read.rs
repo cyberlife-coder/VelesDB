@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use super::query_engine::operation_kind;
+use super::read_authorization::GateDecisions;
 use super::Database;
 use crate::error::{Error, Result};
 use crate::point::{Point, SearchResult};
@@ -110,24 +112,50 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// `VELES-010` for a `FROM` naming another collection of this database,
-    /// and [`scope_to_collection`](crate::velesql::scope_to_collection)'s
+    /// For a `FROM` naming another collection: the statement's own refusal
+    /// when no engine runs it, the read gate's when the caller may not read
+    /// that collection — whether it exists or not —, `VELES-010` when it
+    /// exists. Then [`scope_to_collection`](crate::velesql::scope_to_collection)'s
     /// refusals.
     pub fn scope_handle_read<'q>(
         &self,
         collection: &str,
         query: &'q Query,
     ) -> Result<std::borrow::Cow<'q, Query>> {
-        if let Some(written) = crate::velesql::written_name(query) {
-            if written != collection && self.list_collections().iter().any(|n| n == written) {
-                return Err(Error::Query(format!(
-                    "the handle of collection '{collection}' reads its own rows only, and this \
-                     statement's FROM names the collection '{written}': run it on that \
-                     collection's handle or through the database's own query entry point"
-                )));
-            }
+        if let Some(other) = crate::velesql::written_name(query).filter(|name| *name != collection)
+        {
+            self.refuse_another_collection(collection, query, other)?;
         }
         crate::velesql::scope_to_collection(query, collection)
+    }
+
+    /// Refuses `query`, a read on the handle of `collection` whose `FROM`
+    /// names `other`, when `other` is a collection of this database. The read
+    /// gate decides `other` before it is looked up, so a caller who may not
+    /// read it learns nothing about whether it exists; the statement's own
+    /// shape is refused before both, as on every entry point.
+    fn refuse_another_collection(
+        &self,
+        collection: &str,
+        query: &Query,
+        other: &str,
+    ) -> Result<()> {
+        crate::velesql::ensure_runnable(query)?;
+        let decisions = GateDecisions::default();
+        // No MATCH gets here (it writes no name), so no parameter names one.
+        for read in query.gate_reads(&HashMap::new())? {
+            if read.collection == other {
+                self.scope_filter(other, operation_kind(read.access), &decisions)?;
+            }
+        }
+        if !self.list_collections().iter().any(|name| name == other) {
+            return Ok(());
+        }
+        Err(Error::Query(format!(
+            "the handle of collection '{collection}' reads its own rows only, and this \
+             statement's FROM names the collection '{other}': run it on that collection's \
+             handle or through the database's own query entry point"
+        )))
     }
 }
 

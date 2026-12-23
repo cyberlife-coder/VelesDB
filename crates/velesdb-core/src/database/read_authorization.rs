@@ -556,7 +556,7 @@ impl Database {
 
     /// The observer's answer for one read: `Ok(None)` to read unmodified,
     /// `Ok(Some(filter))` to read narrowed by `filter`, `Err` when denied.
-    fn scope_filter(
+    pub(super) fn scope_filter(
         &self,
         collection: &str,
         operation: QueryOperationKind,

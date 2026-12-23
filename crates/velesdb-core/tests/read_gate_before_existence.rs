@@ -181,6 +181,41 @@ fn a_statement_no_engine_runs_is_refused_before_the_gate() {
     }
 }
 
+/// A handle's statement naming another collection asks the gate for that
+/// name first: `docs`'s handle tells a caller who may not read it nothing
+/// about whether it exists.
+#[test]
+fn a_handle_read_naming_a_denied_collection_gets_the_denial_whether_it_exists_or_not() {
+    let (_dir, db) = fixture();
+    for name in [HELD, ABSENT] {
+        for sql in [
+            format!("SELECT * FROM {name}"),
+            format!("EXPLAIN SELECT * FROM {name}"),
+            format!("SELECT COUNT(*) FROM {name}"),
+            format!("SELECT EDGES FROM {name}"),
+        ] {
+            let query = Parser::parse(&sql).expect(&sql);
+            let ran = db.execute_handle_read("docs", &query, &Params::new());
+            assert_eq!(ran.expect_err(&sql).code(), "VELES-037", "{sql}");
+            let scoped = db.scope_handle_read("docs", &query);
+            assert_eq!(scoped.expect_err(&sql).code(), "VELES-037", "{sql}");
+        }
+    }
+}
+
+/// The controls: a readable name the database holds is another handle's to
+/// read, and one it does not hold is the nominal name of the handle's own.
+#[test]
+fn a_handle_read_naming_a_readable_collection_is_refused_only_when_it_exists() {
+    let (_dir, db) = fixture();
+    let query = Parser::parse("SELECT * FROM gone").expect("test: parse");
+    let read = || db.execute_handle_read("docs", &query, &Params::new());
+    assert_eq!(read().expect("test: nominal").into_rows().len(), 1);
+    db.create_vector_collection("gone", 2, DistanceMetric::Cosine)
+        .expect("test: create");
+    assert_eq!(read().expect_err("test: held").code(), "VELES-010");
+}
+
 /// The control: with every named collection readable, the missing one is the
 /// answer.
 #[test]

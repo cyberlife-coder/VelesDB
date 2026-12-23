@@ -104,7 +104,7 @@ fn classify_statement(query: &Query) -> StatementType<'_> {
 /// The [`QueryOperationKind`] a read gate is asked about for each
 /// [`ReadAccess`]: one classification of a read, shared with every engine
 /// that decides from [`Query::gate_reads`].
-fn operation_kind(access: ReadAccess) -> QueryOperationKind {
+pub(super) fn operation_kind(access: ReadAccess) -> QueryOperationKind {
     match access {
         ReadAccess::VectorSearch => QueryOperationKind::VectorSearch,
         ReadAccess::TextSearch => QueryOperationKind::TextSearch,

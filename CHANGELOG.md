@@ -220,7 +220,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DESCRIBE` of its own collection runs. An operand, a self-join or a
   subquery written with the handle's own name or its `FROM`'s is retargeted
   as before; a `FROM` naming another collection that exists is refused
-  (a placeholder name no collection has stays usable). The core
+  (a placeholder name no collection has stays usable), once the read gate
+  has allowed the read of that name: a caller it denies gets the denial
+  (`VELES-037`) whether the collection exists or not. The core
   collection APIs also refuse an aggregation (pointing to
   `Database::execute_aggregate`) and any subquery, which only the database
   resolves; agent memory's `query_velesql` runs through them. Python
