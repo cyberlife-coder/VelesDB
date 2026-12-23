@@ -40,9 +40,11 @@ fn assert_capacity<T: std::fmt::Debug>(what: &str, result: velesdb_core::Result<
             Error::GuardRail {
                 kind: GuardRailKind::Capacity,
                 message,
-            } if message.contains("search.max_results")
+            } if message.contains("search.max_results (1000)")
+                && message.contains("ask for at most 1000")
+                && message.contains("raise search.max_results (at most 10000)")
         ),
-        "{what}: one error class naming search.max_results, got {error:?}"
+        "{what}: one error class naming search.max_results and its remedy, got {error:?}"
     );
 }
 

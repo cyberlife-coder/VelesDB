@@ -56,11 +56,22 @@ async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
     )
 }
 
-/// `body` is core's ceiling refusal: `VELES-027`, naming the ceiling.
-fn assert_ceiling_refusal(context: &str, status: StatusCode, body: &Value) {
+/// `message` names the ceiling `cap` it refuses above, and both ways out:
+/// asking for less, and raising it.
+fn assert_ceiling_remedy(context: &str, message: &str, cap: usize) {
+    for part in [
+        format!("search.max_results ({cap})"),
+        format!("ask for at most {cap}"),
+        "raise search.max_results (at most 10000) in the configuration".to_owned(),
+    ] {
+        assert!(message.contains(&part), "{context}: no {part:?}: {message}");
+    }
+}
+
+/// `body` is core's ceiling refusal: `VELES-027`, with its remedy.
+fn assert_ceiling_refusal(context: &str, status: StatusCode, body: &Value, cap: usize) {
     assert_eq!(body["code"], "VELES-027", "{context}: {status} {body}");
-    let message = body.to_string();
-    assert!(message.contains("search.max_results"), "{context}: {body}");
+    assert_ceiling_remedy(context, body["error"].as_str().unwrap_or_default(), cap);
 }
 
 /// A scroll page above the ceiling is core's refusal at every size: the
@@ -76,7 +87,7 @@ async fn a_scroll_page_above_the_ceiling_is_cores_refusal_at_every_size() {
             json!({"batch_size": batch_size}),
         )
         .await;
-        assert_ceiling_refusal(&format!("batch_size {batch_size}"), status, &body);
+        assert_ceiling_refusal(&format!("batch_size {batch_size}"), status, &body, 50);
     }
     let (status, body) = post(
         &app,
@@ -116,7 +127,7 @@ async fn a_scroll_without_a_batch_size_pages_within_the_ceiling() {
 }
 
 /// `body` is the database's refusal of a statement's `LIMIT` above its
-/// ceiling: `VELES-027` naming the ceiling, under the endpoint's `code`.
+/// ceiling of 1000: `VELES-027` with its remedy, under the endpoint's `code`.
 fn assert_statement_refusal(context: &str, status: StatusCode, body: &Value, code: &str) {
     assert_eq!(
         status,
@@ -125,10 +136,8 @@ fn assert_statement_refusal(context: &str, status: StatusCode, body: &Value, cod
     );
     assert_eq!(body["error"]["code"], code, "{context}: {body}");
     let message = body["error"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("VELES-027") && message.contains("search.max_results"),
-        "{context}: {body}"
-    );
+    assert!(message.contains("VELES-027"), "{context}: {body}");
+    assert_ceiling_remedy(context, message, 1000);
 }
 
 /// On a database the server serves, the database alone answers a statement's
@@ -172,12 +181,14 @@ async fn explain_answers_a_limit_as_the_database_does() {
         let (status, body) = post(&app, "/query/explain", explain(1001)).await;
         assert_eq!(status, StatusCode::OK, "analyze {analyze}: {body}");
         let (status, body) = post(&app, "/query/explain", explain(200_000)).await;
-        assert_v024(&format!("analyze {analyze}"), status, &body);
+        let remedy = "LIMIT 200000 asks for more; ask for at most 100000 rows (MAX_SELECT_LIMIT)";
+        assert_v024(&format!("analyze {analyze}"), status, &body, remedy);
     }
 }
 
-/// `body` is the validator's `V024`, answered as every other `V0xx` is.
-fn assert_v024(context: &str, status: StatusCode, body: &Value) {
+/// `body` is the validator's `V024`, answered as every other `V0xx` is: its
+/// message, and its `remedy` as the hint.
+fn assert_v024(context: &str, status: StatusCode, body: &Value, remedy: &str) {
     assert_eq!(
         status,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -190,7 +201,7 @@ fn assert_v024(context: &str, status: StatusCode, body: &Value) {
     );
     let message = error["message"].as_str().unwrap_or_default();
     assert!(message.starts_with("[V024]"), "{context}: {body}");
-    assert_ne!(error["hint"], "", "{context}: {body}");
+    assert_eq!(error["hint"], remedy, "{context}");
 }
 
 /// A page that holds its rows past row 100,000 is refused as any statement
@@ -199,6 +210,9 @@ fn assert_v024(context: &str, status: StatusCode, body: &Value) {
 async fn a_ranked_page_past_the_deepest_row_is_a_validation_error() {
     let (_dir, app) = ceiled_app(1000);
     let page = "LIMIT 10 OFFSET 99995";
+    let remedy = "OFFSET 99995 with LIMIT 10 reads past row 100000, the deepest row a \
+                  ranked, fused, reshaped or reordered page holds (MAX_SELECT_LIMIT): page \
+                  with a filter, or by id";
     for (uri, sql) in [
         ("/query", format!("SELECT * FROM c ORDER BY n {page}")),
         (
@@ -215,7 +229,43 @@ async fn a_ranked_page_past_the_deepest_row_is_a_validation_error() {
         ),
     ] {
         let (status, body) = post(&app, uri, json!({ "query": sql })).await;
-        assert_v024(&format!("{uri} {sql}"), status, &body);
+        assert_v024(&format!("{uri} {sql}"), status, &body, remedy);
+    }
+}
+
+/// Every refusal of the validator comes back with the remedy the validator
+/// gives for it, on each endpoint that runs or plans the statement.
+#[tokio::test]
+async fn a_validation_error_carries_the_validators_own_remedy() {
+    let (_dir, app) = ceiled_app(1000);
+    let near = "SELECT * FROM c WHERE vector NEAR $v";
+    for (sql, remedy) in [
+        ("SELECT similarity() FROM c WHERE n = 1".to_owned(), "NEAR"),
+        (format!("{near} WITH (mode = 'zzz')"), "'balanced'"),
+        (
+            format!("{near} WITH (ef_search = 1)"),
+            "between 16 and 4096",
+        ),
+        (
+            "SELECT * FROM c WHERE similarity(vector, $v) > 0.5 OR similarity(vector, $v) > 0.7"
+                .to_owned(),
+            "AND",
+        ),
+    ] {
+        let parsed = velesdb_core::velesql::Parser::parse(&sql).expect("test: parse");
+        let refusal = velesdb_core::velesql::QueryValidator::validate(&parsed)
+            .expect_err("test: the validator refuses it");
+        assert!(refusal.suggestion.contains(remedy), "{sql}: {refusal}");
+        for uri in ["/query", "/query/explain"] {
+            let request = json!({"query": sql, "params": {"v": [1.0, 0.0, 0.0, 0.0]}});
+            let (status, body) = post(&app, uri, request).await;
+            let context = format!("{uri} {sql}: {body}");
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{context}");
+            let error = &body["error"];
+            assert_eq!(error["code"], "VELESQL_VALIDATION_ERROR", "{context}");
+            assert_eq!(error["message"], refusal.to_string(), "{context}");
+            assert_eq!(error["hint"], refusal.suggestion, "{context}");
+        }
     }
 }
 
