@@ -99,6 +99,19 @@ fn a_base_search_is_the_base_reads_under_every_join() {
 
 /// A threshold on a joined side's field reads the joined row, and is not
 /// pushed below the join, where no evaluator scores it.
+/// A search a missing base row would satisfy, ANDed with one it cannot.
+#[test]
+fn one_search_that_rejects_a_missing_base_row_is_enough() {
+    for kind in ["RIGHT", "FULL"] {
+        let split = split(kind, "(vector NEAR $v OR d.x IS NULL) AND d.t MATCH 'a'");
+        assert_eq!(
+            split.base,
+            where_of("(vector NEAR $v OR x IS NULL) AND t MATCH 'a'")
+        );
+        assert!(split.needs_base_row, "{kind}");
+    }
+}
+
 #[test]
 fn a_joined_sides_similarity_holds_on_the_joined_row() {
     for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
