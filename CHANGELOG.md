@@ -3817,6 +3817,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in between. After: the snapshot keeps each node's edges in insertion
   order.
 
+- **A graph read no longer misses an acknowledged edge while the read
+  snapshot is rebuilt** (core, 2026-12-23). A thread that had just added
+  an edge could walk the graph and not find it, when another thread was
+  rebuilding the CSR snapshot: the rebuild cleared the "stale" flag before
+  it read the shards, so until it published, every reader took the
+  previous snapshot for a current one. In 8.2.0 a breadth-first traversal
+  could miss edges this way; the depth-first one reads the same snapshot
+  since this release. Two more cases lasted until the next write: an edge
+  written while `build_read_snapshot` ran was left out of both snapshots
+  and counted as included, so traversals, `get_neighbors` and
+  `outgoing_degree` missed it, and a node deleted with a degree read as 0
+  kept its edges; and of two overlapping rebuilds, the older could be
+  published last. After: writes raise one count, once their change is in
+  the shards and before they return; a snapshot carries the count read
+  before its shards were, and is used only while the two are equal.
+  One thread builds at a time, a traversal reads the shards meanwhile
+  instead of waiting, and `get_csr_snapshot` and `traverse_bfs_csr`,
+  which have no such fallback, wait for a snapshot that holds every write
+  acknowledged before the call.
+
 - **A vector write behind an unreplayable WAL survives the next open** (core,
   2026-12-13). A `vectors.wal` in which the scan from its first byte
   reaches no CRC-valid record — a pre-CRC legacy

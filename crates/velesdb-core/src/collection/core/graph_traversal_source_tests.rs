@@ -103,3 +103,116 @@ fn a_dfs_reads_the_csr_snapshot_as_a_bfs_does() {
         "the walk read the snapshot, which rebuilds it"
     );
 }
+
+/// The shard that holds the edges out of node 1 (a collection's store keeps
+/// node `n` in shard `n % 256`): once a build has read it, a new edge out of
+/// node 1 is missing from what it publishes.
+const SHARD_OF_NODE_1: usize = 1;
+
+/// A collection's traversal, from a node, under a config.
+type Traverse = fn(&Collection, u64, &TraversalConfig) -> Vec<TraversalResult>;
+
+/// Both walks of a collection.
+const WALKS: [Traverse; 2] = [
+    Collection::traverse_bfs_config,
+    Collection::traverse_dfs_config,
+];
+
+/// Writes `count` edges out of node 1, to nodes no other edge reaches.
+fn fan_out(collection: &Collection, count: u64) {
+    let store = &collection.graph.edge_store;
+    let first = store.max_edge_id().map_or(1, |id| id + 1);
+    for id in first..first + count {
+        let edge = GraphEdge::new(id, 1, 1_000 + id, "FAN").expect("test: valid edge");
+        store.add_edge(edge).expect("test: add edge");
+    }
+}
+
+/// How many nodes `walk` reaches one hop from node 1.
+fn fan_reached(collection: &Collection, walk: Traverse) -> usize {
+    walk(collection, 1, &hops(1, None, 10_000)).len()
+}
+
+/// A collection whose node 1 has 70 edges and whose CSR snapshot, holding
+/// none of them, is due for a rebuild.
+fn stale_fan() -> (Collection, TempDir) {
+    let (collection, temp) = chain_collection(0);
+    fan_out(&collection, 70);
+    assert!(
+        collection.graph.edge_store.csr_rebuild_due(),
+        "control: a traversal may rebuild"
+    );
+    (collection, temp)
+}
+
+/// Runs `act` once, when the build this observes has read node 1's shard.
+fn after_node_1(mut act: impl FnMut()) -> impl FnMut(usize) {
+    move |shard| {
+        if shard == SHARD_OF_NODE_1 {
+            act();
+        }
+    }
+}
+
+#[test]
+fn a_traversal_during_a_build_sees_every_acknowledged_write() {
+    for walk in WALKS {
+        let (collection, _temp) = stale_fan();
+        let mut during = Vec::new();
+        collection
+            .graph
+            .edge_store
+            .rebuild_csr_observed(after_node_1(|| {
+                during.push(fan_reached(&collection, walk));
+                fan_out(&collection, 1);
+                during.push(fan_reached(&collection, walk));
+            }));
+        assert_eq!(during, [70, 71], "written before, then during the build");
+        assert_eq!(fan_reached(&collection, walk), 71, "after the build");
+    }
+}
+
+#[test]
+fn a_write_during_build_read_snapshot_stays_seen() {
+    for walk in WALKS {
+        let (collection, _temp) = stale_fan();
+        let store = &collection.graph.edge_store;
+        store.build_read_snapshot_observed(after_node_1(|| fan_out(&collection, 1)));
+        assert_eq!(fan_reached(&collection, walk), 71);
+        assert!(!store.csr_is_authoritative(), "a build of 70 edges");
+        assert!(!store.has_read_snapshot(), "neither index holds the 71st");
+        assert_eq!(store.get_neighbors(1).len(), 71);
+        assert_eq!(store.outgoing_degree(1), 71);
+        assert_eq!(store.get_csr_snapshot().degree(1), 71);
+    }
+}
+
+#[test]
+fn an_older_build_never_replaces_a_newer_one() {
+    for walk in WALKS {
+        let (collection, _temp) = stale_fan();
+        let store = &collection.graph.edge_store;
+        store.rebuild_csr_observed(after_node_1(|| {
+            // Enough writes for the walk to want a build of its own, newer
+            // than the one under way.
+            fan_out(&collection, 70);
+            assert_eq!(fan_reached(&collection, walk), 140);
+        }));
+        assert_eq!(fan_reached(&collection, walk), 140);
+        assert_eq!(store.get_csr_snapshot().degree(1), 140);
+    }
+}
+
+/// Deleting a node asks its degree first: an index that missed the edges
+/// written during its build answered 0, and the edges outlived the node.
+#[test]
+fn a_node_linked_during_a_build_is_deleted_with_its_edges() {
+    let (collection, _temp) = chain_collection(3);
+    let store = &collection.graph.edge_store;
+    store.build_read_snapshot_observed(after_node_1(|| {
+        add_edge(&collection, 900, 257, 2, "LATE");
+    }));
+    assert_eq!(store.outgoing_degree(257), 1);
+    collection.delete(&[257]).expect("test: delete");
+    assert!(!store.contains_edge(900));
+}
