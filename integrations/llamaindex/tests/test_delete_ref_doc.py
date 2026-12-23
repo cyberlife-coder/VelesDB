@@ -81,3 +81,31 @@ def test_deleting_a_document_that_is_not_stored_deletes_nothing(make_store):
     store.delete("c1")  # a node of doc-1: not a document
 
     assert _stored(store) == ["c1", "solo"]
+
+
+def _every_stored_id(store):
+    ids, cursor = [], None
+    while True:
+        nodes, cursor = store.scroll(cursor=cursor)
+        ids.extend(node.node_id for node in nodes)
+        if cursor is None:
+            return ids
+
+
+def test_a_document_larger_than_a_deletion_batch_loses_every_node_and_no_other(make_store):
+    """2,001 nodes: two whole batches of deletions and one node more, among
+    the nodes of a neighbour document written between them."""
+    store = make_store()
+    store.add([_chunk("first", "doc-0")])
+    neighbours = ["first"]
+    for start in range(0, 2001, 500):
+        count = min(500, 2001 - start)
+        store.add([_chunk(f"big-{start + i}", "big") for i in range(count)])
+        store.add([_chunk(f"next-{start}", "big-2")])
+        neighbours.append(f"next-{start}")
+    assert len(_every_stored_id(store)) == 2001 + len(neighbours), "control"
+
+    store.delete("big")
+
+    assert sorted(_every_stored_id(store)) == sorted(neighbours)
+    assert store.get_collection_info()["point_count"] == len(neighbours)
