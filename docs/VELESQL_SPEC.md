@@ -4468,7 +4468,7 @@ query             = let_clause* (show_collections_stmt | describe_stmt
 
 show_collections_stmt = "SHOW" "COLLECTIONS" ;
 describe_stmt         = "DESCRIBE" ["COLLECTION"] identifier ;
-explain_stmt          = "EXPLAIN" compound_query ;
+explain_stmt          = "EXPLAIN" (match_query | select_edges_stmt | compound_query) ;
 
 (* ═══════════════════════════════════════════════════════ *)
 (* LET bindings (v3.2)                                    *)

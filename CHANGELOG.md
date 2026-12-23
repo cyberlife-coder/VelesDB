@@ -115,16 +115,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused with `VELES-002` by the plan, by EXPLAIN ANALYZE and by the
   statement text on every surface, through one core rule
   (`Query::ensure_reads_exist`, additive), where the plan used to name a
-  collection it could not read. WASM admits an `EXPLAIN` as it admits the
-  read (one admission), so it plans nothing it refuses to run: a scalar
-  subquery, which it does not resolve, is refused in the plan as in the
-  run. Plain EXPLAIN shows the planned path; EXPLAIN ANALYZE reports what
+  collection it could not read. A statement no engine runs, whatever its
+  parameters and rows, is refused by the plan as by the run (the entry
+  below), and WASM, which admits an `EXPLAIN` as it admits the read (one
+  admission), refuses in both a scalar subquery, which it does not
+  resolve. Plain EXPLAIN shows the planned path; EXPLAIN ANALYZE reports what
   ran beside it (`executed_filter_strategy`). Migration: run a write,
   `DESCRIBE` or `SHOW` through the query entry point (`execute_query`, REST
   `/query`, `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a
   caller that relied on EXPLAIN ANALYZE to perform a write performs it
   there; a WASM caller planning a statement with a scalar subquery runs the
   subquery first and passes its value as a parameter.
+
+- **BREAKING (core, REST, Python, WASM): a statement no engine runs is
+  refused before anything is read, by its run and by its `EXPLAIN` alike**
+  (core, every surface, 2026-12-23). `EXPLAIN` planned statements every run
+  refuses: a `NEAR_FUSED` beside another vector predicate or under `OR` /
+  `NOT`, two `SPARSE_NEAR` or one under `NOT`, a text `MATCH` AND-ed with a
+  ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` beside a
+  search that evaluates none or on a `MATCH`, a `GROUP BY` without an
+  aggregate function, a `JOIN … USING (a, b)`, a scalar subquery of several
+  columns, a `SELECT EDGES` predicate other than `=`. WASM ran two of them —
+  a `GROUP BY` without an aggregate function answered its groups, a `LET` on
+  a `MATCH` was ignored — and answered no row, over an empty collection, to
+  shapes its executor refuses once it reaches a row (a graph or full-text
+  `MATCH` predicate, `CONTAINS`, a geospatial predicate, a variable-length
+  relationship). It was so in 8.2.0. After: one core rule decides what the
+  statement alone does (`velesql::ensure_runnable`, additive), asked by the
+  run and the plan of every surface before the read gate and before any
+  collection is looked up, with the code and words the run gave
+  (`VELES-010`); WASM's one admission adds the shapes core runs and it does
+  not, for `executeQuery`, its `EXPLAIN` and `executeMatch`, whatever the
+  collection holds. What a run refuses for a value or for what a collection
+  holds — a missing parameter, a vector of another dimension, a missing
+  sparse index in core, a subquery returning several rows, a `MATCH` that
+  names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
+  lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
+  so fix the statement as for a run; in WASM, write `SELECT DISTINCT cat`
+  for a `GROUP BY cat` without an aggregate function (or add `COUNT(*)`),
+  drop the `LET` of a `MATCH`, and expect a refusal in place of an empty
+  answer for the shapes `docs/guides/WASM_VELESQL.md` lists as rejected.
 
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,
@@ -3283,17 +3313,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file. Anything else is now a usage error (exit 2).
 
 ### Fixed
-
-- **`EXPLAIN` in WASM refuses every shape its run refuses, and a run refuses
-  it whatever the collection holds** (WASM, 2026-12-22). `EXPLAIN` planned a
-  graph or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate,
-  a variable-length relationship, a `SPARSE_NEAR` on a store with no sparse
-  index, a `SELECT EDGES` predicate other than `=`, and other statements the
-  run then refused; and over an empty collection some of them ran and
-  answered no row. After: one admission decides a statement's shape before
-  a row is read, for the run, its `EXPLAIN` and `executeMatch`, with the same
-  code and words. A `NEAR` or a `similarity()` threshold over joined rows is
-  now refused as such, where the message named an internal dispatcher.
 
 - **A statement naming a collection that does not exist answers `VELES-002`
   when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
