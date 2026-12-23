@@ -39,6 +39,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use tempfile::TempDir;
 
+mod common;
+
 #[derive(Debug, Deserialize)]
 struct Fixture {
     dataset: Dataset,
@@ -79,7 +81,7 @@ fn load_fixture() -> Fixture {
 }
 
 fn velesdb_cmd() -> Command {
-    Command::cargo_bin("velesdb").expect("locate velesdb binary")
+    common::velesdb()
 }
 
 /// Builds the dataset on disk through the real CLI binary: one

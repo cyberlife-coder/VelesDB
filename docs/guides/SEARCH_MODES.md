@@ -309,19 +309,29 @@ Sparse vector: {42: 0.8, 156: 0.3, 891: 0.5}         (a few dimensions)
 
 ### Sparse Vector Format
 
-VelesDB stores sparse vectors as `(index, value)` pairs:
+A point, like a search request, carries a sparse vector in `sparse_vector` for
+the default index and in `sparse_vectors`, a map from index name to vector, for
+named ones (for example `"bm25"`, `"splade"`). Each vector is written in one
+of two forms:
 
 ```json
 {
-  "sparse_vector": {
-    "default": {42: 0.8, 156: 0.3, 891: 0.5, 2048: 0.1}
+  "sparse_vector": {"indices": [42, 156, 891, 2048], "values": [0.8, 0.3, 0.5, 0.1]},
+  "sparse_vectors": {
+    "splade": {"42": 0.8, "156": 0.3, "891": 0.5, "2048": 0.1}
   }
 }
 ```
 
-> **Note**: The REST API also accepts the parallel-array format (`{indices: [...], values: [...]}`) for backward compatibility.
+- the parallel-array form, `indices` (unsigned 32-bit integers) and `values` of
+  the same length;
+- the dict form, from each term index to its weight. The index is written as a
+  string, as a JSON key must be, and has to parse as an unsigned 32-bit
+  integer.
 
-Sparse vectors support **named vectors**: a point can have several named sparse vectors (for example `"bm25"`, `"splade"`).
+The default index has no name: it is the empty string, and an error shows it
+as `<default>`. A key named `"default"` in `sparse_vectors` is an index called
+`default`, not that one.
 
 ### Scoring
 
@@ -361,11 +371,29 @@ LIMIT 20
 
 ### REST API Example
 
+The REST examples of this guide run, in page order, on one collection: `docs`,
+of dimension 4 so that a vector can be written in full. A point carries its
+sparse vector beside the dense one, as a map from dimension to weight.
+
 ```bash
-curl -X POST http://localhost:8080/collections/docs/search/sparse \
+curl -X POST http://localhost:8080/collections \
+  -H "Content-Type: application/json" \
+  -d '{"name": "docs", "dimension": 4, "metric": "cosine"}'
+
+curl -X POST http://localhost:8080/collections/docs/points \
+  -H "Content-Type: application/json" \
+  -d '{"points": [
+    {"id": 1, "vector": [0.1, 0.2, 0.3, 0.4], "sparse_vector": {"42": 0.8, "156": 0.3},
+     "payload": {"title": "RUSTSEC-2025-0141 advisory"}},
+    {"id": 2, "vector": [0.4, 0.3, 0.2, 0.1], "sparse_vector": {"42": 0.5, "891": 0.5},
+     "payload": {"title": "Release notes"}}
+  ]}'
+
+# Sparse-only search
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
-    "sparse_vector": {42: 0.8, 156: 0.3, 891: 0.5},
+    "sparse_vector": {"42": 0.8, "156": 0.3, "891": 0.5},
     "top_k": 10
   }'
 ```
@@ -424,8 +452,8 @@ LIMIT 20 USING FUSION(strategy = 'rsf', dense_weight = 0.7, sparse_weight = 0.3)
 curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
   -d '{
-    "vector": [0.1, 0.2, 0.3, ...],
-    "sparse_vector": {42: 0.8, 156: 0.3},
+    "vector": [0.1, 0.2, 0.3, 0.4],
+    "sparse_vector": {"42": 0.8, "156": 0.3},
     "top_k": 10
   }'
 ```
@@ -436,7 +464,7 @@ When both the `vector` and `sparse_vector` fields are provided, VelesDB automati
 
 ```python
 results = coll.search_request(velesdb.SearchOptions(
-    vector=[0.1, 0.2, 0.3, ...],
+    vector=[0.1, 0.2, 0.3, 0.4],
     sparse_vector={42: 0.8, 156: 0.3},
     k=10
 ))
@@ -685,31 +713,34 @@ let results = collection.search_with_ef(&query_vector, 10, 4096)?;
 
 ### REST API
 
+On the `docs` collection created under
+[Sparse Vector Search](#rest-api-example):
+
 ```bash
 # Default mode (Balanced)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10}'
 
 # Custom ef_search
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "ef_search": 512}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "ef_search": 512}'
 
 # Mode via the "mode" parameter (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "accurate"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "accurate"}'
 
 # Custom ef_search via "mode" (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "custom:256"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "custom:256"}'
 
 # Adaptive ef_search via "mode" (v1.9.2)
-curl -X POST http://localhost:8080/collections/my_collection/search \
+curl -X POST http://localhost:8080/collections/docs/search \
   -H "Content-Type: application/json" \
-  -d '{"vector": [0.1, 0.2, ...], "top_k": 10, "mode": "adaptive:32:512"}'
+  -d '{"vector": [0.1, 0.2, 0.3, 0.4], "top_k": 10, "mode": "adaptive:32:512"}'
 ```
 
 ### VelesQL

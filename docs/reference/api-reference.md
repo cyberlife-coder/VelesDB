@@ -186,8 +186,10 @@ or non-finite) are rejected with `400`.
 **Example (metadata-only collection):**
 
 A `metadata_only` collection stores payload rows with no vectors and no HNSW
-index. It supports CRUD and VelesQL queries over the payload but not vector
-search. `dimension` is ignored and may be omitted.
+index. Its rows are written and read through VelesQL (`POST /query`: `INSERT`,
+`UPDATE`, `DELETE`, `SELECT`); the `/points` routes serve vector collections
+and answer `404` on it, and it has no vector search. `dimension` is ignored
+and may be omitted.
 
 ```json
 {
@@ -203,7 +205,7 @@ The `collection_type` field selects the runtime descriptor for the collection:
 | `collection_type` | Vectors / HNSW | Use case |
 |-------------------|----------------|----------|
 | `vector` (default) | Yes — HNSW index over `dimension`-d vectors | Semantic search, RAG, recommendations |
-| `metadata_only` | No | Reference tables, catalogs, payload-only stores; CRUD + VelesQL on payload, no vector search |
+| `metadata_only` | No | Reference tables, catalogs, payload-only stores; rows written and read through VelesQL, no vector search |
 | `graph` | Optional node embeddings (`dimension` may be null) + typed edges | Knowledge graphs, agentic memory, entity-relationship storage. Supply `graph_schema` for a strict schema; absent means schemaless |
 
 **Response (201 Created):**
@@ -386,24 +388,23 @@ Insert or update points (upsert).
 }
 ```
 
-**Metadata-only / payload upsert:**
+**Metadata-only collections:**
 
-For a `metadata_only` collection there are no vectors — upsert points carrying
-only `id` and `payload`, with an empty `vector`. The point is stored and is
-queryable via VelesQL over its payload, but is not added to any HNSW index.
-(In `metadata_only` collections, vector search is unavailable by design.)
+This route serves vector collections. On a `metadata_only` collection it
+answers `404` (`VELES-002`, "Collection not found") to a point sent with an
+empty `vector`, and a point with no `vector` field is refused before that
+(`422`). A row of such a collection is written with VelesQL:
 
-```json
-{
-  "points": [
-    {
-      "id": 1,
-      "vector": [],
-      "payload": {"sku": "A-100", "category": "books", "in_stock": true}
-    }
-  ]
-}
+```bash
+curl -X POST http://localhost:8080/v1/query \
+  -H "Content-Type: application/json" \
+  -d @- <<'EOF'
+{"query": "INSERT INTO catalog (id, sku, category, in_stock) VALUES (1, 'A-100', 'books', true)"}
+EOF
 ```
+
+`UPDATE catalog SET ... WHERE id = 1` and `DELETE FROM catalog WHERE id = 1`
+go through the same route.
 
 ### POST /collections/:name/points/raw
 
@@ -1333,9 +1334,9 @@ in the Points section.
 
 ## Property Indexes
 
-The three endpoints below address a **vector collection**. A graph collection
-or a metadata-only collection answers `404` (`VELES-002`, `Collection '<name>'
-not found`), as a name that does not exist does.
+The three `/indexes` routes serve vector collections only. On a graph or a
+metadata-only collection they answer `404` (`VELES-002`), as they do on a name
+no collection has.
 
 ### GET /collections/:name/indexes
 

@@ -55,13 +55,21 @@ try {
 # ============================================================================
 Write-Step "Check 2: Linting (clippy)"
 try {
-    # Mot pour mot le clippy strict de ci.yml (velesdb-python exclu : son
-    # harnais de test se lie a libpython).
-    cargo clippy --workspace --all-targets --features persistence,gpu,update-check `
+    # Les deux passes clippy strictes du job `lint` de ci.yml, tenues a
+    # l'identique par scripts/tests/test_local_command_contract.py : la
+    # premiere avec `gpu`, la seconde sans `gpu` et avec `internal-bench`
+    # (velesdb-python exclu : il se lie a libpython ; velesdb-node est linte
+    # avec le reste).
+    cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve `
         --exclude velesdb-python `
         -- -D warnings -D clippy::pedantic `
            -A clippy::missing_errors_doc -A clippy::missing_panics_doc 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Clippy failed" }
+    cargo clippy --workspace --all-targets --features persistence,update-check,internal-bench `
+        --exclude velesdb-python `
+        -- -D warnings -D clippy::pedantic `
+           -A clippy::missing_errors_doc -A clippy::missing_panics_doc 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Clippy (no gpu) failed" }
     Write-Success "Clippy OK"
 } catch {
     Write-Fail "Clippy found issues!"
@@ -277,7 +285,13 @@ if ($Quick) {
             # --test-threads=1 : plusieurs suites de ce depot partagent un
             # store sous flock et se declarent mutuellement en echec en
             # parallele. La CI le passe, cette copie ne le passait pas.
-            cargo test --all-features --workspace -- --test-threads=1 2>&1 | Out-Host
+            # Les features sont celles du contrat et non toutes a la fois : le
+            # workspace en a que la CI n'active jamais ensemble (`loom`,
+            # `bench-sift1m`). Les deux crates de binding sont exclues, comme
+            # dans les passes de test des workflows.
+            cargo test --workspace --features persistence,gpu,update-check `
+                --exclude velesdb-python --exclude velesdb-node `
+                -- --test-threads=1 2>&1 | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
             Write-Success "Tests OK"
         } catch {

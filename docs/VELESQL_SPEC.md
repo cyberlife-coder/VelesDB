@@ -1874,8 +1874,8 @@ LIMIT 10
 
 -- Average of two scores
 SELECT * FROM docs
-WHERE vector NEAR $v
-ORDER BY (vector_score + graph_score) / 2 DESC
+WHERE vector NEAR $v AND content MATCH 'machine learning'
+ORDER BY (vector_score + bm25_score) / 2 DESC
 LIMIT 10
 
 -- Boost similarity
@@ -1884,7 +1884,7 @@ WHERE vector NEAR $v
 ORDER BY similarity() * 2 + 1 ASC
 LIMIT 10
 
--- Hybrid: vector + BM25 + graph
+-- The fused score blended with the BM25 component
 SELECT * FROM docs
 WHERE vector NEAR $v AND content MATCH 'AI'
 ORDER BY 0.5 * similarity() + 0.5 * bm25_score DESC
@@ -1896,37 +1896,64 @@ literals, score variables, and `similarity()`.
 
 #### Score Variables
 
-| Variable | Source | When it holds its own component |
-|----------|--------|----------------|
-| `vector_score` | Dense vector similarity | `NEAR` clause present (with or without a metadata filter), a `similarity()` threshold, `ORDER BY similarity(field, $v)` on a row no search scored, a MATCH row `similarity()` scored |
-| `bm25_score` | BM25 full-text search | `MATCH` text clause present |
-| `sparse_score` | Sparse vector search | Never as a separate component: a `SPARSE_NEAR` row carries no breakdown (see below) |
-| `graph_score` | Reserved | Never: no search path populates it |
-| `fused_score` | The row's search score | Always — the fused score after `USING FUSION`, the primary score otherwise |
-| `similarity()` | Primary search score | Any search clause |
+A score variable reads what the engine recorded on the row, which is not
+always the score its name says. This section states what each one reads
+today, case by case.
 
-A row carries a per-component breakdown only when a dense search or a BM25
-search scored it. On such a row each component reads its own value, and a
-component the search did not produce reads `0`: in a hybrid query
-(`NEAR` + text `MATCH`), `vector_score` and `bm25_score` differ, each
-reflecting its branch before fusion.
+| Variable | Reads |
+|----------|-------|
+| `vector_score` | The dense similarity, on a row the engine tagged with one: a `NEAR` row (with or without a metadata filter or a text `MATCH`), a row a `similarity()` threshold scored, `ORDER BY similarity(field, $v)` on a row no search scored |
+| `bm25_score` | The BM25 score, on a row a text `MATCH` scored |
+| `sparse_score` | Never recorded as a component. On a `SPARSE_NEAR` row it reads the row's primary score, which is the sparse score |
+| `graph_score` | Reserved: no execution path computes a graph relevance score, and none is ever recorded |
+| `fused_score` | The row's primary score, fused or not |
+| `similarity()` | The row's primary score. Refused with `V006` in a statement that runs no vector search (a text `MATCH` alone, a metadata filter alone) |
 
-A row without a breakdown — a metadata match, a `SPARSE_NEAR` row, a
-`NEAR_FUSED` row, a graph `MATCH` row no `similarity()` scored — reads its
-primary score for **every** component variable. `ORDER BY vector_score DESC`
-on a `SPARSE_NEAR` query therefore sorts exactly as `ORDER BY sparse_score
-DESC` does.
+The engine records a component in two cases, and only those two: `vector_score`
+when a dense search scored the row, `bm25_score` when a text `MATCH` did. A
+`NEAR` beside a text `MATCH` records both, each with its own value before
+fusion. A row of any other origin carries no record: a `SPARSE_NEAR` row, a row
+fused from `NEAR` and `SPARSE_NEAR`, a `NEAR_FUSED` row, and every row a graph
+`MATCH` orders.
 
-| Query Type | `vector_score` | `bm25_score` | `sparse_score` | `graph_score` |
-|------------|----------------|--------------|-----------------|---------------|
-| NEAR only | Populated | 0 | 0 | 0 |
-| MATCH text only | 0 | Populated | 0 | 0 |
-| NEAR + MATCH | Populated | Populated | 0 | 0 |
-| SPARSE_NEAR | Primary score | Primary score | Primary score | Primary score |
-| MATCH (graph), no `similarity()` | Primary score | Primary score | Primary score | Primary score |
+A component variable is read from that record:
 
-`similarity()` and `fused_score` always return the row's search score,
-whatever produced it.
+- on a row that carries one, a component it does not hold reads `0`;
+- on a row that carries none, every component variable reads the row's
+  primary score, whatever its name.
+
+So on the rows of the second kind a variable reads a score it does not name:
+`vector_score` on a row fused from `NEAR` and `SPARSE_NEAR` is the fused score,
+not the dense one, and `graph_score` in a graph `MATCH` is the similarity
+score. This is tracked in
+[`TECH_DEBT_REGISTRY.md`](TECH_DEBT_REGISTRY.md#a-score-variable-reads-a-score-it-does-not-name).
+
+| Statement | `vector_score` | `bm25_score` | `sparse_score` | `graph_score` | `fused_score` |
+|-----------|----------------|--------------|----------------|---------------|---------------|
+| `NEAR` | Dense score | 0 | 0 | 0 | Dense score |
+| `similarity()` threshold | Dense score | 0 | 0 | 0 | Dense score |
+| Text `MATCH` | 0 | BM25 score | 0 | 0 | BM25 score |
+| `NEAR` + text `MATCH` | Dense score | BM25 score | 0 | 0 | Fused score |
+| `SPARSE_NEAR` | Sparse score | Sparse score | Sparse score | Sparse score | Sparse score |
+| `NEAR` + `SPARSE_NEAR` | Fused score | Fused score | Fused score | Fused score | Fused score |
+| `NEAR_FUSED` | Fused score | Fused score | Fused score | Fused score | Fused score |
+| No search clause | 0 | 0 | 0 | 0 | 0 |
+| Graph `MATCH` with a `similarity()` condition | Similarity score | Similarity score | Similarity score | Similarity score | Similarity score |
+| Graph `MATCH` without one | 0 | 0 | 0 | 0 | 0 |
+
+The two graph rows are what a variable reads inside an arithmetic expression
+(`ORDER BY 0.5 * vector_score + 0.01 * year DESC`), the only place a graph
+`MATCH` accepts one: a variable alone (`ORDER BY graph_score DESC`) is refused
+there with `V015`, for every variable of the table. In a `SELECT` the variable
+alone ranks by the score of its cell, and rows that tie on it come back by id.
+
+The `SearchResult` a graph `MATCH` returns from the core API is scored apart
+from that: it carries its `similarity()` score with a `vector_score` component
+when the statement has a `similarity()` condition, and `1 / (depth + 1)` with
+no component otherwise. No `ORDER BY` reads either.
+
+`crates/velesdb-core/tests/score_variable_doc_table.rs` runs one statement per
+row of the table and fails when the row and the engine disagree.
 
 ---
 
@@ -2004,11 +2031,14 @@ text, and scalar-filter SELECTs.
 ##### Ordering by a built-in score on the excluded shapes
 
 These shapes reject only the `LET ... = ...` clause, but `ORDER BY` still runs
-in their own finalization. A **bare** built-in score variable in `ORDER BY`
-(`vector_score`, `bm25_score`, `sparse_score`, `graph_score`, `fused_score`)
-ranks by that component score, resolved from the result's component breakdown —
-identical to the arithmetic form. (An absent component defaults to `0` on a
-tagged result, per the score-variable rules above.)
+in their own finalization. On the three `SELECT` shapes a **bare** built-in
+score variable in `ORDER BY` (`vector_score`, `bm25_score`, `sparse_score`,
+`graph_score`, `fused_score`) ranks by the score the arithmetic form reads
+(see the table of [Score Variables](#score-variables): on a `SPARSE_NEAR` or
+`NEAR_FUSED` row every one of them reads the row's primary score, and a row
+of an exhaustive `similarity()` scan is tagged as a `similarity()` threshold
+row is). A graph `MATCH` refuses the bare form with `V015` and accepts the
+variable inside an arithmetic expression.
 
 ```sql
 -- Ranks by sparse score (bare and arithmetic forms are equivalent):
@@ -4061,14 +4091,19 @@ an infinity has no JSON form, so no literal stands for one.
 
 ### Score Variables (for ORDER BY and LET)
 
-| Variable | Source | When Populated |
-|----------|--------|----------------|
-| `vector_score` | HNSW dense search | NEAR clause present |
-| `bm25_score` | Full-text BM25 | MATCH text clause present |
-| `sparse_score` | Sparse vector search | Reads the row's primary score: a SPARSE_NEAR row carries no breakdown |
-| `graph_score` | Reserved | Never populated: `0` beside a breakdown, the primary score without one |
-| `fused_score` | The row's search score | Always |
-| `similarity()` | Primary search score | Any search clause |
+| Variable | Reads |
+|----------|-------|
+| `vector_score` | The dense similarity, on a row a dense search scored |
+| `bm25_score` | The BM25 score, on a row a text `MATCH` scored |
+| `sparse_score` | Never recorded as a component; on a `SPARSE_NEAR` row it reads the primary (sparse) score |
+| `graph_score` | Reserved, never recorded |
+| `fused_score` | The row's primary score, fused or not |
+| `similarity()` | The row's primary score; refused (`V006`) where no vector search runs |
+
+On a row the engine tagged with no component (`SPARSE_NEAR`, `NEAR` +
+`SPARSE_NEAR`, `NEAR_FUSED`, a graph `MATCH`), every component variable reads
+the row's primary score: see [Score Variables](#score-variables) for the table
+by statement.
 
 The rule is in [Score Variables](#score-variables): a component reads its own
 value, or `0`, only on a row a dense or BM25 search scored; any other row

@@ -1,6 +1,6 @@
-# Migrating to VelesDB 7.0.0
+# Migrating to VelesDB 7.0.0 <!-- veles:history -->
 
-VelesDB 7.0.0 is versioned **MAJOR** because several requests that used to
+VelesDB 7.0.0 is versioned **MAJOR** because several requests that used to <!-- veles:history -->
 succeed with an input silently ignored now fail, and two Rust items changed
 shape. Every break below is either a compile error or an explicit error
 response: none changes a result you already read correctly.

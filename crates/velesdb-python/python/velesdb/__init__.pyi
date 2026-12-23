@@ -1910,8 +1910,10 @@ class StreamingConfig:
     Args:
         max_depth: Maximum traversal depth (default: core's
             ``DEFAULT_MAX_DEPTH``, 3)
-        max_visited: Visited-set memory bound, and the result cap when
-            ``limit`` is unset (default: 10000)
+        max_visited: The result cap when ``limit`` is unset (default: 10000).
+            For ``traverse_bfs_streaming`` it is also the size of the visited
+            set core tracks before it deduplicates on its parent map alone;
+            it bounds no memory.
         relationship_types: Optional filter by relationship types
         limit: Result cap (default: None = ``max_visited``)
         deadline_ms: Wall-clock budget in milliseconds; when it expires the
@@ -2101,7 +2103,8 @@ class GraphStore:
 
         One result per node reached, in depth-first order, describing the
         edge that reached it; ``limit`` caps the results, as for
-        :meth:`traverse_bfs`, and ``timeout_ms`` bounds the wall-clock time.
+        :meth:`traverse_bfs`, but not what is read: the ``max_depth``
+        neighbourhood is, unless ``timeout_ms`` ends it first.
         """
         ...
 
@@ -2344,7 +2347,8 @@ class _GraphCollectionMembers:
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Perform DFS traversal from a source node (``min_depth`` and
-        ``timeout_ms`` as for :meth:`traverse_bfs`)."""
+        ``timeout_ms`` as for :meth:`traverse_bfs`). ``limit`` caps the
+        results, not what is read: the ``max_depth`` neighbourhood is."""
         ...
 
     def traverse_bfs_parallel(

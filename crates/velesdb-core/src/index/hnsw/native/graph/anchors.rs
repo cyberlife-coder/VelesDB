@@ -88,27 +88,18 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ) -> bool {
         let mut owner = parent;
         for depth in 0..=MAX_ANCHOR_DESCENT {
+            // Reports whether the list changed: an edge already held, or a
+            // descent, stamps nothing.
             let placement = base.with_neighbors_mut(owner, |list| {
-                if !list.contains(&child) {
-                    if list.len() >= self.max_connections_0 {
-                        match self.farthest_unprotected(owner, list, vectors, base) {
-                            Some(evict) => {
-                                list.swap_remove(evict);
-                            }
-                            None if depth < MAX_ANCHOR_DESCENT => {
-                                if let Some(next) =
-                                    Self::spread_protected_child(owner, list, child, base)
-                                {
-                                    return Placement::Descend(next);
-                                }
-                            }
-                            None => {}
-                        }
+                let added = !list.contains(&child);
+                if added {
+                    if let Some(next) = self.make_room(owner, list, child, depth, vectors, base) {
+                        return (Placement::Descend(next), false);
                     }
                     list.push(child);
                 }
                 base.set_anchor(child, owner);
-                Placement::Linked
+                (Placement::Linked, added)
             });
             match placement {
                 Some(Placement::Linked) => return true,
@@ -117,6 +108,35 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             }
         }
         false
+    }
+
+    /// Makes room for `child` in `owner`'s `list` once it is full: evicts
+    /// the farthest entry not anchored to `owner`, or, when every entry is
+    /// protected and the descent at `depth` may go on, leaves the list as it
+    /// is and returns the protected child to descend to. Past the last level
+    /// it evicts nothing, and the list grows by one.
+    fn make_room(
+        &self,
+        owner: NodeId,
+        list: &mut Vec<NodeId>,
+        child: NodeId,
+        depth: usize,
+        vectors: &ContiguousVectors,
+        base: &Layer,
+    ) -> Option<NodeId> {
+        if list.len() < self.max_connections_0 {
+            return None;
+        }
+        match self.farthest_unprotected(owner, list, vectors, base) {
+            Some(evict) => {
+                list.swap_remove(evict);
+                None
+            }
+            None if depth < MAX_ANCHOR_DESCENT => {
+                Self::spread_protected_child(owner, list, child, base)
+            }
+            None => None,
+        }
     }
 
     /// The entry of `owner`'s list anchored to `owner` where
@@ -237,23 +257,24 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// that. An empty list marks a slot no node was linked into, and it stays
     /// out.
     pub(in crate::index::hnsw::native) fn rebuild_anchors(&self) {
-        let layers = self.layers.read();
-        let Some(base) = layers.first() else {
-            return;
-        };
-        let reached = self.walk_base_from_entry_point(base, |parent, node| {
-            base.set_anchor(node, parent);
+        let lost = self.with_layers_read(|layers| {
+            let base = layers.first()?;
+            let reached = self.walk_base_from_entry_point(base, |parent, node| {
+                base.set_anchor(node, parent);
+            });
+            let lost: Vec<NodeId> = reached
+                .iter()
+                .enumerate()
+                .filter(|&(node, &seen)| {
+                    !seen && base.with_neighbors(node, |list| !list.is_empty()) == Some(true)
+                })
+                .map(|(node, _)| node)
+                .collect();
+            Some(lost)
         });
-        let lost: Vec<NodeId> = reached
-            .iter()
-            .enumerate()
-            .filter(|&(node, &seen)| {
-                !seen && base.with_neighbors(node, |list| !list.is_empty()) == Some(true)
-            })
-            .map(|(node, _)| node)
-            .collect();
-        drop(layers);
-        self.anchor_pending(lost);
+        if let Some(lost) = lost {
+            self.anchor_pending(lost);
+        }
     }
 
     /// Walks the base layer breadth-first from the entry point, reporting each
@@ -291,12 +312,13 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     #[cfg(test)]
     #[must_use]
     fn unreachable_among(&self, nodes: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
-        let layers = self.layers.read();
-        let Some(base) = layers.first() else {
+        let reached = self.with_layers_read(|layers| {
+            let base = layers.first()?;
+            Some(self.walk_base_from_entry_point(base, |_, _| {}))
+        });
+        let Some(reached) = reached else {
             return nodes.into_iter().collect();
         };
-        let reached = self.walk_base_from_entry_point(base, |_, _| {});
-        drop(layers);
         nodes
             .into_iter()
             .filter(|&node| !reached.get(node).copied().unwrap_or(false))

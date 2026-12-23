@@ -5,6 +5,9 @@
 # toolchain, cargo-installs the binary from crates.io, talks to it via HTTP".
 
 set -euo pipefail
+# The scenario times an install and a hello-world, not the update check the
+# server sends at start: keep the run offline, as demos/cli-demo.sh does.
+export VELESDB_NO_UPDATE_CHECK=1
 
 START=$(date +%s.%N)
 

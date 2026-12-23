@@ -159,25 +159,30 @@ impl Collection {
             .collect())
     }
 
-    /// Every hit of `query` on the sparse index `index_name`, scored under
+    /// Every hit of `query`, in its normal form ([`SparseVector::normal_form`]:
+    /// every sparse search ends here, so none reads an unpaired or non-finite
+    /// query), on the sparse index `index_name`, scored under
     /// `sparse_indexes`' read guard alone, but those `filter`'s prefilter
     /// bitmap rules out ([`Collection::ranked_within_prefilter`]).
     ///
     /// # Errors
     ///
-    /// Returns an error if the named sparse index does not exist.
+    /// Returns [`Error::InvalidVector`] if `query`'s arrays are unpaired or a
+    /// weight is not finite, or an error if the named sparse index does not
+    /// exist.
     fn sparse_ranked(
         &self,
         index_name: &str,
         query: &SparseVector,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<Ranked> {
+        let query = query.normal_form()?;
         let indexes = self.query.sparse_indexes.read();
         let index = indexes
             .get(index_name)
             .ok_or_else(|| Error::sparse_index_not_found(index_name))?;
         let mut scored = Vec::new();
-        sparse_scores(index, query, |doc_id, score| scored.push((doc_id, score)));
+        sparse_scores(index, &query, |doc_id, score| scored.push((doc_id, score)));
         drop(indexes);
         Ok(self.ranked_within_prefilter(scored, filter))
     }

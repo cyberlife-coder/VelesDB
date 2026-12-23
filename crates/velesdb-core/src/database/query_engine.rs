@@ -510,18 +510,17 @@ impl Database {
         decisions: &GateDecisions,
         caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
-        // Asked of the resolved statement too: a value a subquery returned
-        // can make a HAVING no threshold compares with.
         crate::velesql::ensure_runnable(query)?;
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_query_gated(
-                &rewritten,
-                params,
-                probe,
-                decisions,
-                PlanCaching::Skip,
-            );
-        }
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        let (query, caching) = match &resolved {
+            Some(resolved) => {
+                // Asked of the resolved statement too: a value a subquery
+                // returned can make a HAVING no threshold compares with.
+                crate::velesql::ensure_runnable(resolved)?;
+                (resolved, PlanCaching::Skip)
+            }
+            None => (query, caching),
+        };
         let authorized = self.admit_statement(query, params, decisions)?;
         let mut results =
             self.execute_query_inner(&authorized, params, probe, decisions, caching)?;

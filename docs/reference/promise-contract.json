@@ -5814,18 +5814,6 @@
       "last_updated": "2026-11-03"
     },
     {
-      "id": "agents_perf_smoke_regression_bound",
-      "file": "AGENTS.md",
-      "must_contain": "a 15% regression comparison",
-      "validation_command": "the perf-smoke job in .github/workflows/ci.yml",
-      "executable": false,
-      "source": "the perf-smoke job's regression bound, stated where the job is described — a configured threshold, not a measured figure.",
-      "measured_on": "n/a",
-      "measured_machine": "n/a",
-      "measured_version": "n/a",
-      "last_updated": "2026-11-03"
-    },
-    {
       "id": "architecture_canonical_path_claim",
       "file": "ARCHITECTURE.md",
       "must_contain": "canonical 450 µs p50 latency claim",

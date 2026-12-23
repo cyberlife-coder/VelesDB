@@ -152,6 +152,9 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// The O(M) scan-based eviction was chosen for construction throughput.
     /// Recall quality is enforced by tests: >= 0.80 in unit tests (1K vectors),
     /// >= 0.90 at 100K scale.
+    ///
+    /// The write reports whether it changed the list: an edge already
+    /// present, or an eviction that keeps the list, stamps nothing.
     #[inline]
     fn connect_back_with_pruning(
         &self,
@@ -172,14 +175,14 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         // Reason: backward-connection write path; bounds check elided after assert.
         let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
 
-        let _ = layers[layer].with_neighbors_mut(neighbor, |neighbors| {
+        layers[layer].update_neighbors(neighbor, |neighbors| {
             if neighbors.contains(&new_node) {
-                return;
+                return false;
             }
 
             if neighbors.len() < max_conn {
                 neighbors.push(new_node);
-                return;
+                return true;
             }
 
             debug_assert!(
@@ -203,7 +206,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 new_dist,
                 vectors,
                 is_protected,
-            );
+            )
         });
     }
 
@@ -213,7 +216,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ///
     /// Entries `is_protected` names are never candidates: each is some node's
     /// anchor edge, possibly its last in-edge (#2259). When every entry is
-    /// protected, `new_node` is not added here.
+    /// protected, `new_node` is not added here. Returns whether the list
+    /// changed.
     ///
     /// Rationale: replacing the neighbor most similar to `new_node` preserves
     /// directional coverage. The alpha condition (`alpha * new_dist`) ensures
@@ -227,7 +231,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         new_dist: f32,
         vectors: &crate::perf_optimizations::ContiguousVectors,
         is_protected: impl Fn(NodeId) -> bool,
-    ) {
+    ) -> bool {
         debug_assert!(
             new_node < vectors.len(),
             "new_node {new_node} out of bounds (len {})",
@@ -264,23 +268,20 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 closest_to_new = Some((i, d_to_new));
             }
         }
-        let (Some((worst_idx, worst_dist)), Some((closest_to_new_idx, closest_to_new_dist))) =
-            (worst, closest_to_new)
-        else {
-            return;
-        };
-
         // Strategy: if new_node is closer to the owner than the farthest neighbor,
         // evict the neighbor most redundant with new_node (closest to it).
         // Otherwise fall back to standard farthest-eviction.
-        if new_dist < worst_dist {
-            let evict_idx = if self.alpha * new_dist <= closest_to_new_dist {
-                closest_to_new_idx // Diverse: evict the most redundant
-            } else {
-                worst_idx // Not diverse enough: evict the farthest
-            };
-            neighbors.swap_remove(evict_idx);
-            neighbors.push(new_node);
+        match (worst, closest_to_new) {
+            (Some((worst_idx, worst_dist)), Some((closest_idx, closest_dist)))
+                if new_dist < worst_dist =>
+            {
+                let diverse = self.alpha * new_dist <= closest_dist;
+                // Diverse: evict the most redundant; else evict the farthest.
+                neighbors.swap_remove(if diverse { closest_idx } else { worst_idx });
+                neighbors.push(new_node);
+                true
+            }
+            _ => false,
         }
     }
 }

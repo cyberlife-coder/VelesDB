@@ -183,6 +183,120 @@ across all three kinds. The distinct public surfaces (`VectorCollection` /
 `GraphCollection` / `MetadataCollection`) already provide kind-scoped APIs; the
 shared backing store is a deliberate, honest design choice, not residual debt.
 
+## A score variable reads a score it does not name
+
+**Finding.** VelesQL has five score variables (`vector_score`, `bm25_score`,
+`sparse_score`, `graph_score`, `fused_score`). The engine records a component
+on a row in two cases only, `vector_score` for a dense search and `bm25_score`
+for a text `MATCH`, and `ScoreContext::resolve_variable`
+(`crates/velesdb-core/src/velesql/score_context.rs`) gives the row's primary
+score to every component variable of a row that carries no record. Three kinds
+of rows are in that case and answer a name with another score:
+
+| Rows | What every component variable reads | Where the record is lost |
+|------|-------------------------------------|--------------------------|
+| Fused from `NEAR` and `SPARSE_NEAR` | the fused score, `vector_score` and `sparse_score` included | the fusion builds untagged results (`collection/search/query/hybrid_sparse.rs`) |
+| `NEAR_FUSED` | the fused score | `fused_dispatch.rs` routes to `multi_query_search`, which returns untagged results |
+| Ordered by a graph `MATCH` (arithmetic `ORDER BY`) | the `similarity()` score, or `0` when the statement has none; `graph_score` and `bm25_score` included | `match_exec/order_by.rs` builds its context with `ScoreContext::new`, which carries no component |
+
+On a `SPARSE_NEAR` row the same fallback makes `sparse_score` read the sparse
+score, which is the one case where it gives the expected value; `vector_score`
+and `bm25_score` read it too.
+
+**Mitigation in place.** `docs/VELESQL_SPEC.md` (Score Variables) prints what
+each variable reads for each kind of statement, and
+`crates/velesdb-core/tests/score_variable_doc_table.rs` holds that table to the
+engine, so a change of behaviour and the page move together.
+
+**Remediation.** A core change, outside the documentation branch that
+registered this entry: tag fused rows with the components that went into the
+fusion (`vector_score`, and a recorded `sparse_score`), give the graph `MATCH`
+ordering the row's real components, and decide what a variable with no
+component on the row is: `0` everywhere, or a refusal at validation, as the
+bare form already is in a graph `MATCH` (`V015`). The table of the spec and
+its test then change in the same pull request.
+
+**Status: OPEN.**
+
+---
+
+## Contract rules held by review — six rules no CI job checks
+
+**Finding.** `AGENTS.md` lists six rules under "Held by review": a pull
+request that breaks one still gets a green `CI Success`, the one required
+check of `develop` and `main`.
+
+| Rule | What reports on it today | What does not |
+|------|--------------------------|---------------|
+| Cyclomatic complexity ≤ 8 | Codacy Cloud, on each pull request | its verdict is not an input of `CI Success` |
+| Function NLOC ≤ 50 | Codacy Cloud, on each pull request | same |
+| Code duplication < 2% | Codacy Cloud; jscpd in `scripts/local-ci.ps1` | no job runs jscpd |
+| File NLOC ≤ 500 | nothing (the measure below was taken by hand) | the `lint` job holds a 1000-line budget (`scripts/check-file-budgets.py`), not this one |
+| No std clock in wasm-reachable code | the wasm-bindgen suites of `wasm-check`, on the paths they execute | a call on a path no suite runs |
+| Locks: `parking_lot` only in production code | nothing | no job greps for `std::sync` locks |
+
+**Mitigation in place.** The rules are stated apart from the CI-enforced list,
+so that list is what its title says, and
+`scripts/tests/test_local_command_contract.py` refuses a rule in the enforced
+list that names no job `CI Success` needs.
+
+**Remediation.** A rule leaves this entry when a job that `CI Success` reads
+fails on a breach of it — a lizard pass for the three size and complexity
+rules, a duplication pass, a source check for the clock and for the lock
+crate — and its bullet in `AGENTS.md` then moves to the enforced list with the
+name of that job. Until then the entry stays open: these are rules a merge can
+break unseen.
+
+**Status: OPEN.**
+
+---
+
+## Production files over 500 NLOC
+
+**Finding.** The contract's target is 500 NLOC per production file, and no
+job measures it. Measured on 2026-12-14 with lizard 1.26.1 over the 924 Rust
+files tracked under `crates/*/src` that are not test files (`*_tests.rs`,
+`*_test.rs`, `tests.rs`, a `tests/` directory, `test_*.rs`): 19 files are over
+the target. Eight of them sit under an exclusion of
+[`.codacy.yml`](../.codacy.yml) — the global `exclude_paths`, or the list of
+its Lizard engine — and eleven under none.
+
+| File | NLOC | Exclusion in `.codacy.yml` |
+|------|------|----------------------------|
+| `crates/tauri-plugin-velesdb/src/commands.rs` | 669 | Lizard list: `crates/tauri-plugin-velesdb/src/**` |
+| `crates/velesdb-core/src/index/hnsw/native/graph_io.rs` | 605 | Lizard list, by path |
+| `crates/velesdb-core/src/collection/core/lifecycle.rs` | 586 | — |
+| `crates/velesdb-core/src/agent/memory_helpers.rs` | 584 | — |
+| `crates/velesdb-node/src/lib.rs` | 567 | — |
+| `crates/velesdb-core/src/simd_native/x86_avx512.rs` | 563 | global list: `crates/velesdb-core/src/simd_native/**` |
+| `crates/velesdb-memory/src/context/memory_bridge_compile.rs` | 555 | — |
+| `crates/velesdb-python/src/collection/search.rs` | 554 | global list: `crates/velesdb-python/**` |
+| `crates/velesdb-memory/src/context/segment.rs` | 551 | — |
+| `crates/velesdb-python/src/agent.rs` | 549 | global list: `crates/velesdb-python/**` |
+| `crates/velesdb-core/src/agent/semantic_memory.rs` | 537 | — |
+| `crates/velesdb-memory/src/service_graph_wiring.rs` | 528 | — |
+| `crates/velesdb-memory/src/mcp.rs` | 520 | — |
+| `crates/velesdb-wasm/src/velesql_match.rs` | 518 | global list: `crates/velesdb-wasm/**` |
+| `crates/velesdb-memory/src/service.rs` | 517 | — |
+| `crates/velesdb-migrate/src/connectors/redis.rs` | 513 | Lizard list: `crates/velesdb-migrate/src/**` |
+| `crates/velesdb-cli/src/repl_collection_cmds.rs` | 511 | Lizard list: `crates/velesdb-cli/src/**` |
+| `crates/velesdb-memory/src/storage.rs` | 503 | — |
+| `crates/velesdb-core/src/velesql/validation.rs` | 501 | — |
+
+**Mitigation in place.** `scripts/check-file-budgets.py`, in the `lint` job,
+refuses a production file that crosses 1000 lines and any growth of one
+already over. That budget is twice the target and counts lines, not NLOC:
+it says nothing of a file between the two, which is how the list reached
+nineteen unseen.
+
+**Remediation.** Split by concern when a file of the list is next changed for
+another reason; two files once on it (`velesdb-server/src/config.rs`,
+`velesdb-migrate/src/pipeline.rs`) are under the target today (393 and 477
+NLOC by the same measure). The list is a measure, not a gate: re-measure it
+with lizard before quoting it.
+
+**Status: OPEN.**
+
 ---
 Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
 

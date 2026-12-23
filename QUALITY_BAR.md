@@ -12,17 +12,17 @@ These gates are not aspirational. They are enforced via CI workflows, scripts, a
 
 | # | Gate | Threshold | Enforced by |
 |---|------|-----------|-------------|
-| 1 | **Recall@10** | ≥ 0.95 (10K, CI on search-path PRs) ; ≥ 0.90 (100K, manual `#[ignore]` test) | `cargo test test_recall` + the `perf-gate-e2e` job in `CI Success`; 100K floor run manually (see Gate 1) |
-| 2 | **End-to-end search latency p50** | ≤ 450 µs (10K/384D, WAL ON, recall ≥ 96%) | `python benchmarks/velesdb_benchmark.py --recall` + perf-smoke CI gate |
+| 1 | **Recall@10** | ≥ 0.95 (10K, CI on search-path PRs) ; ≥ 0.90 (100K, `#[ignore]` test run nightly) | the `test_recall` suites (command under Gate 1) + the `perf-gate-e2e` job in `CI Success`; 100K floor by the scheduled `recall-100k-rust` job of `perf-gate-e2e.yml`, outside `CI Success` (see Gate 1) |
+| 2 | **End-to-end search latency p50** | ≤ 450 µs (10K/384D, WAL ON, recall ≥ 96%) | `python benchmarks/velesdb_benchmark.py --recall` on the reference machine; in CI the `perf-gate-e2e` job holds a looser sanity bound on search-path PRs (see Gate 2) |
 | 3 | **No `.unwrap()` in production code** | Zero | `scripts/check_prod_unwraps.py` in CI |
 | 4 | **No `unsafe` without `// SAFETY:` comment** | Zero | `scripts/verify_unsafe_safety_template.py` in CI |
-| 5 | **Cyclomatic complexity** | ≤ 8 per function | Codacy Cloud (blocking) |
-| 6 | **Function NLOC** | ≤ 50 | Codacy Cloud (blocking) |
-| 7 | **Code duplication** | < 2% per language | jscpd in `scripts/local-ci.ps1` + Codacy |
+| 5 | **Cyclomatic complexity** | ≤ 8 per function | Codacy Cloud, outside `CI Success`: held by review |
+| 6 | **Function NLOC** | ≤ 50 | Codacy Cloud, outside `CI Success`: held by review |
+| 7 | **Code duplication** | < 2% per language | jscpd in `scripts/local-ci.ps1` + Codacy Cloud, outside `CI Success`: held by review |
 
-A pull request that breaks any of these gates **cannot be merged**. There are no waivers without a documented exception added to this file.
+A pull request that breaks gate 1, 3 or 4 **cannot be merged**. Gate 2 is held in two places: a search-path pull request whose p50 exceeds the sanity bound of the `perf-gate-e2e` job cannot be merged either, and the threshold of the table, which a hosted runner cannot measure, is checked on the reference machine before a release (see Gate 2), not by a check on the pull request. Gates 5, 6 and 7 are measured outside `CI Success` and held by review: a pull request breaking one is not stopped by a check. There are no waivers without a documented exception added to this file.
 
-**How "cannot be merged" is enforced:** both `develop` and `main` carry GitHub branch protection requiring the **`CI Success`** status check; force pushes are disabled on both branches. `CI Success` is a summary job, and the authoritative list of what it gates is its own `needs:` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — read it there rather than trusting a copy. It currently stands at **29 entries, of which 28 are blocking** — `sonarcloud` is listed in `needs:` but deliberately not read by the chain, so it reports without gating: the build-and-test layer (lint, tests, security/cargo-deny, semver checks, hygiene, WASM, the memory feature matrix, the internal-bench and drop-tightening checks, OpenAPI drift, VelesQL conformance, perf-smoke, the SIFT1M bench and fuzz compile checks, the public trait API surface, the `perf-gate-e2e` run, the Python SDK and integrations, both Node binding suites) *and* the governance layer that polices this contract itself (`gate-contracts`, `doc-contract`, `promise-contract`, `mcp-doc-contract`, `production-gates`, `propagation-guard`, `binary-size`, `pr-governance`). This sentence used to enumerate eight of them, which read as the whole set and was not: the thirteen it omitted were, almost exactly, the guards. Gates 5–6 are enforced by Codacy Cloud; the official register of per-file complexity exceptions (each with a written rationale) is [`.codacy.yml`](.codacy.yml) — the bar is ≤ 8 / ≤ 50 everywhere outside that explicit whitelist. Gate 7 runs in `scripts/local-ci.ps1` and Codacy rather than as a GitHub Actions job.
+**How "cannot be merged" is enforced:** both `develop` and `main` carry GitHub branch protection requiring the **`CI Success`** status check; force pushes are disabled on both branches. `CI Success` is a summary job, and the authoritative list of what it gates is its own `needs:` in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — read it there rather than trusting a copy. Every entry is blocking but one — `sonarcloud` is listed in `needs:` but deliberately not read by the chain, so it reports without gating. No count is given here: the one this sentence carried fell behind the list when a job was added. The entries are the build-and-test layer (lint, tests, security/cargo-deny, semver checks, hygiene, WASM, the mobile cross-build, the memory feature matrix, the internal-bench and drop-tightening checks, OpenAPI drift, VelesQL conformance, perf-smoke, the SIFT1M bench and fuzz compile checks, the public trait API surface, the `perf-gate-e2e` run, the Python SDK and integrations, both Node binding suites) *and* the governance layer that polices this contract itself (`gate-contracts`, `doc-contract`, `promise-contract`, `mcp-doc-contract`, `production-gates`, `propagation-guard`, `binary-size`, `pr-governance`). This sentence used to enumerate eight of them, which read as the whole set and was not: the thirteen it omitted were, almost exactly, the guards. Gates 5–7 are not among them: no job of the workflows measures complexity, function length or duplication. Codacy Cloud reports gates 5–6 on each pull request, and gate 7 runs in `scripts/local-ci.ps1` and Codacy; none of the three is an input of `CI Success`, which `ci.yml` records as the only required check, so they sit in [`AGENTS.md`](AGENTS.md#held-by-review-no-ci-job-checks-these)'s review-held list. The official register of per-file complexity exceptions (each with a written rationale) is [`.codacy.yml`](.codacy.yml) — the bar is ≤ 8 / ≤ 50 everywhere outside that explicit whitelist.
 
 ---
 
@@ -40,11 +40,15 @@ A pull request that breaks any of these gates **cannot be merged**. There are no
 
 - **CI (authoritative):**
   - The `perf-gate-e2e` job in [`ci.yml`](.github/workflows/ci.yml) (part of the required `CI Success` check) gates **recall@10 ≥ 0.95** on the 10K/384D benchmark for every PR touching the search hot path (also gates Gate 2's p50 — same job, single source of truth). [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) re-validates recall at 100K scale each night, unless the last scheduled run on the branch was on this commit and succeeded (`workflow_dispatch` forces a run).
-  - The 100K-vector ≥ 0.90 floor is a **manual** gate: the tests in
+  - The 100K-vector ≥ 0.90 floor is **not a pull-request gate**: the tests in
     [`crates/velesdb-core/tests/scale_recall_100k.rs`](crates/velesdb-core/tests/scale_recall_100k.rs)
-    are `#[ignore]` (long-running) and are not wired into any CI workflow. Run them with:
+    are `#[ignore]` (long-running). The `recall-100k-rust` job of
+    [`perf-gate-e2e.yml`](.github/workflows/perf-gate-e2e.yml) runs them on
+    that workflow's nightly run (above) and on `workflow_dispatch`; it is outside `CI Success`,
+    so a regression at that scale shows on the nightly run, after the merge.
+    The job's command, to run them before:
     ```bash
-    cargo test -p velesdb-core --test scale_recall_100k \
+    cargo test -p velesdb-core --release --test scale_recall_100k \
         --features persistence -- --ignored --nocapture --test-threads=1
     ```
   - The BDD suite enforces **per-metric recall coverage** via [`crates/velesdb-core/tests/bdd/recall_contract_multimetric.rs`](crates/velesdb-core/tests/bdd/recall_contract_multimetric.rs) (Cosine in `recall_contract.rs`, Euclidean and DotProduct in `recall_contract_multimetric.rs`) on every PR.
@@ -143,7 +147,7 @@ These are **not the same number** as the canonical 450 µs. The README explicitl
 
 **Enforcement:**
 
-- **Codacy Cloud (authoritative, blocking):** any PR introducing a function with CC > 8 fails the Codacy gate, blocks merge.
+- **Codacy Cloud (the measure of record):** reports any PR introducing a function with CC > 8. Its verdict is not an input of `CI Success`, so the finding is held by review, not by a check.
 - **Local CLI (lizard, threshold > 15):** advisory, used during development.
 - **Refactoring pattern:** Extract Function (Fowler #106) is the primary tool — if a fragment can be named, extract it.
 
@@ -157,16 +161,14 @@ These are **not the same number** as the canonical 450 µs. The README explicitl
 
 **Enforcement:**
 
-- **Codacy Cloud (authoritative, blocking):** PR fails if any new function exceeds 50 NLOC.
+- **Codacy Cloud (the measure of record):** reports any new function over 50 NLOC. Its verdict is not an input of `CI Success`, so the finding is held by review, not by a check.
 - **Exception:** Codacy `.codacy.yml` excludes test files (`_tests.rs`, `tests/`) from this rule because Arrange-Act-Assert blocks legitimately span more lines.
 
-**Known violations (file NLOC > 500, file-level limit):**
-
-| File | NLOC | Plan |
-|------|------|------|
-| `simd_native/x86_avx512.rs` | ~563 | Hamming/Jaccard split out into `x86_avx512/hamming_jaccard.rs` (#2396); intrinsics block remains dense |
-
-It is tracked but does not block release because it is a SIMD intrinsics block (function-level NLOC is fine; the file-level breach is unavoidable for hand-written intrinsics). `velesdb-server/src/config.rs` and `velesdb-migrate/src/pipeline.rs` crossed the same limit historically; both sit under 500 today (lizard, 2026-11-09: 393 and 477 NLOC).
+**File NLOC > 500 (file-level target).** No job measures it. The measured
+list — 19 production files on 2026-12-14, `simd_native/x86_avx512.rs` among
+them at 563 NLOC, its Hamming/Jaccard kernels already split out (#2396) — is
+in [docs/TECH_DEBT_REGISTRY.md](docs/TECH_DEBT_REGISTRY.md#production-files-over-500-nloc),
+with the measure it comes from. It does not block a release.
 
 ---
 
@@ -179,9 +181,9 @@ It is tracked but does not block release because it is a SIMD intrinsics block (
 **Enforcement:**
 
 - **Local:** `npx jscpd --min-tokens 50 --reporters console --format rust crates/` — integrated in `scripts/local-ci.ps1`.
-- **Codacy Cloud:** server-side check, blocking.
+- **Codacy Cloud:** server-side measure, reported on the pull request.
 
-**Status:** enforced by Codacy Cloud on every PR; falling below the threshold blocks merge.
+**Status:** measured by Codacy Cloud on every PR and held by review; no check stops a merge over it.
 
 ---
 
@@ -212,8 +214,8 @@ These signals are tracked but do not block release individually:
 Before tagging any release (patch, minor, major), all of the following must be **green**:
 
 - [ ] Local: `cargo fmt --all -- --check`
-- [ ] Local: both workspace clippy passes CI runs — `cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection --exclude velesdb-python --exclude velesdb-node -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc` **and** `--features persistence,update-check,internal-bench` with the same flags (then `cargo clippy -p velesdb-node --lib` and `PYO3_PYTHON=python3 cargo clippy -p velesdb-python --lib`, each `-D warnings` — both are excluded above for link reasons)
-- [ ] Local: `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python -- --test-threads=1`
+- [ ] Local: both workspace clippy passes CI runs — `cargo clippy --workspace --all-targets --features persistence,gpu,update-check,openapi,test-fault-injection,serve --exclude velesdb-python -- -D warnings -D clippy::pedantic -A clippy::missing_errors_doc -A clippy::missing_panics_doc` **and** the same command with `--features persistence,update-check,internal-bench` (then `PYO3_PYTHON=python3 cargo clippy -p velesdb-python --lib -- -D warnings`: that crate is left out above for a link reason; `velesdb-node` is not, the two sweeps lint it)
+- [ ] Local: `cargo test --workspace --features persistence,gpu,update-check --exclude velesdb-python --exclude velesdb-node -- --test-threads=1`
 - [ ] Local: `python scripts/check_prod_unwraps.py`
 - [ ] Local: `python scripts/check-promise-contract.py`
 - [ ] Local: `codacy-cli analyze` (via WSL on Windows)

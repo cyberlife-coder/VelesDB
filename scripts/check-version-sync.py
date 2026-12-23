@@ -2,11 +2,13 @@
 """Verify that all package manifests share the same version as the Cargo workspace."""
 
 import argparse
-import json
 import re
 import sys
 from pathlib import Path
 
+import doc_version_claims
+from doc_sources import NPM_LOCK_JSON, OPENAPI_JSON, PACKAGE_JSON, SERVER_JSON, core_pin, manifest_version, owned_version, read_json, read_page, run as boundary
+from utf8_console import utf8_streams
 from version_registry import memory_registry_mismatches
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -93,14 +95,14 @@ TARGETS: "list[tuple[str, str]]" = [
     # Doc snippets that mirror the /health and /ready REST responses. The
     # server echoes the workspace version, so the example in the docs has
     # to track it. v1.13.0 -> v1.13.7 drift was caught manually before
-    # v1.13.8 because no tooling policed it; bump-version.ps1 now patches
+    # v1.13.8 because no tooling policed it; bump_version.py now patches
     # them and this checker fails fast on any future drift.
     ("docs/getting-started.md", "doc_health_snippet"),
     ("docs/reference/api-reference.md", "doc_health_snippet"),
     ("docs/guides/SERVER_SECURITY.md", "doc_health_snippet"),
     # Dockerfile `LABEL version="X.Y.Z"` lines were not policed before
     # v1.14.0 — the root Dockerfile shipped a stale `1.12.0` label across
-    # seven patch releases. bump-version.ps1 now rewrites them on every
+    # seven patch releases. bump_version.py now rewrites them on every
     # release; this checker fails fast if any drift sneaks in.
     ("Dockerfile", "dockerfile_label"),
     ("benchmarks/Dockerfile.optimized", "dockerfile_label"),
@@ -145,13 +147,13 @@ TARGETS: "list[tuple[str, str]]" = [
     ("docs/reference/ARCHITECTURE_DIAGRAMS.md", "md_title_version"),
     # DX timing scripts pin the crates.io release the harness measures
     # against. Per the comment inside `scenario_rust.sh`, the pin must
-    # track the most recent published version — bump-version.ps1 now
+    # track the most recent published version — bump_version.py now
     # rewrites them on every release.
     ("scripts/dx-timing/scenario_rust.sh", "cargo_pin"),
     ("scripts/dx-timing/scenario_server.sh", "cargo_pin"),
     # Install guide pins the pre-built multi-arch GHCR image (added v1.16.0).
     # The `docker pull ...:X.Y.Z` example must track the workspace version so
-    # readers copy a tag that actually exists; bump-version.ps1 rewrites it.
+    # readers copy a tag that actually exists; bump_version.py rewrites it.
     ("docs/guides/INSTALLATION.md", "ghcr_image"),
     # rag-pdf-demo source carries TWO runtime version strings that the bump
     # script never touched (it only rewrote the demo's pyproject.toml). Both
@@ -207,6 +209,17 @@ TARGETS: "list[tuple[str, str]]" = [
 # Found unpoliced during the v3.9.1 release audit (server.json agreed with
 # 0.6.0 by luck, not by gate). smithery.yaml / glama.json carry no version
 # field, so there is nothing to police in them.
+# Compared with the workspace `major.minor`, not with the full version: a
+# statement about a release line moves at a minor, and a patch leaves it true.
+#
+# SECURITY.md opens its supported-versions table on the line that gets full
+# support. No bumper writes it — which rows follow is a support decision —
+# and nothing read it either: the tree released as 8.2.0 still opened on
+# `8.1.x`. The first row is held here so the hand edit cannot be skipped.
+MINOR_TARGETS: "list[tuple[str, str]]" = [
+    ("SECURITY.md", "supported_minor"),
+]
+
 MEMORY_TARGETS: "list[tuple[str, str]]" = [
     ("server.json", "mcp_server_json"),
     # The napi-rs node binding of velesdb-memory versions in lock-step with
@@ -214,7 +227,9 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
     # cut (release-memory.yml failed all five node builds on the
     # version-vs-tag check and the npm publish was skipped), and its lockfile
     # had silently drifted to 0.4.0 — neither was policed by anything before.
-    ("crates/velesdb-node/Cargo.toml", "toml"),
+    # Its manifest is read and written as the crate's is, the `version` of
+    # its `[package]` table, never a dependency's `version` line above it.
+    ("crates/velesdb-node/Cargo.toml", "memory_manifest"),
     ("crates/velesdb-node/package.json", "json"),
     ("crates/velesdb-node/package-lock.json", "json"),
     ("crates/velesdb-node/package-lock.json", "npm_lock_pkg"),
@@ -246,15 +261,33 @@ MEMORY_TARGETS: "list[tuple[str, str]]" = [
     # would not have caught it because the core entry was already correct.
     ("Cargo.lock", "cargo_lock_memory"),
     ("Cargo.lock", "cargo_lock_node"),
+    # The component table of the root ARCHITECTURE.md names the current
+    # memory version ("Independent `0.x` cadence (currently X.Y.Z)"). Nothing
+    # read it, and it said 0.17.1 in a tree at 0.18.0: held here, the memory
+    # release has one more line to write and cannot leave it behind.
+    ("ARCHITECTURE.md", "memory_cadence"),
+    # The memory section of ROADMAP.md opens on the version it plans from
+    # ("`velesdb-memory` (X.Y.Z) versions and releases on its own 0.x
+    # cadence"). The release to 0.18.0 left it at 0.17.1, and no later
+    # release rewrites it: held here, the memory release writes it too.
+    ("ROADMAP.md", "roadmap_memory_line"),
+    # The channel table of the release guide names the memory version its
+    # crates.io row publishes ("velesdb-memory (X.Y.Z cadence, via
+    # `release-memory.yml`)"). Written at 0.1.0, it still said 0.1.0 at
+    # 0.18.0: every memory release since left it behind.
+    ("docs/contributing/RELEASE.md", "release_memory_cadence"),
 ]
 
 
 def _read_memory_crate_version(root: Path) -> str:
-    cargo_toml = (root / "crates/velesdb-memory/Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r"^version\s*=\s*\"([^\"]+)\"", cargo_toml, re.MULTILINE)
-    if not match:
-        raise RuntimeError("Could not find version field in crates/velesdb-memory/Cargo.toml")
-    return match.group(1)
+    return owned_version(root, doc_version_claims.MEMORY)
+
+
+def _read_memory_manifest(path: Path) -> str:
+    """The memory train's version a manifest's `[package]` table declares:
+    the napi binding's, which versions with the crate, read by the one
+    manifest reader as the crate's own is."""
+    return manifest_version(read_page(path), path, doc_version_claims.MEMORY)
 
 
 def _read_mcp_server_json_versions(path: Path) -> str:
@@ -262,7 +295,7 @@ def _read_mcp_server_json_versions(path: Path) -> str:
     `.version` and each `packages[*].version` (the pin the cargo registry
     installs from). They must all agree — return them joined if they don't
     so the caller reports the mismatch verbatim."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path, SERVER_JSON)
     versions = [str(data.get("version"))]
     versions += [str(pkg.get("version")) for pkg in data.get("packages", [])]
     if any(v == "None" for v in versions):
@@ -272,20 +305,11 @@ def _read_mcp_server_json_versions(path: Path) -> str:
 
 
 def _read_cargo_version(root: Path) -> str:
-    cargo_toml = (root / "Cargo.toml").read_text(encoding="utf-8")
-    section_idx = cargo_toml.find("[workspace.package]")
-    if section_idx == -1:
-        raise RuntimeError("Could not find [workspace.package] section in Cargo.toml")
-    # Search for `version = "..."` anchored at the start of a line within the section.
-    section = cargo_toml[section_idx:]
-    match = re.search(r"^version\s*=\s*\"([^\"]+)\"", section, re.MULTILINE)
-    if not match:
-        raise RuntimeError("Could not find version field in [workspace.package]")
-    return match.group(1)
+    return owned_version(root, doc_version_claims.WORKSPACE)
 
 
 def _read_toml_version(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r"^\s*version\s*=\s*\"([^\"]+)\"", text, re.MULTILINE)
     if not match:
         raise RuntimeError(f"Could not find version field in {path}")
@@ -293,7 +317,7 @@ def _read_toml_version(path: Path) -> str:
 
 
 def _read_json_version(path: Path) -> str:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path, PACKAGE_JSON)
     version = data.get("version")
     if version is None:
         raise RuntimeError(f"No 'version' key in {path}")
@@ -302,7 +326,7 @@ def _read_json_version(path: Path) -> str:
 
 def _read_openapi_version(path: Path) -> str:
     """OpenAPI specs put the version under .info.version, not at the root."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path, OPENAPI_JSON)
     info = data.get("info") or {}
     version = info.get("version")
     if version is None:
@@ -311,27 +335,16 @@ def _read_openapi_version(path: Path) -> str:
 
 
 def _read_doc_health_snippet(path: Path) -> str:
-    """Pull the version out of EVERY `"version": "X.Y.Z"` JSON snippet in a
-    docs/ markdown file (the /health, /ready and /not_ready response bodies all
-    echo the workspace version) and verify they agree. The first-match-only
-    reader let the /ready and /not_ready snippets drift to 1.16.0 while the
-    /health snippet was bumped — so check ALL of them now.
-    """
-    text = path.read_text(encoding="utf-8")
-    matches = re.findall(r'"version":\s*"(\d+\.\d+\.\d+)"', text)
-    if not matches:
-        raise RuntimeError(f'No `"version": "..."` snippet in {path}')
-    uniq = set(matches)
-    return matches[0] if len(uniq) == 1 else "/".join(matches)
+    """Every current `"version": "X.Y.Z"` JSON body of a docs page (the
+    /health, /ready and /not_ready response bodies all echo the workspace
+    version), `/`-joined when they disagree: a first-match reader let the
+    /ready and /not_ready bodies drift to 1.16.0 while /health was bumped."""
+    return _read_every(path, "doc_health_snippet")
 
 
 def _read_md_version_label(path: Path) -> str:
-    """Pull the version out of a `**VelesDB version:** X.Y.Z` markdown label."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"\*\*VelesDB version:\*\*\s*(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `**VelesDB version:** X.Y.Z` label in {path}")
-    return match.group(1)
+    """Every current `**VelesDB version:** X.Y.Z` markdown label of the page."""
+    return _read_every(path, "md_version_label")
 
 
 def _read_py_init_version(path: Path) -> str:
@@ -339,7 +352,7 @@ def _read_py_init_version(path: Path) -> str:
     `__init__.py`. These constants are the ones users see at runtime via
     `package.__version__` and must track pyproject.toml.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f'No `__version__ = "..."` line in {path}')
@@ -347,42 +360,73 @@ def _read_py_init_version(path: Path) -> str:
 
 
 def _read_wasm_cdn_url(path: Path) -> str:
-    """Pull the version out of the first `@wiscale/velesdb-wasm@X.Y.Z/` CDN URL.
-    The browser demo's <script type="module"> uses this to load wasm at runtime.
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"@wiscale/velesdb-wasm@(\d+\.\d+\.\d+)/", text)
-    if not match:
-        raise RuntimeError(f"No `@wiscale/velesdb-wasm@X.Y.Z/` URL in {path}")
-    return match.group(1)
+    """Every current `@wiscale/velesdb-wasm@X.Y.Z/` CDN URL: the browser demo's
+    <script type="module"> loads wasm at runtime from one of them."""
+    return _read_every(path, "wasm_cdn_url")
 
 
 def _read_doc_toml_header(path: Path) -> str:
-    """Pull the version out of the first `# Version: X.Y.Z` line in a TOML
-    code block embedded in a markdown doc. Found in CONFIGURATION.md.
+    """Every current `# Version: X.Y.Z` line of a TOML code block embedded in
+    a markdown doc. Found in CONFIGURATION.md.
     """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^#\s*Version:\s*(\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f'No `# Version: X.Y.Z` line in {path}')
-    return match.group(1)
+    return _read_every(path, "doc_toml_header")
+
+
+def _current_version(shape: "str | doc_version_claims.StampShape", text: str, path: "Path | str" = "") -> "str | None":
+    """The version the current stamps of a shape of `doc_version_claims.STAMP_SHAPES`
+    carry (the lines the bumpers write: a floor and a line marked as history
+    are not read); several, `/`-joined, when they disagree."""
+    found = list(dict.fromkeys(m.group("version") for m in doc_version_claims.current_stamps(shape, text, path)))
+    return "/".join(found) if found else None
+
+
+def _read_pins(path: Path, kind: str, script: bool = False) -> str:
+    """The version every current workspace pin of one kind of install command
+    carries (`doc_install_pins`), `/`-joined when they disagree. A tag of a
+    release line (`:8.2`) names no release: the docs freshness guard reads it
+    as a prefix, and the bumper writes it at its precision."""
+    text = read_page(path)
+    found = list(dict.fromkeys(
+        pin.group("version")
+        for pin in doc_version_claims.install_pins(text, script)
+        if pin.kind == kind and pin.train == doc_version_claims.WORKSPACE and pin.exact and doc_version_claims.stamp_is_current(text, pin, path)
+    ))
+    if not found:
+        raise RuntimeError(f"No pinned `{kind}` install command in {path}")
+    return "/".join(found)
+
+
+def _read_every(path: Path, name: str) -> str:
+    """The version every current stamp of the shape `name` carries, `/`-joined
+    when they disagree: every line in the shape is a stamp, the bumper writes
+    each one, and a stale copy under the real stamp is read too."""
+    found = _current_version(name, read_page(path), path)
+    if found is None:
+        raise RuntimeError(f"No {doc_version_claims.STAMP_SHAPES[name].description} in {path}")
+    return found
 
 
 def _read_doc_last_updated_memory_version(path: Path) -> str:
-    """The `velesdb-memory X.Y.Z` half of a `Last updated: ... (vA.B.C;
-    velesdb-memory X.Y.Z)` header.
+    """The `velesdb-memory X.Y.Z` of a `Last updated: ... (vA.B.C;
+    velesdb-memory X.Y.Z)` header: the `last_updated_memory` shape, every
+    current copy. Separate from the workspace half (`last_updated_core`): one
+    reader returns one value, and the unread half is the one that drifts."""
+    return _read_every(path, "last_updated_memory")
 
-    Separate from `_read_doc_last_updated_version`, which stops at the
-    workspace version in the same parenthetical: one reader can only return
-    one value, and the unread half is the one that drifts.
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"Last updated:[^\n]*velesdb-memory\s+(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(
-            f"No `Last updated: ... (v...; velesdb-memory X.Y.Z)` header in {path}"
-        )
-    return match.group(1)
+
+def _read_memory_cadence(path: Path) -> str:
+    """The `currently X.Y.Z` of the `velesdb-memory` row of a component table."""
+    return _read_every(path, "memory_cadence")
+
+
+def _read_roadmap_memory_line(path: Path) -> str:
+    """The `X.Y.Z` of the line that opens the memory section of the roadmap."""
+    return _read_every(path, "roadmap_memory_line")
+
+
+def _read_release_memory_cadence(path: Path) -> str:
+    """The `X.Y.Z` of the `velesdb-memory` row of the release guide's channel table."""
+    return _read_every(path, "release_memory_cadence")
 
 
 def _read_node_readme_stamp(path: Path) -> str:
@@ -395,41 +439,31 @@ def _read_node_readme_stamp(path: Path) -> str:
     would let the other drift unseen — which is exactly how the footer came to
     advertise `v0.11.2` of a package it called `@0.11.1`.
     """
-    text = path.read_text(encoding="utf-8")
-    crate = re.search(r"`velesdb-node v(\d+\.\d+\.\d+)`", text)
-    npm = re.search(r"@wiscale/velesdb-memory-node@(\d+\.\d+\.\d+)", text)
+    text = read_page(path)
+    crate = _current_version("node_readme_crate", text, path)
+    npm = _current_version("node_readme_npm", text, path)
     if not crate or not npm:
         raise RuntimeError(
             f"No `velesdb-node vX.Y.Z` + `@wiscale/velesdb-memory-node@X.Y.Z` footer in {path}"
         )
-    if crate.group(1) != npm.group(1):
+    if crate != npm:
         raise RuntimeError(
-            f"{path}: the footer announces velesdb-node v{crate.group(1)} but npm package "
-            f"@{npm.group(1)} — one artifact, two versions"
+            f"{path}: the footer announces velesdb-node v{crate} but npm package "
+            f"@{npm} — one artifact, two versions"
         )
-    return crate.group(1)
+    return crate
 
 
 def _read_applies_to_stamp(path: Path) -> str:
-    """Pull the version out of the canonical documentation footer,
-    `Applies to: velesdb-core X.Y.Z`.
+    """Every current `Applies to: velesdb-core X.Y.Z` footer of the page.
 
     The documentation refactor standardised every doc on this stamp, replacing
-    the shields.io badge and the `(VelesDB vX.Y.Z)` parenthetical that the
-    readers above were written for. Reading the stamp keeps the gate pointed at
-    the form docs actually carry -- 60 files and counting -- instead of forcing
-    three of them back to a format nothing else uses.
-
-    Deliberately anchored on `velesdb-core`: a doc may name a second, unrelated
-    version on the same line (VELESQL_SPEC carries the VelesQL grammar version),
-    and only the workspace one must track the manifests.
+    the shields.io badge and the `(VelesDB vX.Y.Z)` parenthetical. Anchored on
+    `velesdb-core`: a doc may name a second, unrelated version on the same line
+    (VELESQL_SPEC carries the VelesQL grammar version), and only the workspace
+    one must track the manifests.
     """
-    text = path.read_text(encoding="utf-8")
-    matches = re.findall(r"Applies to:\s*velesdb-core\s+(\d+\.\d+\.\d+)", text)
-    if not matches:
-        raise RuntimeError(f"No `Applies to: velesdb-core X.Y.Z` stamp in {path}")
-    uniq = set(matches)
-    return matches[0] if len(uniq) == 1 else "/".join(matches)
+    return _read_every(path, "applies_to_core")
 
 
 def _read_crate_footer_stamp(path: Path) -> str:
@@ -437,29 +471,15 @@ def _read_crate_footer_stamp(path: Path) -> str:
 
     The 2026-08 audit found EIGHT of these footers announcing 4.0/4.1/0.11-era
     versions in a 4.3.0/0.12.0 tree: they are hand-maintained, they ship (the
-    README is the page crates.io/npm/PyPI renders), and nothing policed them —
-    `check-doc-freshness` sweeps `docs/**` plus the root README only, and this
-    script pinned just the python/node stamps. The crate name is taken from
-    the README's parent directory, so a copy-pasted footer naming the wrong
-    crate fails as loudly as a stale version.
+    README is the page crates.io/npm/PyPI renders), and nothing policed them.
+    The crate name is taken from the README's parent directory, so a
+    copy-pasted footer naming the wrong crate fails as loudly as a stale
+    version.
     """
-    crate = path.parent.name
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"`" + re.escape(crate) + r" v(\d+\.\d+\.\d+)`", text)
-    if not match:
-        raise RuntimeError(f"No `{crate} vX.Y.Z` footer stamp in {path}")
-    return match.group(1)
-
-
-def _read_doc_version_badge(path: Path) -> str:
-    """Pull the version out of a shields.io static badge of the form
-    `version-X.Y.Z-blue` (used in `crates/velesdb-python/README.md`).
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"version-(\d+\.\d+\.\d+)-blue", text)
-    if not match:
-        raise RuntimeError(f'No `version-X.Y.Z-blue` badge in {path}')
-    return match.group(1)
+    version = _current_version(doc_version_claims.crate_footer_of(path.parent.name), read_page(path), path)
+    if not version:
+        raise RuntimeError(f"No `{path.parent.name} vX.Y.Z` footer stamp in {path}")
+    return version
 
 
 def _read_dockerfile_label(path: Path) -> str:
@@ -469,7 +489,7 @@ def _read_dockerfile_label(path: Path) -> str:
     left the second-stage label stale because only the first was matched. If the
     labels disagree, return them joined so the caller reports a mismatch.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     matches = re.findall(r'^LABEL\s+version="([^"]+)"', text, re.MULTILINE)
     if not matches:
         raise RuntimeError(f"No `LABEL version=\"...\"` line in {path}")
@@ -480,7 +500,7 @@ def _read_dockerfile_label(path: Path) -> str:
 def _read_npm_lock_pkg_version(path: Path) -> str:
     """Read `packages[""].version` from an npm lockfile (the copy `npm ci`
     validates against `package.json`)."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_json(path, NPM_LOCK_JSON)
     root_pkg = (data.get("packages") or {}).get("")
     if not root_pkg or "version" not in root_pkg:
         raise RuntimeError(f'No `packages[""].version` in {path}')
@@ -489,7 +509,7 @@ def _read_npm_lock_pkg_version(path: Path) -> str:
 
 def _read_cargo_lock_pkg(path: Path, package: str) -> str:
     """Read one package's version recorded in a lockfile."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(rf'name = "{re.escape(package)}"\nversion = "(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f"No {package} package in {path}")
@@ -513,17 +533,16 @@ def _read_cargo_lock_node(path: Path) -> str:
 
 def _read_cargo_dep_pin(path: Path) -> str:
     """Read the intra-workspace `velesdb-core = { path = ..., version = "X" }`
-    dependency pin from the root Cargo.toml."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r'path = "crates/velesdb-core", version = "(\d+\.\d+\.\d+)"', text)
-    if not match:
-        raise RuntimeError(f"No velesdb-core path-dep version pin in {path}")
-    return match.group(1)
+    dependency pin from the root Cargo.toml, as TOML (`doc_sources.core_pin`):
+    a comment quoting the pin is not the pin, and a pin the bumper cannot
+    write (a literal string, a bare version, no exact version) or a missing
+    one is refused by name, as the bumper refuses it."""
+    return core_pin(read_page(path), path)
 
 
 def _read_pip_common_floor(path: Path) -> str:
     """Read the `velesdb-common>=X.Y.Z` floor an integration pyproject declares."""
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'"velesdb-common>=(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f"No velesdb-common floor in {path}")
@@ -531,12 +550,8 @@ def _read_pip_common_floor(path: Path) -> str:
 
 
 def _read_deb_download_path(path: Path) -> str:
-    """Read the `releases/download/vX.Y.Z/` tag segment of the DEB wget URL."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"releases/download/v(\d+\.\d+\.\d+)/", text)
-    if not match:
-        raise RuntimeError(f"No `releases/download/vX.Y.Z/` URL in {path}")
-    return match.group(1)
+    """Every current `releases/download/vX.Y.Z/` tag segment of the DEB URL."""
+    return _read_every(path, "deb_download_tag")
 
 
 def _read_yaml_openapi_version(path: Path) -> str:
@@ -544,7 +559,7 @@ def _read_yaml_openapi_version(path: Path) -> str:
     `info:`. Anchored on the 2-space indent unique to that key in our spec to
     avoid false positives if the file ever grows other `version:` keys.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r"^  version:\s*(\d+\.\d+\.\d+)\s*$", text, re.MULTILINE)
     if not match:
         raise RuntimeError(f"No `  version: X.Y.Z` line in {path}")
@@ -552,92 +567,55 @@ def _read_yaml_openapi_version(path: Path) -> str:
 
 
 def _read_doc_guide_version_header(path: Path) -> str:
-    """Pull the version out of a `*Version X.Y.Z` markdown italic line
-    (the standard banner used by `docs/guides/*.md`). Tolerates `—`, `--`
-    and any trailing text (date)."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^\*(?:Version|Stable since v) (\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `*Version X.Y.Z` banner in {path}")
-    return match.group(1)
+    """Every current `*Version X.Y.Z` markdown italic banner (the standard
+    banner of `docs/guides/*.md`), whatever follows it on the line."""
+    return _read_every(path, "doc_guide_version_header")
 
 
 def _read_doc_last_updated_version(path: Path) -> str:
-    """Pull the version out of a `Last updated: ... vX.Y.Z` line in a doc.
-    Used by `docs/BENCHMARKS.md`, `docs/reference/ECOSYSTEM_PARITY.md`,
-    `docs/reference/VELESQL_CONFORMANCE_MATRIX.md`.
-
-    Prefer `VelesDB v X.Y.Z` if present (the conformance matrix has a
-    separate `(v3.9.0 / VelesDB v1.14.2)` form where the first number
-    is the VelesQL grammar version, NOT the workspace version). Fall
-    back to the first `(vX.Y.Z` for files where only one version
-    appears on the stamp line.
-    """
-    text = path.read_text(encoding="utf-8")
-    # Case-insensitive and tolerant of markdown bold (`**Last Updated**:`).
-    line_match = re.search(r"(?i)last updated\*{0,2}:[^\n]*", text)
-    if not line_match:
-        raise RuntimeError(f"No `Last updated:` stamp in {path}")
-    line = line_match.group(0)
-    # Prefer `VelesDB v X.Y.Z` if explicitly disambiguated.
-    explicit = re.search(r"VelesDB v(\d+\.\d+\.\d+)", line)
-    if explicit:
-        return explicit.group(1)
-    # Otherwise use the first `(vX.Y.Z` on the line.
-    fallback = re.search(r"\(v(\d+\.\d+\.\d+)", line)
-    if not fallback:
-        raise RuntimeError(f"No version on the `Last updated:` stamp in {path}")
-    return fallback.group(1)
+    """The workspace version of a `Last updated: ... vX.Y.Z` header (the
+    `last_updated_core` shape, every current copy). Used by
+    `docs/reference/ECOSYSTEM_PARITY.md` and
+    `docs/reference/VELESQL_CONFORMANCE_MATRIX.md`."""
+    return _read_every(path, "last_updated_core")
 
 
 def _read_md_title_version(path: Path) -> str:
-    """Pull the version out of a `# Title — vX.Y.Z` first-line heading."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^#[^\n]*?[—-]\s*v(\d+\.\d+\.\d+)", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `# ... — vX.Y.Z` heading in {path}")
-    return match.group(1)
+    """The version of the page's `# Title — vX.Y.Z` H1 title: never a lower
+    heading (`## …(historical — vX.Y.Z)`)."""
+    return _read_every(path, "md_title_version")
 
 
 def _read_roadmap_current(path: Path) -> str:
-    """Pull the version out of `covers vX.Y.Z (current)` in ROADMAP.md."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"covers v(\d+\.\d+\.\d+) \(current\)", text)
+    """The `covers vX.Y.Z (current)` header of ROADMAP.md."""
+    return _read_every(path, "roadmap_current")
+
+
+def _read_supported_minor(path: Path) -> str:
+    """The first `X.Y.x` row of the supported-versions table of SECURITY.md."""
+    match = re.search(r"(?m)^\|\s*(\d+\.\d+)\.x\s*\|", read_page(path))
     if not match:
-        raise RuntimeError(f"No `covers vX.Y.Z (current)` marker in {path}")
+        raise RuntimeError(f"No `X.Y.x` row in the supported-versions table of {path}")
     return match.group(1)
 
 
 def _read_ts_sdk_banner(path: Path) -> str:
-    """Pull the version out of a `**vX.Y.Z**` markdown bold banner."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"^\*\*v(\d+\.\d+\.\d+)\*\*", text, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f"No `**vX.Y.Z**` banner in {path}")
-    return match.group(1)
+    """Every current `**vX.Y.Z**` markdown bold banner of the page."""
+    return _read_every(path, "ts_sdk_banner")
 
 
 def _read_cargo_pin(path: Path) -> str:
-    """Pull the version out of a `velesdb-(core|server|cli)@X.Y.Z` cargo pin.
-    Used by `scripts/dx-timing/scenario_*.sh` to track the latest released
-    crate version on crates.io."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"velesdb-(?:core|server|cli)@(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-(core|server|cli)@X.Y.Z` pin in {path}")
-    return match.group(1)
+    """The workspace crate versions a script installs (`cargo install` or
+    `cargo add` with `<crate>@X.Y.Z`), as the install reader reads them: the
+    DX timing scripts track the latest crate published on crates.io."""
+    return _read_pins(path, "crate", script=True)
 
 
 def _read_ghcr_image(path: Path) -> str:
-    """Pull the version out of a pinned `ghcr.io/cyberlife-coder/velesdb:X.Y.Z`
-    image reference. Added in v1.16.0 when the install guide started documenting
-    the pre-built multi-arch GHCR image; the adjacent `:latest` reference is
-    intentionally not matched (it never drifts)."""
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"ghcr\.io/cyberlife-coder/velesdb:(\d+\.\d+\.\d+)", text)
-    if not match:
-        raise RuntimeError(f"No `ghcr.io/cyberlife-coder/velesdb:X.Y.Z` pin in {path}")
-    return match.group(1)
+    """The workspace image tags a page's install commands pull or run
+    (`docker pull ghcr.io/cyberlife-coder/velesdb:X.Y.Z`), as the install
+    reader reads them; `:latest` is no pin."""
+    return _read_pins(path, "image")
 
 
 def _read_fastapi_app_version(path: Path) -> str:
@@ -645,7 +623,7 @@ def _read_fastapi_app_version(path: Path) -> str:
     app version surfaced in the demo's generated OpenAPI `/openapi.json`. The
     `\b` guard avoids matching the adjacent `__version__ = "..."` constant.
     """
-    text = path.read_text(encoding="utf-8")
+    text = read_page(path)
     match = re.search(r'\bversion\s*=\s*"(\d+\.\d+\.\d+)"', text)
     if not match:
         raise RuntimeError(f'No `version="X.Y.Z"` kwarg in {path}')
@@ -653,17 +631,10 @@ def _read_fastapi_app_version(path: Path) -> str:
 
 
 def _read_deb_release_tag(path: Path) -> str:
-    """Pull the version out of the `velesdb-X.Y.Z-amd64.deb` release asset
-    referenced in the install guide. The asset filename carries the version, so
-    (unlike the version-agnostic zip/tarball which use `releases/latest/`) it
-    must track the workspace or the documented `wget` URL 404s. Found pinned at
-    v1.14.2 during the v1.16.0 audit.
-    """
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"velesdb-(\d+\.\d+\.\d+)-amd64\.deb", text)
-    if not match:
-        raise RuntimeError(f"No `velesdb-X.Y.Z-amd64.deb` reference in {path}")
-    return match.group(1)
+    """Every current `velesdb-X.Y.Z-amd64.deb` release asset the install guide
+    names: unlike the version-agnostic zip and tarball (`releases/latest/`),
+    the asset name carries the version, or the documented `wget` URL 404s."""
+    return _read_every(path, "deb_asset")
 
 
 _READERS = {
@@ -676,11 +647,13 @@ _READERS = {
     "crate_footer_stamp": _read_crate_footer_stamp,
     "node_readme_stamp": _read_node_readme_stamp,
     "doc_last_updated_memory_version": _read_doc_last_updated_memory_version,
+    "memory_cadence": _read_memory_cadence,
+    "roadmap_memory_line": _read_roadmap_memory_line,
+    "release_memory_cadence": _read_release_memory_cadence,
     "dockerfile_label": _read_dockerfile_label,
     "py_init_version": _read_py_init_version,
     "wasm_cdn_url": _read_wasm_cdn_url,
     "doc_toml_header": _read_doc_toml_header,
-    "doc_version_badge": _read_doc_version_badge,
     "doc_guide_version_header": _read_doc_guide_version_header,
     "doc_last_updated_version": _read_doc_last_updated_version,
     "md_title_version": _read_md_title_version,
@@ -699,6 +672,8 @@ _READERS = {
     "deb_download_path": _read_deb_download_path,
     "md_version_label": _read_md_version_label,
     "mcp_server_json": _read_mcp_server_json_versions,
+    "memory_manifest": _read_memory_manifest,
+    "supported_minor": _read_supported_minor,
 }
 
 
@@ -737,6 +712,15 @@ def _compare_targets(
             )
 
 
+def registry_violations(root: Path) -> list[str]:
+    """Every stamp and pin of both trains, on every page of the registry, the
+    docs freshness guard's one reader refuses (`guard_versions`): the sync
+    check reads no page by a list of its own beyond its targets."""
+    import bump_version  # noqa: PLC0415  (a sibling that loads this one: imported when used)
+
+    return bump_version.load_guard().guard_versions(root, stamps_only=True)[0]
+
+
 def run(root: Path, check_memory_registries: bool = False) -> int:
     expected = _read_cargo_version(root)
     print(f"Workspace version (Cargo.toml): {expected}")
@@ -744,9 +728,17 @@ def run(root: Path, check_memory_registries: bool = False) -> int:
     mismatches: list[str] = []
     _compare_targets(root, TARGETS, expected, mismatches)
 
+    minor = ".".join(expected.split(".")[:2])
+    print(f"\nWorkspace release line: {minor}")
+    _compare_targets(root, MINOR_TARGETS, minor, mismatches)
+
     memory_expected = _read_memory_crate_version(root)
     print(f"\nvelesdb-memory version (crates/velesdb-memory/Cargo.toml): {memory_expected}")
     _compare_targets(root, MEMORY_TARGETS, memory_expected, mismatches)
+
+    pages = registry_violations(root)
+    print(f"\nEvery page of the registry, every stamp and pin of both trains: {len(pages)} refused")
+    mismatches += pages
 
     if mismatches:
         print("\nVersion mismatch(es) detected:")
@@ -769,6 +761,7 @@ def run(root: Path, check_memory_registries: bool = False) -> int:
 
 
 def main(argv: "list[str] | None" = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(description="Check version stamps stay in sync.")
     parser.add_argument("--root", default=str(REPO_ROOT), help="repository root to scan")
     parser.add_argument(
@@ -777,15 +770,11 @@ def main(argv: "list[str] | None" = None) -> int:
         help="also require the public memory crate and npm packages to match",
     )
     args = parser.parse_args(argv)
-    # A tree this guard cannot read answers 2, never 1. Both anchor files are
-    # read unguarded (`Cargo.toml`, the memory crate manifest), and a missing
-    # one used to surface as a FileNotFoundError traceback — which also exits 1
-    # and would have passed for a refusal it never made.
-    try:
-        return run(Path(args.root).resolve(), args.check_memory_registries)
-    except (OSError, RuntimeError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
+    # A file this check cannot read (a missing or unreadable manifest, a page
+    # that is not UTF-8, a document that is not JSON) is one refusal named by
+    # its path, exit 1, never a traceback: `doc_sources.run`, the boundary of
+    # every version tool.
+    return boundary("check-version-sync", lambda: run(Path(args.root).resolve(), args.check_memory_registries))
 
 
 if __name__ == "__main__":

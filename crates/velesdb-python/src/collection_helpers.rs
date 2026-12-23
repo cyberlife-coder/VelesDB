@@ -340,8 +340,9 @@ pub fn id_score_pairs_to_dicts(
 }
 
 /// The `SparseVector` of a one-row scipy sparse matrix: its stored column
-/// indices and weights. A matrix of several rows holds several queries and
-/// is refused rather than flattened into one.
+/// indices and weights, paired by core's check (`try_from_parallel`). A
+/// matrix of several rows holds several queries and is refused rather than
+/// flattened into one.
 fn scipy_sparse_vector(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<SparseVector> {
     let coo = obj
         .call_method0(py, "tocoo")
@@ -352,21 +353,20 @@ fn scipy_sparse_vector(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<SparseVector
             "a scipy sparse query must have exactly one row, got {rows}"
         )));
     }
-    let columns: Vec<i64> = coo
-        .getattr(py, "col")?
-        .call_method0(py, "tolist")?
-        .extract(py)?;
-    let weights: Vec<f32> = coo
-        .getattr(py, "data")?
-        .call_method0(py, "tolist")?
-        .extract(py)?;
-    let pairs = columns
+    let columns: Vec<i64> = coo_column(coo.bind(py), "col")?;
+    let weights: Vec<f32> = coo_column(coo.bind(py), "data")?;
+    let indices = columns
         .into_iter()
-        .zip(weights)
-        .map(|(column, weight)| u32::try_from(column).map(|index| (index, weight)))
+        .map(u32::try_from)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| PyValueError::new_err("a sparse column index must fit in u32"))?;
-    Ok(SparseVector::new(pairs))
+    SparseVector::try_from_parallel(&indices, &weights).map_err(core_err)
+}
+
+/// One array attribute (`col`, `data`) of a scipy COO matrix, via `tolist()`.
+fn coo_column<'py, D: FromPyObjectOwned<'py>>(coo: &Bound<'py, PyAny>, name: &str) -> PyResult<D> {
+    let column = coo.getattr(name)?.call_method0("tolist")?;
+    column.extract().map_err(Into::into)
 }
 
 /// Parse a Python object into a `SparseVector`.

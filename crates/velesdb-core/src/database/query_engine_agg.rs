@@ -68,9 +68,13 @@ impl Database {
         // `execute_query` / `execute_aggregate`, so it is decided by the read
         // gate on its own collection.
         crate::velesql::ensure_runnable(query)?;
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_aggregate_gated(&rewritten, params, decisions);
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        if let Some(resolved) = &resolved {
+            // Asked again: a subquery's value can make a HAVING no threshold
+            // compares with.
+            crate::velesql::ensure_runnable(resolved)?;
         }
+        let query = resolved.as_ref().unwrap_or(query);
         let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;
         if !authorized.query().select.joins.is_empty() {

@@ -33,7 +33,7 @@ summary lives in
 - [OFFSET (pagination)](#offset-pagination)
 - [Set operations](#set-operations)
 - [JOIN](#join)
-- [Subqueries](#subqueries-parsed-not-yet-executable)
+- [Subqueries](#subqueries)
 - [EXPLAIN](#explain)
 - [TRAIN QUANTIZER](#train-quantizer)
 - [WITH clause (per-query options)](#with-clause-per-query-options)

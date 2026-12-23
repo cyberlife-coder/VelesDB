@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use crate::js_value::PointId;
+use velesdb_core::graph_walk::{ShortestDepthFirst, WalkBounds};
 
 /// A graph node for knowledge graph construction.
 ///
@@ -543,49 +544,33 @@ impl GraphStore {
 
     /// The nodes [`Self::dfs_traverse`] reaches, depth first, with their
     /// depths; the source itself is not listed.
+    ///
+    /// Core's walk (`velesdb_core::graph_walk::ShortestDepthFirst`), the one a
+    /// collection's DFS runs: every node within `max_depth` hops is listed
+    /// once, at its fewest-hops depth, and a smaller `limit` lists a prefix
+    /// of a larger one — it does not make the walk read less, unless it is 0.
     pub(crate) fn dfs(
         &self,
         source_id: u64,
         max_depth: usize,
         limit: usize,
     ) -> Vec<(PointId, usize)> {
-        use std::collections::HashSet;
-
-        let mut results: Vec<(PointId, usize)> = Vec::new();
-        let mut visited: HashSet<u64> = HashSet::new();
-
-        // Recursive DFS helper using stack to avoid recursion limits
-        let mut stack: Vec<(u64, usize)> = vec![(source_id, 0)];
-
-        while let Some((node_id, depth)) = stack.pop() {
-            if results.len() >= limit {
-                break;
-            }
-
-            if visited.contains(&node_id) {
-                continue;
-            }
-            visited.insert(node_id);
-
-            if depth > 0 {
-                results.push((PointId(node_id), depth));
-            }
-
-            if depth < max_depth {
-                // Push neighbors in reverse order for correct DFS traversal
-                let neighbors: Vec<_> = self
-                    .get_outgoing(node_id)
-                    .into_iter()
-                    .filter(|e| !visited.contains(&e.target))
-                    .collect();
-
-                for edge in neighbors.into_iter().rev() {
-                    stack.push((edge.target, depth + 1));
-                }
-            }
+        if limit == 0 {
+            return Vec::new();
         }
-
-        results
+        let bounds = WalkBounds {
+            max_depth: u32::try_from(max_depth).unwrap_or(u32::MAX),
+            max_nodes: usize::MAX,
+        };
+        let outgoing = |node| {
+            self.get_outgoing(node)
+                .into_iter()
+                .map(|edge| (edge.target, edge.id))
+        };
+        ShortestDepthFirst::new(source_id, bounds, outgoing, || false)
+            .take(limit)
+            .map(|step| (PointId(step.node), step.depth as usize))
+            .collect()
     }
 }
 

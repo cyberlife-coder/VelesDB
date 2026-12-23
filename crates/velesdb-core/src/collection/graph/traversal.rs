@@ -6,7 +6,8 @@
 //! # Streaming Mode (EPIC-019 US-005)
 //!
 //! For large graphs, the module provides streaming iterators that yield results
-//! lazily without loading all visited nodes into memory at once.
+//! lazily: what a caller does not ask for is not expanded, but every node
+//! reached so far stays in memory.
 
 use super::EdgeStore;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -113,7 +114,14 @@ pub struct TraversalConfig {
     pub min_depth: u32,
     /// Maximum number of hops (inclusive).
     pub max_depth: u32,
-    /// Maximum number of results to return.
+    /// Maximum number of results to return. A breadth-first traversal stops
+    /// reading the graph once it has them; a depth-first one first discovers
+    /// every node within `max_depth`, whatever the limit.
+    ///
+    /// Which results a limit keeps follows the order a node lists its edges
+    /// in. In a collection that is insertion order while it is open, and
+    /// ascending edge id once it is reopened; edges written since the last
+    /// flush follow the saved ones, in the order they were written.
     pub limit: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,
@@ -210,6 +218,11 @@ pub(super) struct BfsState {
 /// Walks the parent chain `target -> parent -> ... -> source` collecting edge IDs,
 /// then reverses to produce source-to-target order.  Returns an empty `Vec` if
 /// `target == source` (the traversal root has no parent entry).
+///
+/// A parent map built by a traversal is a tree rooted at `source`, so a path
+/// has at most one edge per entry. The walk stops there: a map broken into a
+/// cycle yields a wrong, bounded path instead of a loop that allocates until
+/// the process runs out of memory.
 #[must_use]
 pub(super) fn reconstruct_path(
     target: u64,
@@ -218,14 +231,13 @@ pub(super) fn reconstruct_path(
 ) -> Vec<u64> {
     let mut path = Vec::new();
     let mut current = target;
-    while current != source {
-        if let Some(&(parent, edge_id)) = parent_map.get(&current) {
-            path.push(edge_id);
-            current = parent;
-        } else {
-            // Unreachable in a correctly-built parent_map; defensive break.
+    while current != source && path.len() < parent_map.len() {
+        // A missing entry is unreachable in a correctly-built map.
+        let Some(&(parent, edge_id)) = parent_map.get(&current) else {
             break;
-        }
+        };
+        path.push(edge_id);
+        current = parent;
     }
     path.reverse();
     path
@@ -368,22 +380,11 @@ fn process_bfs_csr(
     let Some(snapshot) = edge_store.csr_snapshot() else {
         return;
     };
-    let targets = snapshot.neighbors(state.node_id);
-    let edge_ids = snapshot.edge_ids(state.node_id);
-
-    for (i, (&target, &eid)) in targets.iter().zip(edge_ids.iter()).enumerate() {
+    for (target, edge_id) in snapshot.followed_edges(state.node_id, rel_filter) {
         if walk.limit_reached() {
             break;
         }
-        if let Some(label) = snapshot.label_at(state.node_id, i) {
-            if !rel_filter.is_empty() && !rel_filter.contains(label) {
-                continue;
-            }
-        } else if !rel_filter.is_empty() {
-            // Edge with unresolvable label excluded when filter is active
-            continue;
-        }
-        walk.visit(target, eid, state);
+        walk.visit(target, edge_id, state);
     }
 }
 

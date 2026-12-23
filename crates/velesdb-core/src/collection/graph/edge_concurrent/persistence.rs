@@ -2,13 +2,16 @@
 //!
 //! Extracted from `edge_concurrent/mod.rs` to reduce NLOC below the 500 threshold.
 
-use super::super::edge::EdgeStore;
+use super::super::edge::{EdgeStore, GraphEdge};
 use super::ConcurrentEdgeStore;
 
 impl ConcurrentEdgeStore {
     /// Builds a `ConcurrentEdgeStore` from a persisted `EdgeStore`.
     ///
-    /// Re-distributes edges across shards based on source node ID.
+    /// Re-distributes edges across shards based on source node ID, in
+    /// ascending edge id: `store` lists its edges in hash order, which changes
+    /// from one load to the next, and the order edges are added in is the one
+    /// a node lists them in, so the one a limited traversal follows.
     ///
     /// Issue #905: uses [`add_edges_batch`](Self::add_edges_batch) (one
     /// `edge_ids` write-lock acquisition for the whole set, snapshot
@@ -18,7 +21,8 @@ impl ConcurrentEdgeStore {
     /// exactly one O(N+E) CSR build for the whole reconstruction.
     #[must_use]
     pub fn from_edge_store(store: &EdgeStore) -> Self {
-        let edges: Vec<_> = store.all_edges().into_iter().cloned().collect();
+        let mut edges: Vec<_> = store.all_edges().into_iter().cloned().collect();
+        edges.sort_unstable_by_key(GraphEdge::id);
         let concurrent = Self::with_estimated_edges(edges.len());
 
         let expected = edges.len();

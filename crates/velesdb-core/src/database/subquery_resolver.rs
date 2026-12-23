@@ -8,8 +8,7 @@
 //! substitutes the resulting literal in place. The downstream filter,
 //! aggregation, and DML paths then see only literals. A compound statement's
 //! `UNION` / `INTERSECT` / `EXCEPT` operands are walked too, each in its own
-//! scope, and which subqueries there are is read from the one walk the read
-//! gate and `Query::read_collections` share (`Query::read_sites`).
+//! scope, and the walk says itself whether it resolved anything.
 //!
 //! Cardinality contract:
 //! - **> 1 row** -> [`Error::Query`] with a cardinality message.
@@ -23,8 +22,8 @@
 use std::collections::HashMap;
 
 use crate::velesql::{
-    Condition, DmlStatement, HavingClause, Query, ReadSite, SelectColumns, SelectStatement,
-    Subquery, Value,
+    Condition, DmlStatement, HavingClause, Query, SelectColumns, SelectStatement, Subquery,
+    UpdateStatement, Value,
 };
 use crate::{Error, Result};
 
@@ -33,9 +32,11 @@ use super::Database;
 
 impl Database {
     /// Resolves every **scalar (non-correlated)** subquery in `query`, returning
-    /// a rewritten clone when at least one such subquery was present, or `None`
-    /// when there is nothing to resolve (the common path — no clone, no work).
+    /// the rewritten clone when the rewrite resolved at least one, or `None`
+    /// when it resolved none.
     ///
+    /// The rewrite reports what it resolved: no separate walk decides whether
+    /// there is anything to resolve, so no such walk can disagree with it.
     /// Correlated subqueries are intentionally left in place so the validator
     /// rejects them with the canonical V010 message; they are not resolvable.
     ///
@@ -49,59 +50,56 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<Option<Query>> {
-        if !query_has_resolvable_subquery(query) {
-            return Ok(None);
-        }
         let mut rewritten = query.clone();
-        let scope = query.select.outer_table_scope();
-        self.rewrite_query_subqueries(&mut rewritten, params, &scope, decisions)?;
-        Ok(Some(rewritten))
+        let resolved = self.rewrite_query_subqueries(&mut rewritten, params, decisions)?;
+        Ok(resolved.then_some(rewritten))
     }
 
-    /// Rewrites all subquery leaves of `query` in place.
-    ///
-    /// `outer_tables` are the names a nested subquery would have to reference to
-    /// be genuinely correlated (and so left for the validator to reject).
+    /// Rewrites all subquery leaves of `query` in place: its SELECT,
+    /// every operand of a compound (`UNION`/`INTERSECT`/`EXCEPT`), and its
+    /// DML statement. Returns whether any subquery was resolved.
     fn rewrite_query_subqueries(
         &self,
         query: &mut Query,
         params: &HashMap<String, serde_json::Value>,
-        outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
-        self.rewrite_select_subqueries(&mut query.select, params, outer_tables, decisions)?;
+    ) -> Result<bool> {
+        let mut resolved = self.rewrite_select_subqueries(&mut query.select, params, decisions)?;
+        let operands = query.compound.iter_mut().flat_map(|c| &mut c.operations);
+        for (_, operand) in operands {
+            resolved |= self.rewrite_select_subqueries(operand, params, decisions)?;
+        }
         if let Some(dml) = query.dml.as_mut() {
-            self.rewrite_dml(dml, params, decisions)?;
+            resolved |= self.rewrite_dml(dml, params, decisions)?;
         }
-        // Each set-operation operand is a SELECT of its own: its subqueries
-        // are resolved against its own scope, as the first SELECT's are.
-        for (_, operand) in query.compound.iter_mut().flat_map(|c| &mut c.operations) {
-            let scope: Vec<String> = operand
-                .outer_table_scope()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect();
-            let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
-            self.rewrite_select_subqueries(operand, params, &scope, decisions)?;
-        }
-        Ok(())
+        Ok(resolved)
     }
 
-    /// Rewrites the subquery leaves of one SELECT's `WHERE` and `HAVING`.
+    /// Rewrites the WHERE and HAVING subquery leaves of one SELECT.
+    ///
+    /// The SELECT's own FROM name and aliases are the names a subquery would
+    /// have to reference to be genuinely correlated (and so left for the
+    /// validator to reject); each compound operand is scoped by its own.
     fn rewrite_select_subqueries(
         &self,
         select: &mut SelectStatement,
         params: &HashMap<String, serde_json::Value>,
-        outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let scope: Vec<String> = select
+            .outer_table_scope()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
+        let mut resolved = false;
         if let Some(cond) = select.where_clause.as_mut() {
-            self.rewrite_condition(cond, params, outer_tables, decisions)?;
+            resolved |= self.rewrite_condition(cond, params, &scope, decisions)?;
         }
         if let Some(having) = select.having.as_mut() {
-            self.rewrite_having(having, params, outer_tables, decisions)?;
+            resolved |= self.rewrite_having(having, params, &scope, decisions)?;
         }
-        Ok(())
+        Ok(resolved)
     }
 
     /// Walks a WHERE condition tree, substituting subquery leaves with scalars.
@@ -111,11 +109,12 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match cond {
             Condition::And(l, r) | Condition::Or(l, r) => {
-                self.rewrite_condition(l, params, outer_tables, decisions)?;
-                self.rewrite_condition(r, params, outer_tables, decisions)
+                let left = self.rewrite_condition(l, params, outer_tables, decisions)?;
+                let right = self.rewrite_condition(r, params, outer_tables, decisions)?;
+                Ok(left || right)
             }
             Condition::Group(inner) | Condition::Not(inner) => {
                 self.rewrite_condition(inner, params, outer_tables, decisions)
@@ -131,20 +130,21 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match cond {
             Condition::Comparison(c) => {
                 self.rewrite_value(&mut c.value, params, outer_tables, decisions)
             }
             Condition::Between(c) => {
-                self.rewrite_value(&mut c.low, params, outer_tables, decisions)?;
-                self.rewrite_value(&mut c.high, params, outer_tables, decisions)
+                let low = self.rewrite_value(&mut c.low, params, outer_tables, decisions)?;
+                let high = self.rewrite_value(&mut c.high, params, outer_tables, decisions)?;
+                Ok(low || high)
             }
             Condition::In(c) => self.rewrite_values(&mut c.values, params, outer_tables, decisions),
             Condition::Contains(c) => {
                 self.rewrite_values(&mut c.values, params, outer_tables, decisions)
             }
-            _ => Ok(()),
+            _ => Ok(false),
         }
     }
 
@@ -155,44 +155,60 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut resolved = false;
         for cond in &mut having.conditions {
-            self.rewrite_value(&mut cond.value, params, outer_tables, decisions)?;
+            resolved |= self.rewrite_value(&mut cond.value, params, outer_tables, decisions)?;
         }
-        Ok(())
+        Ok(resolved)
     }
 
     /// Substitutes subquery values in INSERT/UPSERT rows, UPDATE assignments,
     /// and UPDATE/DELETE `WHERE` clauses. DML value/`WHERE` subqueries are scoped
-    /// to the DML target table.
+    /// to the DML target table. Returns whether any subquery was resolved.
     fn rewrite_dml(
         &self,
         dml: &mut DmlStatement,
         params: &HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match dml {
             DmlStatement::Insert(s) | DmlStatement::Upsert(s) => {
-                for row in &mut s.rows {
-                    self.rewrite_values(row, params, &[s.table.as_str()], decisions)?;
-                }
-                Ok(())
-            }
-            DmlStatement::Update(s) => {
                 let scope = [s.table.as_str()];
-                for assignment in &mut s.assignments {
-                    self.rewrite_value(&mut assignment.value, params, &scope, decisions)?;
+                let mut resolved = false;
+                for row in &mut s.rows {
+                    resolved |= self.rewrite_values(row, params, &scope, decisions)?;
                 }
-                if let Some(cond) = s.where_clause.as_mut() {
-                    self.rewrite_condition(cond, params, &scope, decisions)?;
-                }
-                Ok(())
+                Ok(resolved)
             }
+            DmlStatement::Update(s) => self.rewrite_update(s, params, decisions),
             DmlStatement::Delete(s) => {
-                self.rewrite_condition(&mut s.where_clause, params, &[s.table.as_str()], decisions)
+                let scope = [s.table.as_str()];
+                let cond = &mut s.where_clause;
+                self.rewrite_condition(cond, params, &scope, decisions)
             }
-            _ => Ok(()),
+            _ => Ok(false),
         }
+    }
+
+    /// Substitutes subquery values in an UPDATE's assignments and `WHERE`
+    /// clause, scoped to its target table. Returns whether any was resolved.
+    fn rewrite_update(
+        &self,
+        update: &mut UpdateStatement,
+        params: &HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
+    ) -> Result<bool> {
+        let scope = [update.table.as_str()];
+        let mut resolved = false;
+        for assignment in &mut update.assignments {
+            let value = &mut assignment.value;
+            resolved |= self.rewrite_value(value, params, &scope, decisions)?;
+        }
+        if let Some(cond) = update.where_clause.as_mut() {
+            resolved |= self.rewrite_condition(cond, params, &scope, decisions)?;
+        }
+        Ok(resolved)
     }
 
     /// Substitutes a single value if it is a scalar subquery that is *not*
@@ -200,19 +216,22 @@ impl Database {
     ///
     /// Literals are left untouched; genuinely correlated subqueries are also left
     /// in place so the validator rejects them with the canonical V010 message.
+    /// Returns whether `value` was a subquery and is now its scalar.
     fn rewrite_value(
         &self,
         value: &mut Value,
         params: &HashMap<String, serde_json::Value>,
         outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
-        if let Value::Subquery(subquery) = value {
-            if !subquery.references_outer_table(outer_tables) {
-                *value = self.execute_scalar_subquery(subquery, params, decisions)?;
-            }
+    ) -> Result<bool> {
+        let Value::Subquery(subquery) = value else {
+            return Ok(false);
+        };
+        if subquery.references_outer_table(outer_tables) {
+            return Ok(false);
         }
-        Ok(())
+        *value = self.execute_scalar_subquery(subquery, params, decisions)?;
+        Ok(true)
     }
 
     /// Substitutes every subquery in a slice of values.
@@ -222,11 +241,12 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         outer_tables: &[&str],
         decisions: &GateDecisions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut resolved = false;
         for value in values {
-            self.rewrite_value(value, params, outer_tables, decisions)?;
+            resolved |= self.rewrite_value(value, params, outer_tables, decisions)?;
         }
-        Ok(())
+        Ok(resolved)
     }
 
     /// Executes one inner SELECT and reduces it to a scalar [`Value`].
@@ -240,14 +260,7 @@ impl Database {
         // Resolve nested subqueries first: the statement's check bounded how
         // deep they nest. A nested subquery is correlated only against this
         // inner query's own scope.
-        let inner_scope: Vec<String> = inner
-            .select
-            .outer_table_scope()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
-        let inner_scope: Vec<&str> = inner_scope.iter().map(String::as_str).collect();
-        self.rewrite_query_subqueries(&mut inner, params, &inner_scope, decisions)?;
+        self.rewrite_query_subqueries(&mut inner, params, decisions)?;
         self.run_scalar_subquery(&inner, params, decisions)
     }
 
@@ -276,29 +289,6 @@ impl Database {
     }
 }
 
-/// Returns `true` if `query` carries a scalar subquery this module
-/// resolves, and none it must leave to the validator.
-///
-/// Found by the one walk of what a statement reads ([`Query::read_sites`]):
-/// a subquery in the `WHERE` or `HAVING` of the statement or of any
-/// set-operation operand, or in a DML statement's values or `WHERE`, not
-/// inside another subquery (its own resolution reaches that one). A
-/// correlated one, or one in a graph clause, is left in place for the
-/// validator to reject (V010), so its presence keeps `resolve_subqueries`
-/// from resolving — and gating — the others of a statement that is refused
-/// anyway. The statement an `EXPLAIN` carries is planned, not run.
-fn query_has_resolvable_subquery(query: &Query) -> bool {
-    if query.introspection.is_some() {
-        return false;
-    }
-    let verdicts: Vec<bool> = query
-        .read_sites()
-        .iter()
-        .filter_map(ReadSite::resolvable_subquery)
-        .collect();
-    !verdicts.is_empty() && verdicts.iter().all(|&resolvable| resolvable)
-}
-
 /// The one column a non-aggregate scalar subquery selects, which the
 /// statement's check saw it does.
 fn projected_subquery_column(select: &SelectStatement) -> Option<&str> {
@@ -323,10 +313,9 @@ fn scalar_from_aggregate(json: &serde_json::Value) -> Result<Value> {
 fn scalar_from_rows(results: &[crate::SearchResult], column: Option<&str>) -> Result<Value> {
     match results {
         [] => Ok(Value::Null),
-        [single] => column
-            .zip(single.point.payload.as_ref())
-            .and_then(|(column, payload)| crate::velesql::json_path::payload_path(payload, column))
-            .map_or(Ok(Value::Null), json_to_value),
+        [single] => column.map_or(Ok(Value::Null), |column| {
+            json_to_value(&crate::velesql::json_path::column_value(single, column))
+        }),
         _ => Err(Error::Query(format!(
             "scalar subquery returned {} rows but must return at most one row",
             results.len()
