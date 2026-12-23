@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::index::sparse::persistence_wal::{wal_append_upsert, wal_replay};
-use crate::index::sparse::{SparseInvertedIndex, SparseVector};
 use crate::index::wal_framing::frame;
+use crate::index::wal_framing::replay_frames;
 
 /// An upsert as 8.2.0 wrote it: the pairs of `terms`, `declared` of them.
 fn upsert(id: u64, declared: u32, terms: &[u32]) -> Vec<u8> {
@@ -107,33 +107,33 @@ fn a_torn_tail_behind_an_unpaired_entry_is_cut_alone() {
 /// weight whose lowest byte is `opcode`: the five bytes an entry starts with.
 fn like_an_entry(term: u32, opcode: u8) -> Vec<u8> {
     let mut entry = upsert(1, 4, &[5, term, 6, 7]);
-    entry[UPSERT_HEADER + PAIR + 4] = opcode;
+    entry[4 + UPSERT_LENGTH + PAIR + 4] = opcode;
     entry
 }
 
 /// Five bytes make no entry: a delete counts by what is behind it, an
 /// upsert by its count, and one with a CRC by the CRC.
 #[test]
-fn entries_that_hold_their_pairs_are_not_changed() {
+fn an_entry_that_holds_its_pairs_is_read_with_all_of_them() {
     let delete_length = 9;
     let alike = [
         like_an_entry(delete_length, WAL_OP_DELETE),
         like_an_entry(delete_length | CRC_FRAME, WAL_OP_DELETE),
         like_an_entry(21, WAL_OP_UPSERT),
     ];
-    let mut files = vec![
-        vec![whole(1), delete(1), upsert(2, 0, &[]), whole(3)],
-        vec![b"no entry of a sparse WAL".to_vec()],
-        vec![],
-    ];
     for entry in alike {
-        files.push(vec![entry.clone(), whole(2)]);
-        files.push(vec![whole(2), entry.clone()]);
-        files.push(vec![entry, framed_delete(2), whole(3)]);
-    }
-    for file in files {
-        let data = file.concat();
-        let read = with_true_lengths(&data, 0);
-        assert!(matches!(read, Cow::Borrowed(_)), "{data:?}");
+        for file in [
+            vec![entry.clone(), whole(2)],
+            vec![whole(2), entry.clone()],
+            vec![entry, framed_delete(2), whole(3)],
+        ] {
+            let entries = file.len() as u64;
+            let data = file.concat();
+            let index = SparseInvertedIndex::new();
+            let read = replay_frames(&data, 0, "test", &mut SparseEntries { index: &index })
+                .expect("no corruption");
+            assert_eq!((read.entries, read.torn.len()), (entries, 0), "{data:?}");
+            assert_eq!(index.get_all_postings(7).len(), 1, "{data:?}");
+        }
     }
 }

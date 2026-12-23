@@ -1,5 +1,5 @@
-//! Tests for `bm25_coverage`: a graph's BM25 snapshot is trusted only where
-//! its coverage marker vouches for it, and caught up from the payload log.
+//! Tests for `bm25_coverage`: a BM25 snapshot is trusted only where its
+//! coverage marker vouches for it, and caught up from the payload log.
 //!
 //! An older binary indexed a graph's embedded nodes only. It still opens a
 //! data directory this one wrote — the snapshot format is the one it knows —
@@ -89,7 +89,7 @@ fn append_stale_removal(dir: &Path) {
 }
 
 /// Every kind of collection writes the snapshot format an older binary reads:
-/// the graph's marker lives beside it, in a file the older binary ignores.
+/// the marker lives beside it, in a file the older binary ignores.
 /// The format used to move to version 3 for every kind, which an older
 /// binary refused as corrupted.
 #[test]
@@ -111,10 +111,7 @@ fn the_snapshot_keeps_the_format_older_binaries_read() {
         .expect("test: upsert");
     vectors.flush_full().expect("test: full flush");
     assert_eq!(snapshot_version(other.path()), 2, "a vector collection's");
-    assert!(
-        !coverage_path(other.path()).exists(),
-        "only a graph has one"
-    );
+    assert!(coverage_path(other.path()).exists(), "and its marker");
 }
 
 /// A graph snapshot no marker vouches for — an older binary wrote it, or a
@@ -206,12 +203,10 @@ fn a_crash_inside_a_rebuild_rebuilds_again() {
     assert_eq!(text_hits(&recovered, "world"), vec![1]);
 }
 
-/// A vector collection's snapshot was always written under today's rule, so
-/// it loads as it is, with no marker, its WAL replayed on top.
-#[test]
-fn a_vector_collection_snapshot_loads_without_a_marker() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let vectors = Collection::create(PathBuf::from(dir.path()), 2, DistanceMetric::Cosine)
+/// A vector collection of two rows, its BM25 snapshot and marker written by
+/// a full flush.
+fn flushed_vectors(dir: &Path) -> Collection {
+    let vectors = Collection::create(PathBuf::from(dir), 2, DistanceMetric::Cosine)
         .expect("test: vector collection");
     vectors
         .upsert(vec![
@@ -220,18 +215,55 @@ fn a_vector_collection_snapshot_loads_without_a_marker() {
         ])
         .expect("test: upsert");
     vectors.flush_full().expect("test: full flush");
-    drop(vectors);
+    vectors
+}
+
+/// The rule is that of every kind of collection: a vector collection's
+/// snapshot without a marker — 8.2.0's — can lack a text its payload store
+/// holds, and is rebuilt.
+#[test]
+fn a_vector_collection_snapshot_without_a_marker_is_rebuilt() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(flushed_vectors(dir.path()));
     let only_one = Bm25Index::new();
     only_one.add_document(1, "alpha one");
     let bytes = postcard::to_allocvec(&only_one.to_snapshot()).expect("test: serialize");
     std::fs::write(snapshot_path(dir.path()), bytes).expect("test: write snapshot");
 
+    assert_eq!(text_hits(&reopen(dir.path()), "alpha"), vec![1, 2]);
+}
+
+/// A crash between the payload log and the BM25 WAL: a payload stored and
+/// one removed since the snapshot, neither in the BM25 WAL.
+#[test]
+fn a_crash_between_the_payload_log_and_the_bm25_wal_is_caught_up() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(flushed_vectors(dir.path()));
+    {
+        let mut payloads = LogPayloadStorage::new(dir.path()).expect("test: payload store");
+        payloads
+            .store(1, &json!({"content": "beta one"}))
+            .expect("test: payload 1 replaced");
+        payloads.delete(2).expect("test: payload 2 removed");
+    }
+
     let reopened = reopen(dir.path());
-    assert_eq!(
-        text_hits(&reopened, "alpha"),
-        vec![1],
-        "loaded from the snapshot, not rebuilt from the payloads"
-    );
+
+    assert_eq!(text_hits(&reopened, "beta"), vec![1]);
+    assert_eq!(reopened.storage.text_index.len(), 1, "2 has no text left");
+}
+
+/// The BM25 WAL of a snapshot this version wrote, to which 8.2.0 appended
+/// behind an entry it left torn: the texts come from the payloads.
+#[test]
+fn a_bm25_wal_8_2_0_left_torn_is_rebuilt_from_the_payloads() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(flushed_vectors(dir.path()));
+    let mut wal = vec![19, 0, 0, 0, 0x01, 1, 0, 0];
+    wal.extend_from_slice(&[9, 0, 0, 0, 0x02, 2, 0, 0, 0, 0, 0, 0, 0]);
+    std::fs::write(dir.path().join("bm25.wal"), wal).expect("test: the WAL");
+
+    assert_eq!(text_hits(&reopen(dir.path()), "alpha"), vec![1, 2]);
 }
 
 /// A marker whose payload log position lies past the end of the log — the

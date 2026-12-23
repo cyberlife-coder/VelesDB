@@ -56,6 +56,8 @@ mod graph_traversal_source_tests;
 mod index_management;
 #[cfg(test)]
 mod index_management_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod legacy_tear_tests;
 mod lifecycle;
 mod lifecycle_create;
 mod lifecycle_load;

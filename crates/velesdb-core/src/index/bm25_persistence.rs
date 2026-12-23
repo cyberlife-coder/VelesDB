@@ -9,7 +9,7 @@
 //! <collection_dir>/
 //!   bm25.snapshot    # Postcard-serialized [`Bm25Snapshot`]
 //!   bm25.wal         # Write-ahead log (see [`bm25_persistence_wal`])
-//!   bm25.coverage    # A graph's coverage marker ([`Bm25Coverage`])
+//!   bm25.coverage    # Its coverage marker ([`Bm25Coverage`])
 //! ```
 //!
 //! The snapshot captures the full in-memory state of the BM25 index
@@ -42,7 +42,7 @@ use crate::storage::snapshot::crc32_hash;
 /// Snapshot filename under a collection directory.
 pub(crate) const BM25_SNAPSHOT_FILENAME: &str = "bm25.snapshot";
 
-/// Coverage marker filename under a graph collection's directory.
+/// Coverage marker filename under a collection directory.
 pub(crate) const BM25_COVERAGE_FILENAME: &str = "bm25.coverage";
 
 /// Returns the absolute path to the BM25 snapshot file under `dir`.
@@ -51,7 +51,7 @@ pub(crate) fn snapshot_path(dir: &Path) -> PathBuf {
     dir.join(BM25_SNAPSHOT_FILENAME)
 }
 
-/// Returns the absolute path to a graph's BM25 coverage marker under `dir`.
+/// Returns the absolute path to the BM25 coverage marker under `dir`.
 #[must_use]
 pub(crate) fn coverage_path(dir: &Path) -> PathBuf {
     dir.join(BM25_COVERAGE_FILENAME)
@@ -75,8 +75,8 @@ impl SnapshotFingerprint {
     }
 }
 
-/// What a graph's BM25 snapshot covers, written beside it by the writer that
-/// indexes every payload a graph stores — its nodes without an embedding
+/// What a BM25 snapshot covers, written beside it by the writer that indexes
+/// every payload a collection stores — a graph's nodes without an embedding
 /// included, which an older writer left out. It vouches for the one
 /// snapshot whose fingerprint it holds, and for every payload write before
 /// `payloads_from` in the payload log — its BM25 change is in that snapshot
@@ -173,7 +173,7 @@ pub(crate) fn load_snapshot(dir: &Path) -> Result<Option<StoredSnapshot>> {
     }))
 }
 
-/// Writes a graph's coverage marker under `dir/bm25.coverage`, atomically
+/// Writes the coverage marker under `dir/bm25.coverage`, atomically
 /// and durably — after the snapshot it vouches for is durable.
 ///
 /// # Errors
@@ -186,7 +186,7 @@ pub(crate) fn save_coverage(dir: &Path, coverage: &Bm25Coverage) -> Result<()> {
         .map_err(|e| Error::Index(format!("BM25 coverage write: {e}")))
 }
 
-/// Reads a graph's coverage marker. A marker that is absent, unreadable, of
+/// Reads the coverage marker. A marker that is absent, unreadable, of
 /// another format or undecodable vouches for nothing: `None`, and the caller
 /// rebuilds the index from the payloads it is derived from.
 #[must_use]

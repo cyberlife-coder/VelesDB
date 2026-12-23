@@ -28,14 +28,18 @@
 //! ## What an open cannot read
 //!
 //! A replay reads the file by the rule of every WAL of a collection
-//! (`wal_framing::replay_frames`). It stops at the torn tail a crash during
-//! an append leaves — an entry cut short at the end of the file, or one
-//! that is no entry whose bytes are zeros from some offset to the end. The open
-//! cuts the file there, so that the next append is not written behind
-//! bytes no replay reads past, and the bytes it cuts are first kept in
-//! `bm25.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`). A whole
-//! entry that is no entry fails the open, naming the file and the offset,
-//! with nothing changed.
+//! (`wal_framing::replay_frames`): the torn tail a crash during an append
+//! leaves is taken out of the file once it is kept in
+//! `bm25.wal.unreadable-<ms>` (`WalTail::keep_what_was_read`), so that the
+//! next append is not written behind bytes no replay reads. A whole frame
+//! with a CRC that is no entry fails the open, naming the file and the
+//! offset, with nothing changed.
+//!
+//! A torn entry 8.2.0 left with others behind it makes the whole WAL
+//! untrusted: a text can hold the bytes of an entry of this WAL, so where
+//! the next one starts cannot be told for sure. The file is set aside whole
+//! and the index rebuilt from the payloads, whose texts it holds
+//! ([`Replay::Untrusted`]).
 //!
 //! ## Crash-safety ordering
 //!
@@ -52,7 +56,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::index::bm25::Bm25Index;
 use crate::index::wal_appender::WalTail;
-use crate::index::wal_framing;
+use crate::index::wal_framing::{self, Replayed, WalEntries};
 
 /// Error-message context prefix for the shared framing helpers.
 pub(crate) const CTX: &str = "BM25 WAL";
@@ -257,69 +261,84 @@ pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()
 // Replay
 // ---------------------------------------------------------------------------
 
-/// Replays the BM25 WAL against the provided `index`, returning the
-/// number of entries applied.
-///
-/// Missing WAL file returns `Ok(0)`.
+/// What a replay of the BM25 WAL gave.
+#[must_use = "an untrusted WAL leaves the index to rebuild"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Replay {
+    /// The index holds the WAL's entries, this many.
+    Applied(u64),
+    /// The WAL held a torn entry with others behind it (module
+    /// documentation): it was set aside whole, and what the replay made of
+    /// the index means nothing. The payload store has every text.
+    Untrusted,
+}
+
+/// Replays the BM25 WAL against the provided `index`. A WAL that is not
+/// there has no entries.
 ///
 /// The replay reads the file by the rule of every WAL of a collection
-/// ([`wal_framing::replay_frames`]): it stops at a torn tail — an entry cut
-/// short at the end of the file, or one that is no entry whose bytes are
-/// zeros from some offset to the end, what a crash during an append leaves —
-/// and the file is cut there, the bytes cut kept beside it, so that an
-/// append made after this open is not written behind them
-/// ([`wal_framing::truncate_torn_tail`]).
+/// ([`wal_framing::replay_frames`]), and takes out of it, kept beside it,
+/// what is not to be read again (`WalTail::keep_what_was_read`): an append
+/// made after this open is not written behind it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the WAL file exists but cannot be read, if
-/// it holds a whole entry that is no entry — an empty body, an unknown
-/// opcode, a body of the wrong length for its opcode, text that is not
-/// UTF-8 — naming the file and the offset, with nothing changed, or if the
-/// file holds a tail that could not be kept and cut.
+/// it holds a whole frame with a CRC that is no entry — an empty body, an
+/// unknown opcode, a body of the wrong length for its opcode, text that is
+/// not UTF-8 — naming the file and the offset, with nothing changed, or if
+/// what is taken out could not be kept.
 pub(crate) fn wal_replay(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     index: &Bm25Index,
-) -> Result<u64> {
+) -> Result<Replay> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replay::Applied(0)),
         Err(e) => return Err(Error::Index(format!("BM25 WAL read: {e}"))),
     };
-    let replayed = replay_entries(&data, index)
+    let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut TextEntries { index })
         .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
-    wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
-    tail.emptied(wal_path);
-    Ok(replayed.entries)
-}
-
-/// Applies every entry of `data` up to a torn tail, by the rule of every
-/// WAL of a collection ([`wal_framing::replay_frames`]).
-fn replay_entries(
-    data: &[u8],
-    index: &Bm25Index,
-) -> std::result::Result<wal_framing::Replayed, wal_framing::NotAnEntry> {
-    wal_framing::replay_frames(data, 0, CTX, |body| apply_entry(body, index))
-}
-
-/// Applies a whole entry body — its opcode, then what the opcode carries —
-/// to `index`, or says why it is no entry.
-fn apply_entry(body: &[u8], index: &Bm25Index) -> std::result::Result<(), String> {
-    let Some((&op, rest)) = body.split_first() else {
-        return Err("an empty body".to_owned());
-    };
-    match op {
-        WAL_OP_ADD => {
-            let (id, text) = decode_add(rest)?;
-            index.add_document(id, text);
-        }
-        WAL_OP_REMOVE => {
-            index.remove_document(wal_framing::id_entry(rest)?);
-        }
-        unknown => return Err(format!("unknown opcode 0x{unknown:02x}")),
+    if replayed.torn.is_empty() {
+        tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
+        return Ok(Replay::Applied(replayed.entries));
     }
-    Ok(())
+    tail.keep_what_was_read(wal_path, &data, &Replayed::default(), CTX)?;
+    Ok(Replay::Untrusted)
+}
+
+/// The entries of a BM25 WAL, replayed into an index.
+struct TextEntries<'i> {
+    index: &'i Bm25Index,
+}
+
+impl WalEntries for TextEntries<'_> {
+    type Entry<'a> = WalOp<'a>;
+
+    fn decode(body: &[u8]) -> std::result::Result<WalOp<'_>, String> {
+        let Some((&op, rest)) = body.split_first() else {
+            return Err("an empty body".to_owned());
+        };
+        match op {
+            WAL_OP_ADD => decode_add(rest).map(|(id, text)| WalOp::Add { id, text }),
+            WAL_OP_REMOVE => wal_framing::id_entry(rest).map(|id| WalOp::Remove { id }),
+            unknown => Err(format!("unknown opcode 0x{unknown:02x}")),
+        }
+    }
+
+    fn stands_out(entry: &WalOp<'_>) -> bool {
+        matches!(entry, WalOp::Add { .. })
+    }
+
+    fn apply(&mut self, entry: WalOp<'_>) {
+        match entry {
+            WalOp::Add { id, text } => self.index.add_document(id, text),
+            WalOp::Remove { id } => {
+                self.index.remove_document(id);
+            }
+        }
+    }
 }
 
 /// The `(point_id, text)` an add entry carries after its opcode: the id,

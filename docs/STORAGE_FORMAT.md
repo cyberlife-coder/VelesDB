@@ -31,7 +31,7 @@ collection_directory/
 ├── property_index.bin   # Graph property index (graph collections)
 ├── bm25.snapshot        # BM25 full-text index snapshot (when text-indexed)
 ├── bm25.wal             # BM25 WAL (when text-indexed)
-├── bm25.coverage        # What a graph's BM25 snapshot covers (graph collections)
+├── bm25.coverage        # What the BM25 snapshot covers (when text-indexed)
 ├── sparse[-name].snapshot             # Sparse generation manifest (commit point)
 ├── sparse[-name].wal                  # Generation-tagged sparse WAL
 ├── sparse[-name].{idx,terms,meta}      # Sparse slot 0 / legacy layout
@@ -428,7 +428,7 @@ there for a manual recovery and can be removed.
 | Name | What it holds | Written by |
 |------|---------------|------------|
 | `edge_store.bin.unreadable-<ms>` | An edge snapshot that could not be decoded, whole | `open()` (see Graph Edge Snapshot) |
-| `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | The torn tail of the WAL — a last frame cut short or failing its CRC, or a run of zero bytes to the end (Torn tail vs mid-stream corruption) | `open()`, which writes and syncs the copy, then cuts the WAL where its replay stopped, so the next append is read back. An open that can neither keep nor cut the tail fails, and leaves the WAL as it was |
+| `edges.wal.unreadable-<ms>`, `bm25.wal.unreadable-<ms>`, `sparse[-name].wal.unreadable-<ms>` | What the WAL held and its replay could not read: its torn tail — a last frame cut short or failing its CRC, or a run of zero bytes to the end — and the torn frames 8.2.0 left before others (Torn tail vs mid-stream corruption); for a `bm25.wal` with such a frame, the whole WAL | `open()`, which writes and syncs the copy, then takes the bytes out of the WAL, so the next append is read back. An open that can neither keep them nor take them out fails, and leaves the WAL as it was |
 | `sparse[-name].*.unreadable-<ms>`, `.sparse[-name].next.*.unreadable-<ms>` | Every file of a sparse index that could not be decoded, under one time | `open()` (see Sparse Index Snapshots) |
 | `<collection>.unreadable-<ms>/` (in the data directory) | The whole directory of a collection that could not be opened | `Database::delete_collection` / `DROP COLLECTION` on that name: the directory is renamed, nothing in it is removed, and the name is free again |
 
@@ -591,9 +591,8 @@ frame carries a CRC32, written and read by one owner
 The CRC32 covers the length prefix and the body, as the vector WAL's covers
 its record. The high bit of the length says the frame carries a CRC: a
 frame without it is one an earlier version wrote — its length, its body,
-and no CRC — and is read by the rule it was written under, so a WAL of an
-earlier version opens, and takes frames with a CRC behind its own (written
-2026-12-18). Without a CRC a frame torn after its first bytes reached the
+and no CRC — so a WAL of an earlier version opens, and takes frames with a
+CRC behind its own (written 2026-12-18). Without a CRC a frame torn after its first bytes reached the
 disk can read as another entry: `remove(261)` whose high id bytes are
 zeros is `remove(5)`. With one, it fails its CRC and is a torn tail. An
 earlier build reads the first frame with a CRC as one declaring more bytes
@@ -601,23 +600,46 @@ than the file holds — a torn tail — and cuts it and every frame behind it
 off the WAL, into `<wal>.unreadable-<ms>`: a collection this build wrote
 to is not one to open with an earlier build.
 
-They share one replay rule:
+They share one replay rule for the frames that carry a CRC. This version cuts
+a torn tail before it appends, so nothing but whole frames follows a frame of
+its own:
 
 | What the replay finds | What it is | What the open does |
 |-----------------------|------------|--------------------|
 | A last frame cut short: too few bytes left for its length prefix, or for the body and the CRC the prefix declares; a frame that is no entry — it fails its CRC, or its body does not decode — whose bytes are zeros from some offset to the end of the file (its length reached the disk before all its bytes did, and the frames after it, if any, are zeros too); or a last frame that fails its CRC | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
 | Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes | Corruption — no crash leaves it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`, `bm25.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots) |
 
+8.2.0 and earlier never cut a torn tail: their next session, or the writes
+after one that was refused, appended behind the bytes that had reached the
+file. A frame without a CRC that cannot be read is therefore a normal state
+of their files, never corruption, and no open fails or sets an index aside
+for it:
+
+| What the replay finds at a frame without a CRC | What the open does |
+|-----------------------|--------------------|
+| An entry | Reads it — unless another entry starts inside it: it is then a torn frame whose length reached over the entries behind it |
+| Anything else, with an entry behind it | Skips the bytes up to that entry and reads on. Once the replay is done, the bytes skipped are copied to `<wal>.unreadable-<ms>` (synced) and the WAL replaced whole, atomically, by its readable frames. 8.2.0 itself went on where the torn frame's length said, and lost entries up to where that happened to be a frame again |
+| Anything else, with no entry behind it | A torn tail, kept and cut as above |
+
+An entry starts where a whole entry of the WAL can be read: an edge, a text,
+or a sparse vector, by its length, its opcode and a content of exactly that
+length; the removal of an id, which has only its length and its opcode to be
+told by, when such an entry, a frame with its CRC, or the end of the file
+follows it, entry by entry. No bytes of an edge are read as an entry: it is
+JSON, which holds no byte below `0x20`, and every length and opcode has one.
+Those of a sparse vector would have to agree on 72 bits: a length, an opcode
+and a count that says the same as the length. A text may hold any bytes, so nothing is resumed in a `bm25.wal`: one
+with a torn frame before an entry is kept beside, emptied, and the index
+rebuilt from the payload store, whose texts it holds. An entry torn halfway
+is never shown, where 8.2.0 could read one completed by the bytes of the entry
+behind it (a sparse row with weights nobody gave it).
+
 A sparse WAL of 8.2.0 or earlier can hold one more kind of frame: an upsert
 that declares, in its length and in its count, more pairs than it holds,
-written for a vector with more indices than values. Such a frame carries no
-CRC, and the replay reads it with the pairs it has
-(`index::sparse::persistence_unpaired`): it ends at the first of its pairs'
-boundaries where another entry starts, which is an upsert whose length is
-that of the pairs it counts, a delete with such an entry or the end of the
-file behind it, or a frame that passes its CRC. When none starts before its
-declared end, the frame is read as declared, and as the last of the file it
-is a torn tail.
+written for a vector with more indices than values. Such a frame ends where
+the next entry starts and is read with the pairs before it
+(`index::sparse::persistence_unpaired`), as is a sparse row torn between two
+pairs, which nothing tells from it. As the last of the file it is a torn tail.
 
 ## Compaction (vectors.dat)
 
@@ -693,8 +715,9 @@ VelesDB handles corruption gracefully:
 | Graph, BM25 or sparse WAL append that fails midway | The file is cut back to the length the append started from, and the cut synced, before the error returns; if the cut fails too, the WAL refuses appends until it could be cut back, or a flush emptied or replaced it |
 | Vector or payload WAL append that fails: its write, its flush or its sync (e.g. `ENOSPC`) | The whole batch leaves the writer and the file, and the cut is synced, before the error returns (`storage::append_log`), so no later record lands behind it; if the cut fails too, the WAL refuses writes and flushes until it could be cut back. A process that stops before then can replay the refused batch |
 | Mid-stream WAL CRC failure (vector, payload WAL) | Skip the bad record, emit a metric, continue replaying later valid entries |
-| Whole `edges.wal` or `bm25.wal` frame that is no entry | The collection's open fails, naming the file and the frame's offset; nothing is cut, skipped or moved (Torn tail vs mid-stream corruption) |
-| Whole sparse WAL frame that is no entry | Every file of the index renamed to `<file>.unreadable-<ms>`, error logged, collection opened without the index |
+| Torn frame of 8.2.0 or earlier with entries behind it, in `edges.wal`, `bm25.wal` or a sparse WAL | The entries behind it are read; its bytes are kept in `<wal>.unreadable-<ms>` and taken out of the file (Torn tail vs mid-stream corruption) |
+| Whole `edges.wal` or `bm25.wal` frame with a CRC that is no entry | The collection's open fails, naming the file and the frame's offset; nothing is cut, skipped or moved (Torn tail vs mid-stream corruption) |
+| Whole sparse WAL frame with a CRC that is no entry | Every file of the index renamed to `<file>.unreadable-<ms>`, error logged, collection opened without the index |
 | Invalid snapshot CRC | Fall back to full WAL replay |
 | Missing files | Return explicit error |
 | Bitflip in vector data (`vectors.dat`) | **Not detected** — the raw vector file carries no checksum; CRC32 protection covers WAL records and snapshots only |
@@ -722,7 +745,7 @@ size an allocation.
 | **HNSW graph** (`.graph`) | Header `count_check` must equal the trusted vector count; `entry_point < count`; every neighbor ID `< count`; `num_neighbors` capped; node iteration bounded by the file length (not a static ceiling). Any violation returns `InvalidData`, so the search hot path can rely on in-bounds IDs. |
 | **PQ codebook** | Every PQ code must be `< num_centroids` and the OPQ rotation matrix length must equal `dim × dim`. An invalid code is skipped gracefully rather than reaching the SIMD/scalar ADC gather. |
 | **Sparse index** | Version, term count, and per-term offset/length fields bounded; 32-bit offset overflow guarded. |
-| **BM25 snapshot** | `version` must match `BM25_SNAPSHOT_VERSION` (2, migrating 1) or the load is rejected — every kind of collection keeps the version an older binary reads; `doc_count`/`total_doc_length` are recomputed from the **scorable** corpus (documents present in `point_to_doc`) so a tampered counter cannot produce inf/NaN `avgdl`. A graph's snapshot is loaded only where `bm25.coverage` vouches for it: the marker (postcard: a format number, the snapshot's byte length and CRC32, and the payload log position read before the index was serialized) is written after every graph snapshot, durably. On open, a marker for these exact snapshot bytes loads the snapshot, replays its WAL and indexes again every payload written to the payload log since that position — which covers a node an older binary, which never indexed a node without an embedding and never writes the marker, stored meanwhile. No marker, another snapshot's, a corrupt one or a position past the log's end rebuilds the index from the payloads: the WAL is emptied, the snapshot rewritten, then the marker, each durable before the next, so a crash in between rebuilds again. |
+| **BM25 snapshot** | `version` must match `BM25_SNAPSHOT_VERSION` (2, migrating 1) or the load is rejected — every kind of collection keeps the version an older binary reads; `doc_count`/`total_doc_length` are recomputed from the **scorable** corpus (documents present in `point_to_doc`) so a tampered counter cannot produce inf/NaN `avgdl`. A snapshot is loaded only where `bm25.coverage` vouches for it: the marker (postcard: a format number, the snapshot's byte length and CRC32, and the payload log position read before the index was serialized) is written after every snapshot, durably. On open, a marker for these exact snapshot bytes loads the snapshot, replays its WAL, indexes again every payload written to the payload log since that position and drops every text whose payload is gone — which covers a write a crash stopped between the payload log and the BM25 WAL, and a node an older binary, which never indexed a node without an embedding and never writes the marker, stored meanwhile. No marker, another snapshot's, a corrupt one, a position past the log's end, or a WAL with a torn frame of 8.2.0 before others rebuilds the index from the payloads: the WAL is emptied, the snapshot rewritten, then the marker, each durable before the next, so a crash in between rebuilds again. A collection 8.2.0 wrote is rebuilt once, at its first open. |
 | **Vector index** (`vectors.idx`) | Every persisted offset is validated against the backing file size. |
 
 A high global allocation backstop (`AllocGuard`, default 1 TiB, configurable via

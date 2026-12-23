@@ -88,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vector WAL's records carry one. A last frame that fails its CRC is a
   torn tail, cut off as any; a frame that fails it with a frame behind it
   is corruption, and the open fails as for any whole frame that is no
-  entry. A WAL an earlier version wrote, frames without a CRC, opens as
-  before and takes frames with one behind its own. Downgrade: an earlier
+  entry. A WAL an earlier version wrote, frames without a CRC, opens, and
+  takes frames with one behind its own. Downgrade: an earlier
   build reads the first frame with a CRC as a torn tail, and cuts it and
   every frame behind it off the WAL into `<wal file>.unreadable-<unix
   milliseconds>` — what the caller changes: do not open a collection this
@@ -97,8 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vs mid-stream corruption".
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
-  open cuts the torn tail of a graph, BM25 or sparse WAL, fails when it can
-  neither keep nor cut it, and refuses a whole entry that is no entry**
+  open cuts the torn tail of a graph, BM25 or sparse WAL, reads the entries
+  8.2.0 left behind a torn one, fails when it can neither keep nor cut what
+  it cannot read, and refuses a corrupt entry**
   (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14).
   `edges.wal`, `bm25.wal` and a sparse index's `.wal` are length-prefixed:
   a replay stops at the first entry it cannot read whole — the tail a
@@ -115,15 +116,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::SparseIndexError` for a sparse WAL — where 8.2.0 opened the
   collection: the WAL is left as it was. What the caller changes: make the
   collection directory writable (or free disk space) and open again.
-  Only a last entry cut short, or an entry that is no entry whose bytes
-  are zeros from some offset to the end of the file — its length reached
-  the disk before all its bytes did — is such a tail. Any other whole
-  entry that is no entry — empty, an unknown opcode, a body of the wrong
-  length, bytes that do not decode — was
-  skipped (`edges.wal`, `bm25.wal`) or read as a torn tail (a sparse WAL),
-  so the open passed over it, or cut the acknowledged entries behind it.
-  It is corruption now: an open of `edges.wal` or `bm25.wal` that finds
-  one fails with `Error::Index`
+  8.2.0 never cut such a tail, so its files can hold a torn entry with
+  others behind it. A WAL of 8.2.0 always opens: the entries behind the tear
+  are read, those 8.2.0 no longer showed included, and the torn bytes are
+  kept beside the file and taken out of it. A `bm25.wal` is not resumed — a
+  text may hold any bytes — but its index is rebuilt from the payloads. The
+  one thing 8.2.0 showed and this version does not is an entry torn halfway
+  that 8.2.0 completed with the bytes of the one behind it.
+  An entry this version wrote carries a CRC. One of those that is whole and
+  is no entry — its CRC fails with another behind it, or it is empty, of an
+  unknown opcode or the wrong length, or does not decode — is corruption no
+  crash leaves: an open of `edges.wal` or `bm25.wal` that finds one fails
+  with `Error::Index`
   naming the file and the entry's offset, with no file changed, and a
   sparse index whose WAL holds one is moved aside whole, as any of its
   files that does not decode. What the caller changes: restore the WAL
@@ -1988,8 +1992,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before this change), another snapshot's (an older binary rewrote it) or a
   position past the log's end rebuilds the index from the payload store: the
   WAL emptied, the snapshot rewritten, then its marker, each durable before
-  the next, so a crash in between rebuilds again. Every other collection's
-  snapshot loads as it is. Migration: a full-text query on a graph or a
+  the next, so a crash in between rebuilds again. Migration: a full-text query on a graph or a
   metadata collection now returns the rows it matches; the first open of an
   upgraded graph pays one payload scan.
 
@@ -3107,6 +3110,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **A text a crash kept out of the BM25 index is found again after the next
+  open, in every kind of collection** (core, 2026-12-23). Before: a payload
+  stored right before a crash, its text not yet in `bm25.wal`, was in the
+  collection and in no text search for good once a BM25 snapshot existed;
+  only a graph caught up. After: every BM25 snapshot has the coverage marker
+  a graph's had (`bm25.coverage`), so an open indexes again each payload
+  stored since the snapshot and drops a text whose payload is gone. A
+  snapshot without the marker, which is any that 8.2.0 wrote, is rebuilt
+  from the payloads: the first open of an upgraded collection with a text
+  index reads its payloads once.
 
 - **A sparse index 8.2.0 wrote an unpaired vector into opens with every
   other row** (core, 2026-12-23). Before: 8.2.0 took a sparse vector with

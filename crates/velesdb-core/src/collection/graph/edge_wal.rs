@@ -22,12 +22,10 @@
 //! `body_len` is the byte count of the body, between the 4-byte prefix and
 //! the CRC; the CRC covers the prefix and the body (`wal_framing::frame`).
 //! A frame without the high bit is one an earlier version wrote, without a
-//! CRC, and is read as it was. A last entry cut short, or one that is no
-//! entry — its CRC fails, or it does not decode — whose bytes are zeros
-//! from some offset to the end of the file or that ends the file failing
-//! its CRC, is a torn tail; any other whole entry that is no entry fails
-//! the open (`wal_framing::replay_frames`, `STORAGE_FORMAT` "Torn tail vs
-//! mid-stream corruption").
+//! CRC, and is read by the rule of the version that wrote it. What is a
+//! torn entry, and what fails the open, is said once for the three WALs
+//! (`wal_framing::replay_frames`, `STORAGE_FORMAT` "Torn tail vs mid-stream
+//! corruption").
 //!
 //! ## Crash-safety ordering
 //!
@@ -49,11 +47,10 @@
 //!
 //! ## What an open cannot read
 //!
-//! A replay stops at the first entry it cannot read whole — the torn tail
-//! a crash during an append leaves. The open cuts the file there, so that
-//! the next append is not written behind bytes no replay reads past, and
-//! the bytes it cuts are first
-//! kept in `edges.wal.unreadable-<ms>` (`wal_framing::truncate_torn_tail`).
+//! The torn tail a crash during an append leaves, and the torn entries
+//! 8.2.0 left with others behind them, are taken out of the file once they
+//! are kept in `edges.wal.unreadable-<ms>` (`WalTail::keep_what_was_read`),
+//! so that the next append is not written behind bytes no replay reads.
 
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -61,7 +58,7 @@ use std::path::{Path, PathBuf};
 use crate::collection::graph::{ConcurrentEdgeStore, GraphEdge};
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
-use crate::index::wal_framing;
+use crate::index::wal_framing::{self, Replayed, WalEntries};
 
 /// Error-message context prefix for shared framing helpers.
 const CTX: &str = "Edge WAL";
@@ -246,58 +243,66 @@ enum ReplayOp {
     RemoveNode(u64),
 }
 
-/// Replays the edge WAL against `store` and returns the number of entries
-/// applied.
-///
-/// Missing WAL file returns `Ok(0)` (full back-compat for pre-feature DBs).
+/// Replays the edge WAL against `store`, returning what the replay read;
+/// nothing for a WAL that is not there (a database of before the WAL).
 ///
 /// The replay reads the file by the rule of every WAL of a collection
-/// ([`wal_framing::replay_frames`]): a torn tail — an entry cut short at
-/// the end of the file, or one that is no entry whose bytes are zeros from
-/// some offset to the end, what a crash during an append leaves — is cut off
-/// once it is kept beside the file, so an append made after this open is
-/// not written behind it ([`wal_framing::truncate_torn_tail`]), and
-/// everything `tail` remembered of the file is forgotten: it ends where
-/// its readable entries do. A whole entry that is no entry — an unknown
-/// opcode, a body that does not decode — fails the open, naming the file
-/// and the offset, with nothing changed: the edges are no index another
-/// store can rebuild, and an acknowledged edge change may follow it.
-///
-/// ADD replays are idempotent: an `Error::EdgeExists` from the snapshot
-/// already containing the edge is ignored.
+/// ([`wal_framing::replay_frames`]), and takes out of it, kept beside it,
+/// what it could not read (`WalTail::keep_what_was_read`): an append made
+/// after this open is not written behind it. A whole frame with a CRC that
+/// is no entry — an unknown opcode, a body that does not decode — fails the
+/// open, naming the file and the offset, with nothing changed: the edges
+/// are no index another store can rebuild, and an acknowledged edge change
+/// may follow it.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Index`] if the WAL file exists but cannot be read,
-/// holds a whole entry that is no entry, or holds a tail that could not be
-/// kept and cut.
+/// holds a whole frame with a CRC that is no entry, or holds what could not
+/// be kept and taken out.
 pub(crate) fn wal_replay(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     store: &ConcurrentEdgeStore,
-) -> Result<u64> {
+) -> Result<Replayed> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replayed::default()),
         Err(e) => return Err(Error::Index(format!("Edge WAL read: {e}"))),
     };
-    let replayed = replay_entries(&data, store)
+    let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut EdgeEntries { store })
         .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
-    wal_framing::truncate_torn_tail(wal_path, replayed.good_len, &data, CTX)?;
-    tail.emptied(wal_path);
-    Ok(replayed.entries)
+    tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
+    Ok(replayed)
 }
 
-/// Applies every entry of `data` up to a torn tail, by the rule of every
-/// WAL of a collection ([`wal_framing::replay_frames`]).
-fn replay_entries(
-    data: &[u8],
-    store: &ConcurrentEdgeStore,
-) -> std::result::Result<wal_framing::Replayed, wal_framing::NotAnEntry> {
-    wal_framing::replay_frames(data, 0, CTX, |body| {
-        apply_replay_op(store, &decode_entry(body)?);
-        Ok(())
-    })
+/// The entries of an edge WAL, replayed into a store.
+struct EdgeEntries<'s> {
+    store: &'s ConcurrentEdgeStore,
+}
+
+impl WalEntries for EdgeEntries<'_> {
+    type Entry<'a> = ReplayOp;
+
+    fn decode(body: &[u8]) -> std::result::Result<ReplayOp, String> {
+        decode_entry(body)
+    }
+
+    /// An add is JSON, which holds no byte below 0x20: no edge holds the
+    /// opcode, or the length, of another.
+    fn stands_out(entry: &ReplayOp) -> bool {
+        matches!(entry, ReplayOp::Add(_))
+    }
+
+    fn apply(&mut self, entry: ReplayOp) {
+        match entry {
+            ReplayOp::Add(edge) => add_again(self.store, edge),
+            ReplayOp::Remove(id) => {
+                self.store.remove_edge(id);
+            }
+            ReplayOp::RemoveNode(id) => self.store.remove_node_edges(id),
+        }
+    }
 }
 
 /// Decodes a whole entry body — its opcode, then what the opcode carries —
@@ -316,19 +321,23 @@ fn decode_entry(body: &[u8]) -> std::result::Result<ReplayOp, String> {
     }
 }
 
-/// Applies a decoded [`ReplayOp`] to the edge store.
+/// Adds `edge`, in the place of the one that has its id.
 ///
-/// ADD is idempotent: `Error::EdgeExists` (the snapshot already holds the
-/// edge) is treated as a successful no-op.
-fn apply_replay_op(store: &ConcurrentEdgeStore, op: &ReplayOp) {
-    match op {
-        ReplayOp::Add(edge) => match store.add_edge(edge.clone()) {
-            Ok(()) | Err(Error::EdgeExists(_)) => {}
-            Err(e) => tracing::warn!("Edge WAL replay add failed for edge {}: {e}", edge.id()),
-        },
-        ReplayOp::Remove(id) => {
-            store.remove_edge(*id);
+/// The snapshot may already hold it: the entry then changes nothing. An
+/// edge that differs was added after the one the store holds: a write
+/// refuses an id that is taken, so the log has the two only when a session
+/// of 8.2.0 did not read the first, behind a torn entry.
+fn add_again(store: &ConcurrentEdgeStore, edge: GraphEdge) {
+    let id = edge.id();
+    let added = match store.add_edge(edge.clone()) {
+        Err(Error::EdgeExists(_)) if store.get_edge(id).as_ref() != Some(&edge) => {
+            store.remove_edge(id);
+            store.add_edge(edge)
         }
-        ReplayOp::RemoveNode(id) => store.remove_node_edges(*id),
+        Err(Error::EdgeExists(_)) => Ok(()),
+        added => added,
+    };
+    if let Err(e) = added {
+        tracing::warn!("Edge WAL replay add failed for edge {id}: {e}");
     }
 }

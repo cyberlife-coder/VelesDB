@@ -1,26 +1,44 @@
-//! The torn tail of a length-framed WAL (`replay_frames`): a crash during
-//! an append leaves the last entry short, or whole by its length with its
-//! bytes zeros from some offset to the end of the file — its length reached
-//! the disk before all its bytes did. The replay stops before either. A
-//! whole entry that is no entry and does not end the file in zero bytes is
-//! corruption, wherever it is.
+//! The replay rule of the length-framed WALs (`replay_frames`) for a last
+//! frame whose length reached the disk before all its bytes did, and for a
+//! frame that is no entry: corruption where it carries a CRC, a torn entry
+//! of 8.2.0 where it does not (`wal_legacy_tear_tests`: at every length,
+//! for the three WALs).
 
-use super::{replay_frames, NotAnEntry, Replayed};
+use super::replay::NotAnEntry;
+use super::{frame, replay_frames, Replayed, WalEntries};
 
-/// The one entry these tests accept: opcode 0x02 and 8 bytes.
-fn apply(body: &[u8]) -> Result<(), String> {
-    if body.len() == 9 && body[0] == 0x02 {
-        Ok(())
-    } else {
-        Err("no entry".to_owned())
+/// The one entry these tests accept: opcode 0x02 and an id, kept in replay
+/// order. As in every WAL, five bytes tell it from others.
+#[derive(Default)]
+struct Removes(Vec<u64>);
+
+impl WalEntries for Removes {
+    type Entry<'a> = u64;
+
+    fn decode(body: &[u8]) -> Result<u64, String> {
+        match body.split_first() {
+            Some((0x02, id)) => super::id_entry(id),
+            _ => Err("not a remove".to_owned()),
+        }
+    }
+
+    fn stands_out(_: &u64) -> bool {
+        false
+    }
+
+    fn apply(&mut self, id: u64) {
+        self.0.push(id);
     }
 }
 
-fn replay(data: &[u8]) -> Result<Replayed, NotAnEntry> {
-    replay_frames(data, 0, "Test WAL", apply)
+/// What a replay of `data` reads, and the ids of its entries.
+pub(super) fn replay(data: &[u8]) -> (Result<Replayed, NotAnEntry>, Vec<u64>) {
+    let mut removes = Removes::default();
+    let replayed = replay_frames(data, 0, "Test WAL", &mut removes);
+    (replayed, removes.0)
 }
 
-/// A whole, valid entry: 13 bytes.
+/// A whole, valid entry of 8.2.0: 13 bytes.
 const VALID: [u8; 13] = [9, 0, 0, 0, 0x02, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /// `VALID`, then `tail`.
@@ -32,15 +50,19 @@ fn after_valid(tail: &[u8]) -> Vec<u8> {
 
 /// Asserts the replay of `data` read `VALID` and stopped behind it.
 fn assert_torn_after_valid(data: &[u8]) {
-    let replayed = replay(data).expect("a torn tail is no corruption");
-    assert_eq!(
-        replayed,
-        Replayed {
-            entries: 1,
-            good_len: VALID.len()
-        },
-        "stops behind the entry it read whole"
-    );
+    let (replayed, ids) = replay(data);
+    let expected = Replayed {
+        entries: 1,
+        good_len: VALID.len(),
+        torn: vec![],
+    };
+    assert_eq!(replayed, Ok(expected), "stops behind the entry it read");
+    assert_eq!(ids.len(), 1);
+}
+
+/// A frame with a CRC whose body, no entry, ends in the bytes `end`.
+fn no_entry(end: [u8; 2]) -> Vec<u8> {
+    frame(&[0x01, 1, 1, 1, 1, 1, 1, end[0], end[1]]).expect("test: a frame")
 }
 
 #[test]
@@ -71,37 +93,65 @@ fn zero_bytes_from_a_length_prefix_to_the_end_are_a_torn_tail() {
     assert_torn_after_valid(&after_valid(&[0; 3]));
 }
 
+/// A frame without a CRC says nothing that tells corruption from the tear
+/// 8.2.0 left: nothing behind it, it is the end.
 #[test]
-fn a_last_entry_that_is_no_entry_and_ends_in_a_non_zero_byte_is_corruption() {
-    let data = after_valid(&[9, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 1]);
-    let refused = replay(&data).expect_err("whole, and no crash left it");
-    assert_eq!(refused.offset, VALID.len(), "names the entry");
+fn a_last_frame_without_a_crc_that_is_no_entry_is_a_torn_tail() {
+    assert_torn_after_valid(&after_valid(&[9, 0, 0, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 1]));
 }
 
-/// An entry that is no entry, its bytes ending in zeros, with a valid
-/// entry behind it: the zeros are not the end of the file.
 #[test]
-fn an_entry_ending_in_zeros_with_an_entry_behind_it_is_corruption() {
-    let mut data = after_valid(&[9, 0, 0, 0, 0x01, 1, 0, 0, 0, 0, 0, 0, 0]);
-    data.extend_from_slice(&VALID);
-    let refused = replay(&data).expect_err("an acknowledged entry may follow it");
+fn a_frame_without_a_crc_that_is_no_entry_is_skipped_to_the_entry_behind_it() {
+    let no_entry = [9, 0, 0, 0, 0x01, 1, 1, 1, 1, 1, 1, 1, 1];
+    let data = [&VALID[..], &no_entry, &VALID].concat();
+
+    let (replayed, ids) = replay(&data);
+
+    let expected = Replayed {
+        entries: 2,
+        good_len: data.len(),
+        torn: std::iter::once(13..26).collect(),
+    };
+    assert_eq!(replayed, Ok(expected));
+    assert_eq!(ids.len(), 2);
+}
+
+#[test]
+fn a_last_frame_with_its_crc_that_is_no_entry_is_corruption() {
+    let (replayed, _) = replay(&after_valid(&no_entry([1, 1])));
+    let refused = replayed.expect_err("whole, and no crash left it");
     assert_eq!(refused.offset, VALID.len(), "names the entry");
+    assert!(refused.why.contains("not a remove"), "{}", refused.why);
+}
+
+/// An entry that is no entry, its body ending in zeros, with a valid entry
+/// behind it: the zeros are not the end of the file.
+#[test]
+fn a_frame_with_its_crc_that_is_no_entry_with_an_entry_behind_it_is_corruption() {
+    let mut data = after_valid(&no_entry([0, 0]));
+    data.extend_from_slice(&VALID);
+    let (replayed, ids) = replay(&data);
+    let refused = replayed.expect_err("an acknowledged entry may follow it");
+    assert_eq!(refused.offset, VALID.len(), "names the entry");
+    assert_eq!(ids.len(), 1, "nothing past it is read");
 }
 
 /// Zero bytes after a whole entry that is no entry and does not end in
 /// zeros: the zeros are a torn tail of their own, the entry before them
 /// still corruption.
 #[test]
-fn zeros_behind_a_whole_entry_that_is_no_entry_do_not_make_it_a_tail() {
-    let data = after_valid(&[9, 0, 0, 0, 0x01, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]);
-    let refused = replay(&data).expect_err("whole and non-zero");
+fn zeros_behind_a_whole_frame_that_is_no_entry_do_not_make_it_a_tail() {
+    let mut data = after_valid(&no_entry([1, 1]));
+    data.extend_from_slice(&[0; 4]);
+    let (replayed, _) = replay(&data);
+    let refused = replayed.expect_err("whole and non-zero");
     assert_eq!(refused.offset, VALID.len(), "names the entry");
 }
 
 #[test]
 fn a_valid_last_entry_ending_in_zeros_is_read() {
     let data = after_valid(&[9, 0, 0, 0, 0x02, 1, 0, 0, 0, 0, 0, 0, 0]);
-    let replayed = replay(&data).expect("valid");
-    assert_eq!(replayed.entries, 2);
-    assert_eq!(replayed.good_len, data.len());
+    let (replayed, ids) = replay(&data);
+    assert_eq!(replayed.expect("valid").good_len, data.len());
+    assert_eq!(ids.len(), 2);
 }

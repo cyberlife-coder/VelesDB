@@ -13,9 +13,10 @@
 //!   snapshot.
 //!
 //! `load_bm25_index` reconstructs the whole index from payloads when the
-//! snapshot is ABSENT, but when a snapshot is present it loads it and replays
-//! the WAL on top — and nothing rebuilds what a lost WAL entry took with it.
-//! These tests pin both halves of that behaviour.
+//! snapshot is ABSENT; when one is present it loads it, replays the WAL on
+//! top, and indexes again every payload stored since (`bm25_coverage.rs`), so
+//! an entry the WAL lost costs nothing either. These tests pin both halves of
+//! that behaviour.
 
 #![cfg(all(test, feature = "persistence"))]
 
@@ -83,16 +84,11 @@ fn without_a_snapshot_the_payloads_rebuild_the_index_even_with_no_wal() {
     }
 }
 
-/// With a snapshot, a lost WAL entry is NOT rebuilt — the document stays in the
-/// payload store but disappears from text search.
-///
-/// This is the behaviour the batched fix must not make reachable for
-/// acknowledged writes. It is pinned here as the engine's current contract, not
-/// endorsed: the data is recoverable in principle (the payload still holds the
-/// text) but nothing recovers it automatically, and no public primitive asks
-/// for a rebuild.
+/// With a snapshot, a lost WAL entry is caught up from the payload store. It
+/// used to leave the document out of text search for good: stored, and never
+/// found.
 #[test]
-fn with_a_snapshot_a_lost_wal_entry_is_not_rebuilt_from_payloads() {
+fn with_a_snapshot_a_lost_wal_entry_is_caught_up_from_the_payloads() {
     let dir = tempfile::tempdir().expect("temp dir");
     {
         let col = seeded(&dir, 2);
@@ -126,35 +122,9 @@ fn with_a_snapshot_a_lost_wal_entry_is_not_rebuilt_from_payloads() {
 
     let reopened = Collection::open(PathBuf::from(dir.path())).expect("reopen");
 
-    // The snapshot half survives.
-    for id in 1..=2 {
-        assert!(
-            found(&reopened, id),
-            "document {id} was in the snapshot and must survive"
-        );
+    for id in 1..=3 {
+        assert!(found(&reopened, id), "document {id} is searchable");
     }
-    // The WAL half does not, and is not rebuilt.
-    assert!(
-        !found(&reopened, 3),
-        "a snapshot short-circuits the payload rebuild, so a lost WAL entry stays \
-         lost to text search — if this now passes, the engine gained an automatic \
-         reconciliation and #1797's durability argument must be re-stated"
-    );
-
-    // But the text itself was never lost: the payload store still has it. That
-    // is what makes this recoverable in principle rather than data loss.
-    let payload = reopened
-        .get(&[3])
-        .into_iter()
-        .next()
-        .flatten()
-        .and_then(|p| p.payload)
-        .expect("document 3 is still in the payload store");
-    assert_eq!(
-        payload.get("content").and_then(serde_json::Value::as_str),
-        Some("alpha document 3"),
-        "the payload store is canonical and must still carry the text"
-    );
 }
 
 // ---------------------------------------------------------------------------

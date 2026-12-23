@@ -1,134 +1,164 @@
-//! The upsert entries of a sparse WAL that declare more pairs than they
-//! hold.
+//! The entries of a sparse WAL, as its replay reads them, and the upserts
+//! among them that declare more pairs than they hold.
 //!
 //! A sparse vector whose `indices` were longer than its `values` was
 //! accepted by 8.2.0: it wrote the pairs the two had in common, and declared
 //! the length of `indices` in the entry's length prefix and in its count of
 //! pairs. A replay that believes them reads the entries behind it as this
 //! one's pairs, stops in the middle of another, and loses the rows behind
-//! it. Where such an entry ends is found in the bytes: at the first of its
-//! pairs' boundaries where another entry starts.
+//! it. Such an entry ends where the next one starts, and is read with the
+//! pairs before that ([`WalEntries::decode_overstated`]). The same bytes that end
+//! between two pairs are a torn entry: nothing tells it from the row.
 //!
 //! A write is refused now for such a vector
 //! (`validation::validate_sparse_parts_are_paired`), and an entry with a CRC
 //! (`index::wal_framing`) is never one of them.
 
-use std::borrow::Cow;
-
+use super::inverted_index::SparseInvertedIndex;
 use super::persistence_wal::{WAL_OP_DELETE, WAL_OP_UPSERT};
-use crate::index::wal_framing::{next_entry, CRC_FRAME};
+use super::types::SparseVector;
+use crate::index::wal_framing::{id_entry, WalEntries, CRC_FRAME};
 
-/// The length of a delete: its opcode and id.
-const DELETE_LENGTH: u32 = 1 + 8;
 /// The length of an upsert without its pairs: its opcode, id and count.
-const UPSERT_LENGTH: u32 = 1 + 8 + 4;
+const UPSERT_LENGTH: usize = 1 + 8 + 4;
 /// A pair: a `u32` term and an `f32` weight.
 const PAIR: usize = 4 + 4;
-/// A delete with its length prefix.
-const DELETE_ENTRY: usize = 4 + DELETE_LENGTH as usize;
-/// What is before an upsert's pairs, its length prefix included.
-const UPSERT_HEADER: usize = 4 + UPSERT_LENGTH as usize;
 
-/// `data`, a sparse WAL's bytes, with every entry from `start` on declaring
-/// the pairs it holds. Only the length and the count of an entry change,
-/// where they are: every entry stays at its offset, and a file without such
-/// an entry is borrowed as it is.
-pub(super) fn with_true_lengths(data: &[u8], start: usize) -> Cow<'_, [u8]> {
-    let mut bytes = Cow::Borrowed(data);
-    let mut pos = start;
-    while let Some(entry) = Entry::at(data, pos) {
-        pos = match entry {
-            Entry::Upsert { pairs } => {
-                let held = held_pairs(data, pos, pairs);
-                if held < pairs {
-                    declare(bytes.to_mut(), pos, held);
-                }
-                pos + UPSERT_HEADER + held * PAIR
+/// An entry of a sparse WAL.
+pub(super) enum SparseOp {
+    Upsert { id: u64, vector: SparseVector },
+    Delete { id: u64 },
+}
+
+/// The entries of a sparse WAL, replayed into an index.
+pub(super) struct SparseEntries<'i> {
+    pub(super) index: &'i SparseInvertedIndex,
+}
+
+impl WalEntries for SparseEntries<'_> {
+    type Entry<'a> = SparseOp;
+
+    fn decode(body: &[u8]) -> Result<SparseOp, String> {
+        let Some((&op, rest)) = body.split_first() else {
+            return Err("an empty body".to_owned());
+        };
+        match op {
+            WAL_OP_UPSERT => {
+                let upsert = Upsert::of(body).ok_or_else(|| {
+                    format!(
+                        "an upsert entry of {} bytes, short of its header",
+                        body.len()
+                    )
+                })?;
+                upsert.whole()
             }
-            Entry::Delete => pos + DELETE_ENTRY,
-            Entry::Framed { end } => end,
-        };
+            WAL_OP_DELETE => id_entry(rest).map(|id| SparseOp::Delete { id }),
+            unknown => Err(format!("unknown opcode 0x{unknown:02x}")),
+        }
     }
-    bytes
-}
 
-/// The pairs the upsert at `pos` holds, of the `declared` ones.
-fn held_pairs(data: &[u8], pos: usize, declared: usize) -> usize {
-    let first = pos + UPSERT_HEADER;
-    let whole = data.len().saturating_sub(first) / PAIR;
-    (0..declared.min(whole + 1))
-        .find(|pairs| entry_starts(data, first + pairs * PAIR))
-        .unwrap_or(declared)
-}
+    /// The length of an upsert is that of the pairs it counts: 72 bits of
+    /// its header are fixed by one another.
+    fn stands_out(entry: &SparseOp) -> bool {
+        matches!(entry, SparseOp::Upsert { .. })
+    }
 
-/// Whether an entry starts at `pos`. The header of a delete without a CRC is
-/// five bytes that a pair can hold too, so one counts by what is behind it:
-/// another entry, or the end of the data.
-fn entry_starts(data: &[u8], mut pos: usize) -> bool {
-    loop {
-        match Entry::at(data, pos) {
-            Some(Entry::Delete) if pos + DELETE_ENTRY == data.len() => return true,
-            Some(Entry::Delete) => pos += DELETE_ENTRY,
-            Some(Entry::Upsert { .. } | Entry::Framed { .. }) => return true,
-            None => return false,
+    fn opens_overstated(bytes: &[u8]) -> bool {
+        let Some((prefix, body)) = bytes.split_first_chunk::<4>() else {
+            return false;
+        };
+        let length = u32::from_le_bytes(*prefix);
+        length & CRC_FRAME == 0
+            && Upsert::of(body).is_some_and(|upsert| u64::from(length) == upsert.declared_length())
+    }
+
+    fn decode_overstated(body: &[u8]) -> Option<SparseOp> {
+        Upsert::of(body)?.holding_less()
+    }
+
+    fn apply(&mut self, entry: SparseOp) {
+        match entry {
+            SparseOp::Upsert { id, vector } => self.index.insert(id, &vector),
+            SparseOp::Delete { id } => {
+                self.index.delete(id);
+            }
         }
     }
 }
 
-/// What the bytes at an offset are the start of.
-enum Entry {
-    /// An upsert without a CRC, declaring `pairs`.
-    Upsert { pairs: usize },
-    /// A delete without a CRC.
-    Delete,
-    /// An entry whose CRC is that of its bytes, ending at `end`.
-    Framed { end: usize },
+/// The body of an upsert: the id, the count of pairs, and the bytes behind
+/// them, which hold that many pairs or not.
+struct Upsert<'a> {
+    id: u64,
+    count: u32,
+    pairs: &'a [u8],
 }
 
-impl Entry {
-    /// The entry whose length prefix is at `pos`, if its length is the one
-    /// its opcode, and for an upsert its count of pairs, call for.
-    fn at(data: &[u8], pos: usize) -> Option<Self> {
-        let prefix = read_u32(data, pos)?;
-        let entry = match (*data.get(pos + 4)?, prefix & !CRC_FRAME) {
-            (WAL_OP_DELETE, DELETE_LENGTH) => Self::Delete,
-            (WAL_OP_UPSERT, length) => Self::Upsert {
-                pairs: counted_pairs(data, pos, length)?,
-            },
-            _ => return None,
-        };
-        if prefix & CRC_FRAME == 0 {
-            return Some(entry);
-        }
-        next_entry(data, pos, "sparse WAL")
-            .filter(|frame| frame.intact)
-            .map(|frame| Self::Framed { end: frame.end })
+impl<'a> Upsert<'a> {
+    /// The upsert `body` begins with; `None` when it is another entry, or
+    /// too short for the header of one.
+    fn of(body: &'a [u8]) -> Option<Self> {
+        let (&op, rest) = body.split_first()?;
+        let (id, rest) = rest.split_first_chunk::<8>()?;
+        let (count, pairs) = rest.split_first_chunk::<4>()?;
+        (op == WAL_OP_UPSERT).then(|| Self {
+            id: u64::from_le_bytes(*id),
+            count: u32::from_le_bytes(*count),
+            pairs,
+        })
     }
-}
 
-/// The count of pairs of the upsert at `pos`, if its `length` is theirs.
-fn counted_pairs(data: &[u8], pos: usize, length: u32) -> Option<usize> {
-    let count = read_u32(data, pos + UPSERT_HEADER - 4)?;
-    let expected = u64::from(count) * PAIR as u64 + u64::from(UPSERT_LENGTH);
-    (u64::from(length) == expected).then_some(count as usize)
-}
+    /// The length a prefix declares for its count of pairs.
+    fn declared_length(&self) -> u64 {
+        UPSERT_LENGTH as u64 + self.declared_pairs()
+    }
 
-fn read_u32(data: &[u8], pos: usize) -> Option<u32> {
-    let bytes = data.get(pos..pos.checked_add(4)?)?;
-    bytes.try_into().ok().map(u32::from_le_bytes)
-}
+    /// The length of the pairs it counts, in u64: an untrusted count cannot
+    /// wrap.
+    fn declared_pairs(&self) -> u64 {
+        u64::from(self.count) * PAIR as u64
+    }
 
-/// Has the upsert at `pos` declare `pairs`, fewer than it did.
-fn declare(bytes: &mut [u8], pos: usize, pairs: usize) {
-    tracing::warn!(
-        pairs,
-        "sparse WAL entry at offset {pos} declares more pairs than it holds: read with those it has"
-    );
-    // Fewer than a count and a length that each fit a `u32`.
-    let count = u32::try_from(pairs).unwrap_or(u32::MAX);
-    let length = u32::try_from(pairs * PAIR + UPSERT_HEADER - 4).unwrap_or(u32::MAX);
-    bytes[pos..pos + 4].copy_from_slice(&length.to_le_bytes());
-    bytes[pos + UPSERT_HEADER - 4..pos + UPSERT_HEADER].copy_from_slice(&count.to_le_bytes());
+    /// The entry, if it holds the pairs it counts and nothing else.
+    fn whole(&self) -> Result<SparseOp, String> {
+        if self.declared_pairs() == self.pairs.len() as u64 {
+            return Ok(self.with_pairs());
+        }
+        Err(format!(
+            "an upsert entry declaring {} pairs and holding {} bytes of them",
+            self.count,
+            self.pairs.len()
+        ))
+    }
+
+    /// The entry, if it holds whole pairs, fewer than it counts.
+    fn holding_less(&self) -> Option<SparseOp> {
+        let held = self.pairs.len();
+        let fewer = held.is_multiple_of(PAIR) && (held as u64) < self.declared_pairs();
+        fewer.then(|| {
+            tracing::warn!(
+                id = self.id,
+                declared = self.count,
+                held = held / PAIR,
+                "a sparse WAL entry declares more pairs than it holds: read with those it has"
+            );
+            self.with_pairs()
+        })
+    }
+
+    fn with_pairs(&self) -> SparseOp {
+        let (pairs, _) = self.pairs.as_chunks::<PAIR>();
+        let pairs = pairs.iter().map(|&[t0, t1, t2, t3, w0, w1, w2, w3]| {
+            (
+                u32::from_le_bytes([t0, t1, t2, t3]),
+                f32::from_le_bytes([w0, w1, w2, w3]),
+            )
+        });
+        SparseOp::Upsert {
+            id: self.id,
+            vector: SparseVector::new(pairs.collect()),
+        }
+    }
 }
 
 #[cfg(test)]

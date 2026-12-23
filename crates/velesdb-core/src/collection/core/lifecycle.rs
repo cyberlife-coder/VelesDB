@@ -2,7 +2,6 @@
 //! reads the collection's files with are in `lifecycle_load.rs`.
 
 use crate::collection::graph::{ConcurrentEdgeStore, LabelIndex, PropertyIndex, RangeIndex};
-use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
@@ -345,9 +344,9 @@ impl Collection {
     ///
     /// # Contract
     ///
-    /// - Snapshot present → load + replay WAL on top; a graph's only where
-    ///   its coverage marker vouches for it, else rebuilt from the payloads
-    ///   ([`Self::load_graph_bm25`], `bm25_coverage.rs`).
+    /// - Snapshot present → load + replay WAL on top where its coverage
+    ///   marker vouches for it, else rebuilt from the payloads
+    ///   ([`Self::load_covered_bm25`], `bm25_coverage.rs`).
     /// - Snapshot absent → fall back to the legacy payload rebuild
     ///   (backward-compat for DBs written before this feature).
     /// - Snapshot corrupt → propagate the error (fail-fast, per #618
@@ -355,38 +354,14 @@ impl Collection {
     fn load_bm25_index(
         path: &std::path::Path,
         payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-        rows: RowUniverse,
     ) -> Result<Arc<Bm25Index>> {
-        match crate::index::bm25_persistence::load_snapshot(path)? {
-            Some(stored) if rows == RowUniverse::StoredNodes => {
-                Self::load_graph_bm25(path, payload_storage, stored)
-            }
-            Some(stored) => Self::replay_bm25_wal(path, Arc::new(stored.index)),
-            None => {
-                let index = Arc::new(Bm25Index::new());
-                Self::rebuild_bm25_index(payload_storage, &index);
-                tracing::debug!(
-                    "BM25 snapshot absent; rebuilt from payload storage ({} docs)",
-                    index.len()
-                );
-                Ok(index)
-            }
+        if let Some(stored) = crate::index::bm25_persistence::load_snapshot(path)? {
+            return Self::load_covered_bm25(path, payload_storage, stored);
         }
-    }
-
-    /// Replays the BM25 WAL — the delta since the snapshot `index` was
-    /// loaded from — on top of it.
-    pub(super) fn replay_bm25_wal(
-        path: &std::path::Path,
-        index: Arc<Bm25Index>,
-    ) -> Result<Arc<Bm25Index>> {
-        let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        // The appender of the collection's `bm25.wal` (`appender_for`).
-        let opening = appender_for(path, WalKind::Bm25);
-        let replayed =
-            crate::index::bm25_persistence_wal::wal_replay(&mut opening.lock(), &wal_path, &index)?;
+        let index = Arc::new(Bm25Index::new());
+        Self::rebuild_bm25_index(payload_storage, &index);
         tracing::debug!(
-            "BM25 restored from snapshot + {replayed} WAL entries ({} docs)",
+            "BM25 snapshot absent; rebuilt from payload storage ({} docs)",
             index.len()
         );
         Ok(index)
@@ -430,7 +405,7 @@ impl Collection {
         let index = Self::load_or_create_hnsw(&path, &config)?;
         // Issue #389: try snapshot + WAL first, fall back to payload
         // rebuild if no snapshot exists (backward-compat).
-        let text_index = Self::load_bm25_index(&path, &payload_storage, RowUniverse::of(&config))?;
+        let text_index = Self::load_bm25_index(&path, &payload_storage)?;
 
         let GraphParts {
             property_index,

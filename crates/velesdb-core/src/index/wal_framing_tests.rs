@@ -8,7 +8,8 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 use super::fault::{self, At};
-use super::{next_entry, truncate_torn_tail, wal_write};
+use super::replay::{frame_at, truncate_torn_tail};
+use super::wal_write;
 use crate::error::Result;
 use crate::index::wal_appender::WalAppender;
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
@@ -268,22 +269,14 @@ fn a_second_append_waits_for_the_first() {
 }
 
 #[test]
-fn a_replay_stops_at_an_entry_it_cannot_read_whole() {
+fn a_frame_is_read_whole_or_not_at_all() {
     let data = [entry(1).as_slice(), &[9, 0, 0, 0, 1]].concat();
 
-    let whole = next_entry(&data, 0, CTX).expect("whole");
-    assert_eq!((whole.body, whole.end, whole.intact), (4..8, 8, true));
-    assert_eq!(
-        next_entry(&data, 8, CTX),
-        None,
-        "a body shorter than declared"
-    );
-    assert_eq!(
-        next_entry(&data[..10], 8, CTX),
-        None,
-        "half a length prefix"
-    );
-    assert_eq!(next_entry(&data[..8], 8, CTX), None, "the end");
+    let whole = frame_at(&data, 0).expect("whole");
+    assert_eq!((whole.body, whole.end, whole.crc), (4..8, 8, None));
+    assert_eq!(frame_at(&data, 8), None, "a body shorter than declared");
+    assert_eq!(frame_at(&data[..10], 8), None, "half a length prefix");
+    assert_eq!(frame_at(&data[..8], 8), None, "the end");
 }
 
 fn kept_beside(wal: &Path) -> Vec<PathBuf> {

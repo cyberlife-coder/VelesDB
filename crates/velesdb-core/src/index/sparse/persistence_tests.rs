@@ -446,11 +446,11 @@ fn test_load_rejects_term_count_mismatch() {
 }
 
 /// #897: a sparse WAL upsert header declaring a huge `nnz` (here `u32::MAX`) in
-/// a whole frame too short for it is refused, naming its offset, without
-/// panicking or pre-allocating gigabytes: a whole frame that is no entry is
-/// corruption, not a torn tail (`wal_framing::replay_frames`).
+/// a frame too short for it is no entry — a torn tail, for a frame without
+/// a CRC (`wal_framing::replay_frames`) — read without panicking or
+/// pre-allocating gigabytes.
 #[test]
-fn test_wal_oversized_nnz_is_rejected() {
+fn test_wal_oversized_nnz_is_no_entry() {
     use std::io::Write;
 
     let dir = tempdir().unwrap();
@@ -471,9 +471,8 @@ fn test_wal_oversized_nnz_is_rejected() {
     }
 
     let index = SparseInvertedIndex::new();
-    // Must not panic, must not OOM, and the crafted entry is refused.
-    let refused = wal_replay(&wal_path, &index).expect_err("no entry");
-    assert!(refused.to_string().contains("offset 0"), "{refused}");
+    // Must not panic, must not OOM, and the crafted entry is not applied.
+    assert_eq!(wal_replay(&wal_path, &index).unwrap(), 0);
     assert_eq!(index.doc_count(), 0);
 }
 
@@ -502,8 +501,8 @@ fn test_wal_zero_filled_tail_ends_replay() {
     assert_eq!(index.doc_count(), 1);
 }
 
-/// A whole delete frame whose body cannot hold a point id is no entry: the
-/// replay refuses it, naming its offset, instead of panicking, reading past
+/// A whole delete frame, with its CRC, whose body cannot hold a point id is
+/// no entry: the replay refuses it, naming its offset, instead of panicking, reading past
 /// it, or cutting it as a torn tail.
 #[test]
 fn test_wal_delete_frame_too_short_for_point_id_is_refused() {
@@ -511,7 +510,10 @@ fn test_wal_delete_frame_too_short_for_point_id_is_refused() {
     let wal_path = dir.path().join("sparse.wal");
     wal_append_upsert(&wal_path, 42, &make_vector(vec![(1, 1.0)])).unwrap();
     let offset = std::fs::metadata(&wal_path).unwrap().len();
-    append_raw(&wal_path, &[1, 0, 0, 0, 0x02]);
+    append_raw(
+        &wal_path,
+        &crate::index::wal_framing::frame(&[0x02]).unwrap(),
+    );
 
     let index = SparseInvertedIndex::new();
     let refused = wal_replay(&wal_path, &index).expect_err("no entry");

@@ -6,20 +6,9 @@
 //! it is corruption. Frames an earlier version wrote, without a CRC, are
 //! read as they were, before and among frames with one.
 
-use super::{flagged_len, frame, next_entry, replay_frames, NotAnEntry, Replayed, CRC_FRAME};
-
-/// The ids every entry the tests accept carried, in replay order.
-fn replay(data: &[u8]) -> (Result<Replayed, NotAnEntry>, Vec<u64>) {
-    let mut ids = Vec::new();
-    let replayed = replay_frames(data, 0, "Test WAL", |body| {
-        let (&op, id) = body.split_first().ok_or("empty")?;
-        let id = <[u8; 8]>::try_from(id).map_err(|_| "not 8 bytes".to_owned())?;
-        (op == 0x02).then_some(()).ok_or("not a remove")?;
-        ids.push(u64::from_le_bytes(id));
-        Ok(())
-    });
-    (replayed, ids)
-}
+use super::replay::frame_at;
+use super::wal_replay_tests::replay;
+use super::{flagged_len, frame, CRC_FRAME};
 
 /// A remove of `id`, framed.
 fn remove(id: u64) -> Vec<u8> {
@@ -51,8 +40,8 @@ fn a_frame_is_its_flagged_length_its_body_and_the_crc_of_both() {
     assert_eq!(framed[4], 0x02);
     let crc = crate::storage::snapshot::crc32_hash(&framed[..13]);
     assert_eq!(framed[13..], crc.to_le_bytes());
-    let read = next_entry(&framed, 0, "Test WAL").expect("whole");
-    assert_eq!((read.body, read.end, read.intact), (4..13, 17, true));
+    let read = frame_at(&framed, 0).expect("whole");
+    assert_eq!((read.body, read.end, read.crc), (4..13, 17, Some(true)));
 }
 
 /// The torn removes of the review: 261 and 4294967301 keep only their low

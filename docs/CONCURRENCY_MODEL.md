@@ -711,8 +711,8 @@ BM25 and the histograms are still updated after that guard is released.
 appended to the BM25 WAL, then applied in memory; `flush_full` serializes the
 index, then truncates the WAL. A change appended before the truncate and
 applied after the serialization would be in neither, and lost on the next
-open — for a graph too, whose open re-indexes only the payloads stored after
-the log position its coverage marker records. So every change holds
+open, which re-indexes only the payloads stored after the log position the
+coverage marker records. So every change holds
 `text_wal` shared across its append and its apply
 (`Collection::change_text_index`), always taken with no other collection
 lock held (`Collection::text_wal_shared` checks it in every unit test): a
@@ -1518,8 +1518,8 @@ ensure no data is lost.
 │                                                                        │
 │  4. load_bm25_index()                                                  │
 │     └─ bm25.snapshot + bm25.wal replay; payload rebuild if no snapshot │
-│        (a graph's only where bm25.coverage vouches for it, else        │
-│        rebuilt from the payloads, rewritten and vouched for)           │
+│        (loaded only where bm25.coverage vouches for it, then caught up │
+│        on the payloads stored since; else rebuilt and vouched for)     │
 │                                                                        │
 │  5. Property index, label index + graph range indexes (both rebuilt    │
 │     from the payloads in one scan), range index, edge_store.bin,       │

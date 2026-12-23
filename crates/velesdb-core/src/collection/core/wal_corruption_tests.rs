@@ -1,11 +1,12 @@
 //! The one replay rule of a collection's WALs — `edges.wal`, `bm25.wal`, a
-//! sparse index's WAL (`index::wal_framing::replay_frames`): only a last
-//! entry cut short, or ending the file in zero bytes, is a torn tail, cut
-//! off once kept (`wal_zero_tail_tests`). Any other whole entry that is no
-//! entry is corruption, and an acknowledged entry
-//! may follow it: no open cuts or skips it. The edge and BM25 WALs fail
-//! the open, naming the file and the offset, with nothing changed; a sparse
-//! index is moved aside whole, as any of its files that does not decode.
+//! sparse index's WAL (`index::wal_framing::replay_frames`): of the frames
+//! that carry a CRC, only a last one cut short, ending the file in zero
+//! bytes or failing its CRC is a torn tail, cut off once kept
+//! (`wal_zero_tail_tests`). Any other whole frame that is no entry is
+//! corruption, and an acknowledged entry may follow it: no open cuts or
+//! skips it. The edge and BM25 WALs fail the open, naming the file and the
+//! offset, with nothing changed; a sparse index is moved aside whole, as any
+//! of its files that does not decode.
 //!
 //! Each test writes a whole frame that is no entry — an unknown opcode,
 //! with an id's body — and a valid frame behind it.
@@ -17,12 +18,13 @@ use std::path::Path;
 use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::types::Collection;
 use crate::index::sparse::SparseVector;
+use crate::index::wal_framing::frame;
 use crate::point::Point;
 use crate::DistanceMetric;
 
-/// A whole frame — length prefix 9, opcode 0x7f, 8 bytes — that no WAL of
-/// a collection writes.
-const NOT_AN_ENTRY: [u8; 13] = [9, 0, 0, 0, 0x7f, 1, 0, 0, 0, 0, 0, 0, 0];
+/// The body of a whole frame — opcode 0x7f, 8 bytes — that no WAL of a
+/// collection writes.
+const NOT_AN_ENTRY: [u8; 9] = [0x7f, 1, 0, 0, 0, 0, 0, 0, 0];
 
 /// A whole, valid frame of the three WALs: opcode 0x02 — an edge's, a
 /// document's, a sparse vector's removal — of id 1.
@@ -56,7 +58,7 @@ fn named(dir: &Path, start: &str) -> usize {
 /// `wal`, and returns the offset of the first.
 fn corrupt(wal: &Path) -> u64 {
     let offset = len(wal);
-    append(wal, &NOT_AN_ENTRY);
+    append(wal, &frame(&NOT_AN_ENTRY).expect("test: a frame"));
     append(wal, &REMOVE_1);
     offset
 }

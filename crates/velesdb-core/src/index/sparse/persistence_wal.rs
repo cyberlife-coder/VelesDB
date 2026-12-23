@@ -5,7 +5,7 @@
 use super::inverted_index::SparseInvertedIndex;
 use super::load_fault::LoadFault;
 use super::persistence_generation::{committed_generation_for_wal, WalBase};
-use super::persistence_unpaired::with_true_lengths;
+use super::persistence_unpaired::SparseEntries;
 use super::types::SparseVector;
 use crate::error::{Error, Result};
 use crate::index::wal_appender::{appender_for, WalAppender, WalKind, WalTail};
@@ -407,16 +407,14 @@ pub fn wal_append_delete(wal_path: &Path, point_id: u64) -> Result<()> {
 /// Replays a sparse WAL into the given index. Returns the number of entries replayed.
 ///
 /// The replay reads the file by the rule of every WAL of a collection
-/// (`wal_framing::replay_frames`): it stops at a torn tail — an entry cut
-/// short at the end of the file, or one that is no entry whose bytes are
-/// zeros from some offset to the end — and the file is cut there, the bytes cut
-/// kept beside it in `<file name>.unreadable-<ms>`: an append made after
-/// this is not written behind them.
+/// (`wal_framing::replay_frames`), and takes out of it what it could not
+/// read, kept beside it in `<file name>.unreadable-<ms>`: an append made
+/// after this is not written behind it.
 ///
 /// # Errors
 ///
-/// Returns an error if the WAL file cannot be read, or holds a whole entry
-/// that is no entry (named by file and offset, nothing changed).
+/// Returns an error if the WAL file cannot be read, or holds a whole frame
+/// with a CRC that is no entry (named by file and offset, nothing changed).
 pub fn wal_replay(wal_path: &Path, index: &SparseInvertedIndex) -> Result<u64> {
     Ok(wal_replay_in(
         &mut appender_of(wal_path).lock(),
@@ -498,10 +496,10 @@ fn replay_start(
 }
 
 /// Replays `data`, the bytes of the WAL at `wal_path`, from `start`, and
-/// cuts the file where the replay stopped, keeping what it cuts
-/// (`wal_framing::truncate_torn_tail`): the next append would otherwise be
-/// written behind bytes no replay reads past. `tail` then holds nothing of
-/// the file: it ends where its readable entries do.
+/// takes out of the file, kept beside it, what the replay could not read
+/// (`WalTail::keep_what_was_read`): the next append would otherwise be
+/// written behind it. Only bytes from `start` on are taken out: an offset
+/// before it stays that of the same entry.
 fn replay_and_cut(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
@@ -509,20 +507,18 @@ fn replay_and_cut(
     start: usize,
     index: &SparseInvertedIndex,
 ) -> std::result::Result<u64, LoadFault> {
-    // An entry that is whole by its frame and does not decode is not a torn
-    // tail: the bytes are there, and they are not this index's. The index
-    // is undecodable, and moved aside whole (STORAGE_FORMAT).
-    let read = with_true_lengths(data, start);
+    // A frame whole by its CRC that does not decode is not a torn tail: the
+    // bytes are there, and they are not this index's. The index is
+    // undecodable, and moved aside whole (STORAGE_FORMAT).
+    let mut entries = SparseEntries { index };
     let replayed =
-        wal_framing::replay_frames(&read, start, APPEND_CTX, |body| apply_entry(body, index))
-            .map_err(|corrupt| {
-                LoadFault::Undecodable(Error::SparseIndexError(
-                    corrupt.describe(APPEND_CTX, wal_path),
-                ))
-            })?;
-    wal_framing::truncate_torn_tail(wal_path, replayed.good_len, data, APPEND_CTX)
+        wal_framing::replay_frames(data, start, APPEND_CTX, &mut entries).map_err(|corrupt| {
+            LoadFault::Undecodable(Error::SparseIndexError(
+                corrupt.describe(APPEND_CTX, wal_path),
+            ))
+        })?;
+    tail.keep_what_was_read(wal_path, data, &replayed, APPEND_CTX)
         .map_err(|error| LoadFault::Failed(sparse_error(error)))?;
-    tail.emptied(wal_path);
     Ok(replayed.entries)
 }
 
@@ -625,58 +621,6 @@ fn read_wal_file(wal_path: &Path) -> std::result::Result<Option<Vec<u8>>, LoadFa
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(LoadFault::io("WAL", wal_path, &e)),
     }
-}
-
-/// Applies a whole entry body — its opcode, then what the opcode carries —
-/// to `index`, or says why it is no entry.
-fn apply_entry(body: &[u8], index: &SparseInvertedIndex) -> std::result::Result<(), String> {
-    let Some((&op, rest)) = body.split_first() else {
-        return Err("an empty body".to_owned());
-    };
-    match op {
-        WAL_OP_UPSERT => {
-            let (point_id, vector) = decode_upsert(rest)?;
-            index.insert(point_id, &vector);
-        }
-        WAL_OP_DELETE => {
-            index.delete(wal_framing::id_entry(rest)?);
-        }
-        unknown => return Err(format!("unknown opcode 0x{unknown:02x}")),
-    }
-    Ok(())
-}
-
-/// The `(point_id, vector)` an upsert entry carries after its opcode: the
-/// id, the count of pairs, then exactly that many (`u32` term, `f32`
-/// weight) pairs.
-fn decode_upsert(rest: &[u8]) -> std::result::Result<(u64, SparseVector), String> {
-    let short = || {
-        format!(
-            "an upsert entry of {} bytes, short of its header",
-            rest.len() + 1
-        )
-    };
-    let (id, rest) = rest.split_first_chunk::<8>().ok_or_else(short)?;
-    let (nnz, pairs) = rest.split_first_chunk::<4>().ok_or_else(short)?;
-    let nnz = u32::from_le_bytes(*nnz);
-    // Compared in u64, so an untrusted count cannot wrap.
-    if u64::from(nnz) * 8 != pairs.len() as u64 {
-        return Err(format!(
-            "an upsert entry declaring {nnz} pairs and holding {} bytes of them",
-            pairs.len()
-        ));
-    }
-    let (pairs, _) = pairs.as_chunks::<8>();
-    let pairs = pairs
-        .iter()
-        .map(|&[t0, t1, t2, t3, w0, w1, w2, w3]| {
-            (
-                u32::from_le_bytes([t0, t1, t2, t3]),
-                f32::from_le_bytes([w0, w1, w2, w3]),
-            )
-        })
-        .collect();
-    Ok((u64::from_le_bytes(*id), SparseVector::new(pairs)))
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ use super::bm25::Bm25Index;
 use super::bm25_persistence::{load_snapshot, save_snapshot, snapshot_path};
 use super::bm25_persistence_wal::{self as wal, wal_path_for_bm25};
 use super::wal_appender::WalAppender;
+use super::wal_framing;
 use crate::error::Result;
 
 /// The append lock of these tests' WAL files: what a collection's writers
@@ -45,7 +46,11 @@ fn wal_truncate(wal_path: &Path) -> Result<()> {
 }
 
 fn wal_replay(wal_path: &Path, index: &Bm25Index) -> Result<u64> {
-    wal::wal_replay(&mut APPENDS.lock(), wal_path, index)
+    let replayed = wal::wal_replay(&mut APPENDS.lock(), wal_path, index)?;
+    match replayed {
+        wal::Replay::Applied(entries) => Ok(entries),
+        wal::Replay::Untrusted => panic!("test: a WAL with a torn entry in it"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -414,8 +419,8 @@ fn test_wal_replay_skips_zero_filled_tail() {
     assert_eq!(replayed.len(), 1);
 }
 
-/// A whole remove frame whose body cannot hold a point id is no entry:
-/// the replay refuses it, naming the offset, rather than skip it and the
+/// A whole remove frame, with its CRC, whose body cannot hold a point id is
+/// no entry: the replay refuses it, naming the offset, rather than skip it and the
 /// valid frame after it — whose bytes it must not read as a point id
 /// either. Only a frame cut short at the end of the file is a torn tail.
 #[test]
@@ -424,7 +429,7 @@ fn test_wal_replay_refuses_a_whole_remove_frame_too_short_for_point_id() {
     let wal_path = wal_path_for_bm25(dir.path());
     wal_append_add_document(&wal_path, 1, "alpha beta").unwrap();
     let offset = std::fs::metadata(&wal_path).unwrap().len();
-    append_raw(&wal_path, &[1, 0, 0, 0, 0x02]);
+    append_raw(&wal_path, &wal_framing::frame(&[0x02]).unwrap());
     wal_append_add_document(&wal_path, 2, "gamma delta").unwrap();
     let len = std::fs::metadata(&wal_path).unwrap().len();
 

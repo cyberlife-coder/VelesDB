@@ -192,16 +192,14 @@ fn a_sparse_wal_whose_last_entry_ends_in_zeros_opens_without_it() {
     }
 }
 
-/// A whole last entry that is no entry and does not end in zeros stays
-/// corruption: the edge WAL's open is refused, nothing cut.
+/// A whole last frame with its CRC that is no entry and does not end in
+/// zeros stays corruption: the edge WAL's open is refused, nothing cut.
 #[test]
 fn an_edge_wal_whose_last_entry_is_whole_and_not_zero_ended_refuses_the_open() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     graph(dir.path());
     let wal = dir.path().join("edges.wal");
-    let mut body = some_body();
-    body.push(b'x');
-    let frame = torn(&body, body.len());
+    let frame = crate::index::wal_framing::frame(&some_body()).expect("test: a frame");
     let before = len(&wal);
     append(&wal, &frame);
     let Err(refused) = Collection::open(dir.path().to_path_buf()) else {
