@@ -39,6 +39,11 @@ const FORMS: &[&str] = &[
 
 const JOINS: &[&str] = &[
     "SELECT * FROM docs JOIN other ON docs.id = other.id{}",
+    "SELECT docs.id, similarity() FROM docs JOIN other ON docs.id = other.id{}",
+    "SELECT docs.id, similarity() FROM docs LEFT JOIN other ON docs.id = other.id{}",
+    "SELECT docs.id, similarity() FROM docs RIGHT JOIN other ON docs.id = other.id{}",
+    "SELECT docs.id, similarity() FROM docs FULL JOIN other ON docs.id = other.id{}",
+    "SELECT * FROM docs FULL JOIN other ON docs.id = other.id{} ORDER BY similarity() DESC",
     "LET k = 1.0 SELECT * FROM docs LEFT JOIN other ON docs.id = other.id{}",
     "SELECT * FROM docs RIGHT JOIN other ON docs.id = other.id{}",
     "SELECT docs.cat FROM docs JOIN other ON docs.id = other.id{} GROUP BY docs.cat",
@@ -202,21 +207,22 @@ fn a_value_or_a_state_is_refused_by_the_run_alone() {
 
 /// A collection handle knows no other collection: it reads its own rows
 /// under the whole WHERE of a statement with a JOIN, so it refuses the search
-/// that WHERE is, where the base read of a RIGHT JOIN searches nothing.
+/// that WHERE is, where the predicate that breaks it reads the joined side.
 #[test]
 fn a_collection_handle_refuses_the_search_it_runs() {
     let params = params();
     let (_dir, db) = fixture(true);
     let docs = db.get_vector_collection("docs").expect("test: docs");
-    let self_join = "RIGHT JOIN docs AS b ON docs.id = b.id WHERE vector SPARSE_NEAR $s";
+    let self_join = "RIGHT JOIN docs AS b ON docs.id = b.id WHERE";
+    let two_matches = "docs.title MATCH 'rust' AND b.title MATCH 'rust'";
     for (sql, words) in [
         (
-            format!("SELECT * FROM docs {self_join} OR vector SPARSE_NEAR $s"),
-            "2 SPARSE_NEAR clauses",
+            format!("SELECT * FROM docs {self_join} {two_matches}"),
+            "2 text MATCH clauses",
         ),
         (
-            format!("LET k = 1.0 SELECT * FROM docs {self_join}"),
-            "LET bindings are not supported with SPARSE_NEAR",
+            format!("LET k = 1.0 SELECT * FROM docs {self_join} similarity(b.emb, $v) < 0.5"),
+            "LET bindings are not supported with exhaustive similarity()",
         ),
     ] {
         let query = Parser::parse(&sql).expect(&sql);
@@ -229,8 +235,8 @@ fn a_collection_handle_refuses_the_search_it_runs() {
     }
     for (sql, words) in [
         (
-            format!("SELECT COUNT(*) FROM docs {self_join} OR vector SPARSE_NEAR $s"),
-            "2 SPARSE_NEAR clauses",
+            format!("SELECT COUNT(*) FROM docs {self_join} {two_matches}"),
+            "2 text MATCH clauses",
         ),
         (
             "SELECT COUNT(*) FROM docs JOIN other USING (id, x)".to_string(),
@@ -252,4 +258,144 @@ fn a_collection_handle_refuses_the_search_it_runs() {
     let edges = Parser::parse("SELECT EDGES FROM docs WHERE label != 'R'").expect("test: edges");
     let refused = refusal(docs.execute_query(&edges, &params));
     assert!(refused.is_some_and(|(_, text)| text.contains("only supports '=' operator")));
+}
+
+/// `docs` and `other`, four rows each with one vector and one `emb` apiece,
+/// joined on `docs.k = other.id`: `docs` 4 matches no `other`, and `other` 1
+/// no `docs`.
+fn ranked_fixture() -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: open");
+    for name in ["docs", "other"] {
+        db.create_vector_collection(name, 4, DistanceMetric::Cosine)
+            .expect("test: create");
+        let collection = db.get_vector_collection(name).expect("test: registered");
+        let points = (1..=4_u16).map(|i| {
+            let mut vector = vec![0.1; 4];
+            vector[usize::from(i % 4)] = 1.0;
+            let weight = f32::from(i);
+            let sparse = SparseVector::new(vec![(1, weight)]);
+            let payload = json!({
+                "x": i, "k": i + 1, "title": if i == 3 { "go" } else { "rust" },
+                "emb": [1.0, weight, 0.0, 0.0],
+            });
+            let sparse = BTreeMap::from([(String::new(), sparse)]);
+            Point::with_sparse(u64::from(i), vector, Some(payload), Some(sparse))
+        });
+        collection.upsert(points).expect("test: upsert");
+    }
+    (dir, db)
+}
+
+/// Predicates of the FROM side `d`, each a search or a threshold.
+const RANKED: &[&str] = &[
+    "vector NEAR $v",
+    "vector SPARSE_NEAR $s",
+    "vector NEAR_FUSED [$v, $w]",
+    "similarity(vector, $v) > 0.4",
+    "similarity(d.emb, $v) > 0.25",
+    "NOT (similarity(vector, $v) > 0.9)",
+    "d.title MATCH 'rust'",
+    "vector NEAR $v AND title MATCH 'rust'",
+    "vector NEAR $v AND d.x > 1",
+    "(similarity(vector, $v) > 0.9 OR d.x > 2)",
+];
+
+/// [`params`], its `v` at another distance from each row of
+/// [`ranked_fixture`].
+fn ranked_params() -> Params {
+    let mut params = params();
+    params.insert("v".to_string(), json!([0.5, 0.2, 0.7, 1.0]));
+    params
+}
+
+/// The id and score of each row of `sql`, in order. Scores are rounded: an
+/// index search and an exact scan of one row may differ in the last bits.
+fn ranked(db: &Database, sql: &str) -> Vec<(u64, f32)> {
+    let query = Parser::parse(sql).expect(sql);
+    let rows = db.execute_query(&query, &ranked_params()).expect(sql);
+    let rounded = |score: f32| (score * 1e4).round() / 1e4;
+    rows.iter()
+        .map(|row| (row.point.id, rounded(row.score)))
+        .collect()
+}
+
+/// A search of the FROM side answers under every JOIN what it answers alone:
+/// the rows it keeps that the JOIN keeps, its scores, its order, and no row a
+/// joined point supplies by itself.
+#[test]
+fn a_search_ranks_the_joined_rows_as_it_ranks_its_collection() {
+    let (_dir, db) = ranked_fixture();
+    for predicate in RANKED {
+        let alone = ranked(&db, &format!("SELECT * FROM docs d WHERE {predicate}"));
+        assert!(!alone.is_empty(), "{predicate}");
+        let matched: Vec<_> = alone.iter().copied().filter(|(id, _)| *id < 4).collect();
+        for (kind, kept) in [
+            ("INNER", &matched),
+            ("LEFT", &alone),
+            ("RIGHT", &matched),
+            ("FULL", &alone),
+        ] {
+            let from = format!("FROM docs d {kind} JOIN other o ON d.k = o.id");
+            for columns in ["*", "d.id, o.x"] {
+                let sql = format!("SELECT {columns} {from} WHERE {predicate}");
+                assert_eq!(&ranked(&db, &sql), kept, "{sql}");
+            }
+            // The first rows of the ranking, not of the join.
+            let sql = format!("SELECT * {from} WHERE {predicate} LIMIT 2");
+            assert_eq!(ranked(&db, &sql), kept[..2.min(kept.len())], "{sql}");
+            // A predicate of the joined side holds on the joined row.
+            let sql = format!("SELECT * {from} WHERE o.x > 2 AND {predicate}");
+            let above: Vec<_> = matched.iter().copied().filter(|(id, _)| *id > 1).collect();
+            assert_eq!(ranked(&db, &sql), above, "{sql}");
+            let sql = format!("SELECT COUNT(*) {from} WHERE {predicate}");
+            let query = Parser::parse(&sql).expect(&sql);
+            let counted = db.execute_aggregate(&query, &ranked_params());
+            assert_eq!(counted.expect(&sql)["count"], json!(kept.len()), "{sql}");
+        }
+    }
+}
+
+/// `similarity()` selected or sorted by is that ranking's score, under every
+/// JOIN, for each predicate that computes one.
+#[test]
+fn a_selected_similarity_is_the_search_score_under_every_join() {
+    let (_dir, db) = ranked_fixture();
+    for predicate in RANKED.iter().filter(|p| !p.starts_with("d.title")) {
+        let alone = ranked(&db, &format!("SELECT * FROM docs d WHERE {predicate}"));
+        for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
+            let outer = kind == "LEFT" || kind == "FULL";
+            let kept: Vec<_> = alone.iter().filter(|(id, _)| outer || *id < 4).collect();
+            let sql = format!(
+                "SELECT d.id, similarity() AS s FROM docs d {kind} JOIN other o ON d.k = o.id \
+                 WHERE {predicate} ORDER BY similarity() DESC"
+            );
+            let rows = ranked(&db, &sql);
+            assert_eq!(rows.len(), kept.len(), "{sql}");
+            assert!(kept.iter().all(|row| rows.contains(row)), "{sql}: {rows:?}");
+            assert!(rows.windows(2).all(|w| w[0].1 >= w[1].1), "{sql}: {rows:?}");
+        }
+    }
+}
+
+/// `similarity()` of a joined side's field is a test of the joined row under
+/// every JOIN, and ranks nothing.
+#[test]
+fn a_threshold_on_a_joined_side_tests_the_joined_row() {
+    let (_dir, db) = ranked_fixture();
+    for (kind, ids) in [
+        ("INNER", &[2, 3][..]),
+        ("LEFT", &[2, 3]),
+        ("RIGHT", &[2, 3]),
+        ("FULL", &[2, 3]),
+    ] {
+        // `other` 3 and 4 only: d.k = o.id is docs 2 and 3.
+        let sql = format!(
+            "SELECT * FROM docs d {kind} JOIN other o ON d.k = o.id \
+             WHERE similarity(o.emb, [0.0, 1.0, 0.0, 0.0]) > 0.94"
+        );
+        let mut found: Vec<u64> = ranked(&db, &sql).iter().map(|(id, _)| *id).collect();
+        found.sort_unstable();
+        assert_eq!(found, ids, "{sql}");
+    }
 }

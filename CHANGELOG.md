@@ -164,6 +164,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   expect a refusal in place of an empty answer for the shapes
   `docs/guides/WASM_VELESQL.md` lists as rejected.
 
+- **BREAKING (core, every surface): a search of the FROM side means the same
+  under every type of JOIN** (core, 2026-12-23). In 8.2.0 a `NEAR`,
+  `NEAR_FUSED`, `SPARSE_NEAR`, `similarity()` threshold or text `MATCH`
+  beside a `RIGHT` or `FULL JOIN` ranked the joined rows, then added at score
+  0 every joined point it had matched with none of them, one whose FROM row
+  the search had rejected included; and under `OR` or `NOT` beside a
+  predicate of the joined side the predicate was read as part of a search
+  that could not hold the other side: `vector NEAR $v OR o.x = 1` answered
+  the `NEAR`'s rows whatever `o.x`, `similarity(vector, $v) > 0.5 OR o.x = 1`
+  only the similar ones, never those of the other alternative. After: ANDed
+  in the WHERE, each runs on the FROM collection before the join, whatever
+  its type; the joined rows carry the search's scores and order, and a row
+  without a FROM row, for which no such predicate holds, is not returned. A
+  vector predicate the FROM side cannot decide alone — under `OR` or `NOT`
+  beside a predicate of a joined side or, with a RIGHT or FULL JOIN, beside
+  an `IS NULL` a missing FROM row makes true — is refused with `VELES-010`,
+  by the run and by `EXPLAIN` (`docs/VELESQL_SPEC.md`, JOIN with Vector
+  Search); so is `similarity()` selected or sorted by when only a joined
+  side's threshold is there to score it (`V006`). Migration: for the rows a
+  joined point supplies alone, run a second statement without the search
+  (`… RIGHT JOIN o … WHERE d.id IS NULL`); for a `NEAR` or a `SPARSE_NEAR`
+  under `OR`, drop the alternative, which filtered nothing; for a
+  `similarity()` threshold, run one statement per alternative and merge
+  their rows.
+
 - **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
   function answers one row per group** (core, 2026-12-23). In 8.2.0
   `SELECT cat FROM docs GROUP BY cat`, over a table or a JOIN, with or
@@ -3340,7 +3365,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   > 0.7`, the form `docs/VELESQL_SPEC.md` shows for a JOIN, looked for a
   field `d` in the payload and answered no row, with or without a JOIN; it now
   reads `embedding`, as every other predicate reads a column so qualified
-  (`velesql::resolve_base_qualifiers`).
+  (`velesql::resolve_base_qualifiers`). A threshold on a joined side's field
+  (`similarity(o.embedding, $v) > 0.7`) is tested on the joined row, where an
+  INNER or LEFT JOIN answered no row.
 
 - **A statement naming a collection that does not exist answers `VELES-002`
   when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
@@ -6313,7 +6340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   join; the column-store copy it built per joined collection, which also
   dropped any field whose type varied across points, is gone. A query with a
   RIGHT or FULL join reads every base row and holds its whole WHERE on the
-  joined rows, so a joined point is unmatched only when no base row matches
+  joined rows — a search of the FROM side excepted, whose entry is "a search
+  of the FROM side means the same under every type of JOIN" —, so a joined
+  point is unmatched only when no base row matches
   it, whatever the LIMIT or the WHERE; a join after it never takes the id
   lookup, whose rows for unmatched points carry the joined point's id. A
   qualified join key reads its own side only, and nested keys match as

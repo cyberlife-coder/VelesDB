@@ -159,17 +159,17 @@ impl QueryValidator {
             Self::validate_condition(condition, stmt.limit, config)?;
         }
         super::validation_near::validate_near(stmt)?;
-        Self::validate_similarity_context(stmt)
+        Self::validate_similarity_context(stmt, stmt.where_clause.as_ref())
     }
 
-    /// Validates that `similarity()` in SELECT or ORDER BY has a score context.
-    fn validate_similarity_context(
+    /// Validates that `similarity()` in SELECT or ORDER BY has a score
+    /// context: a vector predicate in `searched`, the WHERE that scores the
+    /// rows of `stmt` (its own, or the part a JOIN's base read answers).
+    pub(crate) fn validate_similarity_context(
         stmt: &super::ast::SelectStatement,
+        searched: Option<&Condition>,
     ) -> Result<(), ValidationError> {
-        let has_score_context = stmt
-            .where_clause
-            .as_ref()
-            .is_some_and(Self::has_score_producing_condition);
+        let has_score_context = searched.is_some_and(Self::has_score_producing_condition);
 
         if !has_score_context && Self::select_uses_similarity(&stmt.columns) {
             return Err(ValidationError::new(

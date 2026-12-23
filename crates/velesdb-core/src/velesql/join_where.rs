@@ -3,9 +3,10 @@
 //!
 //! The run (`Database::prepare_join_pushdown`) and the refusal of a
 //! statement no engine runs (`velesql::ensure_runnable`) split a `WHERE` by
-//! this one rule, so what the base search is asked to run is what was
-//! checked.
+//! this one rule ([`JoinWhere::split`]), so what the base search is asked to
+//! run is what was checked.
 
+use super::condition_tree::{any_subtree, is_vector_leaf, leaf_column, top_level_conjuncts};
 use super::pushdown::{classify_where, pushable_join_tables, PushdownAnalysis};
 use super::side_qualifier::base_column;
 use super::text_match::{holds_text_match, map_text_matches};
@@ -94,14 +95,177 @@ pub(crate) fn resolve_join_text_matches(select: &SelectStatement) -> Result<Opti
     .map(Some)
 }
 
-/// The predicates of `condition`, `select`'s WHERE, by the side they read.
-pub(crate) fn analyze_join_where(
-    select: &SelectStatement,
-    condition: Option<&Condition>,
-) -> PushdownAnalysis {
-    let Some(condition) = condition else {
-        return PushdownAnalysis::default();
-    };
+/// A JOIN's WHERE by the rows that answer each of its predicates
+/// ([`JoinWhere::split`]).
+#[derive(Default)]
+pub(crate) struct JoinWhere {
+    /// What the base read answers, before any join: a column the FROM side's
+    /// name qualifies is written as the base row's own.
+    pub(crate) base: Option<Condition>,
+    /// The predicates the joined rows answer.
+    #[cfg(feature = "persistence")]
+    pub(crate) joined: Vec<Condition>,
+    /// Those of `joined` that read INNER join sides only: each is also pushed
+    /// below its join, as an optimization.
+    #[cfg(feature = "persistence")]
+    pub(crate) pushed: Vec<Condition>,
+    /// Whether `base` rejects a missing base row, so that a RIGHT or FULL
+    /// join keeps no row for a joined point without one.
+    #[cfg(feature = "persistence")]
+    pub(crate) needs_base_row: bool,
+}
+
+impl JoinWhere {
+    /// The split of `condition`, `select`'s WHERE with its text `MATCH`
+    /// resolved ([`resolve_join_text_matches`]). Each predicate the WHERE
+    /// ANDs goes to one place:
+    ///
+    /// - one that holds a vector predicate on the base side, and a text
+    ///   `MATCH` on it, is the base search's, under every type of join: it
+    ///   ranks the rows, and rejects a row without a base row;
+    /// - below a RIGHT or FULL join every other one holds on the joined rows:
+    ///   read before the join it would hide the base row a joined point
+    ///   matches;
+    /// - else one on the base collection only filters the base read, and one
+    ///   that reads a joined side holds on the joined rows.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Query`] for a vector predicate on the base side that the base
+    /// side alone does not decide: under `OR` or `NOT` beside a predicate of
+    /// a joined side or, below a RIGHT or FULL join, beside one that a
+    /// missing base row makes true.
+    pub(crate) fn split(select: &SelectStatement, condition: Option<&Condition>) -> Result<Self> {
+        let Some(condition) = condition else {
+            return Ok(Self::default());
+        };
+        let sides = JoinSides::of(select);
+        let by_column = classify(select, condition);
+        let outer = select.keeps_unmatched_side_rows();
+        let (searches, others) = sides.base_searches(condition)?;
+        let needs_base_row = searches.iter().any(|p| without_base_row(p) != Some(true));
+        if outer && !searches.is_empty() && !needs_base_row {
+            return Err(undecided_by_the_base_side());
+        }
+        let on_joined_row = |predicate: &&Condition| {
+            outer
+                || sides.scores_joined_side(predicate)
+                || !by_column.graph_filters.contains(predicate)
+        };
+        let joined: Vec<_> = others.into_iter().filter(on_joined_row).cloned().collect();
+        let base = strip(condition, &joined)
+            .map(|kept| super::resolve_base_qualifiers(&kept, sides.name(JoinSides::BASE)));
+        Ok(Self {
+            base,
+            #[cfg(feature = "persistence")]
+            joined,
+            #[cfg(feature = "persistence")]
+            pushed: by_column.column_store_filters,
+            #[cfg(feature = "persistence")]
+            needs_base_row,
+        })
+    }
+}
+
+impl JoinSides<'_> {
+    /// The predicates `condition` ANDs: those the base search answers, and
+    /// the others.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::searches_base`]'s.
+    fn base_searches<'c>(
+        &self,
+        condition: &'c Condition,
+    ) -> Result<(Vec<&'c Condition>, Vec<&'c Condition>)> {
+        let (mut searches, mut others) = (Vec::new(), Vec::new());
+        for predicate in top_level_conjuncts(condition) {
+            if self.searches_base(predicate)? {
+                searches.push(predicate);
+            } else {
+                others.push(predicate);
+            }
+        }
+        Ok((searches, others))
+    }
+
+    /// Whether the base search answers `predicate`, one the WHERE ANDs: it
+    /// holds a vector predicate on the base side, or is a text `MATCH` on it.
+    ///
+    /// # Errors
+    ///
+    /// [`undecided_by_the_base_side`] when it also reads a joined side.
+    fn searches_base(&self, predicate: &Condition) -> Result<bool> {
+        if !any_subtree(predicate, &|leaf| self.is_base_vector_leaf(leaf)) {
+            return Ok(
+                matches!(predicate, Condition::Match(leaf) if self.side_of(leaf)? == Self::BASE),
+            );
+        }
+        if any_subtree(predicate, &|leaf| self.reads_joined_side(leaf)) {
+            return Err(undecided_by_the_base_side());
+        }
+        Ok(true)
+    }
+
+    fn is_base_vector_leaf(&self, leaf: &Condition) -> bool {
+        matches!(leaf, Condition::SparseVectorSearch(_))
+            || (is_vector_leaf(leaf) && !self.reads_joined_side(leaf))
+    }
+
+    /// Whether `predicate` holds a `similarity()` of a joined side's field,
+    /// which only the joined row carries.
+    fn scores_joined_side(&self, predicate: &Condition) -> bool {
+        any_subtree(predicate, &|leaf| {
+            is_vector_leaf(leaf) && self.reads_joined_side(leaf)
+        })
+    }
+
+    fn reads_joined_side(&self, leaf: &Condition) -> bool {
+        leaf_column(leaf)
+            .and_then(|column| column.split_once('.'))
+            .and_then(|(qualifier, _)| self.names.iter().position(|name| *name == qualifier))
+            .is_some_and(|side| side != Self::BASE)
+    }
+}
+
+/// What `predicate`, on the base side only, answers for a joined row without
+/// a base row, whose columns are all `null`: three-valued, `None` UNKNOWN.
+fn without_base_row(predicate: &Condition) -> Option<bool> {
+    let not = |held: Option<bool>| held.map(|held| !held);
+    match predicate {
+        Condition::IsNull(leaf) => Some(leaf.is_null),
+        Condition::Group(inner) => without_base_row(inner),
+        Condition::Not(inner) => not(without_base_row(inner)),
+        Condition::Or(left, right) => either(without_base_row(left), without_base_row(right)),
+        Condition::And(left, right) => not(either(
+            not(without_base_row(left)),
+            not(without_base_row(right)),
+        )),
+        _ => None,
+    }
+}
+
+/// SQL's three-valued `OR`.
+const fn either(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+    match (left, right) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+fn undecided_by_the_base_side() -> Error {
+    Error::Query(
+        "a vector predicate of a JOIN is decided on the FROM side, before the join: under OR or \
+         NOT it cannot stand beside a predicate of a joined side nor, below a RIGHT or FULL \
+         JOIN, beside an IS NULL that a missing FROM row makes true. AND it with the rest of \
+         the WHERE, or run one statement per alternative"
+            .to_string(),
+    )
+}
+
+/// The predicates of `condition` by the columns they read.
+fn classify(select: &SelectStatement, condition: &Condition) -> PushdownAnalysis {
     // The base side only: a JOIN alias is a join side, never the base
     // collection, even under an outer join that keeps it out of the pushable
     // tables — its predicate then holds on the joined rows.
@@ -109,37 +273,20 @@ pub(crate) fn analyze_join_where(
     classify_where(condition, &base, &pushable_join_tables(&select.joins))
 }
 
-/// The part of `condition` the base read answers, before any join: the
-/// predicates on the base collection only, a column the FROM side's name
-/// qualifies written as the base row's own. None below a RIGHT or FULL join,
-/// where a base predicate would hide the base row a joined point matches, so
-/// the whole WHERE holds on the joined rows.
-pub(crate) fn base_where(
-    select: &SelectStatement,
-    condition: Option<&Condition>,
-    analysis: &PushdownAnalysis,
-) -> Option<Condition> {
-    if select.keeps_unmatched_side_rows() {
-        return None;
-    }
-    let kept = strip(condition?, &analysis.joined_row_filters())?;
-    Some(super::resolve_base_qualifiers(&kept, base_side(select)))
-}
-
-/// `condition` without the predicates in `pushed`; `None` when nothing is
+/// `condition` without the predicates in `joined`; `None` when nothing is
 /// left. An `AND` with one side stripped is its other side, and a group is
-/// stripped through, not kept whole: the analysis classifies its inside.
-fn strip(condition: &Condition, pushed: &[Condition]) -> Option<Condition> {
-    if pushed.contains(condition) {
+/// stripped through, not kept whole: the split decides on its inside.
+fn strip(condition: &Condition, joined: &[Condition]) -> Option<Condition> {
+    if joined.contains(condition) {
         return None;
     }
     match condition {
-        Condition::And(left, right) => match (strip(left, pushed), strip(right, pushed)) {
+        Condition::And(left, right) => match (strip(left, joined), strip(right, joined)) {
             (Some(l), Some(r)) => Some(Condition::And(Box::new(l), Box::new(r))),
             (kept, None) | (None, kept) => kept,
         },
         Condition::Group(inner) => {
-            strip(inner, pushed).map(|kept| Condition::Group(Box::new(kept)))
+            strip(inner, joined).map(|kept| Condition::Group(Box::new(kept)))
         }
         _ => Some(condition.clone()),
     }

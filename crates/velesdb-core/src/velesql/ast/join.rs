@@ -24,6 +24,21 @@ impl JoinClause {
     pub(crate) fn keeps_unmatched_side_rows(&self) -> bool {
         matches!(self.join_type, JoinType::Right | JoinType::Full)
     }
+
+    /// This join without the rows of joined points that no base row matches:
+    /// RIGHT is then INNER, and FULL is LEFT.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn of_base_rows(&self) -> Self {
+        let join_type = match self.join_type {
+            JoinType::Right => JoinType::Inner,
+            JoinType::Full => JoinType::Left,
+            kept => kept,
+        };
+        Self {
+            join_type,
+            ..self.clone()
+        }
+    }
 }
 
 /// Type of SQL JOIN operation.

@@ -47,6 +47,20 @@ pub(crate) fn is_vector_leaf(condition: &Condition) -> bool {
     )
 }
 
+/// The conjuncts of `condition`: the leaves and subtrees joined to it by
+/// `AND`, through groups.
+pub(crate) fn top_level_conjuncts(
+    condition: &Condition,
+) -> Box<dyn Iterator<Item = &Condition> + '_> {
+    match condition {
+        Condition::And(left, right) => {
+            Box::new(top_level_conjuncts(left).chain(top_level_conjuncts(right)))
+        }
+        Condition::Group(inner) => top_level_conjuncts(inner),
+        other => Box::new(std::iter::once(other)),
+    }
+}
+
 /// `condition` with the column of each leaf that names one replaced by what
 /// `map` answers for it, kept where it answers `None`; its `AND`, `OR`,
 /// `NOT` and groups as they are, and every leaf without a column (a vector

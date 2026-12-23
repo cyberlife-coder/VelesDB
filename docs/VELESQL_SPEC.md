@@ -380,13 +380,14 @@ side is the payload path it spells — `meta.lang` reads a nested field —
 except in a JOIN's text `MATCH`, where it is refused (`VELES-010`).
 
 As in SQL, WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and
-LIMIT (10 by default) apply to them, and an aggregate groups them. Only a
-predicate on the base collection alone filters the base rows before the
-join, and only when no join of the query is RIGHT or FULL (there it would
-hide the base row a joined point matches, so the whole WHERE holds on the
-joined rows); every predicate that reads a join side — an OR across two sides, a
-`NOT`, a predicate on a LEFT join's outer side — holds or fails on the joined
-row. A predicate on one INNER join side is also pushed below the join, to
+LIMIT (10 by default) apply to them, and an aggregate groups them. A search of
+the FROM side runs before the join under every type of join
+([below](#join-with-vector-search)). Of the other predicates, only one on the
+base collection alone filters the base rows before the join, and only when no
+join of the query is RIGHT or FULL (there it would hide the base row a joined
+point matches, so it holds on the joined rows); every predicate that reads a
+join side — an OR across two sides, a `NOT`, a predicate on a LEFT join's outer
+side — holds or fails on the joined row. A predicate on one INNER join side is also pushed below the join, to
 that side only, as an optimization. So `LEFT JOIN c ... WHERE c.id IS NULL`
 finds the rows without a match, `WHERE c.name = 'x'` keeps the rows whose
 match is named `x`, and `WHERE c.price > 10` drops the unmatched rows.
@@ -446,6 +447,25 @@ JOIN categories AS c ON p.category_id = c.id
 WHERE similarity(p.embedding, $query) > 0.7
 LIMIT 20
 ```
+
+A vector predicate on the FROM side — `NEAR`, `NEAR_FUSED`, `SPARSE_NEAR`,
+`similarity()` compared with a threshold — and a text `MATCH` on it mean the
+same under every type of join. ANDed in the WHERE, they run on the FROM
+collection before the join: the joined rows carry that search's scores and its
+order, whatever the LIMIT. Such a predicate holds for no row without a FROM
+row, so a RIGHT or FULL JOIN beside one returns no row that a joined point
+supplies alone.
+
+What the FROM side cannot decide alone is refused (`VELES-010`), by the run
+and by `EXPLAIN`: a vector predicate under `OR` or `NOT` beside a predicate of
+a joined side (`vector NEAR $v OR c.name = 'x'`) and, with a RIGHT or FULL
+JOIN, one beside an `IS NULL` that a missing FROM row makes true
+(`vector NEAR $v OR p.name IS NULL`). AND the vector predicate with the rest of
+the WHERE, or run one statement per alternative.
+
+`similarity()` of a joined side's field (`similarity(c.embedding, $query) > 0.7`)
+is a test of the joined row. It ranks nothing, so beside it alone
+`similarity()` in SELECT or ORDER BY has no score (`V006`).
 
 ### JOIN Optimizations (v1.12+)
 
@@ -2712,8 +2732,9 @@ code and words, in core and in the WASM executor alike:
 - `LET` beside a search that evaluates no binding (`SPARSE_NEAR`,
   `NEAR_FUSED`, an exhaustive `similarity()` scan) or on a `MATCH` (given to
   a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
-- a JOIN with no single equality to match on (`USING (a, b)`), and a text
-  `MATCH` naming none of its sides;
+- a JOIN with no single equality to match on (`USING (a, b)`), a text `MATCH`
+  naming none of its sides, and a vector predicate its FROM side cannot decide
+  alone ([JOIN with Vector Search](#join-with-vector-search));
 - a scalar subquery that selects anything but one column, groups its rows, or
   nests more than 8 deep;
 - a `SELECT EDGES` `WHERE` outside `source = N`, `target = N`, `label = 'X'`

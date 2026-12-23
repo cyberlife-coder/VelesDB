@@ -15,11 +15,9 @@
 //! of them about every SELECT the statement holds: its own, each operand of
 //! its compound, each scalar subquery, at any depth.
 
-use std::borrow::Cow;
-
 use super::condition_tree::any_subtree;
 use super::grouping::select_aggregations;
-use super::join_where::{analyze_join_where, base_where, resolve_join_text_matches};
+use super::join_where::{resolve_join_text_matches, JoinWhere};
 use super::similarity_route::needs_exact_similarity_scan;
 use super::text_match::{holds_text_match, map_text_matches, match_statement_id};
 use super::{
@@ -143,9 +141,13 @@ fn refuse(message: &str) -> Result<()> {
 /// Refuses a SELECT no engine runs. `binds_let`: the statement holds `LET`
 /// bindings, which its first SELECT evaluates.
 fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
-    if let Some(condition) = searched_where(select)? {
-        check_search(&condition, binds_let)?;
+    let searched = searched_where(select)?;
+    if let Some(condition) = &searched {
+        check_search(condition, binds_let)?;
     }
+    // The validator read the whole WHERE; a JOIN's base read scores by its
+    // own part only.
+    QueryValidator::validate_similarity_context(select, searched.as_ref())?;
     for join in &select.joins {
         if JoinKeys::of(join).is_none() {
             return Err(Error::join_without_key(&join.table));
@@ -157,14 +159,13 @@ fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
 /// The WHERE the search of `select` runs: its own, or, beside a JOIN, the
 /// part its base read answers (`join_where.rs`); a column the FROM side's name
 /// qualifies is written as the row's own, as the run reads it.
-fn searched_where(select: &SelectStatement) -> Result<Option<Cow<'_, Condition>>> {
+fn searched_where(select: &SelectStatement) -> Result<Option<Condition>> {
     if select.joins.is_empty() {
         let own = |condition| resolve_base_qualifiers(condition, base_side(select));
-        return Ok(select.where_clause.as_ref().map(own).map(Cow::Owned));
+        return Ok(select.where_clause.as_ref().map(own));
     }
     let condition = resolve_join_text_matches(select)?;
-    let analysis = analyze_join_where(select, condition.as_ref());
-    Ok(base_where(select, condition.as_ref(), &analysis).map(Cow::Owned))
+    Ok(JoinWhere::split(select, condition.as_ref())?.base)
 }
 
 /// Refuses a WHERE whose vector predicates no search runs as written

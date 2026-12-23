@@ -58,6 +58,26 @@ const REFUSED: &[(&str, &str)] = &[
         "LET s = 1.0 MATCH (a)-[:R]->(b) RETURN a",
         "not supported with MATCH queries",
     ),
+    // The search of a JOIN's base read, whatever the type of the JOIN.
+    (
+        "LET s = 1.0 SELECT * FROM d RIGHT JOIN o ON d.id = o.id WHERE vector SPARSE_NEAR $s",
+        "not supported with SPARSE_NEAR queries",
+    ),
+    (
+        "SELECT * FROM d FULL JOIN o ON d.id = o.id \
+         WHERE vector SPARSE_NEAR $s AND o.x = 1 AND vector SPARSE_NEAR $s",
+        "2 SPARSE_NEAR clauses",
+    ),
+    // A score nothing computes: a joined side's threshold ranks no base row.
+    (
+        "SELECT similarity() FROM d JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) > 0.5",
+        "[V006]",
+    ),
+    (
+        "SELECT * FROM d RIGHT JOIN o ON d.id = o.id \
+         WHERE similarity(o.emb, $v) > 0.5 ORDER BY similarity() DESC",
+        "[V006]",
+    ),
     // A JOIN without one equality, and a MATCH naming none of its sides.
     (
         "SELECT * FROM d JOIN o USING (id, x)",
@@ -159,8 +179,8 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SELECT c, ROW_NUMBER() OVER (ORDER BY c) AS r FROM d GROUP BY c",
         "SELECT d.c FROM d JOIN o ON d.id = o.id GROUP BY d.c HAVING COUNT(*) > 1",
         "SELECT * FROM d JOIN o USING (id) WHERE o.t MATCH 'a' AND d.t MATCH 'b'",
-        // The base read of a RIGHT JOIN searches nothing.
-        "LET s = 1.0 SELECT * FROM d RIGHT JOIN o ON d.id = o.id WHERE vector SPARSE_NEAR $s",
+        "SELECT similarity() FROM d RIGHT JOIN o ON d.id = o.id WHERE vector NEAR $v",
+        "LET s = 1.0 SELECT * FROM d LEFT JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) < 0.5",
         "SELECT * FROM d WHERE x = (SELECT x FROM o)",
         "SELECT * FROM d WHERE x = (SELECT c, MAX(x) FROM o)",
         "UPDATE d SET x = (SELECT MAX(x) FROM o) WHERE x = 1",
@@ -170,6 +190,74 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SHOW COLLECTIONS",
     ] {
         assert_eq!(refusal(sql), None, "{sql}");
+    }
+}
+
+const JOIN_TYPES: [&str; 4] = ["INNER", "LEFT", "RIGHT", "FULL"];
+
+fn joined(kind: &str, condition: &str) -> String {
+    format!("SELECT * FROM d {kind} JOIN o ON d.id = o.id WHERE {condition}")
+}
+
+/// A vector predicate is decided on the base rows: one that a predicate of
+/// another side could make true, or a missing base row, is refused under
+/// every JOIN that can.
+#[test]
+fn a_vector_predicate_the_base_side_cannot_decide_is_refused() {
+    let words = "a vector predicate of a JOIN is decided on the FROM side";
+    for condition in [
+        "vector NEAR $v OR o.x = 1",
+        "vector SPARSE_NEAR $s OR o.x = 1",
+        "vector NEAR_FUSED [$v, $w] OR o.x = 1",
+        "similarity(vector, $v) > 0.5 OR o.x = 1",
+        "similarity(emb, $v) > 0.5 OR o.t MATCH 'a'",
+        "NOT (similarity(vector, $v) > 0.5 AND o.x = 1)",
+        "d.x = 1 AND (vector NEAR $v OR (o.x = 1 AND d.x = 2))",
+    ] {
+        for kind in JOIN_TYPES {
+            let sql = joined(kind, condition);
+            let text = refusal(&sql).unwrap_or_else(|| panic!("{sql}: not refused"));
+            assert!(text.contains(words), "{sql}: {text}");
+        }
+    }
+    for condition in [
+        "vector NEAR $v OR d.x IS NULL",
+        "similarity(vector, $v) > 0.5 OR x IS NULL",
+        "NOT (similarity(vector, $v) > 0.5 AND d.x IS NOT NULL)",
+    ] {
+        for kind in ["RIGHT", "FULL"] {
+            let text = refusal(&joined(kind, condition)).expect(condition);
+            assert!(text.contains(words), "{kind}: {condition}: {text}");
+        }
+        for kind in ["INNER", "LEFT"] {
+            assert_eq!(
+                refusal(&joined(kind, condition)),
+                None,
+                "{kind}: {condition}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_vector_predicate_the_base_side_decides_runs_under_every_join() {
+    for condition in [
+        "vector NEAR $v AND (o.x = 1 OR d.x = 1)",
+        "(vector NEAR $v AND o.x IS NULL)",
+        "vector NEAR $v OR d.x = 1",
+        "similarity(vector, $v) > 0.5 OR d.x IS NOT NULL",
+        "NOT (similarity(vector, $v) > 0.5 OR d.x IS NULL)",
+        "vector NEAR $v AND (similarity(vector, $v) > 0.5 OR d.x IS NULL)",
+        "similarity(o.emb, $v) > 0.5 OR o.x = 1 OR d.x IS NULL",
+        "d.t MATCH 'a' OR o.x = 1",
+    ] {
+        for kind in JOIN_TYPES {
+            assert_eq!(
+                refusal(&joined(kind, condition)),
+                None,
+                "{kind}: {condition}"
+            );
+        }
     }
 }
 
