@@ -140,7 +140,7 @@ impl MatchStorageGuards<'_> {
             .contains(self.vector_guard, self.payload_guard, id)
     }
 
-    /// Every node of the walk: the collection's rows, in storage order.
+    /// Every node of the walk: the collection's rows ([`RowUniverse::ids`]).
     pub(in crate::collection::search::query) fn row_ids(&self) -> Vec<u64> {
         self.rows.ids(self.vector_guard, self.payload_guard)
     }

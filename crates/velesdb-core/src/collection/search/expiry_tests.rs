@@ -77,7 +77,7 @@ fn an_expired_row_takes_no_place_in_a_hybrid_branch() {
     let collection = hybrid(dir.path());
 
     let best: Vec<u64> = collection
-        .bm25_rows("apple", 2, RowUniverse::Vectors)
+        .bm25_rows_where("apple", 2, RowUniverse::Vectors, |_| true, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect();

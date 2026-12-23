@@ -39,7 +39,7 @@ impl Collection {
         RowUniverse::of(&self.storage.config.read())
     }
 
-    /// Every row id ([`RowUniverse`]), in storage order.
+    /// Every row id, in no order ([`RowUniverse::ids`]).
     ///
     /// LOCK ORDER: config(1), released, then vector_storage(2) before
     /// payload_storage(3).

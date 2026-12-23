@@ -142,7 +142,8 @@ impl Collection {
     }
 
     /// The best `k` BM25 hits for `query` among the ids that are rows of
-    /// `universe`, best first: an indexed document of any other id never
+    /// `universe`, that `within` takes and, given a `filter`, whose payload
+    /// it matches, best first: an indexed document of any other id never
     /// takes a row's place among the `k` ([`super::ranked::Ranked`]). A vector collection
     /// may hold such documents — the payloads an earlier version let
     /// `upsert_metadata` store without a vector.
@@ -150,17 +151,6 @@ impl Collection {
     /// LOCK ORDER: the BM25 index's own locks, released; then
     /// vector_storage(2) before payload_storage(3), both read, per batch of
     /// the walk ([`Collection::ranked_rows`]).
-    pub(crate) fn bm25_rows(
-        &self,
-        query: &str,
-        k: usize,
-        universe: RowUniverse,
-    ) -> Vec<(u64, f32)> {
-        self.bm25_rows_where(query, k, universe, |_| true, None)
-    }
-
-    /// [`Self::bm25_rows`] over the rows `within` also takes and, given a
-    /// `filter`, whose payload it matches ([`Collection::ranked_rows`]).
     pub(crate) fn bm25_rows_where(
         &self,
         query: &str,

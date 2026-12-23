@@ -101,7 +101,7 @@ Rules:
   over-fetched window of ten times the larger of `OFFSET + LIMIT` and 100
   candidates, at most 10 000 or `OFFSET + LIMIT` when that is more
   (rows ranked beyond it are not returned); unranked shapes scan up to
-  100 000 points in storage order.
+  100 000 points by ascending id.
 
 Success response shape:
 

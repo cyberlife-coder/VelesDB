@@ -1388,7 +1388,7 @@ retrieves up to ten times the larger of `OFFSET + LIMIT` and 100 candidates
 (at most 10 000, or `OFFSET + LIMIT` when that is more) and keeps those that
 satisfy the pattern (rows ranked beyond the window are not returned —
 increase `LIMIT` past 100 to widen it); unranked shapes scan up to 100 000
-candidates in storage order.
+candidates by ascending id.
 
 ### Vector Search with Filters
 
@@ -2002,6 +2002,14 @@ SELECT * FROM docs LIMIT 10
 SELECT * FROM docs LIMIT 10 OFFSET 20
 ```
 
+**Order without an `ORDER BY`.** A SELECT that ranks nothing and has no
+`ORDER BY` reads its rows by ascending `id`, whichever way the engine finds
+them (a full scan, an index, the payload mirror); the WASM executor reads
+them in its store's own order. That order never depends on `LIMIT` or
+`OFFSET`: over an unchanged collection, successive pages hold every row once.
+The same holds of the rows a `DISTINCT`, a `GROUP BY`, a JOIN or a compound
+makes of them.
+
 **Default LIMIT.** Unlike standard SQL, VelesQL applies `LIMIT 10` by default
 to every SELECT statement that has no explicit `LIMIT` clause — vector NEAR,
 sparse, scalar-filter, and hybrid forms alike. VelesQL is ANN-first: a SELECT
@@ -2036,7 +2044,7 @@ a request above one is refused.
   fusion, an `ORDER BY` on anything but `id` alone, `DISTINCT`, a window
   function, an aggregation, a JOIN — whose `OFFSET` plus `LIMIT` (the
   default `LIMIT 10` when none is written) reads past row 100,000: no
-  engine holds deeper. A scan in storage order or in `id` order comes back
+  engine holds deeper. A scan without an `ORDER BY`, or by `id`, comes back
   in full however deep its `OFFSET`. A compound operand written without a
   `LIMIT` runs with every row of its page down to row 100,000 when it
   holds its leading rows, else 100,000 rows.

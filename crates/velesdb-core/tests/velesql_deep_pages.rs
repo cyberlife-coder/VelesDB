@@ -1,7 +1,7 @@
 #![cfg(feature = "persistence")]
 
 //! A page that no engine cuts is returned in full however deep it starts: a
-//! scan in storage order or in `id` order skips its `OFFSET` past row
+//! scan without an `ORDER BY`, or by `id`, skips its `OFFSET` past row
 //! `MAX_SELECT_LIMIT` too. Only a page that holds its leading rows — ranked,
 //! fused, reshaped or ordered by anything but `id` — is refused past that
 //! row (`V024`), never answered short.

@@ -53,8 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alone, `DISTINCT`, a window function, an aggregation, a JOIN) whose `OFFSET` plus `LIMIT` (the
   default `LIMIT 10` when none is written) reads past row 100,000: no
   engine holds deeper, and that page used to come back short or empty. A
-  scan in storage order or in `id` order is no such page and comes back
-  in full however deep its `OFFSET`; in 8.2.0 the storage-order scan
+  scan without an `ORDER BY`, or by `id`, is no such page and comes back
+  in full however deep its `OFFSET`; in 8.2.0 the scan without one
   (`WHERE k = 1 LIMIT 10 OFFSET 99995`) stopped at row 100,000 and
   answered short. A compound operand written without a `LIMIT` runs with
   the one the validator checks. The surfaces: `VelesQL`
@@ -266,6 +266,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page is full or every vector is read. An explicit `ef_search` no longer
   makes a page short. Cost: a filter few rows match, on a field without an
   index, reads most of the collection where it returned a short page.
+
+- **A SELECT without an `ORDER BY` reads its rows by ascending `id`** (core,
+  REST server, CLI, Tauri, Python, mobile, 2026-12-23). The engine chose how
+  to find the rows from the page asked for, and each way returned them in an
+  order of its own: a secondary index by `id`, a full scan and the payload
+  mirror as they stored them, and a `LIKE` first through the text index, best
+  BM25 score first, passing over the rows that hold the pattern inside a
+  longer word. So `OFFSET` pages repeated some rows and never returned others: over
+  3,000 matching rows, `WHERE k = 1` on an indexed `k` returned 2,253 of them
+  across its pages. After: every way reads by ascending `id`, so successive
+  pages hold every row once, and the text index no longer answers a `LIKE`.
+  What changes for callers: the rows of a SELECT that names no order, which
+  no release promised; `LIMIT 10` keeps the ten lowest ids, not ten rows of
+  the engine's choice. The WASM executor already read every page in one
+  order, its store's.
 
 - **A ranked page within the candidate floor is a window of one ranking**
   (core, WASM, velesdb-memory, 2026-12-18). Each ranked read took its
@@ -1677,8 +1692,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scroll_batch` list the rows (`Collection::row_ids`), `delete_counted`
   counts the ids that were rows, `TRUNCATE` deletes every stored id and
   reports the rows it deleted, and text search (`text_search`,
-  `text_search_with_filter`, a full-text `MATCH`, the BM25 candidates of a
-  `LIKE`), the BM25 branch of every hybrid search and sparse search
+  `text_search_with_filter`, a full-text `MATCH`), the BM25 branch of every hybrid search and sparse search
   (`SPARSE_NEAR`, `VectorCollection::sparse_search`, the sparse branch of a
   hybrid search) rank only the collection's rows, before the top-k cut
   (`collection/search/ranked.rs`: the index scores without a storage guard,

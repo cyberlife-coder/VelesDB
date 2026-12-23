@@ -622,9 +622,9 @@ fn anchored_fetch_applies(
 ///
 /// The bounded over-fetch window only makes sense when the fetch is RANKED
 /// (vector NEAR or similarity() threshold): "rows ranked beyond the window"
-/// is a meaningful trade-off there. The metadata/scan paths fetch in storage
-/// order — capping them would silently drop graph matches depending on
-/// insertion order, so they keep the exhaustive MAX_LIMIT window (sparse
+/// is a meaningful trade-off there. The metadata/scan paths fetch by
+/// ascending id — capping them would silently drop graph matches depending on
+/// their ids, so they keep the exhaustive MAX_LIMIT window (sparse
 /// queries never reach here; they are dispatched by `try_early_return_path`).
 /// This window only applies when the GraphFirst anchored fetch declined
 /// (`try_anchored_fetch`).
@@ -652,9 +652,9 @@ pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit
 /// beyond the window are not surfaced; exhaustive retrieval should
 /// pre-filter by graph anchor ids instead.
 ///
-/// Unranked metadata/scan fetches must NOT use this bound: they iterate in
-/// storage order, so a capped window would silently drop graph matches based
-/// on insertion order (those paths keep `MAX_LIMIT`).
+/// Unranked metadata/scan fetches must NOT use this bound: they iterate by
+/// ascending id, so a capped window would silently drop graph matches based
+/// on their ids (those paths keep `MAX_LIMIT`).
 fn graph_overfetch_limit(limit: usize) -> usize {
     const GRAPH_OVERFETCH_CAP: usize = 10_000;
     let depth = crate::fusion::candidate_depth(limit, crate::fusion::GRAPH_JUDGED_OVERSAMPLING);

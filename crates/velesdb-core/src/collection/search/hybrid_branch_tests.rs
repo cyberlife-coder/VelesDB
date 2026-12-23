@@ -120,7 +120,7 @@ fn the_bm25_branch_admits_k_rows_of_the_collection_within_its_restriction() {
         .add_document(9001, "apple apple");
 
     let best: Vec<u64> = collection
-        .bm25_rows("apple", 2, RowUniverse::Vectors)
+        .bm25_rows_where("apple", 2, RowUniverse::Vectors, |_| true, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect();

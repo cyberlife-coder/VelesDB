@@ -9,7 +9,7 @@ use crate::point::{Point, SearchResult};
 use crate::scored_result::ScoredResult;
 use crate::storage::{PayloadStorage, VectorStorage};
 
-use super::row_universe::{RowScope, RowUniverse};
+use super::row_universe::{AscendingIds, RowScope, RowUniverse};
 
 /// Outcome of a tracked metadata scan (WO-D2): the collected matches plus
 /// how many candidate ids were never visited because the scan already
@@ -155,7 +155,7 @@ impl Collection {
         // The cost model (audit F-4.7, issue #1391) decides whether hydrating
         // the candidate set beats a sequential scan with early exit — the former
         // wins for narrow candidate sets, the latter for broad ones (e.g.
-        // IsMobile=1 matching 20% of rows). Both paths return identical results.
+        // IsMobile=1 matching 20% of rows). Both return the same rows by ascending id.
         if let Some(candidate_ids) = self.try_index_accelerated_ids(filter) {
             if self.prefer_candidate_scan(candidate_ids.len(), limit, cond) {
                 return self.scan_candidate_ids(scope, &candidate_ids, filter, limit);
@@ -178,7 +178,7 @@ impl Collection {
         // debt exceeds one full-scan-equivalent, the next metadata query
         // builds the columnar mirror and skips this fallback entirely.
         let mut scanned: u64 = 0;
-        let counted_ids = ids.into_iter().inspect(|_| scanned += 1);
+        let counted_ids = AscendingIds::new(ids).inspect(|_| scanned += 1);
         let results = Self::collect_filtered_scan(
             &ScanStores {
                 vector_storage: &*vector_storage,

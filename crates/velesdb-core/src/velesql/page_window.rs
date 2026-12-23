@@ -16,8 +16,8 @@ impl SelectStatement {
     /// [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT) rows deep, and one that
     /// would read deeper is refused (`V024`).
     ///
-    /// Any other page is a scan in storage order or in `id` order, which no
-    /// engine cuts: it comes back in full however deep its `OFFSET`.
+    /// Any other page is a scan in the store's order or in `id` order, which
+    /// no engine cuts: it comes back in full however deep its `OFFSET`.
     #[must_use]
     pub(crate) fn page_materialises(&self) -> bool {
         self.fusion_clause.is_some()

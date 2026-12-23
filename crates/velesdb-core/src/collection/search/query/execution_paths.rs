@@ -1,4 +1,5 @@
-use super::fetch_window::{fill_similarity_window, filtered_search_depth};
+use super::fetch_window::fill_similarity_window;
+use super::row_universe::AscendingIds;
 use super::similarity_filter::SimilarityLeaf;
 use super::{Collection, HashSet, QuerySearchOptions, Result, SearchResult};
 
@@ -266,7 +267,7 @@ impl Collection {
         let Some(metadata_cond) = Self::extract_metadata_filter(cond) else {
             return Ok(self.execute_scan_query(&empty_filter(), execution_limit, None));
         };
-        Ok(self.dispatch_metadata_filter(cond, &metadata_cond, execution_limit))
+        Ok(self.dispatch_metadata_filter(&metadata_cond, execution_limit))
     }
 
     /// The text `MATCH` conjunct of `cond` ranks the rows by BM25, and the
@@ -293,12 +294,11 @@ impl Collection {
         }
     }
 
-    /// Resolves a metadata filter by probing bitmap → indexed → BM25 → scan paths.
-    ///
-    /// Extracted from `dispatch_metadata_only` to keep cyclomatic complexity ≤ 8.
+    /// Resolves a metadata filter by the first route that answers it: bitmap
+    /// → index → payload mirror → scan. Each returns the matching rows in
+    /// ascending id ([`AscendingIds`]), so the route sets the cost alone.
     fn dispatch_metadata_filter(
         &self,
-        cond: &crate::velesql::Condition,
         metadata_cond: &crate::velesql::Condition,
         execution_limit: usize,
     ) -> Vec<SearchResult> {
@@ -327,15 +327,6 @@ impl Collection {
             return mirror_results;
         }
 
-        // Try BM25 text search for LIKE conditions before falling back to full scan.
-        // When a LIKE pattern contains a word-like substring (e.g. `%google%`),
-        // BM25 can narrow candidates significantly faster than a sequential scan.
-        if let Some(like_results) = self.try_like_via_text_index(cond, execution_limit) {
-            return like_results;
-        }
-
-        let filter =
-            crate::filter::Filter::new(crate::filter::Condition::from(metadata_cond.clone()));
         self.execute_scan_query(&filter, execution_limit, Some(metadata_cond))
     }
 
@@ -358,9 +349,9 @@ impl Collection {
     ///   `execution_limit * 50 .max(1000)` budget.
     /// - Empty / un-analysed collection (`total == 0`): candidate path.
     ///
-    /// The choice **never** affects the result set — both branches post-filter
-    /// the same predicate and yield identical rows; only the physical path
-    /// differs, so switching paths is functionally safe.
+    /// The choice **never** affects the result set, nor its order: both
+    /// branches post-filter the same predicate and read their ids ascending,
+    /// so two pages of one statement may take different paths.
     pub(super) fn prefer_candidate_scan(
         &self,
         candidate_count: usize,
@@ -465,7 +456,8 @@ impl Collection {
     /// bitmaps; `scan_ids_with_filter` post-filters with the JSON filter,
     /// so results are exactly those of the sequential scan path. Candidates
     /// are hydrated in chunks so broad matches (e.g. `!=` over most rows)
-    /// stay memory-bounded and benefit from early exit at the limit.
+    /// stay memory-bounded and benefit from early exit at the limit. The
+    /// mirror's own order is that of its rows, not of their ids.
     ///
     /// Returns `None` when the mirror is not built (insufficient scan debt),
     /// or the condition is not answerable from columnar data.
@@ -475,102 +467,17 @@ impl Collection {
         execution_limit: usize,
     ) -> Option<Vec<SearchResult>> {
         const HYDRATION_CHUNK: usize = 1024;
-        let candidate_ids = self.mirror_candidate_ids(&filter.condition)?;
+        let mut candidates = AscendingIds::new(self.mirror_candidate_ids(&filter.condition)?);
         let mut results = Vec::new();
-        for chunk in candidate_ids.chunks(HYDRATION_CHUNK) {
-            let remaining = execution_limit.saturating_sub(results.len());
-            if remaining == 0 {
+        while results.len() < execution_limit {
+            let chunk: Vec<u64> = candidates.by_ref().take(HYDRATION_CHUNK).collect();
+            if chunk.is_empty() {
                 break;
             }
-            results.extend(self.scan_ids_with_filter(chunk, filter, remaining));
+            let remaining = execution_limit - results.len();
+            results.extend(self.scan_ids_with_filter(&chunk, filter, remaining));
         }
         Some(results)
-    }
-
-    /// Attempts to accelerate a LIKE condition using the BM25 text index.
-    ///
-    /// Extracts the word-like core from a `%word%` pattern and queries BM25
-    /// for candidate document IDs. The full condition is then post-filtered
-    /// over those candidates instead of scanning the entire collection.
-    ///
-    /// Returns `Some(results)` only when BM25 found enough candidates to
-    /// fill the limit. When BM25 returns fewer matches than requested, the
-    /// result set may be incomplete (BM25 tokenization differs from LIKE
-    /// substring matching), so we return `None` to let the caller fall
-    /// through to a full sequential scan.
-    ///
-    /// Returns `None` when:
-    /// - No LIKE condition is found in the condition tree
-    /// - The extracted word is too short (< 3 chars) for meaningful BM25 lookup
-    /// - BM25 returns no candidates (fall through to sequential scan)
-    /// - BM25 candidates yield fewer than `limit` matches (incomplete set)
-    fn try_like_via_text_index(
-        &self,
-        cond: &crate::velesql::Condition,
-        limit: usize,
-    ) -> Option<Vec<SearchResult>> {
-        let candidate_ids = self.bm25_candidates_for_like(cond, limit)?;
-        let filter = crate::filter::Filter::new(crate::filter::Condition::from(cond.clone()));
-        let results = self.collect_matching_points(&candidate_ids, &filter, limit);
-
-        // Only return BM25 results when we filled the limit — otherwise the
-        // result set may be incomplete because BM25 tokenization differs from
-        // LIKE substring matching (e.g., "analytics.google.com" won't match
-        // BM25 for "google" but should match LIKE '%google%').
-        if results.len() >= limit {
-            Some(results)
-        } else {
-            None // Fall through to full sequential scan
-        }
-    }
-
-    /// Extracts BM25 candidate IDs for a LIKE condition, if the pattern yields
-    /// a meaningful word and BM25 returns any match.
-    fn bm25_candidates_for_like(
-        &self,
-        cond: &crate::velesql::Condition,
-        limit: usize,
-    ) -> Option<Vec<u64>> {
-        let pattern = Self::extract_like_pattern(cond)?;
-
-        // Extract the word-like core from the pattern (strip leading/trailing %).
-        let word = pattern.trim_matches('%');
-        if word.len() < 3 {
-            return None;
-        }
-
-        // Use BM25 text index to find candidates among the rows (over-fetch
-        // 10× for post-filter headroom).
-        let text_results = self.bm25_rows(word, limit.saturating_mul(10), self.row_universe());
-        if text_results.is_empty() {
-            return None;
-        }
-
-        Some(text_results.iter().map(|(id, _)| *id).collect())
-    }
-
-    /// Scans a candidate ID list, returning up to `limit` points that match
-    /// the filter. Delegates to `scan_ids_with_filter` — this body was a
-    /// duplicate that had also kept a per-candidate payload deep clone.
-    fn collect_matching_points(
-        &self,
-        candidate_ids: &[u64],
-        filter: &crate::filter::Filter,
-        limit: usize,
-    ) -> Vec<SearchResult> {
-        self.scan_ids_with_filter(candidate_ids, filter, limit)
-    }
-
-    /// Recursively extracts the first LIKE pattern from a condition tree.
-    fn extract_like_pattern(cond: &crate::velesql::Condition) -> Option<String> {
-        match cond {
-            crate::velesql::Condition::Like(like) => Some(like.pattern.clone()),
-            crate::velesql::Condition::And(left, right) => {
-                Self::extract_like_pattern(left).or_else(|| Self::extract_like_pattern(right))
-            }
-            crate::velesql::Condition::Group(inner) => Self::extract_like_pattern(inner),
-            _ => None,
-        }
     }
 
     #[allow(clippy::too_many_arguments)] // All arguments come from query extraction in the caller.
