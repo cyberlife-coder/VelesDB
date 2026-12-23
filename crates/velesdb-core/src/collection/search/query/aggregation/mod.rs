@@ -16,8 +16,8 @@ use super::where_eval::GraphMatchEvalCache;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::storage::{PayloadStorage, VectorStorage};
-use crate::velesql::grouping::AggregateColumns;
-use crate::velesql::{AggregateFunction, Aggregator, GroupInput, Query, SelectColumns};
+use crate::velesql::grouping::{select_aggregations, AggregateColumns};
+use crate::velesql::{AggregateFunction, Aggregator, GroupInput, Query};
 use std::collections::HashMap;
 
 /// Context for runtime WHERE evaluation during aggregation.
@@ -91,8 +91,8 @@ impl Collection {
     /// # Errors
     ///
     /// Returns an error when the query fails validation (`V018` for HAVING
-    /// without GROUP BY among them), when SELECT does not contain
-    /// aggregations, for a vector GROUP BY (`NEAR` + `GROUP BY`, a search
+    /// without GROUP BY among them), for a SELECT with no aggregate function
+    /// and no GROUP BY, for a vector GROUP BY (`NEAR` + `GROUP BY`, a search
     /// that `execute_query` runs), or when underlying scan/filter/aggregation
     /// operations fail.
     pub fn execute_aggregate(
@@ -113,16 +113,13 @@ impl Collection {
         let query = resolved_query.as_ref().unwrap_or(query);
         let stmt = &query.select;
 
-        let aggregations: &[AggregateFunction] = match &stmt.columns {
-            SelectColumns::Aggregations(aggs) => aggs,
-            SelectColumns::Mixed { aggregations, .. }
-            | SelectColumns::MixedWithTypedWindows { aggregations, .. } => aggregations,
-            _ => {
-                return Err(crate::error::Error::Query(
-                    crate::velesql::AGGREGATE_FUNCTIONS_MISSING.to_string(),
-                ))
-            }
-        };
+        let aggregations = select_aggregations(&stmt.columns);
+        if aggregations.is_empty() && stmt.group_by.is_none() {
+            return Err(crate::error::Error::Query(
+                "execute_aggregate requires aggregation functions in SELECT, or a GROUP BY"
+                    .to_string(),
+            ));
+        }
 
         // A vector GROUP BY groups the results of its search, which its
         // LIMIT bounds; run here it would group every point, with no score

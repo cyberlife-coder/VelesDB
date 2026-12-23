@@ -582,7 +582,7 @@ fn running_columns(selected: &[AggregateFunction], having: Option<&HavingClause>
     columns
 }
 
-pub(super) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
+pub(crate) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
     match columns {
         SelectColumns::Aggregations(aggregations) => aggregations,
         _ => columns

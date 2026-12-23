@@ -1423,11 +1423,9 @@ The design and its prior art:
 
 ## GROUP BY Clause (v2.0+)
 
-Group results by one or more columns and apply aggregate functions. A
-`GROUP BY` without an aggregate function is refused (`VELES-010`), over a table
-or a JOIN; `SELECT DISTINCT` lists the distinct values. A vector `GROUP BY`
-([below](#vector-search-group-by-parent-document-retrieval-v37)), which ranks
-its groups by score, needs none.
+Group results by one or more columns and apply aggregate functions. The SELECT
+may name none, over a table or a JOIN: `SELECT category FROM products GROUP BY
+category` answers one row per group.
 
 ```sql
 -- Count by category
@@ -2714,8 +2712,6 @@ code and words, in core and in the WASM executor alike:
 - `LET` beside a search that evaluates no binding (`SPARSE_NEAR`,
   `NEAR_FUSED`, an exhaustive `similarity()` scan) or on a `MATCH` (given to
   a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
-- a `GROUP BY` without an aggregate function, unless a `NEAR` ranks its
-  groups;
 - a JOIN with no single equality to match on (`USING (a, b)`), and a text
   `MATCH` naming none of its sides;
 - a scalar subquery that selects anything but one column, groups its rows, or

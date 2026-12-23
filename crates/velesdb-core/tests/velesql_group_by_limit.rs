@@ -107,3 +107,45 @@ fn group_by_without_limit_returns_every_group() {
         "a LIMIT-less GROUP BY must not be capped by any default SELECT limit"
     );
 }
+
+/// A `GROUP BY` needs no aggregate function in its SELECT: one row per group,
+/// over a table and over a JOIN, HAVING, window functions, ORDER BY and LIMIT
+/// applied to the groups.
+#[test]
+fn group_by_without_an_aggregate_answers_one_row_per_group() {
+    let (_dir, db) = open_grouped_db();
+    let named = |names: &[&str]| -> Vec<Value> {
+        let row = |name: &&str| json!({ "category": name });
+        names.iter().map(row).collect()
+    };
+    for (rest, names) in [
+        ("", &["misc", "other", "tech"][..]),
+        ("ORDER BY category DESC LIMIT 2", &["tech", "other"]),
+        ("HAVING COUNT(*) > 1", &["other", "tech"]),
+        ("HAVING MAX(year) > 2021", &["misc", "tech"]),
+    ] {
+        for from in ["docs", "docs JOIN docs AS o ON docs.id = o.id"] {
+            let sql = format!("SELECT category FROM {from} GROUP BY category {rest}");
+            assert_eq!(run_aggregate(&db, &sql), named(names), "{sql}");
+        }
+    }
+    let ranked = "SELECT category, ROW_NUMBER() OVER (ORDER BY category DESC) AS r \
+                  FROM docs GROUP BY category";
+    assert_eq!(
+        run_aggregate(&db, ranked),
+        [
+            json!({ "category": "misc", "r": 3 }),
+            json!({ "category": "other", "r": 2 }),
+            json!({ "category": "tech", "r": 1 }),
+        ]
+    );
+}
+
+/// `execute_aggregate` still refuses a statement that groups nothing.
+#[test]
+fn a_statement_with_no_group_and_no_aggregate_is_no_aggregation() {
+    let (_dir, db) = open_grouped_db();
+    let query = Parser::parse("SELECT category FROM docs").expect("parse");
+    let refused = db.execute_aggregate(&query, &HashMap::new());
+    assert_eq!(refused.expect_err("test: refused").code(), "VELES-010");
+}

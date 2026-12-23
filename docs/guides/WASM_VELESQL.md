@@ -316,8 +316,8 @@ not BM25, and `hybrid_search` blends that match linearly with the dense score
 Every query first goes through `velesdb-core`'s own `velesql::ensure_runnable`,
 the rule core's runs and its `EXPLAIN` ask, so a statement no engine runs is
 refused here with core's code and message (its `[Vnnn]` when a validation rule
-refuses it) rather than answered differently: a `GROUP BY` without an aggregate
-function, a `LET` on a `MATCH`, a `JOIN … USING (a, b)`, two `SPARSE_NEAR`, …
+refuses it) rather than answered differently: a `LET` on a `MATCH`, a
+`JOIN … USING (a, b)`, two `SPARSE_NEAR`, …
 ([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN, lists them). The table below is
 what core runs and this engine does not.
 

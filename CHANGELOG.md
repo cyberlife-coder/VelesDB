@@ -133,11 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses: a `NEAR_FUSED` beside another vector predicate or under `OR` /
   `NOT`, two `SPARSE_NEAR` or one under `NOT`, a text `MATCH` AND-ed with a
   ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` beside a
-  search that evaluates none or on a `MATCH`, a `GROUP BY` without an
-  aggregate function, a `JOIN … USING (a, b)`, a scalar subquery of several
-  columns, a `SELECT EDGES` predicate other than `=`. WASM ran two of them —
-  a `GROUP BY` without an aggregate function answered its groups, a `LET` on
-  a `MATCH` was ignored — and answered no row, over an empty collection, to
+  search that evaluates none or on a `MATCH`, a `JOIN … USING (a, b)`, a scalar
+  subquery of several columns, a `SELECT EDGES` predicate other than `=`.
+  WASM ignored a `LET` on a `MATCH`, and answered no row, over an empty collection, to
   shapes its executor refuses once it reaches a row (a graph or full-text
   `MATCH` predicate, `CONTAINS`, a geospatial predicate, a variable-length
   relationship). It was so in 8.2.0. After: one core rule decides what the
@@ -151,10 +149,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sparse index in core, a subquery returning several rows, a `MATCH` that
   names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
   lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
-  so fix the statement as for a run; in WASM, write `SELECT DISTINCT cat`
-  for a `GROUP BY cat` without an aggregate function (or add `COUNT(*)`),
+  so fix the statement as for a run; in WASM,
   drop the `LET` of a `MATCH`, and expect a refusal in place of an empty
   answer for the shapes `docs/guides/WASM_VELESQL.md` lists as rejected.
+
+- **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
+  function answers one row per group** (core, 2026-12-23). In 8.2.0
+  `SELECT cat FROM docs GROUP BY cat`, over a table or a JOIN, with or
+  without a window function, returned one row per point, the grouping
+  ignored, and `execute_aggregate` refused it. After: it is grouped as in
+  SQL and as the browser engine did, its `HAVING`, window functions, ORDER BY
+  and LIMIT applied to the groups; it is an aggregation, which core answers
+  through `Database::execute_statement` or `Database::execute_aggregate` and
+  Python through a collection's `query`. Migration: drop the `GROUP BY` for
+  one row per point.
 
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,

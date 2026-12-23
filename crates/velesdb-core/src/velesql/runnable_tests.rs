@@ -58,12 +58,6 @@ const REFUSED: &[(&str, &str)] = &[
         "LET s = 1.0 MATCH (a)-[:R]->(b) RETURN a",
         "not supported with MATCH queries",
     ),
-    // Groups without an aggregate function, over a table and over a JOIN.
-    ("SELECT c FROM d GROUP BY c", AGGREGATE_FUNCTIONS_MISSING),
-    (
-        "SELECT d.c FROM d JOIN o ON d.id = o.id GROUP BY d.c",
-        AGGREGATE_FUNCTIONS_MISSING,
-    ),
     // A JOIN without one equality, and a MATCH naming none of its sides.
     (
         "SELECT * FROM d JOIN o USING (id, x)",
@@ -156,6 +150,10 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "LET s = 1.0 SELECT * FROM d UNION SELECT * FROM d WHERE vector SPARSE_NEAR $s",
         "SELECT c, COUNT(*) FROM d GROUP BY c",
         "SELECT c FROM d WHERE vector NEAR $v GROUP BY c",
+        // Groups without an aggregate function, over a table and over a JOIN.
+        "SELECT c FROM d GROUP BY c",
+        "SELECT c, ROW_NUMBER() OVER (ORDER BY c) AS r FROM d GROUP BY c",
+        "SELECT d.c FROM d JOIN o ON d.id = o.id GROUP BY d.c HAVING COUNT(*) > 1",
         "SELECT * FROM d JOIN o USING (id) WHERE o.t MATCH 'a' AND d.t MATCH 'b'",
         // The base read of a RIGHT JOIN searches nothing.
         "LET s = 1.0 SELECT * FROM d RIGHT JOIN o ON d.id = o.id WHERE vector SPARSE_NEAR $s",

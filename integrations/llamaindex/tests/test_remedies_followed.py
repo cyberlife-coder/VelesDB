@@ -26,7 +26,7 @@ remedy, since following one would run what was handed in to be planned:
 they plan reads only, the refusal ends the trail, and nothing is written.
 Three
 ends are the statement's own (``ENGINE_ANSWERS``, ``UNPARSED``):
-``EXPLAIN MATCH`` does not parse, the engine refuses a ``GROUP BY`` that
+``EXPLAIN MATCH`` does not parse, 8.2.0 refuses a ``GROUP BY`` that
 selects no aggregate, and, where the binding lists the collections read
 and so hands a ``UNION`` of aggregates to the engine as written, the
 engine refuses an aggregate as its operand.

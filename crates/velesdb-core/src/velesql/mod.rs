@@ -131,7 +131,7 @@ pub use truncate_row::truncate_row;
 mod runnable;
 pub use runnable::ensure_runnable;
 #[cfg(feature = "persistence")]
-pub(crate) use runnable::{check_search, ensure_match_runnable, AGGREGATE_FUNCTIONS_MISSING};
+pub(crate) use runnable::{check_search, ensure_match_runnable};
 mod score_context;
 mod set_operation;
 mod side_qualifier;

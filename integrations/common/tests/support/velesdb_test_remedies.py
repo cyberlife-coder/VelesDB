@@ -367,7 +367,7 @@ UNPARSED = frozenset({"Mexplain"})
 SELECTS = ("query",)
 #: The engine's own answer that ends a followed trail, by shape: the
 #: statement's error, not a remedy's. A ``GROUP BY`` that selects no
-#: aggregate; an aggregate as a ``UNION`` operand, which a binding that
+#: aggregate, which 8.2.0 refuses and core now groups; an aggregate as a ``UNION`` operand, which a binding that
 #: names the collections read hands the engine as written; a subquery in a
 #: graph clause, which such a binding hands it too (8.2.0 runs it).
 ENGINE_ANSWERS = {

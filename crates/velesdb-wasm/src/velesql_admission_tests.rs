@@ -95,11 +95,6 @@ const REFUSED: &[(&str, Option<&str>, &str)] = &[
         "must use ON condition or USING(single_column)",
     ),
     (
-        "SELECT x FROM docs GROUP BY x",
-        Some("VELES-010"),
-        "requires aggregation functions",
-    ),
-    (
         "SELECT * FROM docs WHERE x = (SELECT * FROM other)",
         Some("VELES-010"),
         "must select exactly one column",

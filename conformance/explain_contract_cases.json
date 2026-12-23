@@ -262,10 +262,10 @@
     {
       "name": "group-by-without-aggregate",
       "sql": "SELECT cat FROM docs GROUP BY cat",
-      "refusal": "requires aggregation functions in SELECT",
-      "plan": "invalid",
-      "analyze": "invalid",
-      "text": "invalid"
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
     },
     {
       "name": "join-using-two-columns",

@@ -384,3 +384,30 @@ fn test_having_parameter_bound_to_a_string_is_refused_with_v018() {
         "got: {err}"
     );
 }
+
+/// As core answers it: one row per group, whatever the SELECT aggregates.
+#[test]
+fn group_by_without_an_aggregate_answers_one_row_per_group() {
+    let mut db = db_with_seed();
+    for (rest, names) in [
+        ("", &["food", "home", "tech"][..]),
+        ("ORDER BY category DESC LIMIT 2", &["tech", "home"]),
+        ("HAVING COUNT(*) > 1", &["food", "tech"]),
+    ] {
+        for from in [
+            "products",
+            "products JOIN products AS o ON products.id = o.id",
+        ] {
+            let sql = format!("SELECT category FROM {from} GROUP BY category {rest}");
+            let rows = execute(&mut db, &sql, None).expect(&sql).rows_json();
+            let rows: serde_json::Value = serde_json::from_str(&rows).expect("test: json");
+            let found: Vec<_> = rows
+                .as_array()
+                .expect("test: rows")
+                .iter()
+                .map(|row| row["category"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(found, names, "{sql}: {rows}");
+        }
+    }
+}

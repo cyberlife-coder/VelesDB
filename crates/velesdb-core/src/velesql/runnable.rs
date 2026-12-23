@@ -32,10 +32,6 @@ use crate::error::{Error, Result};
 /// deeply (or pathologically) nested subqueries.
 const MAX_SUBQUERY_DEPTH: u32 = 8;
 
-/// The refusal of an aggregation without an aggregate function.
-pub(crate) const AGGREGATE_FUNCTIONS_MISSING: &str =
-    "execute_aggregate requires aggregation functions in SELECT";
-
 /// Refuses a statement no execution runs, whatever its parameters and
 /// whatever the collections it names hold (module docs). The read an
 /// `EXPLAIN` carries is refused as the read itself.
@@ -45,11 +41,9 @@ pub(crate) const AGGREGATE_FUNCTIONS_MISSING: &str =
 ///
 /// let refused = |sql| ensure_runnable(&Parser::parse(sql).expect("parses")).is_err();
 /// assert!(!refused("SELECT cat, COUNT(*) FROM docs GROUP BY cat"));
-/// // No aggregate function for its groups.
-/// assert!(refused("SELECT cat FROM docs GROUP BY cat"));
-/// assert!(refused("EXPLAIN SELECT cat FROM docs GROUP BY cat"));
 /// // A JOIN matches on one equality.
 /// assert!(refused("SELECT * FROM docs JOIN other USING (id, x)"));
+/// assert!(refused("EXPLAIN SELECT * FROM docs JOIN other USING (id, x)"));
 /// // A scalar subquery selects one column.
 /// assert!(refused("SELECT * FROM docs WHERE x = (SELECT * FROM other)"));
 /// ```
@@ -155,9 +149,6 @@ fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
         if JoinKeys::of(join).is_none() {
             return Err(Error::join_without_key(&join.table));
         }
-    }
-    if select.is_aggregation_query() && select_aggregations(&select.columns).is_empty() {
-        return refuse(AGGREGATE_FUNCTIONS_MISSING);
     }
     Ok(())
 }
