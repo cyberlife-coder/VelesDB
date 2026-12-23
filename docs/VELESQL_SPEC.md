@@ -2066,6 +2066,10 @@ a request above one is refused.
   FLUSH) is never
   measured against it, before or after it runs. Nor is what a statement
   reads on the way: a scalar subquery, a compound operand, a JOIN stage.
+  EXPLAIN is still validated, so it plans a `LIMIT` the ceiling would refuse
+  and refuses one no engine can run: with the default ceiling, `LIMIT 5000`
+  is `VELES-027` when it runs and a plan under EXPLAIN; `LIMIT 200000` is
+  `VELES-027` when it runs and `V024` under EXPLAIN.
 - A collection opened without a `Database` (`Collection::open`,
   `VectorCollection::create`) has no `search.max_results` ceiling.
 

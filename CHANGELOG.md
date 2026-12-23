@@ -29,7 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EXPLAIN and EXPLAIN ANALYZE — a plan and its statistics — DDL, TRAIN,
   FLUSH) is never measured against it, before or after it runs, on any
   surface; nor is what a statement reads on the way — a scalar
-  subquery, a compound operand, a JOIN stage. On a `Database` that is the
+  subquery, a compound operand, a JOIN stage. EXPLAIN is still validated:
+  it plans a `LIMIT` above `search.max_results` and refuses with `V024` one
+  above `MAX_SELECT_LIMIT`, which no engine runs. On a `Database` that is the
   one error for a statement's `LIMIT` or a `k` too large, however large:
   `search.max_results`, at most 10,000, is below `MAX_SELECT_LIMIT` and is
   checked first — the REST server included, which no longer refuses a
