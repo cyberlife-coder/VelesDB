@@ -52,14 +52,14 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
     let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
+    let (over_fetch, limit) = (10, 3);
 
     let graph_first = col
         .dispatch_vector_with_strategy(
             &query,
             &filter,
             ExecutionStrategy::GraphFirst,
-            k,
+            over_fetch,
             limit,
             &opts,
         )
@@ -78,72 +78,62 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
 
 /// GIVEN a filtered collection
 /// WHEN dispatching with a FORCED `ExecutionStrategy::VectorFirst`
-/// THEN the result equals the filtered-HNSW `search_with_filter_and_opts`
-///      realization (up to `k` candidates), distinct from the GraphFirst scan.
+/// THEN the result equals the filtered index search
+///      (`search_with_filter_and_opts`) at the same `limit`, whatever the
+///      planner's over-fetch: it sets the index's first ask alone.
 #[test]
 fn test_vector_first_strategy_matches_hnsw_filtered_reference() {
     let (_dir, col) = setup_parallel_fixture();
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
     let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
-
-    let vector_first = col
-        .dispatch_vector_with_strategy(
-            &query,
-            &filter,
-            ExecutionStrategy::VectorFirst,
-            k,
-            limit,
-            &opts,
-        )
-        .expect("test: vector-first dispatch");
+    let limit = 3;
 
     let expected = col
-        .search_with_filter_and_opts(&query, k, &filter, &opts)
+        .search_with_filter_and_opts(&query, limit, &filter, &opts)
         .expect("test: vector reference");
+    assert_eq!(ids_of(&expected), [1, 2, 3]);
 
-    assert_eq!(
-        ids_of(&vector_first),
-        ids_of(&expected),
-        "VectorFirst must equal the filtered-HNSW realization"
-    );
+    for over_fetch in [1, 10] {
+        let vector_first = col
+            .dispatch_vector_with_strategy(
+                &query,
+                &filter,
+                ExecutionStrategy::VectorFirst,
+                over_fetch,
+                limit,
+                &opts,
+            )
+            .expect("test: vector-first dispatch");
+        assert_eq!(ids_of(&vector_first), ids_of(&expected), "{over_fetch}");
+    }
 }
 
-/// GIVEN the same data, filter, query, k, and limit
+/// GIVEN the same data, filter, query and limit
 /// WHEN dispatched under GraphFirst and VectorFirst
-/// THEN the two strategies are observably distinct physical plans: the
-///      VectorFirst set (up to `k` HNSW candidates) differs from the
-///      GraphFirst set (top-`limit` exhaustive), and every row VectorFirst
-///      returns is also one GraphFirst's exhaustive scan admits — which is
-///      why no plan runs both.
+/// THEN the two are distinct physical plans returning the same page: the
+///      index search alone records the filter strategy it ran.
 #[test]
-fn test_two_strategies_yield_distinct_result_sets() {
+fn test_two_strategies_are_distinct_plans_of_one_page() {
     let (_dir, col) = setup_parallel_fixture();
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
-    let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
 
-    let dispatch = |strategy, limit| {
-        col.dispatch_vector_with_strategy(&query, &filter, strategy, k, limit, &opts)
-            .expect("test: dispatch")
+    let dispatch = |strategy| {
+        let ctx = crate::guardrails::QueryContext::new(crate::guardrails::QueryLimits::default());
+        let opts = QuerySearchOptions::default().with_executed_strategy_probe(&ctx);
+        let page = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 10, 3, &opts)
+            .expect("test: dispatch");
+        (ids_of(&page), ctx.executed_filter_strategy())
     };
-    let graph_first = dispatch(ExecutionStrategy::GraphFirst, limit);
-    let vector_first = dispatch(ExecutionStrategy::VectorFirst, limit);
+    let (graph_first, scanned) = dispatch(ExecutionStrategy::GraphFirst);
+    let (vector_first, searched) = dispatch(ExecutionStrategy::VectorFirst);
 
-    assert_ne!(
-        ids_of(&graph_first),
-        ids_of(&vector_first),
-        "GraphFirst and VectorFirst must produce distinct result-sets"
-    );
-    let everything = ids_of(&dispatch(ExecutionStrategy::GraphFirst, 100));
-    assert!(
-        ids_of(&vector_first)
-            .iter()
-            .all(|id| everything.contains(id)),
-        "GraphFirst's scan admits every row VectorFirst returns"
-    );
+    assert_eq!(graph_first, [1, 2, 3]);
+    assert_eq!(graph_first, vector_first);
+    assert!(scanned.is_none(), "GraphFirst asks no index: {scanned:?}");
+    assert!(searched.is_some(), "VectorFirst searches the index");
 }
 
 // ============================================================================

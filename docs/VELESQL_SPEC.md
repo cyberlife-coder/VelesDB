@@ -1743,8 +1743,14 @@ reduction could change the order. Bare `similarity()` on a
 rows beyond the hits returned by a GPU graph traversal, it scores those
 rows on the CPU and keeps the GPU traversal's scores for its returned hits.
 The HNSW candidate search remains approximate.
-With a metadata post-filter, `NEAR` tests the live candidates within its
-search budget. It can return fewer than `LIMIT` even when more rows match.
+A `NEAR` with a metadata filter returns `LIMIT` rows, or every row the
+filter matches when fewer do. When a secondary index names the matching rows
+and they are at most 1 % of the collection, every one of them is scored
+exactly, with no graph walk. Any other filter judges the candidates of a
+graph walk, which reads deeper until the page is full or every vector is
+read; an explicit `ef_search` sets the quality of that walk, never how many
+rows come back. A filter few rows match, on fields no index holds, reads most
+of the collection: `CREATE INDEX` on the field avoids it.
 The bounded fetch and its extension for ties stop at `MAX_SELECT_LIMIT`
 (100,000): a ranked page whose `OFFSET` plus `LIMIT` reaches past it is
 refused with `V024`, never answered short or empty.

@@ -64,7 +64,7 @@ pub(crate) const GRAPH_JUDGED_OVERSAMPLING: usize = 10;
 /// the path's `oversampling`.
 ///
 /// A metadata filter's headroom is not one
-/// (`collection/search/query/fetch_window.rs`, `filtered_search_depth`).
+/// (`collection/search/vector_filter.rs`, `filtered_search_depth`).
 #[must_use]
 pub(crate) fn candidate_depth(rows: usize, oversampling: usize) -> usize {
     rows.max(CANDIDATE_FLOOR).saturating_mul(oversampling)

@@ -253,6 +253,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Jaccard a rounded `1 - distance`; drop the option to keep the stored
   vector's score.
 
+- **A filtered `NEAR` returns every matching row its page has room for**
+  (core, REST server, 2026-12-23). A `NEAR` with a metadata filter, on default
+  options, judged a first set of candidates and stopped there: with 30
+  matching rows of 6,030, far from the query, `LIMIT 20` returned no row,
+  with an index on the field or without. After: it returns `LIMIT` rows, or
+  every matching row when fewer match, through VelesQL, REST and the typed
+  filtered, batch, multi-query and hybrid searches alike. Rows a secondary
+  index names, at most 1 % of the collection, are scored exactly instead of
+  walking the graph (until now under `mode`, `ef_search` or `rerank` alone),
+  and `EXPLAIN ANALYZE` reports it. Any other filter reads deeper until the
+  page is full or every vector is read. An explicit `ef_search` no longer
+  makes a page short. Cost: a filter few rows match, on a field without an
+  index, reads most of the collection where it returned a short page.
+
 - **A ranked page within the candidate floor is a window of one ranking**
   (core, WASM, velesdb-memory, 2026-12-18). Each ranked read took its
   candidates at its own depth: a dense + sparse hybrid twice its

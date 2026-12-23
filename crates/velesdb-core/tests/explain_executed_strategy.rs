@@ -5,11 +5,12 @@
 //! tests pin the ground truth against corpora whose selectivities are exact
 //! by construction:
 //!
-//! - `<= 1%` with quality overrides → exact brute-force scan (`PreFilterExact`);
+//! - `<= 1%`, with quality overrides or not → exact brute-force scan
+//!   (`PreFilterExact`);
 //! - mid selectivity → bitmap-constrained HNSW (`PreFilter`);
 //! - `> 80%` with quality overrides → `PostFilter`;
 //! - `> 80%` WITHOUT overrides → still `PreFilter`: the no-override path
-//!   always runs the bitmap when one exists — precisely the plan/execution
+//!   walks within the bitmap even there — precisely the plan/execution
 //!   divergence this field exists to surface;
 //! - MATCH and compound queries report nothing.
 
@@ -77,13 +78,15 @@ fn analyzed_strategy(db: &Database, sql: &str) -> Option<FilterStrategy> {
 }
 
 #[test]
-fn reports_exact_scan_for_rare_band_with_overrides() {
+fn reports_exact_scan_for_rare_band_whatever_the_options() {
     let (db, _dir) = setup();
-    let strategy = analyzed_strategy(
-        &db,
-        "SELECT * FROM docs WHERE vector NEAR $v AND b_rare = 'y' LIMIT 5 WITH (mode='balanced')",
-    );
-    assert_eq!(strategy, Some(FilterStrategy::PreFilterExact));
+    for options in ["", " WITH (mode='balanced')", " WITH (ef_search=64)"] {
+        let strategy = analyzed_strategy(
+            &db,
+            &format!("SELECT * FROM docs WHERE vector NEAR $v AND b_rare = 'y' LIMIT 5{options}"),
+        );
+        assert_eq!(strategy, Some(FilterStrategy::PreFilterExact), "{options}");
+    }
 }
 
 #[test]
@@ -122,8 +125,8 @@ fn scoring_an_ordered_scan_reports_only_a_filter_dispatch_that_ran() {
 }
 
 /// The divergence this field exists to surface: without quality overrides
-/// the executor always runs the bitmap when one exists — even at 90%
-/// selectivity, where the override path post-filters.
+/// the executor walks within the bitmap even at 90% selectivity, where the
+/// override path post-filters.
 #[test]
 fn no_override_path_runs_bitmap_even_on_wide_band() {
     let (db, _dir) = setup();

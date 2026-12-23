@@ -204,7 +204,6 @@ impl Collection {
                 filter.as_ref(),
             );
         }
-        let cbo_search_k = filtered_search_depth(execution_limit, cbo_over_fetch);
         if skip_metadata_prefilter_for_graph_or {
             return self.search_with_opts(vector, execution_limit, search_opts);
         }
@@ -214,7 +213,7 @@ impl Collection {
                 vector,
                 &filter,
                 cbo_strategy,
-                cbo_search_k,
+                cbo_over_fetch,
                 execution_limit,
                 search_opts,
             );
@@ -229,7 +228,7 @@ impl Collection {
         vector: &[f32],
         filter: &crate::filter::Filter,
         cbo_strategy: crate::velesql::ExecutionStrategy,
-        cbo_search_k: usize,
+        cbo_over_fetch: usize,
         execution_limit: usize,
         search_opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
@@ -238,7 +237,14 @@ impl Collection {
                 let scores = self.native_row_scores(search_opts);
                 Ok(self.scan_and_score_by_vector(filter, vector, execution_limit, scores))
             }
-            _ => self.search_with_filter_and_opts(vector, cbo_search_k, filter, search_opts),
+            _ => self.search_projected_with_filter(
+                vector,
+                execution_limit,
+                cbo_over_fetch,
+                filter,
+                search_opts,
+                super::super::vector_filter::SearchBitmap::Lookup,
+            ),
         }
     }
 

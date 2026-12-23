@@ -6,10 +6,10 @@
 //! `search_near_with_anchor_ids`, so these tests call `search_anchors_bitmap`
 //! directly instead of building a graph of that size.
 //!
-//! A sparse anchor set is what makes `ef_search` observable on a small
-//! corpus: the index keeps only the candidates that fall in the bitmap, so a
-//! narrow beam leaves fewer than `K` of them where a wide one does not. The
-//! outcome does not depend on how the HNSW graph happened to be built.
+//! An answer of the index holding `K` anchors settles the read, so the branch
+//! returns it as it is, and `ef_search` shows in which anchors it holds. A
+//! shorter one settles nothing: the branch asks for more, and fills its page
+//! whatever the beam (`collection/search/live.rs`).
 
 #![cfg(all(test, feature = "persistence"))]
 
@@ -24,11 +24,11 @@ use crate::SearchQuality;
 const DIM: usize = 32;
 const POINTS: u64 = 4_000;
 /// One id in `ANCHOR_STRIDE` is an anchor.
-const ANCHOR_STRIDE: u64 = 10;
-const K: usize = 10;
+const ANCHOR_STRIDE: u64 = 2;
+const K: usize = 5;
 /// The smallest `ef_search` a `[search]` section accepts.
 const LOW_EF: usize = 16;
-const QUERIES: u64 = 8;
+const QUERIES: u64 = 32;
 
 /// Deterministic pseudo-random coordinates: a fixture that changes between runs
 /// would make a recall-sensitive assertion flap.
@@ -92,22 +92,26 @@ fn index_ids(
 }
 
 /// With `[search] ef_search` set, the bitmap branch answers as the index does
-/// at that quality.
+/// at that quality, and never with fewer than the `K` anchors there are.
 ///
-/// The control comes first: unless `LOW_EF` and `Balanced` disagree for some
-/// query on this fixture, the assertion below cannot tell a branch that reads
-/// the configuration from one that ignores it.
+/// The control comes first: unless `LOW_EF` and `Balanced` disagree on a full
+/// answer for some query on this fixture, the assertion below cannot tell a
+/// branch that reads the configuration from one that ignores it.
 #[test]
 fn test_anchor_bitmap_search_follows_the_configured_search_quality() {
     let (_dir, collection, anchors) = fixture();
     let low = SearchQuality::Custom(LOW_EF);
-    let queries = queries();
+    let settled = |query: &[f32]| {
+        let ids = index_ids(&collection, query, &anchors, low);
+        (ids.len() == K).then_some(ids)
+    };
 
-    let disagreeing = queries
+    let disagreeing = queries()
         .iter()
         .filter(|q| {
-            index_ids(&collection, q, &anchors, low)
-                != index_ids(&collection, q, &anchors, SearchQuality::Balanced)
+            settled(q).is_some_and(|ids| {
+                ids != index_ids(&collection, q, &anchors, SearchQuality::Balanced)
+            })
         })
         .count();
     assert!(
@@ -117,13 +121,16 @@ fn test_anchor_bitmap_search_follows_the_configured_search_quality() {
     );
 
     collection.set_runtime_search_quality(low);
-    for (qi, query) in queries.iter().enumerate() {
-        assert_eq!(
-            anchored_ids(&collection, query, &anchors),
-            index_ids(&collection, query, &anchors, low),
-            "the bitmap branch must use the configured [search] quality, not a hard-coded \
-             Balanced (query {qi})"
-        );
+    for (qi, query) in queries().iter().enumerate() {
+        let ids = anchored_ids(&collection, query, &anchors);
+        assert_eq!(ids.len(), K, "query {qi}: the page is full");
+        if let Some(settled) = settled(query) {
+            assert_eq!(
+                ids, settled,
+                "the bitmap branch must use the configured [search] quality, not a hard-coded \
+                 Balanced (query {qi})"
+            );
+        }
     }
 }
 

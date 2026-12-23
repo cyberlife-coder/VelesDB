@@ -201,9 +201,11 @@ truncates (`collection/search/query/fetch_window.rs`):
   its NEAR search. Vector searches
   read past equal scores at the cut. The sparse ranking already orders equal
   scores by ascending id. The HNSW candidate search remains approximate.
-  A dense `NEAR` with a metadata post-filter can return fewer than the
-  requested rows once its budget of live candidates is spent
-  (`collection/search/live.rs`, `Judged::settles`).
+  A dense `NEAR` whose metadata filter no secondary index answers judges the
+  walk's candidates and reads deeper until its page is full, so a filter few
+  rows match reads most of the collection
+  (`collection/search/live.rs`, `Judged::settles`). An index on the field
+  names those rows, and few of them are scored one by one.
   Both the bounded fetch and a vector search's extension for ties stop at
   100,000 candidates, including when the requested offset reaches that ceiling.
 - Every other order over rows a scan can score — a metadata-filtered scan, a

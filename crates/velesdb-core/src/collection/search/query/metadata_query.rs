@@ -1,6 +1,25 @@
-use super::{Collection, SearchResult};
+use super::super::live::LiveHit;
+use super::super::vector_filter::SearchBitmap;
+use super::{Collection, ExtractedComponents, QuerySearchOptions, Result, SearchResult};
 
 impl Collection {
+    /// The `limit` nearest rows of a `NEAR` whose metadata filter the window
+    /// planner already resolved (`Collection::near_score_path`), its bitmap
+    /// reused; `None` when it resolved none.
+    pub(super) fn search_prepared_near<T: LiveHit>(
+        &self,
+        extracted: &ExtractedComponents,
+        limit: usize,
+        over_fetch: usize,
+        opts: &QuerySearchOptions,
+    ) -> Option<Result<Vec<T>>> {
+        let vector = extracted.vector_search.as_deref()?;
+        let prepared = extracted.ordered_prefilter.as_ref()?;
+        let bitmap = SearchBitmap::Prepared(prepared.bitmap.as_ref());
+        let filter = &prepared.filter;
+        Some(self.search_projected_with_filter(vector, limit, over_fetch, filter, opts, bitmap))
+    }
+
     /// Attempts to resolve a metadata-only query without a full scan: by the
     /// points `id = n` / `id IN (...)` name (alone or in an AND), visited in
     /// id order, else by a secondary index. Returns `None` when neither

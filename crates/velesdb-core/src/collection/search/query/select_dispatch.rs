@@ -266,17 +266,10 @@ impl Collection {
         }
         // The window planner already resolved this VectorFirst NEAR's
         // metadata restriction when distinguishing f32 from ADC scores.
-        if let Some((vector, prepared)) = extracted
-            .vector_search
-            .as_deref()
-            .zip(extracted.ordered_prefilter.as_ref())
+        if let Some(near) =
+            self.search_prepared_near(extracted, execution_limit, cbo_over_fetch, search_opts)
         {
-            let depth = super::fetch_window::filtered_search_depth(execution_limit, cbo_over_fetch);
-            let bitmap =
-                super::super::vector_filter::SearchBitmap::Prepared(prepared.bitmap.as_ref());
-            return self
-                .search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
-                .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e));
+            return near.inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e));
         }
         self.dispatch_vector_query(
             extracted.vector_search.as_ref(),
