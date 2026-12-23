@@ -11,8 +11,8 @@
 //!
 //! Rather than grow a second procedure beside the first, the single-node entry
 //! point is now a batch of one. `PayloadStorage::store` and
-//! `LogPayloadStorage::store_batch` both funnel into `store_batch_inner` —
-//! same `write_store_record`, same `sync_wal_or_resync`, same
+//! `LogPayloadStorage::store_batch` both funnel into `store_all` —
+//! same records, same append (`storage::append_log`), same
 //! `maybe_auto_snapshot` — so a one-element batch writes byte-identical WAL and
 //! pays exactly the barrier the single-node contract already promised. One
 //! procedure means the label index, the property indexes and the mirror

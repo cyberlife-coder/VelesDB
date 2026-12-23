@@ -5,6 +5,7 @@
 //! Covers `punch_hole()`, `CompactionContext::compact()`,
 //! `fragmentation_ratio()`, and atomicity guarantees.
 
+use super::append_log::{AppendLog, VECTOR_LOG};
 use super::compaction::{punch_hole, CompactionContext};
 use super::sharded_index::ShardedIndex;
 use super::traits::VectorStorage;
@@ -14,7 +15,7 @@ use super::MmapStorage;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
 use std::fs::OpenOptions;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::tempdir;
 
@@ -574,7 +575,7 @@ type ContextParts = (
     ShardedIndex,
     RwLock<MmapMut>,
     AtomicUsize,
-    RwLock<BufWriter<std::fs::File>>,
+    RwLock<AppendLog>,
 );
 
 /// Builds a `CompactionContext` from raw parts for isolated unit testing.
@@ -615,13 +616,7 @@ fn build_context_parts(
     }
     mmap.flush()?;
 
-    // Create WAL file
-    let wal_path = dir.join("vectors.wal");
-    let wal_file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&wal_path)?;
-    let wal = BufWriter::new(wal_file);
+    let wal = AppendLog::open(&dir.join("vectors.wal"), VECTOR_LOG)?;
 
     Ok((
         index,

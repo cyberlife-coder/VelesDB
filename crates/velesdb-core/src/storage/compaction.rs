@@ -16,6 +16,7 @@
 // Reason: Numeric casts in this file are intentional and bounded.
 // Each cast site carries an inline #[allow] with a per-site justification.
 
+use super::append_log::{AppendLog, Barrier};
 use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
@@ -448,7 +449,7 @@ pub(super) struct CompactionContext<'a> {
     pub index: &'a ShardedIndex,
     pub mmap: &'a RwLock<MmapMut>,
     pub next_offset: &'a AtomicUsize,
-    pub wal: &'a RwLock<io::BufWriter<File>>,
+    pub wal: &'a RwLock<AppendLog>,
     pub initial_size: u64,
     /// Replication-consumer retention state consulted before the WAL is
     /// reclaimed, so compaction never discards a position a consumer still
@@ -633,11 +634,10 @@ impl CompactionContext<'_> {
 
         // Compaction renders the prior WAL obsolete: reclaim it unless a
         // registered replication consumer's low-watermark still needs a durable
-        // position (Requirement 6.3). flush() first so the BufWriter cannot
-        // re-emit buffered stale entries; the append fd then writes fresh
-        // entries from the new EOF (offset 0).
-        wal.flush()?;
-        self.reclaim_wal_if_unheld(&wal)
+        // position (Requirement 6.3). Flushed first: a consumer that holds it
+        // reads the file.
+        wal.barrier(Barrier::Flushed)?;
+        self.reclaim_wal_if_unheld(&mut wal)
     }
 
     /// Truncates the WAL to empty unless a registered consumer's low-watermark
@@ -645,21 +645,12 @@ impl CompactionContext<'_> {
     /// replication consumer holds the WAL until its low-watermark passes the
     /// tail, so no needed record is discarded; with no registered consumer this
     /// is the unchanged full truncation.
-    fn reclaim_wal_if_unheld(&self, wal: &io::BufWriter<File>) -> io::Result<()> {
-        let tail = wal.get_ref().metadata()?.len();
+    fn reclaim_wal_if_unheld(&self, wal: &mut AppendLog) -> io::Result<()> {
         if super::wal_cursor::watermark_allows_full_truncation(
             self.watermarks.min_watermark(),
-            tail,
+            wal.end(),
         ) {
-            // The WAL is opened append-only, so its handle lacks FILE_WRITE_DATA
-            // and set_len() on it is ACCESS_DENIED on Windows — truncate via a
-            // dedicated write handle instead (mirrors wal_replay::truncate_wal),
-            // then make the reclaim durable.
-            let wal_file = OpenOptions::new()
-                .write(true)
-                .open(self.path.join("vectors.wal"))?;
-            wal_file.set_len(0)?;
-            wal_file.sync_all()?;
+            wal.cut_to(0)?;
         }
         Ok(())
     }

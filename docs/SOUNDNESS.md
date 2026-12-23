@@ -44,7 +44,7 @@ VelesDB uses `unsafe` code in the following categories:
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
-| **OS handles (Windows)** | Reopening a file by handle to truncate an append-only log | `storage/log_payload_io.rs` |
+| **OS handles (Windows)** | Reopening a file by handle to truncate an append-only log | `storage/append_log.rs` |
 | **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
@@ -794,12 +794,12 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 let ret = unsafe { libc::fallocate(fd, mode, offset as libc::off_t, len as libc::off_t) };
 ```
 
-### Module: `crates/velesdb-core/src/storage/log_payload_io.rs`
+### Module: `crates/velesdb-core/src/storage/append_log.rs`
 
 **Function**: `truncate_append_file()`, Windows build only (`#[cfg(windows)]`).
 The other targets call `File::set_len` and hold no `unsafe` here. It is
-reached from `discard_torn_record`, which drops the fragment a failed append
-left at the end of the payload WAL.
+reached from `AppendLog::cut_back`, which takes a refused batch off the end of
+the vector or the payload WAL, and from the cuts of an open and a compaction.
 
 **Unsafe operations**:
 1. `ReOpenFile(file.as_raw_handle(), GENERIC_WRITE, …)` — an append-only

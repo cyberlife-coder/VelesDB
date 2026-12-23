@@ -512,14 +512,14 @@ index's own locks.
   first store that refuses the rows' removal, fails the delete with nothing
   removed, in memory and after a reopen — the append is taken back off the
   WAL, and a store whose own append or sync failed takes its entries back
-  off its WAL (`storage::wal_retract`). A stop between the append and the
+  off its WAL (`storage::append_log`). A stop between the append and the
   rows' removal leaves a node without edges after the next open, never an
   edge without its node.
 
   **Accepted limit of a delete's cascade.** The take-back of the cascade's
   append, or of a store's refused entries, is a truncation: when it fails
-  too, the edge WAL refuses appends until it can be cut (`WalTail`), and a
-  store logs that its next open may replay the refused entries. A stop
+  too, the WAL refuses appends until it can be cut (`WalTail` for the edge
+  WAL, `AppendLog` for a store's). A stop
   before either is repaired can then replay a refused delete in part. The
   window needs two I/O failures and a stop in a row; closing it would take
   a commit record spanning the edge WAL and the stores' WALs.
@@ -1558,8 +1558,9 @@ ensure no data is lost.
 **Module**: `crates/velesdb-core/src/storage/mmap/wal_replay.rs`
 
 Every `MmapStorage::store()` and `store_batch()` call writes a CRC32-framed
-entry to `vectors.wal` before updating the mmap and in-memory index. The
-WAL format uses a single-byte opcode prefix:
+entry to `vectors.wal` before updating the mmap and in-memory index; one the
+WAL refuses updates neither and leaves nothing in the WAL
+(`storage::append_log`). The WAL format uses a single-byte opcode prefix:
 
 | Op | Name | Frame Layout |
 |----|------|-------------|

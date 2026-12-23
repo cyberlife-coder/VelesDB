@@ -13,7 +13,7 @@ use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::types::Collection;
 use crate::index::wal_framing::fault;
 use crate::point::Point;
-use crate::storage::PayloadStorage;
+use crate::storage::{PayloadStorage, PAYLOAD_LOG, VECTOR_LOG};
 use crate::DistanceMetric;
 
 const EDGE_WAL: &str = "Edge WAL";
@@ -108,12 +108,12 @@ fn assert_refused_whole<F>(make: fn(&Path) -> Collection, fault: impl FnOnce() -
 
 #[test]
 fn a_graph_delete_whose_payload_flush_fails_is_refused_whole() {
-    assert_refused_whole(graph, crate::storage::fail_next_wal_flush);
+    assert_refused_whole(graph, || fault::fail_next_flush_after(PAYLOAD_LOG, 0));
 }
 
 #[test]
 fn a_graph_delete_whose_payload_append_tears_is_refused_whole() {
-    assert_refused_whole(graph, crate::storage::tear_next_wal_append);
+    assert_refused_whole(graph, || fault::fail_next_write(PAYLOAD_LOG));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_graph_delete_whose_edge_cascade_flush_tears_is_refused_whole() {
 
 #[test]
 fn a_vector_delete_whose_vector_store_fails_is_refused_whole() {
-    assert_refused_whole(vectors, crate::storage::fail_next_vector_delete_flush);
+    assert_refused_whole(vectors, || fault::fail_next_flush_after(VECTOR_LOG, 0));
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn a_vector_delete_whose_payload_store_fails_after_the_row_takes_the_edges_too()
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
 
-    let flush = crate::storage::fail_next_wal_flush();
+    let flush = fault::fail_next_flush_after(PAYLOAD_LOG, 0);
     collection
         .delete(&[1])
         .expect_err("the payload store failed");

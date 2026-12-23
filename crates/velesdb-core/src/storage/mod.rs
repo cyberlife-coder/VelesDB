@@ -15,12 +15,11 @@
 //!   existing WAL framing for replication consumers (no on-disk format change)
 #![allow(clippy::doc_markdown)] // Storage docs include API and platform identifiers.
 
+mod append_log;
 pub mod async_ops;
 pub(crate) mod atomic_write;
 mod change_log;
 mod compaction;
-#[cfg(test)]
-mod delete_fault;
 mod guard;
 mod histogram;
 mod log_payload;
@@ -46,7 +45,6 @@ pub mod wal_cursor_reader;
 mod wal_entry;
 #[cfg(test)]
 mod wal_retention_property_tests;
-mod wal_retract;
 
 #[cfg(test)]
 mod compaction_tests;
@@ -61,13 +59,13 @@ mod idx_persistence_tests;
 #[cfg(test)]
 mod log_payload_tests;
 #[cfg(test)]
-mod log_payload_torn_tests;
-#[cfg(test)]
 mod loom_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
 mod mmap_durability_tests;
+#[cfg(test)]
+mod refused_write_tests;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
@@ -87,15 +85,13 @@ pub(crate) use mmap::HeldVectorIds;
 pub use mmap::MmapStorage;
 pub use traits::{PayloadStorage, VectorStorage};
 
-/// The vector store's fault seam for a delete.
-#[cfg(test)]
-pub(crate) use delete_fault::{fail_next_vector_delete_flush, vector_delete_flush_fails};
-/// The payload WAL's fault seam, for the collection tests that drive a
-/// write into a failed barrier.
-#[cfg(test)]
-pub(crate) use log_payload_io::{fail_next_wal_flush, tear_next_wal_append};
 pub use wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
 pub use wal_cursor_reader::LogWalCursor;
+
+/// The names a test arms a fault of a store's log for
+/// (`index::wal_framing::fault`).
+#[cfg(test)]
+pub(crate) use append_log::{PAYLOAD_LOG, VECTOR_LOG};
 
 /// Parses payload-snapshot bytes with the parser [`LogPayloadStorage`] runs
 /// when it opens, and discards the parsed index.

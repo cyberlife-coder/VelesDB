@@ -80,7 +80,7 @@ analysis that put it there still holds, and is kept as it was written:
 **Why this is a reasonable Community limit**:
 Every open-source vector database enforces single-writer per collection:
 Qdrant OSS, Weaviate Community, Chroma (via SQLite), Milvus OSS. The
-`store_batch_inner` path already amortizes fsync across an entire batch
+`store_batch` path already amortizes fsync across an entire batch
 for single-writer workloads, so bulk imports run at the hardware limit.
 Multi-writer contention only manifests when multiple clients write to
 the **same** collection concurrently — a workload pattern typically
@@ -209,7 +209,7 @@ helper. Community-scope cleanup, not a feature.
     (`upsert_node_payload`). The size is measured with a bounded counting
     writer that aborts past the cap, so it allocates no throwaway buffer and
     serializes at most `cap + 1` bytes — **not** in the innermost WAL
-    `write_store_record` loop. The same helper first refuses a payload nested
+    `push_store_record` loop. The same helper first refuses a payload nested
     deeper than `MAX_VALUE_DEPTH` (124) arrays and objects, which
     `serde_json` could not read back from every document core writes it
     into (the agent-memory snapshot is the deepest).

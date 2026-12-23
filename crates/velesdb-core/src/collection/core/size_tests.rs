@@ -15,7 +15,9 @@ use crate::collection::graph::GraphSchema;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::Collection;
 use crate::distance::DistanceMetric;
+use crate::index::wal_framing::fault;
 use crate::point::Point;
+use crate::storage::PAYLOAD_LOG;
 
 fn graph(dimension: Option<usize>) -> (TempDir, Collection) {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -147,7 +149,7 @@ fn a_failed_node_payload_write_moves_the_count_by_what_storage_holds() {
     let (_dir, graph) = graph(Some(2));
     graph.store_node_payload(1, &payload(1)).expect("test");
     {
-        let _fault = crate::storage::fail_next_wal_flush();
+        let _fault = fault::fail_next_flush_after(PAYLOAD_LOG, 0);
         assert!(graph.store_node_payload(2, &payload(2)).is_err());
     }
     assert_eq!(graph.len(), recount(&graph), "the count follows storage");

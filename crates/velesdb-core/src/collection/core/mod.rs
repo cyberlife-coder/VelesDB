@@ -75,6 +75,8 @@ mod recovery;
 #[cfg(all(test, feature = "persistence"))]
 mod recovery_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod refused_write_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod row_write_fault_tests;

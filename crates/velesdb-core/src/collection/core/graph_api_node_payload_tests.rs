@@ -19,6 +19,8 @@ use tempfile::TempDir;
 
 use crate::collection::graph::{GraphSchema, NodeType};
 use crate::collection::types::Collection;
+use crate::index::wal_framing::fault;
+use crate::storage::PAYLOAD_LOG;
 use crate::DistanceMetric;
 
 fn graph_collection() -> (Collection, TempDir) {
@@ -218,13 +220,12 @@ fn a_failed_write_leaves_no_bm25_frame_for_a_payload_that_is_not_durable() {
     let wal_len = || std::fs::metadata(&wal).map_or(0, |m| m.len());
     let seeded = wal_len();
     {
-        let _fault = crate::storage::fail_next_wal_flush();
+        let _fault = fault::fail_next_flush_after(PAYLOAD_LOG, 0);
         let written = collection.store_node_payload(1, &json!({ "content": "hello world" }));
         assert!(written.is_err(), "precondition: the barrier failed");
     }
     assert_eq!(wal_len(), seeded, "no BM25 frame for a write that failed");
-    // The BM25 index itself: a text search would also hydrate each hit
-    // from storage, which cannot read a record whose barrier failed.
+    // The BM25 index itself, not what a text search hydrates from storage.
     let hits = |query: &str| -> Vec<u64> {
         collection
             .storage

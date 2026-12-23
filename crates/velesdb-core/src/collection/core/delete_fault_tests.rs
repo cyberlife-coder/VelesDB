@@ -13,6 +13,7 @@ use crate::collection::types::Collection;
 use crate::index::sparse::SparseVector;
 use crate::index::wal_framing::fault;
 use crate::point::Point;
+use crate::storage::PAYLOAD_LOG;
 use crate::DistanceMetric;
 
 const BM25_WAL: &str = "BM25 WAL";
@@ -107,7 +108,7 @@ fn a_delete_whose_payload_store_fails_removes_the_row_from_every_index() {
     let collection = vectors(dir.path());
     collection.upsert([row(1, true)]).expect("test: row");
 
-    assert_delete_runs_to_its_end(&collection, crate::storage::fail_next_wal_flush);
+    assert_delete_runs_to_its_end(&collection, || fault::fail_next_flush_after(PAYLOAD_LOG, 0));
     assert!(!in_vector_index(&collection, 1), "nor in the vector index");
 }
 
@@ -153,7 +154,7 @@ fn a_metadata_delete_whose_payload_store_fails_changes_nothing() {
     let collection = metadata(dir.path());
     collection.upsert([row(1, false)]).expect("test: row");
 
-    let flush = crate::storage::fail_next_wal_flush();
+    let flush = fault::fail_next_flush_after(PAYLOAD_LOG, 0);
     collection
         .delete(&[1])
         .expect_err("the payload store failed");

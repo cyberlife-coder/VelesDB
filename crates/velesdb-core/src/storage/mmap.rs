@@ -21,6 +21,7 @@
 mod vector_io;
 mod wal_replay;
 
+use super::append_log::{AppendLog, Barrier, VECTOR_LOG};
 use super::compaction;
 use super::guard::VectorSliceGuard;
 use super::log_payload::DurabilityMode;
@@ -33,7 +34,7 @@ use memmap2::MmapMut;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -53,7 +54,7 @@ pub struct MmapStorage {
     /// EPIC-033/US-004: Sharded for reduced lock contention on read-heavy workloads
     index: Arc<ShardedIndex>,
     /// Write-Ahead Log writer
-    wal: RwLock<io::BufWriter<File>>,
+    wal: RwLock<AppendLog>,
     /// File handle for the data file (kept open for resizing).
     ///
     /// Stays `pub(super)` because [`ensure_capacity`](Self::ensure_capacity)'s
@@ -180,8 +181,6 @@ impl MmapStorage {
         let mmap = Self::create_initial_mmap(&data_file)?;
 
         let wal_path = path.join("vectors.wal");
-        let wal = Self::open_wal(&wal_path)?;
-
         let index_path = path.join("vectors.idx");
         let data_len = data_file.metadata()?.len();
         let (index, next_offset) = Self::load_index(&index_path, dimension, data_len)?;
@@ -195,6 +194,8 @@ impl MmapStorage {
             dimension,
             &data_file,
         )?;
+        // After the replay, which empties the log of what it read.
+        let wal = AppendLog::open(&wal_path, VECTOR_LOG)?;
 
         Ok(Self {
             path,
@@ -214,7 +215,7 @@ impl MmapStorage {
     }
 
     /// Which ids its writes changed, by revision: every store and delete
-    /// records the ids it wrote, a failed one included, under the store's
+    /// records the ids it wrote — a refused one wrote none — under the store's
     /// write guard, so two holds of the read guard reading the same revision
     /// read the same vectors, and a later one can ask which ids changed in
     /// between. What a ranked walk reads between its holds
@@ -309,7 +310,7 @@ impl MmapStorage {
 
     /// Write-Ahead Log writer lock.
     #[inline]
-    pub(super) fn wal(&self) -> &RwLock<io::BufWriter<File>> {
+    pub(super) fn wal(&self) -> &RwLock<AppendLog> {
         &self.wal
     }
 
@@ -377,15 +378,6 @@ impl MmapStorage {
         }
         #[cfg(not(unix))]
         let _ = mmap;
-    }
-
-    /// Opens or creates the WAL file wrapped in a buffered writer.
-    fn open_wal(wal_path: &Path) -> io::Result<io::BufWriter<File>> {
-        let wal_file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(wal_path)?;
-        Ok(io::BufWriter::new(wal_file))
     }
 
     /// Loads the sharded index from disk, returning the index and the next write offset.
@@ -661,11 +653,8 @@ impl MmapStorage {
     /// Best-effort WAL flush: skips if lock is contended.
     fn try_flush_wal(&self) {
         if let Some(mut wal) = self.wal.try_write() {
-            if let Err(e) = wal.flush() {
-                error!(?e, "Failed to flush WAL in MmapStorage shutdown path");
-            }
-            if let Err(e) = wal.get_ref().sync_all() {
-                error!(?e, "Failed to fsync WAL in MmapStorage shutdown path");
+            if let Err(e) = wal.barrier(Barrier::Synced) {
+                error!(?e, "Failed to sync WAL in MmapStorage shutdown path");
             }
         }
     }

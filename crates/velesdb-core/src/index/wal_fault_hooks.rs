@@ -1,9 +1,13 @@
-//! Faults a test injects into a WAL append (`WalTail::append`).
+//! Faults a test injects into a WAL append: of an index's (`WalTail::append`)
+//! or of a store's (`storage::append_log`).
 //!
-//! Each is armed for one context ("Edge WAL", "BM25 WAL", "sparse WAL"), on
-//! the calling thread, and fires once, on the next append of a WAL of that
-//! context:
+//! Each is armed for one context ("Edge WAL", "BM25 WAL", "sparse WAL",
+//! "vector WAL", "payload WAL"), on the calling thread, and fires once, on
+//! the next append of a WAL of that context:
 //!
+//! - [`fail_next_write`]: the write of a store's batch puts half of it in
+//!   the file and fails — what a batch the writer cannot hold leaves on a
+//!   full disk.
 //! - [`fail_next_flush_after`]: the flush writes the first bytes of the
 //!   buffered append to the file and fails — what a full disk leaves, a
 //!   fragment of an entry.
@@ -31,7 +35,9 @@
 //! that is armed fails the test.
 
 use std::cell::{Cell, RefCell};
+use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::sync::Arc;
 
 use crate::hook_guard::{Armed, Slot};
 
@@ -103,6 +109,8 @@ pub(in crate::index) fn contended() {
 
 #[derive(Clone, Copy)]
 enum Fault {
+    /// Fail the write of a batch once half of it is in the file.
+    TornWrite,
     /// Fail the flush once this many bytes of the buffer are in the file.
     TornFlush(usize),
     /// Fail the fsync, the flush having written everything, of the append
@@ -125,6 +133,13 @@ thread_local! {
 fn due(slot: &'static std::thread::LocalKey<ForContext>, context: &str) -> bool {
     slot.with(|slot| slot.take_if(|armed| *armed == context))
         .is_some()
+}
+
+/// Fails the next write of a batch to a store's `context` WAL on this
+/// thread, once half of the batch reached the file.
+pub(crate) fn fail_next_write(context: &'static str) -> Armed {
+    let fault = (context, Fault::TornWrite);
+    Slot::required(&NEXT, "a WAL write that fails", fault)
 }
 
 /// Fails the next flush of a `context` WAL on this thread, once `written`
@@ -158,7 +173,7 @@ pub(crate) fn fail_rollbacks(context: &'static str) -> Armed {
 }
 
 /// The rollback failure [`fail_rollbacks`] keeps armed for `context`.
-pub(super) fn rollback(context: &str) -> std::io::Result<()> {
+pub(crate) fn rollback(context: &str) -> std::io::Result<()> {
     let armed = ROLLBACKS.with(|all| all.read(|armed| *armed == context));
     if armed == Some(true) {
         return Err(std::io::Error::other("test: WAL rollback failed"));
@@ -174,7 +189,7 @@ pub(crate) fn fail_next_truncate_sync(context: &'static str) -> Armed {
 }
 
 /// The failure [`fail_next_truncate_sync`] armed for `context`, once.
-pub(super) fn truncate_sync(context: &str) -> std::io::Result<()> {
+pub(crate) fn truncate_sync(context: &str) -> std::io::Result<()> {
     if due(&TRUNCATE_SYNC, context) {
         return Err(std::io::Error::other("test: WAL truncation fsync failed"));
     }
@@ -210,13 +225,41 @@ pub(super) fn removal() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The torn flush [`fail_next_flush_after`] armed for `context`, once:
-/// writes the fragment straight to the file and fails.
-pub(super) fn torn_flush(w: &mut BufWriter<std::fs::File>, context: &str) -> std::io::Result<()> {
+/// The torn write [`fail_next_write`] armed for `context`, once: writes
+/// what the writer holds, then half of `batch` straight to the file, and
+/// fails.
+pub(crate) fn torn_write<W: Write>(
+    w: &mut BufWriter<W>,
+    batch: &[u8],
+    context: &str,
+) -> std::io::Result<()> {
+    let armed = NEXT.with(|next| {
+        next.take_if(|(armed, fault)| *armed == context && matches!(fault, Fault::TornWrite))
+    });
+    if armed.is_none() {
+        return Ok(());
+    }
+    w.flush()?;
+    w.get_mut().write_all(&batch[..batch.len() / 2])?;
+    Err(std::io::Error::other("test: WAL write failed"))
+}
+
+/// How much of what it holds the flush [`fail_next_flush_after`] armed for
+/// `context` writes before it fails, once.
+fn stops_after(context: &str) -> Option<usize> {
     let armed = NEXT.with(|next| {
         next.take_if(|(armed, fault)| *armed == context && matches!(fault, Fault::TornFlush(_)))
     });
-    let Some((_, Fault::TornFlush(written))) = armed else {
+    match armed {
+        Some((_, Fault::TornFlush(written))) => Some(written),
+        _ => None,
+    }
+}
+
+/// The torn flush [`fail_next_flush_after`] armed for `context`, once:
+/// writes the fragment straight to the file and fails.
+pub(super) fn torn_flush(w: &mut BufWriter<File>, context: &str) -> std::io::Result<()> {
+    let Some(written) = stops_after(context) else {
         return Ok(());
     };
     let fragment: Vec<u8> = w.buffer().iter().copied().take(written).collect();
@@ -224,9 +267,26 @@ pub(super) fn torn_flush(w: &mut BufWriter<std::fs::File>, context: &str) -> std
     Err(std::io::Error::other("test: WAL flush failed"))
 }
 
+/// [`torn_flush`] of a log that keeps its writer after the failure: the
+/// writer holds the bytes behind the fragment, as one whose flush stopped
+/// does.
+pub(crate) fn torn_kept_flush(w: &mut BufWriter<Arc<File>>, context: &str) -> std::io::Result<()> {
+    let Some(written) = stops_after(context) else {
+        return Ok(());
+    };
+    let mut file = Arc::clone(w.get_ref());
+    let empty = BufWriter::with_capacity(w.capacity(), Arc::clone(&file));
+    let (_, held) = std::mem::replace(w, empty).into_parts();
+    let held = held.unwrap_or_else(std::io::WriterPanicked::into_inner);
+    let (fragment, rest) = held.split_at(written.min(held.len()));
+    file.write_all(fragment)?;
+    w.write_all(rest)?;
+    Err(std::io::Error::other("test: WAL flush failed"))
+}
+
 /// The fsync failure [`fail_fsync_after`] armed for `context`, once the
 /// appends it lets through have passed here.
-pub(super) fn fsync(context: &str) -> std::io::Result<()> {
+pub(crate) fn fsync(context: &str) -> std::io::Result<()> {
     let mut due = false;
     NEXT.with(|next| {
         next.step(|fault| match fault {

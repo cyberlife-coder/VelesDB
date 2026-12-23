@@ -3108,6 +3108,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A vector or payload write the log refuses leaves nothing in it, and
+  loses no later write** (core, 2026-12-23). Before: a `store` or
+  `store_batch` of the vector store whose `vectors.wal` append failed
+  part-way (`ENOSPC`, an I/O error) left a fragment of its record in the
+  file, and the writes acknowledged after it landed behind the fragment,
+  where the next open's replay never read: a crash before the next
+  `flush_full` or compaction lost them. The payload store cut such a
+  fragment back, but when that cut failed too it logged the fact and went
+  on appending behind it, and a payload write refused at its flush or sync
+  stayed in the log, readable at the next flush and after a restart. After:
+  every write path of both stores — `store`, `store_batch` and its deferred
+  form, `delete`, `delete_batch` — appends through one owner that takes the
+  whole batch or none of it: on any failure the batch leaves the writer and
+  the file, the cut synced, before the error is returned. A log that cannot
+  be cut back refuses every write, flush and snapshot, with an error that
+  says so, until it can. `LogPayloadStorage::store_batch` refused part-way
+  therefore stores nothing, where it kept the records before the failed one
+  (#2850). The file formats are unchanged.
+
 - **A delete of a collection is whole: a failure or a crash leaves the
   whole collection, or nothing** (core, REST server, CLI, Python, Node,
   mobile, Tauri, 2026-12-18). Before: a delete removed the collection's
