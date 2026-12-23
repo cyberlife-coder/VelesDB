@@ -216,3 +216,52 @@ fn a_node_linked_during_a_build_is_deleted_with_its_edges() {
     collection.delete(&[257]).expect("test: delete");
     assert!(!store.contains_edge(900));
 }
+
+/// A collection with an edge `1 -> 1_000 + id` for each of `ids`, written one
+/// by one in that order.
+fn fan_of(ids: impl IntoIterator<Item = u64>) -> (Collection, TempDir) {
+    let (collection, temp) = chain_collection(0);
+    for id in ids {
+        add_edge(&collection, id, 1, 1_000 + id, "FAN");
+    }
+    (collection, temp)
+}
+
+/// The edges `walk` follows out of node 1, in order, up to `limit`.
+fn followed(collection: &Collection, walk: Traverse, limit: usize) -> Vec<u64> {
+    let results = walk(collection, 1, &hops(1, None, limit));
+    results.into_iter().flat_map(|r| r.path).collect()
+}
+
+#[test]
+fn a_reopened_graph_lists_its_saved_edges_in_ascending_id() {
+    let (collection, temp) = fan_of((1..=40).rev());
+    for walk in WALKS {
+        assert_eq!(followed(&collection, walk, 4), [40, 39, 38, 37], "live");
+    }
+    collection.flush().expect("test: flush");
+    drop(collection);
+    for reopen in 0..4 {
+        let collection = Collection::open(temp.path().to_path_buf()).expect("test: reopen");
+        for walk in WALKS {
+            assert_eq!(followed(&collection, walk, 4), [1, 2, 3, 4], "{reopen}");
+        }
+    }
+}
+
+#[test]
+fn edges_replayed_from_the_log_follow_the_saved_ones_as_written() {
+    let (collection, temp) = fan_of([3, 1, 2]);
+    collection.flush().expect("test: flush");
+    for id in [9, 7, 8] {
+        add_edge(&collection, id, 1, 1_000 + id, "FAN");
+    }
+    drop(collection);
+    for reopen in 0..2 {
+        let collection = Collection::open(temp.path().to_path_buf()).expect("test: reopen");
+        for walk in WALKS {
+            let order = followed(&collection, walk, 10);
+            assert_eq!(order, [1, 2, 3, 9, 7, 8], "{reopen}");
+        }
+    }
+}

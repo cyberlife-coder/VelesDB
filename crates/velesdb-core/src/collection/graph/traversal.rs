@@ -114,6 +114,11 @@ pub struct TraversalConfig {
     /// Maximum number of results to return. A breadth-first traversal stops
     /// reading the graph once it has them; a depth-first one first discovers
     /// every node within `max_depth`, whatever the limit.
+    ///
+    /// Which results a limit keeps follows the order a node lists its edges
+    /// in. In a collection that is insertion order while it is open, and
+    /// ascending edge id once it is reopened; edges written since the last
+    /// flush follow the saved ones, in the order they were written.
     pub limit: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,

@@ -3809,13 +3809,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one from each start node.
 
 - **A limited graph traversal returns the same nodes whichever path
-  answers** (core, 2026-12-22). A collection reads its edges from the
-  shards while few writes are pending, and from the CSR snapshot otherwise.
+  answers, and after every reopen** (core, 2026-12-22). A collection reads
+  its edges from the shards while few writes are pending, and from the CSR
+  snapshot otherwise.
   The snapshot listed a node's edges in hash order, the shards in insertion
   order, so `traverse_bfs` with a `limit` below what it reaches could return
   other nodes, and other paths, once the snapshot was rebuilt, with no write
-  in between. After: the snapshot keeps each node's edges in insertion
-  order.
+  in between. A reopen put the edges back in hash order too, another one
+  each time. After: a node's edges are followed in insertion order while the
+  collection is open, whichever path answers, and in ascending edge id once
+  it is reopened, the same at every reopen. Edges written since the last
+  flush come from the edge log and follow the saved ones, in the order they
+  were written, until a flush saves them and the collection is reopened.
 
 - **A graph read no longer misses an acknowledged edge while the read
   snapshot is rebuilt** (core, 2026-12-23). A thread that had just added
