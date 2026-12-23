@@ -40,10 +40,10 @@
 //! Rejected statements surface a descriptive error mentioning the unsupported
 //! feature so JavaScript callers can react without parsing the SQL themselves.
 //!
-//! Semantic validation is core's: every statement goes through the same
-//! [`QueryValidator`](velesdb_core::velesql::QueryValidator) that `Database::execute_query` runs, so a query core
-//! refuses is refused here too rather than answered with a result core never
-//! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
+//! What the statement alone decides is core's: every statement is asked
+//! [`ensure_runnable`](velesdb_core::velesql::ensure_runnable), as
+//! `Database::execute_query` asks it, so a query core refuses is refused here
+//! too rather than answered with a result core never produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
 use velesdb_core::velesql::{DmlStatement, Parser, Query};
 

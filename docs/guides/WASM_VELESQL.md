@@ -67,16 +67,19 @@ to a server plan, and it follows core's EXPLAIN contract
 ([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN): it plans a read — a SELECT,
 every operand of a compound query, a MATCH, a SELECT EDGES — and the grammar
 admits nothing else after `EXPLAIN`. It is admitted as the read it explains
-is — `executeQuery` has one admission for both, so it plans nothing it would
-refuse to run: a registered observer that refuses the read refuses its plan, a
+is — `executeQuery` has one admission for both, so what the run refuses before
+it reads a value or a row, `EXPLAIN` refuses too: a registered observer that
+refuses the read refuses its plan, a
 collection the read names that does not exist — a `FROM`, a `JOIN`'s other
 side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's
 `_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
 '…' not found` (`VELES-002`, core's rule, `Query::ensure_reads_exist`), and a
-statement this executor does not run — every shape under
+read this executor does not run — every shape under
 [What is rejected, and how](#what-is-rejected-and-how) — is refused with the
 run's own refusal, not a plan. A shape is refused before any row is read, so
-the refusal does not depend on what the collection holds:
+the refusal does not depend on what the collection holds. What only the run
+can refuse is planned: a parameter that is missing or cannot take its value,
+and a `MATCH` with no graph to read (below):
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);
@@ -310,9 +313,13 @@ not BM25, and `hybrid_search` blends that match linearly with the dense score
 
 ## What is rejected, and how
 
-Every query first goes through `velesdb-core`'s own `QueryValidator`, the one
-the server and the CLI run, so a query core refuses is refused here with the
-same `[Vnnn]` message rather than answered differently.
+Every query first goes through `velesdb-core`'s own `velesql::ensure_runnable`,
+the rule core's runs and its `EXPLAIN` ask, so a statement no engine runs is
+refused here with core's code and message (its `[Vnnn]` when a validation rule
+refuses it) rather than answered differently: a `GROUP BY` without an aggregate
+function, a `LET` on a `MATCH`, a `JOIN … USING (a, b)`, two `SPARSE_NEAR`, …
+([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN, lists them). The table below is
+what core runs and this engine does not.
 
 Every unsupported shape is a **loud rejection**: WASM never returns a
 quietly-wrong result for a query it cannot honour. A `WITH (timeout_ms = …)`

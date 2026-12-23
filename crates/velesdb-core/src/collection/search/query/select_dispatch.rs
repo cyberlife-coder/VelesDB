@@ -611,15 +611,6 @@ impl Collection {
         Ok(keys.window)
     }
 
-    /// Check the base query's LET restrictions when a JOIN will evaluate its
-    /// bindings on the joined rows; the base executor no longer carries them.
-    pub(crate) fn validate_deferred_let(
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<()> {
-        Self::validate_let_binding_support(&Self::extract_query_components(stmt, params)?)
-    }
-
     /// Evaluates LET bindings for every result, producing per-result binding maps.
     pub(super) fn evaluate_let_for_results(
         let_bindings: &[crate::velesql::LetBinding],

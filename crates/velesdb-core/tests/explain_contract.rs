@@ -57,8 +57,9 @@ fn fixture() -> (tempfile::TempDir, Database) {
     (dir, db)
 }
 
-/// The class of an outcome, as the table names it.
-fn class<T>(outcome: &velesdb_core::Result<T>) -> String {
+/// The class of an outcome, as the table names it; `refusal` are the words
+/// of an `invalid` one.
+fn class<T>(outcome: &velesdb_core::Result<T>, refusal: Option<&str>) -> String {
     let error = match outcome {
         Ok(_) => return "ok".to_string(),
         Err(Error::QueryParameter { .. }) => return "unbound".to_string(),
@@ -70,11 +71,12 @@ fn class<T>(outcome: &velesdb_core::Result<T>) -> String {
         ("EXPLAIN plans a read", "write"),
         ("nothing to plan", "nothing"),
     ]
-    .iter()
+    .into_iter()
+    .chain(refusal.map(|words| (words, "invalid")))
     .find(|(needle, _)| matches!(error, Error::Query(_)) && message.contains(needle))
     .map_or_else(
         || format!("unexpected: {error}"),
-        |(_, class)| (*class).to_string(),
+        |(_, class)| class.to_string(),
     )
 }
 
@@ -85,10 +87,10 @@ fn params_of(case: &Value, table: &Value) -> Params {
 
 /// The class of an entry point's answer to `sql`: `syntax` when the
 /// grammar refuses the text, else the class of what it answers.
-fn class_of<T, E>(answer: &Result<velesdb_core::Result<T>, E>) -> String {
+fn class_of<T, E>(answer: &Result<velesdb_core::Result<T>, E>, refusal: Option<&str>) -> String {
     answer
         .as_ref()
-        .map_or_else(|_| "syntax".to_string(), |outcome| class(outcome))
+        .map_or_else(|_| "syntax".to_string(), |outcome| class(outcome, refusal))
 }
 
 /// What `case` answers on core's three entry points that the table does
@@ -101,10 +103,11 @@ fn case_mismatches(db: &Database, case: &Value, params: &Params) -> Vec<String> 
         .map(|q| db.explain_query_with_params(q, params));
     let analyze = query.as_ref().map(|q| db.explain_analyze_query(q, params));
     let text = Parser::parse(&format!("EXPLAIN {sql}")).map(|q| db.execute_query(&q, params));
+    let refusal = case["refusal"].as_str();
     let classes = [
-        ("plan", class_of(&plan)),
-        ("analyze", class_of(&analyze)),
-        ("text", class_of(&text)),
+        ("plan", class_of(&plan, refusal)),
+        ("analyze", class_of(&analyze, refusal)),
+        ("text", class_of(&text, refusal)),
     ];
     let mut wrong: Vec<String> = classes
         .iter()

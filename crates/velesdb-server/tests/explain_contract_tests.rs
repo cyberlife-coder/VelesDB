@@ -68,25 +68,26 @@ fn fixture() -> (TempDir, Router, std::sync::Arc<velesdb_server::AppState>) {
     (dir, app, state)
 }
 
-/// The class of a response, as the table names it.
-fn class(status: StatusCode, body: &Value) -> String {
-    let text = body.to_string();
+/// The class of a response, as the table names it; `refusal` are the words
+/// of an `invalid` one.
+fn class(status: StatusCode, body: &Value, refusal: Option<&str>) -> String {
     if status == StatusCode::OK {
-        "ok"
-    } else if text.contains("VELESQL_PARAMETER_ERROR") {
-        "unbound"
-    } else if status == StatusCode::NOT_FOUND && text.contains("VELESQL_COLLECTION_NOT_FOUND") {
-        "missing"
-    } else if text.contains("EXPLAIN plans a read") {
-        "write"
-    } else if text.contains("nothing to plan") {
-        "nothing"
-    } else if status == StatusCode::BAD_REQUEST {
-        "syntax"
-    } else {
-        return format!("unexpected {status}: {text}");
+        return "ok".to_string();
     }
-    .to_string()
+    let text = body.to_string();
+    let missing = status == StatusCode::NOT_FOUND && text.contains("VELESQL_COLLECTION_NOT_FOUND");
+    let named = [
+        (text.contains("VELESQL_PARAMETER_ERROR"), "unbound"),
+        (missing, "missing"),
+        (text.contains("EXPLAIN plans a read"), "write"),
+        (text.contains("nothing to plan"), "nothing"),
+        (refusal.is_some_and(|words| text.contains(words)), "invalid"),
+        (status == StatusCode::BAD_REQUEST, "syntax"),
+    ];
+    named.iter().find(|(holds, _)| *holds).map_or_else(
+        || format!("unexpected {status}: {text}"),
+        |(_, class)| (*class).to_string(),
+    )
 }
 
 #[tokio::test]
@@ -106,10 +107,11 @@ async fn every_rest_entry_point_answers_the_table() {
         let (a_status, analyzed) = send(&app, "/query/explain", explain(true)).await;
         let text = json!({"query": format!("EXPLAIN {sql}"), "params": params});
         let (t_status, ran) = send(&app, "/query", text).await;
+        let refusal = case["refusal"].as_str();
         for (entry, got) in [
-            ("plan", class(status, &plan)),
-            ("analyze", class(a_status, &analyzed)),
-            ("text", class(t_status, &ran)),
+            ("plan", class(status, &plan, refusal)),
+            ("analyze", class(a_status, &analyzed, refusal)),
+            ("text", class(t_status, &ran, refusal)),
         ] {
             if got != case[entry] {
                 wrong.push(format!("{name} {entry}: {got}, table says {}", case[entry]));

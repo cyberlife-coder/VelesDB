@@ -3,7 +3,7 @@
 //! A scalar subquery `(SELECT AVG(amount) FROM t)` in a `WHERE`/`HAVING`
 //! predicate — or an `INSERT`/`UPDATE` value — is *parsed* as a
 //! [`Value::Subquery`] leaf. Before the outer
-//! query is validated and executed, this module walks the AST, executes each
+//! query is executed, this module walks the AST, executes each
 //! inner `SELECT`, reduces it to a single row / single column scalar, and
 //! substitutes the resulting literal in place. The downstream filter,
 //! aggregation, and DML paths then see only literals. A compound statement's
@@ -12,11 +12,13 @@
 //! gate and `Query::read_collections` share (`Query::read_sites`).
 //!
 //! Cardinality contract:
-//! - **> 1 row** or **> 1 column** -> [`Error::Query`] with a cardinality message.
+//! - **> 1 row** -> [`Error::Query`] with a cardinality message.
 //! - **0 rows** -> `NULL` (a comparison against `NULL` is never true).
 //!
-//! Correlated subqueries (those that reference an outer column) are **not**
-//! supported and are rejected with a clear message.
+//! What the statement alone decides is refused before this module is reached
+//! (`velesql::ensure_runnable`): a subquery that selects anything but one
+//! column, one nested too deep, and a correlated one (one that references an
+//! outer column), which no engine runs.
 
 use std::collections::HashMap;
 
@@ -28,10 +30,6 @@ use crate::{Error, Result};
 
 use super::read_authorization::GateDecisions;
 use super::Database;
-
-/// Maximum scalar-subquery nesting depth. Guards against runaway recursion on
-/// deeply (or pathologically) nested subqueries.
-const MAX_SUBQUERY_DEPTH: u32 = 8;
 
 impl Database {
     /// Resolves every **scalar (non-correlated)** subquery in `query`, returning
@@ -56,11 +54,11 @@ impl Database {
         }
         let mut rewritten = query.clone();
         let scope = query.select.outer_table_scope();
-        self.rewrite_query_subqueries(&mut rewritten, params, 0, &scope, decisions)?;
+        self.rewrite_query_subqueries(&mut rewritten, params, &scope, decisions)?;
         Ok(Some(rewritten))
     }
 
-    /// Rewrites all subquery leaves of `query` in place at recursion `depth`.
+    /// Rewrites all subquery leaves of `query` in place.
     ///
     /// `outer_tables` are the names a nested subquery would have to reference to
     /// be genuinely correlated (and so left for the validator to reject).
@@ -68,13 +66,12 @@ impl Database {
         &self,
         query: &mut Query,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
-        self.rewrite_select_subqueries(&mut query.select, params, depth, outer_tables, decisions)?;
+        self.rewrite_select_subqueries(&mut query.select, params, outer_tables, decisions)?;
         if let Some(dml) = query.dml.as_mut() {
-            self.rewrite_dml(dml, params, depth, decisions)?;
+            self.rewrite_dml(dml, params, decisions)?;
         }
         // Each set-operation operand is a SELECT of its own: its subqueries
         // are resolved against its own scope, as the first SELECT's are.
@@ -85,7 +82,7 @@ impl Database {
                 .map(|s| (*s).to_string())
                 .collect();
             let scope: Vec<&str> = scope.iter().map(String::as_str).collect();
-            self.rewrite_select_subqueries(operand, params, depth, &scope, decisions)?;
+            self.rewrite_select_subqueries(operand, params, &scope, decisions)?;
         }
         Ok(())
     }
@@ -95,15 +92,14 @@ impl Database {
         &self,
         select: &mut SelectStatement,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         if let Some(cond) = select.where_clause.as_mut() {
-            self.rewrite_condition(cond, params, depth, outer_tables, decisions)?;
+            self.rewrite_condition(cond, params, outer_tables, decisions)?;
         }
         if let Some(having) = select.having.as_mut() {
-            self.rewrite_having(having, params, depth, outer_tables, decisions)?;
+            self.rewrite_having(having, params, outer_tables, decisions)?;
         }
         Ok(())
     }
@@ -113,19 +109,18 @@ impl Database {
         &self,
         cond: &mut Condition,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         match cond {
             Condition::And(l, r) | Condition::Or(l, r) => {
-                self.rewrite_condition(l, params, depth, outer_tables, decisions)?;
-                self.rewrite_condition(r, params, depth, outer_tables, decisions)
+                self.rewrite_condition(l, params, outer_tables, decisions)?;
+                self.rewrite_condition(r, params, outer_tables, decisions)
             }
             Condition::Group(inner) | Condition::Not(inner) => {
-                self.rewrite_condition(inner, params, depth, outer_tables, decisions)
+                self.rewrite_condition(inner, params, outer_tables, decisions)
             }
-            other => self.rewrite_leaf_condition(other, params, depth, outer_tables, decisions),
+            other => self.rewrite_leaf_condition(other, params, outer_tables, decisions),
         }
     }
 
@@ -134,23 +129,20 @@ impl Database {
         &self,
         cond: &mut Condition,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         match cond {
             Condition::Comparison(c) => {
-                self.rewrite_value(&mut c.value, params, depth, outer_tables, decisions)
+                self.rewrite_value(&mut c.value, params, outer_tables, decisions)
             }
             Condition::Between(c) => {
-                self.rewrite_value(&mut c.low, params, depth, outer_tables, decisions)?;
-                self.rewrite_value(&mut c.high, params, depth, outer_tables, decisions)
+                self.rewrite_value(&mut c.low, params, outer_tables, decisions)?;
+                self.rewrite_value(&mut c.high, params, outer_tables, decisions)
             }
-            Condition::In(c) => {
-                self.rewrite_values(&mut c.values, params, depth, outer_tables, decisions)
-            }
+            Condition::In(c) => self.rewrite_values(&mut c.values, params, outer_tables, decisions),
             Condition::Contains(c) => {
-                self.rewrite_values(&mut c.values, params, depth, outer_tables, decisions)
+                self.rewrite_values(&mut c.values, params, outer_tables, decisions)
             }
             _ => Ok(()),
         }
@@ -161,12 +153,11 @@ impl Database {
         &self,
         having: &mut HavingClause,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         for cond in &mut having.conditions {
-            self.rewrite_value(&mut cond.value, params, depth, outer_tables, decisions)?;
+            self.rewrite_value(&mut cond.value, params, outer_tables, decisions)?;
         }
         Ok(())
     }
@@ -178,33 +169,28 @@ impl Database {
         &self,
         dml: &mut DmlStatement,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         decisions: &GateDecisions,
     ) -> Result<()> {
         match dml {
             DmlStatement::Insert(s) | DmlStatement::Upsert(s) => {
                 for row in &mut s.rows {
-                    self.rewrite_values(row, params, depth, &[s.table.as_str()], decisions)?;
+                    self.rewrite_values(row, params, &[s.table.as_str()], decisions)?;
                 }
                 Ok(())
             }
             DmlStatement::Update(s) => {
                 let scope = [s.table.as_str()];
                 for assignment in &mut s.assignments {
-                    self.rewrite_value(&mut assignment.value, params, depth, &scope, decisions)?;
+                    self.rewrite_value(&mut assignment.value, params, &scope, decisions)?;
                 }
                 if let Some(cond) = s.where_clause.as_mut() {
-                    self.rewrite_condition(cond, params, depth, &scope, decisions)?;
+                    self.rewrite_condition(cond, params, &scope, decisions)?;
                 }
                 Ok(())
             }
-            DmlStatement::Delete(s) => self.rewrite_condition(
-                &mut s.where_clause,
-                params,
-                depth,
-                &[s.table.as_str()],
-                decisions,
-            ),
+            DmlStatement::Delete(s) => {
+                self.rewrite_condition(&mut s.where_clause, params, &[s.table.as_str()], decisions)
+            }
             _ => Ok(()),
         }
     }
@@ -218,13 +204,12 @@ impl Database {
         &self,
         value: &mut Value,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         if let Value::Subquery(subquery) = value {
             if !subquery.references_outer_table(outer_tables) {
-                *value = self.execute_scalar_subquery(subquery, params, depth, decisions)?;
+                *value = self.execute_scalar_subquery(subquery, params, decisions)?;
             }
         }
         Ok(())
@@ -235,12 +220,11 @@ impl Database {
         &self,
         values: &mut [Value],
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         outer_tables: &[&str],
         decisions: &GateDecisions,
     ) -> Result<()> {
         for value in values {
-            self.rewrite_value(value, params, depth, outer_tables, decisions)?;
+            self.rewrite_value(value, params, outer_tables, decisions)?;
         }
         Ok(())
     }
@@ -250,17 +234,12 @@ impl Database {
         &self,
         subquery: &Subquery,
         params: &HashMap<String, serde_json::Value>,
-        depth: u32,
         decisions: &GateDecisions,
     ) -> Result<Value> {
-        if depth >= MAX_SUBQUERY_DEPTH {
-            return Err(Error::Query(format!(
-                "scalar subquery nesting exceeds the maximum depth of {MAX_SUBQUERY_DEPTH}"
-            )));
-        }
         let mut inner = Query::from_select(subquery.select.clone());
-        // Resolve nested subqueries first (depth-bounded recursion). A nested
-        // subquery is correlated only against this inner query's own scope.
+        // Resolve nested subqueries first: the statement's check bounded how
+        // deep they nest. A nested subquery is correlated only against this
+        // inner query's own scope.
         let inner_scope: Vec<String> = inner
             .select
             .outer_table_scope()
@@ -268,7 +247,7 @@ impl Database {
             .map(|s| (*s).to_string())
             .collect();
         let inner_scope: Vec<&str> = inner_scope.iter().map(String::as_str).collect();
-        self.rewrite_query_subqueries(&mut inner, params, depth + 1, &inner_scope, decisions)?;
+        self.rewrite_query_subqueries(&mut inner, params, &inner_scope, decisions)?;
         self.run_scalar_subquery(&inner, params, decisions)
     }
 
@@ -283,7 +262,6 @@ impl Database {
             let json = self.execute_aggregate_gated(inner, params, decisions)?;
             return scalar_from_aggregate(&json);
         }
-        let column = projected_subquery_column(&inner.select)?;
         // The gated variants share the enclosing statement's memo (issue
         // #2588): a subquery on the outer statement's own collection replays
         // its decision instead of consulting the observer twice.
@@ -294,7 +272,7 @@ impl Database {
             decisions,
             super::query_engine::PlanCaching::Skip,
         )?;
-        scalar_from_rows(&results, &column)
+        scalar_from_rows(&results, projected_subquery_column(&inner.select))
     }
 }
 
@@ -321,52 +299,34 @@ fn query_has_resolvable_subquery(query: &Query) -> bool {
     !verdicts.is_empty() && verdicts.iter().all(|&resolvable| resolvable)
 }
 
-/// Identifies the single projected column of a non-aggregate scalar subquery.
-///
-/// A scalar subquery must project exactly one column; `SELECT *` and multi-
-/// column projections violate the one-column cardinality contract.
-fn projected_subquery_column(select: &crate::velesql::SelectStatement) -> Result<String> {
+/// The one column a non-aggregate scalar subquery selects, which the
+/// statement's check saw it does.
+fn projected_subquery_column(select: &SelectStatement) -> Option<&str> {
     match &select.columns {
-        SelectColumns::Columns(cols) if cols.len() == 1 => Ok(cols[0].name.clone()),
-        _ => Err(Error::Query(
-            "scalar subquery must select exactly one column (e.g. \
-             (SELECT amount FROM t WHERE ...) or an aggregate like (SELECT AVG(amount) FROM t))"
-                .to_string(),
-        )),
+        SelectColumns::Columns(columns) => columns.first().map(|column| column.name.as_str()),
+        _ => None,
     }
 }
 
-/// Extracts the single scalar of an aggregate result object (e.g. `{"avg_amount": 30.0}`).
+/// The scalar of an aggregate's one result object (e.g. `{"avg_amount": 30.0}`),
+/// which holds the one column the statement's check saw it selects.
 fn scalar_from_aggregate(json: &serde_json::Value) -> Result<Value> {
-    let obj = json
-        .as_object()
-        .ok_or_else(|| Error::Query("scalar subquery aggregate did not return an object".into()))?;
-    if obj.len() != 1 {
-        return Err(Error::Query(
-            "scalar subquery must return exactly one column".to_string(),
-        ));
-    }
-    let only = obj
-        .values()
-        .next()
-        .ok_or_else(|| Error::Query("scalar subquery aggregate returned no column".to_string()))?;
-    json_to_value(only)
+    let object = json.as_object();
+    debug_assert!(object.is_some_and(|object| object.len() <= 1));
+    object
+        .and_then(|object| object.values().next())
+        .map_or(Ok(Value::Null), json_to_value)
 }
 
-/// Extracts the single scalar of a row-projection subquery, enforcing the
-/// one-row contract and returning `NULL` for an empty result.
-fn scalar_from_rows(results: &[crate::SearchResult], column: &str) -> Result<Value> {
+/// Extracts the single scalar of a row-projection subquery on `column`,
+/// enforcing the one-row contract and returning `NULL` for an empty result.
+fn scalar_from_rows(results: &[crate::SearchResult], column: Option<&str>) -> Result<Value> {
     match results {
         [] => Ok(Value::Null),
-        [single] => {
-            let cell = single
-                .point
-                .payload
-                .as_ref()
-                .and_then(|p| crate::velesql::json_path::payload_path(p, column))
-                .unwrap_or(&serde_json::Value::Null);
-            json_to_value(cell)
-        }
+        [single] => column
+            .zip(single.point.payload.as_ref())
+            .and_then(|(column, payload)| crate::velesql::json_path::payload_path(payload, column))
+            .map_or(Ok(Value::Null), json_to_value),
         _ => Err(Error::Query(format!(
             "scalar subquery returned {} rows but must return at most one row",
             results.len()

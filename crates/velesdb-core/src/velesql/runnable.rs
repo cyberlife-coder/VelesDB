@@ -1,0 +1,237 @@
+//! Whether a statement runs at all: every refusal that depends on the
+//! statement ALONE, decided once, before anything is read.
+//!
+//! The run and the plan ask it — core's `Database` and collections, and the
+//! WASM executor, for `executeQuery` and its `EXPLAIN` alike — so `EXPLAIN`
+//! refuses exactly the statements the run refuses for their shape, with the
+//! same words. What a run still refuses reads what the statement does not
+//! hold: a parameter (`VELES-038`), a stored vector's dimension
+//! (`VELES-004`), an index the collection has not, the rows a scalar
+//! subquery returns, a guard rail.
+//!
+//! The rules themselves stay with their owners — [`QueryValidator`]'s
+//! `V0xx`, `validate_vector_predicates`, [`JoinKeys::of`],
+//! [`EdgeQuery::from_where`], [`check_dml_where`] — and this module asks each
+//! of them about every SELECT the statement holds: its own, each operand of
+//! its compound, each scalar subquery, at any depth.
+
+use std::borrow::Cow;
+
+use super::condition_tree::any_subtree;
+use super::grouping::select_aggregations;
+use super::join_where::{analyze_join_where, base_where, resolve_join_text_matches};
+use super::similarity_route::needs_exact_similarity_scan;
+use super::text_match::{holds_text_match, map_text_matches, match_statement_id};
+use super::{
+    check_dml_where, validate_vector_predicates, Condition, DmlStatement, EdgeQuery, JoinKeys,
+    MatchClause, Query, QueryValidator, ReadSite, SelectColumns, SelectStatement, Subquery,
+};
+use crate::error::{Error, Result};
+
+/// Maximum scalar-subquery nesting depth. Guards against runaway recursion on
+/// deeply (or pathologically) nested subqueries.
+const MAX_SUBQUERY_DEPTH: u32 = 8;
+
+/// The refusal of an aggregation without an aggregate function.
+pub(crate) const AGGREGATE_FUNCTIONS_MISSING: &str =
+    "execute_aggregate requires aggregation functions in SELECT";
+
+/// Refuses a statement no execution runs, whatever its parameters and
+/// whatever the collections it names hold (module docs). The read an
+/// `EXPLAIN` carries is refused as the read itself.
+///
+/// ```
+/// use velesdb_core::velesql::{ensure_runnable, Parser};
+///
+/// let refused = |sql| ensure_runnable(&Parser::parse(sql).expect("parses")).is_err();
+/// assert!(!refused("SELECT cat, COUNT(*) FROM docs GROUP BY cat"));
+/// // No aggregate function for its groups.
+/// assert!(refused("SELECT cat FROM docs GROUP BY cat"));
+/// assert!(refused("EXPLAIN SELECT cat FROM docs GROUP BY cat"));
+/// // A JOIN matches on one equality.
+/// assert!(refused("SELECT * FROM docs JOIN other USING (id, x)"));
+/// // A scalar subquery selects one column.
+/// assert!(refused("SELECT * FROM docs WHERE x = (SELECT * FROM other)"));
+/// ```
+///
+/// # Errors
+///
+/// [`Error::Query`] (`VELES-010`): [`QueryValidator`]'s refusal, else the
+/// first rule the statement breaks, its scalar subqueries before itself.
+pub fn ensure_runnable(query: &Query) -> Result<()> {
+    let query = query.explained().unwrap_or(query);
+    QueryValidator::validate(query)?;
+    check_statement(query, 0)
+}
+
+/// [`ensure_runnable`] for a bare `MATCH` clause, which the entry points
+/// that take one rather than a statement run.
+///
+/// # Errors
+///
+/// [`QueryValidator::validate_match_clause`]'s refusal, then that of a text
+/// `MATCH` on what has no indexed text ([`match_statement_id`]).
+#[cfg(feature = "persistence")]
+pub(crate) fn ensure_match_runnable(clause: &MatchClause) -> Result<()> {
+    QueryValidator::validate_match_clause(clause)?;
+    check_match_text(clause)
+}
+
+fn check_statement(query: &Query, depth: u32) -> Result<()> {
+    for site in query.read_sites() {
+        if let ReadSite::Subquery {
+            subquery,
+            nested: false,
+            ..
+        } = site
+        {
+            check_subquery(subquery, depth)?;
+        }
+    }
+    let binds_let = !query.let_bindings.is_empty();
+    if let Some(clause) = &query.match_clause {
+        return check_match(clause, binds_let);
+    }
+    if let Some(dml) = &query.dml {
+        return check_dml(dml);
+    }
+    if !query.is_select_query() {
+        return Ok(());
+    }
+    check_select(&query.select, binds_let)?;
+    let mut operands = query.compound.iter().flat_map(|c| &c.operations);
+    operands.try_for_each(|(_, select)| check_select(select, false))
+}
+
+/// Refuses a scalar subquery that can answer no scalar: one nested past
+/// [`MAX_SUBQUERY_DEPTH`], one that selects anything but one column, one no
+/// execution runs.
+fn check_subquery(subquery: &Subquery, depth: u32) -> Result<()> {
+    if depth >= MAX_SUBQUERY_DEPTH {
+        return Err(Error::Query(format!(
+            "scalar subquery nesting exceeds the maximum depth of {MAX_SUBQUERY_DEPTH}"
+        )));
+    }
+    let inner = Query::from_select(subquery.select.clone());
+    QueryValidator::validate(&inner)?;
+    check_statement(&inner, depth + 1)?;
+    check_scalar_columns(&inner.select)
+}
+
+/// Refuses a scalar subquery that answers no single column. An aggregation
+/// answers its aggregates and window functions, never the plain columns
+/// beside them, and one row per group under a `GROUP BY`.
+fn check_scalar_columns(select: &SelectStatement) -> Result<()> {
+    if !select.is_aggregation_query() {
+        return match &select.columns {
+            SelectColumns::Columns(columns) if columns.len() == 1 => Ok(()),
+            _ => refuse(
+                "scalar subquery must select exactly one column (e.g. \
+                 (SELECT amount FROM t WHERE ...) or an aggregate like (SELECT AVG(amount) FROM t))",
+            ),
+        };
+    }
+    if select.group_by.is_some() {
+        return refuse("scalar subquery aggregate did not return an object");
+    }
+    let windows = select.columns.window_functions().len();
+    if select_aggregations(&select.columns).len() + windows != 1 {
+        return refuse("scalar subquery must return exactly one column");
+    }
+    Ok(())
+}
+
+fn refuse(message: &str) -> Result<()> {
+    Err(Error::Query(message.to_string()))
+}
+
+/// Refuses a SELECT no engine runs. `binds_let`: the statement holds `LET`
+/// bindings, which its first SELECT evaluates.
+fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
+    if let Some(condition) = searched_where(select)? {
+        check_search(&condition, binds_let)?;
+    }
+    for join in &select.joins {
+        if JoinKeys::of(join).is_none() {
+            return Err(Error::join_without_key(&join.table));
+        }
+    }
+    if select.is_aggregation_query() && select_aggregations(&select.columns).is_empty() {
+        return refuse(AGGREGATE_FUNCTIONS_MISSING);
+    }
+    Ok(())
+}
+
+/// The WHERE the search of `select` runs: its own, or, beside a JOIN, the
+/// part its base read answers (`join_where.rs`).
+fn searched_where(select: &SelectStatement) -> Result<Option<Cow<'_, Condition>>> {
+    if select.joins.is_empty() {
+        return Ok(select.where_clause.as_ref().map(Cow::Borrowed));
+    }
+    let condition = resolve_join_text_matches(select)?;
+    let analysis = analyze_join_where(select, condition.as_ref());
+    Ok(base_where(select, condition.as_ref(), &analysis).map(Cow::Owned))
+}
+
+/// Refuses a WHERE whose vector predicates no search runs as written
+/// ([`validate_vector_predicates`]), or that computes no component scores
+/// for the `LET` bindings beside it. A collection asks it about the WHERE it
+/// is about to run.
+///
+/// # Errors
+///
+/// [`Error::Query`] naming the refused shape.
+pub(crate) fn check_search(condition: &Condition, binds_let: bool) -> Result<()> {
+    validate_vector_predicates(condition)?;
+    match unbindable_shape(condition).filter(|_| binds_let) {
+        Some(shape) => Err(Error::Query(format!(
+            "LET bindings are not supported with {shape} queries in this version"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The search `LET` bindings cannot read, when `condition` runs one: its
+/// executor returns its rows without the pass that evaluates them.
+fn unbindable_shape(condition: &Condition) -> Option<&'static str> {
+    let holds = |leaf: fn(&Condition) -> bool| any_subtree(condition, &leaf);
+    if holds(|c| matches!(c, Condition::SparseVectorSearch(_))) {
+        Some("SPARSE_NEAR")
+    } else if holds(|c| matches!(c, Condition::VectorFusedSearch(_))) {
+        Some("NEAR_FUSED")
+    } else {
+        needs_exact_similarity_scan(condition).then_some("exhaustive similarity() scan")
+    }
+}
+
+fn check_match(clause: &MatchClause, binds_let: bool) -> Result<()> {
+    if binds_let {
+        return refuse("LET bindings are not supported with MATCH queries in this version");
+    }
+    check_match_text(clause)
+}
+
+fn check_match_text(clause: &MatchClause) -> Result<()> {
+    let Some(condition) = clause.where_clause.as_ref().filter(|c| holds_text_match(c)) else {
+        return Ok(());
+    };
+    map_text_matches(condition, &mut |leaf| {
+        match_statement_id(clause, leaf).map(|_| Condition::Match(leaf.clone()))
+    })
+    .map(|_| ())
+}
+
+fn check_dml(dml: &DmlStatement) -> Result<()> {
+    match dml {
+        DmlStatement::SelectEdges(edges) => {
+            EdgeQuery::from_where(edges.where_clause.as_ref()).map(|_| ())
+        }
+        DmlStatement::Update(update) => check_dml_where("UPDATE", update.where_clause.as_ref()),
+        DmlStatement::Delete(delete) => check_dml_where("DELETE", Some(&delete.where_clause)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[path = "runnable_tests.rs"]
+mod tests;

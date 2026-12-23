@@ -12,7 +12,7 @@
 //! One resolver for every reader of a base condition: the collection query
 //! pipeline (`Collection::bind_query_where`, which a JOIN's base query runs
 //! through too), the JOIN text-`MATCH` qualifier rule
-//! (`Database::resolve_join_text_matches`) and the WASM executor.
+//! (`join_where.rs`) and the WASM executor.
 
 use super::condition_tree::map_leaf_columns;
 use super::{Condition, SelectStatement};

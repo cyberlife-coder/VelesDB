@@ -15,8 +15,8 @@ impl Collection {
     /// Dispatches a MATCH query if the query contains a `match_clause`.
     ///
     /// Returns `Ok(Some(results))` when the MATCH path was taken, `Ok(None)` otherwise.
-    /// LET bindings are not yet supported with MATCH queries (v1.10) -- an explicit
-    /// error is returned instead of silently discarding them.
+    /// A MATCH evaluates no LET binding: a statement holding both was refused
+    /// before it got here ([`Self::prepare_query_context`]).
     pub(super) fn try_dispatch_match(
         &self,
         query: &crate::velesql::Query,
@@ -27,11 +27,7 @@ impl Collection {
         let Some(match_clause) = query.match_clause.as_ref() else {
             return Ok(None);
         };
-        if !query.let_bindings.is_empty() {
-            return Err(crate::error::Error::Query(
-                "LET bindings are not supported with MATCH queries in this version".to_string(),
-            ));
-        }
+        debug_assert!(query.let_bindings.is_empty());
         Ok(Some(self.dispatch_match_query(
             match_clause,
             params,
@@ -128,17 +124,15 @@ impl Collection {
         (limit, fetch_limit)
     }
 
-    /// Attempts early-return paths or validates LET-binding compatibility.
-    ///
-    /// When `let_bindings` is empty, delegates to [`Self::try_early_return_path`] for
-    /// NOT-similarity, union, and sparse fast paths. When LET bindings are present,
-    /// checks that the query shape is compatible -- unsupported shapes get an explicit
-    /// error instead of silent fallthrough.
+    /// Attempts the early-return paths of a statement without `LET`: they
+    /// return their rows without the pass that evaluates its bindings
+    /// ([`Self::finalize_query_results`]), and the shapes that need one were
+    /// refused beside a `LET` ([`crate::velesql::check_search`]).
     ///
     /// Returns `Ok(Some(results))` if an early path was taken, `Ok(None)` to continue
     /// to the main dispatch.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_early_return_or_guard_let(
+    pub(super) fn try_early_return_without_let(
         &self,
         query: &crate::velesql::Query,
         stmt: &crate::velesql::SelectStatement,
@@ -150,33 +144,22 @@ impl Collection {
         if query.let_bindings.is_empty() {
             return self.try_early_return_path(stmt, params, extracted, fetch_limit, ctx);
         }
-        Self::validate_let_binding_support(extracted)?;
+        debug_assert!(!extracted.returns_early());
         Ok(None)
     }
 
-    /// Validates that LET bindings are compatible with the extracted query shape.
-    ///
-    /// LET bindings require [`Self::finalize_query_results`] which early-return paths
-    /// bypass. Returns an explicit error for unsupported combinations.
-    pub(super) fn validate_let_binding_support(extracted: &ExtractedComponents) -> Result<()> {
-        let unsupported = if extracted.sparse_vector_search.is_some() {
-            Some("SPARSE_NEAR")
-        } else if extracted.fused_search.is_some() {
-            // NEAR_FUSED routes through the fused early-return path, which LET
-            // bypasses — without this guard the fused vectors would be silently
-            // dropped to a non-fused scan (same class as the SPARSE_NEAR guard).
-            Some("NEAR_FUSED")
-        } else if extracted.similarity_scan {
-            Some("exhaustive similarity() scan")
-        } else {
-            None
-        };
-        if let Some(shape) = unsupported {
-            return Err(crate::error::Error::Query(format!(
-                "LET bindings are not supported with {shape} queries in this version"
-            )));
+    /// The search of the WHERE a bare collection runs
+    /// ([`crate::velesql::check_search`]): it knows no other collection, so it
+    /// reads a SELECT with a JOIN as its own rows under the whole WHERE, where
+    /// the statement was checked on the part its base read answers. Without a
+    /// JOIN the two are the same WHERE.
+    pub(super) fn check_whole_where(query: &crate::velesql::Query) -> Result<()> {
+        match &query.select.where_clause {
+            Some(condition) if !query.select.joins.is_empty() => {
+                crate::velesql::check_search(condition, !query.let_bindings.is_empty())
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Phase 1: Guard-rail pre-checks, context creation, and query validation.
@@ -207,7 +190,7 @@ impl Collection {
             ctx.set_client_timeout_ms(requested_ms);
         }
 
-        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::ensure_runnable(query)?;
 
         Ok(ctx)
     }

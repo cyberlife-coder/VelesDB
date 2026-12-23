@@ -1,16 +1,23 @@
 //! The one admission of a VelesQL statement: whether this executor runs it,
 //! decided before anything runs, for a run and for its `EXPLAIN` alike.
 //!
-//! Every shape the executor does not run is refused here and nowhere deeper:
-//! an executor that refused one itself would refuse a run whose `EXPLAIN`
-//! had planned, or only once a row reached the check. What an executor still
-//! refuses reads a value the shape does not hold: a parameter, a stored
-//! vector, a row.
+//! The shape of a read — a SELECT, a MATCH, a SELECT EDGES — and the `WHERE`
+//! of an `UPDATE` or a `DELETE` are decided here and nowhere deeper: an
+//! executor that refused one itself would refuse a run whose `EXPLAIN` had
+//! planned, or only once a row reached the check. What no engine runs is
+//! core's to refuse ([`ensure_runnable`]); what is refused beside it is what
+//! this engine alone lacks. A read's executor still refuses what its shape
+//! does not hold: a parameter, a stored vector, a row, a MATCH with no graph
+//! to walk (`velesql_match::no_graph_to_read`).
+//!
+//! The statements with no plan and no executor here (`ALTER COLLECTION`,
+//! `CREATE GRAPH COLLECTION`, …) are refused by the module their kind is
+//! dispatched to (`velesql_ddl`, `velesql_admin`): no `EXPLAIN` admits one,
+//! so there is no second answer to keep equal.
 
 use velesdb_core::velesql::{
-    check_dml_where, validate_vector_predicates, Condition, DmlStatement, EdgeQuery, MatchClause,
-    OrderByExpr, Query, QueryValidator, ReadAccess, SelectOrderBy, SelectStatement,
-    SparseVectorSearch,
+    ensure_runnable, Condition, DmlStatement, MatchClause, OrderByExpr, Query, ReadAccess,
+    SelectOrderBy, SelectStatement, SparseVectorSearch,
 };
 
 use crate::database::DatabaseInner;
@@ -22,7 +29,8 @@ use crate::velesql_value::Params;
 /// `executeMatch` of every statement, the read an `EXPLAIN` carries with it
 /// (each step below reads it through the `EXPLAIN`):
 ///
-/// 1. core's semantic validation ([`QueryValidator`]);
+/// 1. core's refusal of a statement no engine runs, whatever its parameters
+///    and rows ([`ensure_runnable`]), which core's own run and `EXPLAIN` ask;
 /// 2. the features this engine does not have ([`refuse_unavailable`]);
 /// 3. the read gate, asked about every read the statement makes — the rows an
 ///    `UPDATE` or a `DELETE` selects and the edge a `DELETE EDGE` removes
@@ -31,13 +39,13 @@ use crate::velesql_value::Params;
 /// 4. core's rule for a read naming a collection that does not exist
 ///    ([`Query::ensure_reads_exist`], `VELES-002`), after the gate, so a
 ///    refused caller learns nothing about which collections exist;
-/// 5. the statement's shape ([`refuse_shape`]).
+/// 5. the shapes this engine does not run and core does ([`refuse_shape`]).
 ///
 /// # Errors
 ///
 /// The first refusal, in that order.
 pub(crate) fn admit(db: &DatabaseInner, query: &Query, params: &Params) -> Result<(), ExecError> {
-    QueryValidator::validate(query).map_err(velesdb_core::Error::from)?;
+    ensure_runnable(query)?;
     let statement = query.explained().unwrap_or(query);
     refuse_unavailable(statement)?;
     db.check_statement_access(query, params)?;
@@ -80,7 +88,7 @@ fn selects(statement: &Query) -> impl Iterator<Item = &SelectStatement> {
     std::iter::once(&statement.select).chain(operands.map(|(_, select)| select))
 }
 
-/// Refuses a statement whose shape this executor does not run.
+/// Refuses a statement core runs and this executor does not.
 fn refuse_shape(db: &DatabaseInner, statement: &Query) -> Result<(), ExecError> {
     if statement.has_subquery() {
         return Err(ExecError::refused(
@@ -92,7 +100,7 @@ fn refuse_shape(db: &DatabaseInner, statement: &Query) -> Result<(), ExecError> 
         return refuse_match_shape(clause);
     }
     if let Some(dml) = &statement.dml {
-        return refuse_dml_shape(dml);
+        return refuse_dml_where(dml);
     }
     if statement.is_select_query() {
         return refuse_select_shape(db, statement);
@@ -121,20 +129,15 @@ fn refuse_match_shape(clause: &MatchClause) -> Result<(), ExecError> {
     refuse_where(clause.where_clause.as_ref(), VectorLeaves::Scored)
 }
 
-/// Refuses the WHERE of an `UPDATE` or a `DELETE` by core's rule
-/// ([`check_dml_where`], `VELES-010`), then by this executor's scope; and
-/// that of a `SELECT EDGES` by core's [`EdgeQuery`].
-fn refuse_dml_shape(dml: &DmlStatement) -> Result<(), ExecError> {
-    let (statement, condition) = match dml {
-        DmlStatement::Update(update) => ("UPDATE", update.where_clause.as_ref()),
-        DmlStatement::Delete(delete) => ("DELETE", Some(&delete.where_clause)),
-        DmlStatement::SelectEdges(edges) => {
-            EdgeQuery::from_where(edges.where_clause.as_ref())?;
-            return Ok(());
-        }
-        _ => return Ok(()),
+/// Refuses a leaf of an `UPDATE`'s or a `DELETE`'s WHERE that no row filter
+/// of this executor evaluates; core has refused what no engine's does
+/// ([`ensure_runnable`]), and the WHERE of a `SELECT EDGES`.
+fn refuse_dml_where(dml: &DmlStatement) -> Result<(), ExecError> {
+    let condition = match dml {
+        DmlStatement::Update(update) => update.where_clause.as_ref(),
+        DmlStatement::Delete(delete) => Some(&delete.where_clause),
+        _ => None,
     };
-    check_dml_where(statement, condition)?;
     refuse_where(condition, VectorLeaves::Refused)
 }
 
@@ -155,30 +158,18 @@ fn refuse_select_shape(db: &DatabaseInner, query: &Query) -> Result<(), ExecErro
         if stmt.joins.is_empty() {
             refuse_scan(db, stmt)?;
         } else {
-            refuse_join(stmt)?;
+            // The joined rows are no collection's points: nothing scores them.
+            refuse_where(stmt.where_clause.as_ref(), VectorLeaves::Refused)?;
         }
         refuse_order_by(stmt)
     })
 }
 
-/// Refuses a JOIN with no single equality to match on, and any leaf of its
-/// WHERE that is no row filter: the joined rows are no collection's points.
-fn refuse_join(stmt: &SelectStatement) -> Result<(), ExecError> {
-    for join in &stmt.joins {
-        crate::velesql_join::join_keys(join)?;
-    }
-    refuse_where(stmt.where_clause.as_ref(), VectorLeaves::Refused)
-}
-
-/// Refuses a single-table SELECT the scans do not run: a combination of
-/// vector predicates core refuses ([`validate_vector_predicates`]), a sparse
-/// search without its index, a fusion with a text search, and a WHERE leaf
-/// no scan evaluates.
+/// Refuses a single-table SELECT the scans do not run: a sparse search
+/// without its index, a fusion with a text search, and a WHERE leaf no scan
+/// evaluates.
 fn refuse_scan(db: &DatabaseInner, stmt: &SelectStatement) -> Result<(), ExecError> {
     let condition = stmt.where_clause.as_ref();
-    if let Some(condition) = condition {
-        validate_vector_predicates(condition)?;
-    }
     match crate::velesql_sparse::find_sparse_search(condition) {
         Some(sparse) => refuse_unindexed(db, stmt, sparse)?,
         None => refuse_fusion_beside_a_near(stmt)?,

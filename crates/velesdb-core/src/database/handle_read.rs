@@ -43,13 +43,13 @@ impl HandleRead {
 /// Refuses an aggregation ([`Query::is_aggregation`]) on
 /// [`Database::execute_query`], whose answer is the rows a statement reads:
 /// it used to return the rows a `COUNT(*)` counts instead of the count. The
-/// statement is validated first, so a malformed aggregation keeps its own
-/// code (a compound's `V019` among them).
+/// statement is checked first (`velesql::ensure_runnable`), so a malformed
+/// aggregation keeps its own refusal (a compound's `V019` among them).
 pub(super) fn refuse_aggregation_rows(query: &Query) -> Result<()> {
     if !query.is_aggregation() {
         return Ok(());
     }
-    crate::velesql::QueryValidator::validate(query)?;
+    crate::velesql::ensure_runnable(query)?;
     Err(Error::Query(
         "execute_query returns rows, and this statement is an aggregation (COUNT, SUM, AVG, \
          MIN, MAX or GROUP BY): run it through Database::execute_statement, which returns its \

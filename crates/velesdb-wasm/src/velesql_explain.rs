@@ -15,7 +15,8 @@
 //! core's rule for a read naming a collection that does not exist
 //! (`Query::ensure_reads_exist`, `VELES-002`, a scalar subquery's `FROM`
 //! included), and the refusal of what this executor does not run — so it
-//! plans nothing its run would refuse.
+//! refuses what its run refuses before reading a value or a row, and plans
+//! the rest.
 //!
 //! What `EXPLAIN` plans is core's contract
 //! ([`velesdb_core::velesql::ensure_plannable`]): a read — a SELECT, each

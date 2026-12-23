@@ -21,11 +21,11 @@
 //! refuses the shapes where a `MATCH` would rank beside a ranking no executor
 //! fuses with text.
 
-#[cfg(feature = "persistence")]
 use super::condition_tree::any_subtree;
 #[cfg(feature = "persistence")]
 use super::InCondition;
-use super::{Condition, MatchCondition};
+use super::{Condition, MatchClause, MatchCondition};
+use crate::error::{Error, Result};
 
 /// The `MATCH` a WHERE ranks its rows by, if any (module doc).
 #[cfg(feature = "persistence")]
@@ -137,7 +137,6 @@ pub(crate) fn bind_text_matches<E>(
 /// # Errors
 ///
 /// What `map` returns.
-#[cfg(feature = "persistence")]
 pub(crate) fn map_text_matches<E>(
     condition: &Condition,
     map: &mut dyn FnMut(&MatchCondition) -> std::result::Result<Condition, E>,
@@ -150,7 +149,6 @@ pub(crate) fn map_text_matches<E>(
 
 /// `condition` with each operand of its `AND`, `OR`, `NOT` or group replaced
 /// by what `map` answers for it; a leaf as it is.
-#[cfg(feature = "persistence")]
 fn map_children<E>(
     condition: &Condition,
     map: &mut dyn FnMut(&Condition) -> std::result::Result<Condition, E>,
@@ -170,9 +168,45 @@ fn map_children<E>(
 }
 
 /// Whether `condition` holds a text `MATCH` anywhere.
-#[cfg(feature = "persistence")]
 pub(crate) fn holds_text_match(condition: &Condition) -> bool {
     any_subtree(condition, &|c| matches!(c, Condition::Match(_)))
+}
+
+/// The column a bound `MATCH` reads in a MATCH statement's WHERE: the id
+/// of the node its alias binds (`a.content MATCH` → `a.id`), or of the
+/// row's node for a column no alias qualifies — as every other WHERE leaf
+/// resolves its column. A relationship has no text, and an annotated node
+/// (`(a@other)`) reads another collection's, which this text index does not
+/// hold: both are refused, by the statement alone (`runnable.rs`).
+///
+/// # Errors
+///
+/// [`Error::Query`] naming the alias that has no text here.
+pub(crate) fn match_statement_id(clause: &MatchClause, leaf: &MatchCondition) -> Result<String> {
+    let Some((alias, _)) = leaf.column.split_once('.') else {
+        return Ok("id".to_string());
+    };
+    let named = |a: &Option<String>| a.as_deref() == Some(alias);
+    let patterns = clause.patterns.iter();
+    if patterns
+        .clone()
+        .flat_map(|p| &p.relationships)
+        .any(|r| named(&r.alias))
+    {
+        return Err(Error::Query(format!(
+            "a text MATCH reads a node's indexed text, and '{alias}' is a relationship"
+        )));
+    }
+    match patterns.flat_map(|p| &p.nodes).find(|n| named(&n.alias)) {
+        Some(node) => match node.collection.as_deref() {
+            Some(other) => Err(Error::Query(format!(
+                "a text MATCH reads the queried collection's text index, and '{alias}' \
+                 reads @{other}"
+            ))),
+            None => Ok(format!("{alias}.id")),
+        },
+        None => Ok("id".to_string()),
+    }
 }
 
 #[cfg(all(test, feature = "persistence"))]

@@ -48,10 +48,11 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation("DELETE", &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
-        // The shape first, then the parameters, bound once: `id = $id` names
-        // a point once `$id` is bound, and an unbound `$name` refuses the
-        // statement (VELES-038) before any row is read.
-        crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause))?;
+        // The shape was decided first (`velesql::ensure_runnable`), then the
+        // parameters are bound, once: `id = $id` names a point once `$id` is
+        // bound, and an unbound `$name` refuses the statement (VELES-038)
+        // before any row is read.
+        debug_assert!(crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause)).is_ok());
         let where_clause = crate::velesql::bind_condition(&stmt.where_clause, params)?;
         let ids = Self::delete_target_ids(&collection, &where_clause)?;
         collection.delete(&ids)?;

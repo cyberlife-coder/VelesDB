@@ -206,7 +206,7 @@ impl Collection {
     /// Apply the statement's output limit to sparse, fused and exact
     /// similarity searches through the shared SELECT post-processing path.
     /// A vector GROUP BY aggregates all their ranked matches before this
-    /// limit. [`Self::validate_let_binding_support`] checks their LET support.
+    /// limit. [`crate::velesql::check_search`] refuses a LET beside them.
     pub(super) fn finalize_ranked_results(
         &self,
         stmt: &crate::velesql::SelectStatement,

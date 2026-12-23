@@ -26,7 +26,7 @@ impl Collection {
     /// Recursively walks the condition tree to find a `SparseVectorSearch` node.
     ///
     /// A query has at most one, never under `NOT`:
-    /// `validate_similarity_query_structure` rejects a second `SPARSE_NEAR`,
+    /// `validate_vector_predicates` rejects a second `SPARSE_NEAR`,
     /// and one under `NOT`, before this runs, so the left-most node it
     /// returns is the only one.
     pub(crate) fn extract_sparse_vector_search(

@@ -31,8 +31,8 @@ fn refusal(db: &mut DatabaseInner, sql: &str) -> (Option<&'static str>, String) 
     (err.code(), err.to_string())
 }
 
-/// A read this executor does not run, its core code, and words of its
-/// refusal. A shape core's validator refuses first has no row here.
+/// A read this executor does not run, its core code when no engine runs it
+/// (`velesql::ensure_runnable`), and words of its refusal.
 const REFUSED: &[(&str, Option<&str>, &str)] = &[
     (
         "SELECT * FROM docs WHERE MATCH (docs)-[:R]->(b)",
@@ -89,7 +89,21 @@ const REFUSED: &[(&str, Option<&str>, &str)] = &[
         None,
         "ORDER BY aggregate",
     ),
-    ("SELECT * FROM docs JOIN other USING (id, x)", None, ""),
+    (
+        "SELECT * FROM docs JOIN other USING (id, x)",
+        Some("VELES-010"),
+        "must use ON condition or USING(single_column)",
+    ),
+    (
+        "SELECT x FROM docs GROUP BY x",
+        Some("VELES-010"),
+        "requires aggregation functions",
+    ),
+    (
+        "SELECT * FROM docs WHERE x = (SELECT * FROM other)",
+        Some("VELES-010"),
+        "must select exactly one column",
+    ),
     (
         "SELECT * FROM docs JOIN other ON docs.id = other.id WHERE vector NEAR $v",
         None,
@@ -134,7 +148,7 @@ const REFUSED: &[(&str, Option<&str>, &str)] = &[
     (
         "SELECT EDGES FROM docs WHERE source > 1",
         Some("VELES-010"),
-        "",
+        "only supports '=' operator",
     ),
 ];
 
@@ -146,10 +160,7 @@ fn a_run_and_its_explain_refuse_a_shape_alike() {
             let run = refusal(&mut db, sql);
             assert_eq!(refusal(&mut db, &format!("EXPLAIN {sql}")), run, "{sql}");
             assert!(run.1.contains(words), "{rows} rows, {sql}: {}", run.1);
-            // A JOIN without a key carries core's own code, checked by name.
-            if !words.is_empty() {
-                assert_eq!(run.0, code, "{rows} rows, {sql}: {}", run.1);
-            }
+            assert_eq!(run.0, code, "{rows} rows, {sql}: {}", run.1);
         }
     }
 }
@@ -158,7 +169,7 @@ fn a_run_and_its_explain_refuse_a_shape_alike() {
 #[test]
 fn execute_match_refuses_the_same_shapes() {
     let mut db = fixture(0);
-    let matches = REFUSED.iter().filter(|(sql, ..)| sql.starts_with("MATCH"));
+    let matches = REFUSED.iter().filter(|(sql, ..)| sql.contains("MATCH (a)"));
     for &(sql, ..) in matches {
         let run = refusal(&mut db, sql);
         let err = execute_match_rows(&mut db, sql, Some(PARAMS), None).expect_err(sql);
@@ -181,9 +192,10 @@ fn a_write_over_no_row_refuses_its_where_too() {
 }
 
 #[test]
-fn let_is_refused_on_a_select_and_on_a_compound() {
+fn let_is_refused_on_a_select_on_a_compound_and_on_a_match() {
     let mut db = fixture(0);
     for sql in [
+        "LET s = 1.0 MATCH (a)-[:R]->(b) RETURN a",
         "LET s = 1.0 SELECT * FROM docs",
         "LET s = 1.0 SELECT * FROM docs UNION SELECT * FROM other",
     ] {
@@ -215,4 +227,22 @@ fn a_shape_the_executor_runs_is_planned_and_run() {
             assert!(answer.is_ok(), "{text}: {:?}", answer.err());
         }
     }
+}
+
+/// A MATCH names its target by a parameter, and a plan binds none: without
+/// one it is planned, and refused by the run with core's words, unless the
+/// database holds the default `graph`.
+#[test]
+fn a_match_without_a_target_is_planned_and_not_run() {
+    let mut db = fixture(1);
+    let sql = "MATCH (a)-[:R]->(b) RETURN a";
+    assert!(execute(&mut db, &format!("EXPLAIN {sql}"), None).is_ok());
+    let err = execute(&mut db, sql, None).expect_err("test: no target");
+    assert_eq!(err.code(), Some("VELES-010"));
+    assert!(err
+        .to_string()
+        .contains(velesdb_core::velesql::MATCH_TARGET_MISSING));
+    db.create_collection("graph", 2, "cosine")
+        .expect("test: create");
+    assert!(execute(&mut db, sql, None).is_ok());
 }

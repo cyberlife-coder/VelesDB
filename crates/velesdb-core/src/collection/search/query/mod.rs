@@ -82,8 +82,6 @@ pub mod parallel_traversal;
 mod parallel_traversal_tests;
 pub mod projection;
 pub mod pushdown;
-#[cfg(test)]
-mod pushdown_tests;
 mod query_pipeline;
 pub(crate) mod row_universe;
 #[cfg(test)]
@@ -97,7 +95,6 @@ mod sparse_dispatch;
 pub(crate) mod text_match;
 #[cfg(test)]
 mod text_match_tests;
-mod validation;
 pub(crate) mod vector_group_by;
 mod where_eval;
 #[cfg(test)]
@@ -198,7 +195,7 @@ impl Collection {
         }
         // The compound's own rules (an aggregation is no operand, `V019`)
         // before its operands run, each validated as the SELECT it is.
-        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::ensure_runnable(query)?;
         // Compound semantics are velesql's (`velesql::execute_compound`),
         // shared with the `Database` executor and WASM; each operand runs here.
         self.execute_compound_read(query, params, &mut |operand| {
@@ -318,9 +315,7 @@ impl Collection {
 
     /// The statement a SELECT runs, checked once before any row is read: a
     /// query vector this collection cannot score fails it here, whatever
-    /// plan, operator or row set would follow; its WHERE's shape is validated
-    /// as written — the one validation, which extraction relies on
-    /// ([`Self::validate_similarity_query_structure`]); then its scalar
+    /// plan, operator or row set would follow; then its scalar
     /// parameters are resolved, so every downstream conversion to a payload
     /// Filter sees bound values and a missing parameter errors here instead
     /// of silently degrading to NULL, and its text MATCH leaves are bound.
@@ -330,10 +325,8 @@ impl Collection {
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Option<crate::velesql::Query>> {
+        Self::check_whole_where(query)?;
         self.check_select_query_vectors(&query.select, params)?;
-        if let Some(cond) = query.select.where_clause.as_ref() {
-            Self::validate_similarity_query_structure(cond)?;
-        }
         self.bind_query_where(query, params, text_match::WhereReader::Select)
     }
 
@@ -403,7 +396,7 @@ impl Collection {
         };
 
         // Early-return paths or LET-binding guard for special query shapes.
-        if let Some(results) = self.try_early_return_or_guard_let(
+        if let Some(results) = self.try_early_return_without_let(
             query,
             stmt,
             params,
@@ -481,8 +474,8 @@ impl Collection {
         self.execute_query(&query, params)
     }
 
-    // NOTE: try_dispatch_match, compute_fetch_limit, try_early_return_or_guard_let,
-    // validate_let_binding_support, prepare_query_context, finalize_query_results,
+    // NOTE: try_dispatch_match, compute_fetch_limit, try_early_return_without_let,
+    // prepare_query_context, finalize_query_results,
     // extract_query_components, apply_vector_group_by,
     // check_guardrails_and_record, explain_analyze_query
     // → moved to query_pipeline.rs (NLOC/file reduction)

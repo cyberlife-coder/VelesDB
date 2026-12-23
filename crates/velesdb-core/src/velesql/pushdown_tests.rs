@@ -1,6 +1,7 @@
 //! Tests for `pushdown` module - Filter pushdown analysis.
 
-use super::pushdown::*;
+use super::*;
+use crate::collection::search::query::pushdown::analyze_for_pushdown;
 use crate::velesql::{
     ColumnRef, CompareOp, Comparison, Condition, JoinClause, JoinCondition, Value,
 };

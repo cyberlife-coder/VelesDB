@@ -10,8 +10,10 @@
 use std::borrow::Cow;
 
 use crate::collection::types::Collection;
-use crate::error::{Error, Result};
-use crate::velesql::text_match::{bind_text_matches, holds_text_match, TextRanking};
+use crate::error::Result;
+use crate::velesql::text_match::{
+    bind_text_matches, holds_text_match, match_statement_id, TextRanking,
+};
 use crate::velesql::{Condition, InCondition, MatchClause, MatchCondition, Value};
 
 /// One collection's hits for each text query a binding has read, so each
@@ -44,39 +46,6 @@ pub(crate) enum WhereReader {
     /// hybrid's `MATCH`, a boost that selects nothing, is left as written
     /// (it reads TRUE); a text search's, which selects its hits, is bound.
     Aggregate,
-}
-
-/// The column a bound `MATCH` reads in a MATCH statement's WHERE: the id
-/// of the node its alias binds (`a.content MATCH` → `a.id`), or of the
-/// row's node for a column no alias qualifies — as every other WHERE leaf
-/// resolves its column. A relationship has no text, and an annotated node
-/// (`(a@other)`) reads another collection's, which this text index does not
-/// hold: both are refused.
-fn match_statement_id(clause: &MatchClause, leaf: &MatchCondition) -> Result<String> {
-    let Some((alias, _)) = leaf.column.split_once('.') else {
-        return Ok("id".to_string());
-    };
-    let named = |a: &Option<String>| a.as_deref() == Some(alias);
-    let patterns = clause.patterns.iter();
-    if patterns
-        .clone()
-        .flat_map(|p| &p.relationships)
-        .any(|r| named(&r.alias))
-    {
-        return Err(Error::Query(format!(
-            "a text MATCH reads a node's indexed text, and '{alias}' is a relationship"
-        )));
-    }
-    match patterns.flat_map(|p| &p.nodes).find(|n| named(&n.alias)) {
-        Some(node) => match node.collection.as_deref() {
-            Some(other) => Err(Error::Query(format!(
-                "a text MATCH reads the queried collection's text index, and '{alias}' \
-                 reads @{other}"
-            ))),
-            None => Ok(format!("{alias}.id")),
-        },
-        None => Ok("id".to_string()),
-    }
 }
 
 impl Collection {

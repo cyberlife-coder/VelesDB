@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use velesdb_core::api_types::serde_id;
 use velesdb_core::velesql::json_path::payload_path;
 use velesdb_core::velesql::{
-    parse_projection_item, Parser, ProjectionItem, QueryValidator, ReturnClause, ReturnItem,
+    parse_projection_item, Parser, ProjectionItem, ReturnClause, ReturnItem,
 };
 
 use crate::database::DatabaseInner;
@@ -83,11 +83,10 @@ pub(crate) fn execute_collection_match_rows(
     match_rows(db, &query, &params, scoring.as_ref())
 }
 
-/// `sql` parsed and validated as core validates it.
+/// `sql` parsed; its admission refuses what does not run
+/// ([`crate::velesql_admission::admit`]).
 fn parse_match(sql: &str) -> Result<velesdb_core::velesql::Query, ExecError> {
-    let query = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
-    QueryValidator::validate(&query).map_err(velesdb_core::Error::from)?;
-    Ok(query)
+    Ok(Parser::parse(sql).map_err(velesdb_core::Error::from)?)
 }
 
 /// The rows of the MATCH `query`, once admitted, in core's shape.

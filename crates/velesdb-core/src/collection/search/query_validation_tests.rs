@@ -1,7 +1,7 @@
 //! Tests for query validation functions.
 //!
 //! Tests for:
-//! - `validate_similarity_query_structure()` - Rejects unsupported patterns
+//! - `validate_vector_predicates` - Rejects unsupported patterns
 //! - NEAR + similarity() combination - Supported pattern for agentic memory
 //!
 //! NOTE: `NOT <condition>` is now supported by the parser and execution path.

@@ -62,14 +62,15 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<serde_json::Value> {
-        // Resolve scalar subqueries (EPIC-039) in WHERE/HAVING before validation
-        // so the aggregate engine sees a subquery-free AST. Each subquery runs
-        // through `execute_query` / `execute_aggregate`, so it is decided by
-        // the read gate on its own collection.
+        // What the statement alone decides, before anything is read; then its
+        // scalar subqueries (EPIC-039) in WHERE/HAVING, so the aggregate
+        // engine sees a subquery-free AST. Each subquery runs through
+        // `execute_query` / `execute_aggregate`, so it is decided by the read
+        // gate on its own collection.
+        crate::velesql::ensure_runnable(query)?;
         if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
             return self.execute_aggregate_gated(&rewritten, params, decisions);
         }
-        crate::velesql::QueryValidator::validate(query)?;
         let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;
         if !authorized.query().select.joins.is_empty() {
@@ -125,7 +126,7 @@ impl Database {
         select.limit = None;
         let budget = select.clone();
         let rows = self
-            .joined_rows(rows_query, &budget, collection, params, &ctx, false)?
+            .joined_rows(rows_query, &budget, collection, params, &ctx)?
             .rows;
         let result = crate::collection::Collection::aggregate_rows(query, &rows, params, &|| {
             collection.check_read_deadline(&ctx)

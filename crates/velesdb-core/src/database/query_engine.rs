@@ -363,9 +363,10 @@ impl Database {
     ) -> Result<crate::velesql::QueryPlan> {
         // The EXPLAIN contract (VELESQL_SPEC, EXPLAIN) — the read an EXPLAIN
         // statement carries is planned, what has no read plan is refused —
-        // before the gate, so a refusal reads nothing.
+        // and what no run of it would execute is refused with the run's own
+        // words — before the gate, so a refusal reads nothing.
         let query = crate::velesql::planned_statement(query)?;
-        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::ensure_runnable(query)?;
         self.authorize_unscoped_statement(query, params, decisions)?;
         // After the gate, so a refused caller learns nothing about which
         // collections exist.
@@ -403,7 +404,6 @@ impl Database {
         // never runs one, and the read an EXPLAIN statement carries is the
         // one that runs.
         let query = crate::velesql::planned_statement(query)?;
-        crate::velesql::QueryValidator::validate(query)?;
 
         // One memo for the plan read and the executed read: EXPLAIN ANALYZE
         // is a single statement, so each collection it reads is decided once
@@ -492,8 +492,8 @@ impl Database {
 
     /// Shared pre-flight + execution used by the plain path, the EXPLAIN
     /// ANALYZE counted path and scalar subqueries, so they can never drift:
-    /// subquery resolution, validation, the read-path gate, then the
-    /// execution — with an optional executed-strategy probe threaded to the
+    /// what the statement alone decides, subquery resolution, the read-path
+    /// gate, then the execution — with an optional executed-strategy probe threaded to the
     /// base-collection call. `decisions` is the statement's gate memo
     /// (issue #2588): subqueries resolved below record into it, so a subquery
     /// on the outer statement's own collection is decided once. `caching`
@@ -510,6 +510,9 @@ impl Database {
         decisions: &GateDecisions,
         caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
+        // Asked of the resolved statement too: a value a subquery returned
+        // can make a HAVING no threshold compares with.
+        crate::velesql::ensure_runnable(query)?;
         if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
             return self.execute_query_gated(
                 &rewritten,
@@ -519,7 +522,6 @@ impl Database {
                 PlanCaching::Skip,
             );
         }
-        crate::velesql::QueryValidator::validate(query)?;
         let authorized = self.admit_statement(query, params, decisions)?;
         let mut results =
             self.execute_query_inner(&authorized, params, probe, decisions, caching)?;
@@ -870,9 +872,6 @@ impl Database {
     ) -> Result<crate::collection::Collection> {
         self.resolve_collection(name)
     }
-
-    // NOTE: analyze_join_pushdown_for_select, apply_post_join_filters
-    // moved to join_pushdown.rs (NLOC/file reduction)
 
     /// Dispatches a DML statement (INSERT, UPSERT, UPDATE, DELETE, or edge mutations).
     pub(super) fn execute_dml(

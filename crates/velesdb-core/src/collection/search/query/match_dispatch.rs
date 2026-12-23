@@ -338,8 +338,7 @@ impl Collection {
 pub(in crate::collection::search::query) fn validate_match_clause(
     match_clause: &crate::velesql::MatchClause,
 ) -> Result<()> {
-    crate::velesql::QueryValidator::validate_match_clause(match_clause)
-        .map_err(crate::error::Error::from)
+    crate::velesql::ensure_match_runnable(match_clause)
 }
 
 /// Counts a MATCH stopped by a guard rail during execution — depth,

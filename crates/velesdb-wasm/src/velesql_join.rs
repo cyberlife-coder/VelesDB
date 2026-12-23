@@ -12,7 +12,7 @@
 
 use velesdb_core::point::{Point, SearchResult};
 use velesdb_core::velesql::{
-    base_side, hash_join, scope_base, side_alias, JoinClause, JoinKeys, SelectStatement,
+    base_side, hash_join, scope_base, side_alias, JoinKeys, SelectStatement,
 };
 
 use crate::database::DatabaseInner;
@@ -40,7 +40,8 @@ pub(crate) fn joined_rows(
         .collect();
     let mut prior_aliases = vec![from_alias];
     for join in &stmt.joins {
-        let keys = join_keys(join)?;
+        let keys =
+            JoinKeys::of(join).ok_or_else(|| velesdb_core::Error::join_without_key(&join.table))?;
         let side: Vec<Point> = scan_all(db, &join.table, None, params)?
             .into_iter()
             .map(|row| Point::metadata_only(row.id, row.payload.unwrap_or_default()))
@@ -49,13 +50,6 @@ pub(crate) fn joined_rows(
         prior_aliases.push(side_alias(join.alias.as_deref(), &join.table));
     }
     held_rows(rows, stmt, params)
-}
-
-/// The equality `join` matches on, or core's refusal of a JOIN with none
-/// ([`velesdb_core::Error::join_without_key`]): the statement's admission
-/// asks it of an `EXPLAIN` too.
-pub(crate) fn join_keys(join: &JoinClause) -> Result<JoinKeys, ExecError> {
-    JoinKeys::of(join).ok_or_else(|| velesdb_core::Error::join_without_key(&join.table).into())
 }
 
 /// The joined `rows` `stmt`'s WHERE holds for, in order.

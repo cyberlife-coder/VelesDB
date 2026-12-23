@@ -34,11 +34,21 @@ fn fixture() -> DatabaseInner {
     db
 }
 
-/// The class of what the executor answered `text`, as the table names it.
-fn class(outcome: &Result<crate::velesql_result::QueryResult, ExecError>, text: &str) -> String {
+/// The class of what the executor answered `text`, as the table names it;
+/// `refusal` are the words of an `invalid` one.
+fn class(
+    outcome: &Result<crate::velesql_result::QueryResult, ExecError>,
+    text: &str,
+    refusal: Option<&str>,
+) -> String {
     match outcome {
         Ok(_) => "ok".to_string(),
         Err(ExecError::Core(velesdb_core::Error::CollectionNotFound(_))) => "missing".to_string(),
+        Err(ExecError::Core(velesdb_core::Error::Query(message)))
+            if refusal.is_some_and(|words| message.contains(words)) =>
+        {
+            "invalid".to_string()
+        }
         Err(ExecError::Refused(_)) => "refused".to_string(),
         Err(_) if velesdb_core::velesql::Parser::parse(text).is_err() => "syntax".to_string(),
         Err(other) => format!("unexpected: {other:?}"),
@@ -56,7 +66,7 @@ fn the_statement_form_answers_the_table() {
         let text = format!("EXPLAIN {sql}");
         let outcome = execute(&mut db, &text, Some(&params.to_string()));
         let want = case.get("wasm_text").unwrap_or(&case["text"]);
-        let got = class(&outcome, &text);
+        let got = class(&outcome, &text, case["refusal"].as_str());
         if got != *want {
             wrong.push(format!("{}: {got}, table says {want}", case["name"]));
         }

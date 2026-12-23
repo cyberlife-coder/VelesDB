@@ -168,9 +168,6 @@ impl Collection {
             // `perfect` over the cap is refused here too.
             self.index_read(search_opts)?;
         }
-        if !finalization.let_bindings.is_empty() {
-            Self::validate_let_binding_support(finalization.extracted)?;
-        }
         let mut results = self
             .ordered_scan_rows(finalization, search_opts, pq_scores)
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;

@@ -63,8 +63,9 @@ def db():
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _class(call):
-    """The class of an outcome, as the table names it."""
+def _class(call, refusal=None):
+    """The class of an outcome, as the table names it; ``refusal`` are the
+    words of an ``invalid`` one."""
     try:
         call()
     except Exception as error:  # noqa: BLE001 - the class is what is under test
@@ -76,8 +77,9 @@ def _class(call):
             ("VELES-038", "unbound"),
             ("EXPLAIN plans a read", "write"),
             ("nothing to plan", "nothing"),
+            (refusal, "invalid"),
         ):
-            if needle in message:
+            if needle and needle in message:
                 return name
         return f"unexpected: {type(error).__name__}: {message}"
     return "ok"
@@ -91,7 +93,7 @@ def _case_mismatches(db, case, params):
         "analyze": lambda: db.explain_analyze(sql, params=params),
         "text": lambda: db.execute_query(f"EXPLAIN {sql}", params),
     }
-    got = {entry: _class(call) for entry, call in entries.items()}
+    got = {entry: _class(call, case.get("refusal")) for entry, call in entries.items()}
     wrong = [
         f"{name} {entry}: {got[entry]}, table says {case[entry]}"
         for entry in entries

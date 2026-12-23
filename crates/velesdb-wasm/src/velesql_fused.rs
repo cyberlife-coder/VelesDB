@@ -8,7 +8,7 @@
 //! metric's score direction, by the strategy core maps from the fusion
 //! config ([`velesdb_core::velesql::FusionConfig::near_fused_strategy`]).
 //!
-//! Isolation contract (mirrors core's `validate_similarity_query_structure`):
+//! Isolation contract (mirrors core's `validate_vector_predicates`):
 //! a `NEAR_FUSED` leaf must be the only vector predicate and cannot appear under
 //! `OR` / `NOT`. More than one fused, a fused mixed with `NEAR` / `similarity()`
 //! / `SPARSE_NEAR`, or a fused under `OR`/`NOT` is rejected so the fused vectors

@@ -232,11 +232,12 @@ aggregation, an `EXPLAIN`, or a DDL, DML, admin or introspection statement
 (2026-12-13; the last group answered `422` `VELESQL_MUTATION_ERROR` before).
 A plan-only `EXPLAIN` — the `EXPLAIN <read>` statement on `/query`, or the
 read itself on `/query/explain` without `analyze` — answers it for the
-collections its plan reads. A scalar subquery is a read of its own that the
-plan does not run, so its collection is not resolved: the plan is returned,
-and the read it describes answers the `404`. A `MATCH` that names no target
-collection has a plan too, where the read answers `422`
-`VELESQL_MISSING_COLLECTION`; a missing `@collection` in it is still a `404`.
+collections its plan reads, a scalar subquery's included, which the plan does
+not run. A statement no engine runs, whatever its parameters and rows, is
+refused by the plan as by the read (`docs/VELESQL_SPEC.md`, EXPLAIN); a
+`MATCH` that names no target collection has a plan, where the read answers
+`422` `VELESQL_MISSING_COLLECTION`, and a missing `@collection` in it is still
+a `404`.
 On `/query/explain` a `MATCH` target rides in `params._collection` only: the
 request has no `collection` field, and one sent in the body is ignored.
 

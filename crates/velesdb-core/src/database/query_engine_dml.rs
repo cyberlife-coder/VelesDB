@@ -49,9 +49,10 @@ impl Database {
     /// the WHERE (`read_authorization`): the rows here are the caller's to
     /// write and to count.
     ///
-    /// The WHERE's shape is checked first, then the `SET` list and the WHERE
-    /// are bound — each once — before any row is read, so an unbound `$name`
-    /// refuses the statement whatever its WHERE matches.
+    /// The WHERE's shape was decided first (`velesql::ensure_runnable`); the
+    /// `SET` list and the WHERE are bound — each once — before any row is
+    /// read, so an unbound `$name` refuses the statement whatever its WHERE
+    /// matches.
     pub(super) fn execute_update(
         &self,
         stmt: &crate::velesql::UpdateStatement,
@@ -61,7 +62,9 @@ impl Database {
         self.check_dml_mutation("UPDATE", &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
 
-        crate::velesql::check_dml_where("UPDATE", stmt.where_clause.as_ref())?;
+        debug_assert!(
+            crate::velesql::check_dml_where("UPDATE", stmt.where_clause.as_ref()).is_ok()
+        );
         let assignments = crate::velesql::bind_update_assignments(&stmt.assignments, params)?;
         let filter = Self::update_filter(stmt, params)?;
         let readable = self.readable_unscoped(&stmt.table, decisions)?;

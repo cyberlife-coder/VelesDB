@@ -119,7 +119,7 @@ impl Collection {
             | SelectColumns::MixedWithTypedWindows { aggregations, .. } => aggregations,
             _ => {
                 return Err(crate::error::Error::Query(
-                    "execute_aggregate requires aggregation functions in SELECT".to_string(),
+                    crate::velesql::AGGREGATE_FUNCTIONS_MISSING.to_string(),
                 ))
             }
         };
@@ -211,19 +211,15 @@ impl Collection {
         }
     }
 
-    /// The checks an aggregate passes before any row is read:
-    /// `QueryValidator`'s rules, the WHERE shapes a SELECT refuses
-    /// ([`Self::validate_similarity_query_structure`]), then its query
-    /// vectors against this collection ([`Self::check_select_query_vectors`]).
+    /// The checks an aggregate passes before any row is read: what the
+    /// statement alone decides, as for a SELECT, then its query vectors against this collection ([`Self::check_select_query_vectors`]).
     fn validate_aggregate(
         &self,
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<()> {
-        crate::velesql::QueryValidator::validate(query)?;
-        if let Some(cond) = query.select.where_clause.as_ref() {
-            Self::validate_similarity_query_structure(cond)?;
-        }
+        crate::velesql::ensure_runnable(query)?;
+        Self::check_whole_where(query)?;
         self.check_select_query_vectors(&query.select, params)
     }
 

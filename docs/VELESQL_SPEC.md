@@ -1423,7 +1423,11 @@ The design and its prior art:
 
 ## GROUP BY Clause (v2.0+)
 
-Group results by one or more columns and apply aggregate functions.
+Group results by one or more columns and apply aggregate functions. A
+`GROUP BY` without an aggregate function is refused (`VELES-010`), over a table
+or a JOIN; `SELECT DISTINCT` lists the distinct values. A vector `GROUP BY`
+([below](#vector-search-group-by-parent-document-retrieval-v37)), which ranks
+its groups by score, needs none.
 
 ```sql
 -- Count by category
@@ -2683,21 +2687,59 @@ on each surface runs it.
 |-----------|------------------|-------------------|-------------------------------|
 | SELECT, aggregation, GROUP BY, JOIN, scalar subquery | planned | runs it, reports what ran | one row holding the plan |
 | Compound (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) | every operand planned, each under a `SetOperation` node | runs it | one row |
-| MATCH | planned on the statistics of the collection it reads (its `_collection`, or the collection of the handle it runs on); a MATCH that names no collection is planned on the default statistics | runs it; a MATCH needs a target collection (`@collection` or `_collection`) to run | one row |
+| MATCH | planned on the statistics of the collection it reads (its `_collection`, or the collection of the handle it runs on); a MATCH that names no collection is planned on the default statistics | runs it; a MATCH that names no collection is refused (`VELES-010`, `MATCH query requires a target collection`) | one row |
 | SELECT EDGES | planned as a scan of the collection's edges | runs it | one row |
 | `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
 | INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
 | DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
+| A read no engine runs, whatever its parameters and rows (below) | refused, with the run's own code and words | refused, the same way | refused, the same way |
 | A read naming a collection that does not exist (its `FROM`, a JOIN's other side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
 
 Every engine answers a missing collection by one rule
 (`Query::ensure_reads_exist`): each collection the statement's read gate is
 asked about must exist. A collection handle (Python `Collection.explain`)
 reads its own collection only, so a read naming any other one, existing or
-not, is refused at the handle's boundary first, with `VELES-010`. The WASM
-executor resolves no scalar subquery: it refuses a statement holding one, and
-its `EXPLAIN`, with the same refusal (`wasm_text` in the table) — it plans
-nothing it would refuse to run.
+not, is refused at the handle's boundary first, with `VELES-010`.
+
+What is refused before anything is read is what the statement alone decides,
+by one rule the run and the plan both ask (`velesql::ensure_runnable`), so
+`EXPLAIN` refuses such a statement exactly when its run does, with the same
+code and words, in core and in the WASM executor alike:
+
+- every `V0xx` rule, in the statement and in each scalar subquery it holds;
+- vector predicates no search runs together: a `NEAR_FUSED` beside another
+  vector predicate or under `OR` / `NOT`, two `SPARSE_NEAR` or one under
+  `NOT`, a text `MATCH` AND-ed with a ranking other than a lone `NEAR`, two
+  AND-ed text `MATCH`;
+- `LET` beside a search that evaluates no binding (`SPARSE_NEAR`,
+  `NEAR_FUSED`, an exhaustive `similarity()` scan) or on a `MATCH` (given to
+  a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
+- a `GROUP BY` without an aggregate function, unless a `NEAR` ranks its
+  groups;
+- a JOIN with no single equality to match on (`USING (a, b)`), and a text
+  `MATCH` naming none of its sides;
+- a scalar subquery that selects anything but one column, groups its rows, or
+  nests more than 8 deep;
+- a `SELECT EDGES` `WHERE` outside `source = N`, `target = N`, `label = 'X'`
+  and `AND`; a text `MATCH` on a relationship or on an `@collection` node of a
+  `MATCH`.
+
+What a run refuses for a value or for what a collection holds stays with the
+run, and `EXPLAIN` plans the read: a parameter that is missing or cannot take
+its value (`VELES-038`), a query vector of another dimension (`VELES-004`) or
+on a collection without vectors (`VELES-015`), a `SPARSE_NEAR` on a
+collection without the sparse index, a scalar subquery that returns several
+rows or an array, a guard rail. A `MATCH` names its target by the
+`_collection` parameter, so one that names none is of this kind too: it is
+planned, and refused by the run, in core and in the browser engine (which
+first reads the collection `graph`, when there is one).
+
+The WASM executor also refuses, in a run and in its `EXPLAIN` alike, the
+shapes core runs and it does not — a scalar subquery (`wasm_text` in the
+table), a full-text `MATCH`, …
+([the list](guides/WASM_VELESQL.md#what-is-rejected-and-how)) — and a
+`SPARSE_NEAR` on a store without the index, which it knows without reading a
+row.
 
 Why writes are refused rather than planned: a write has no read plan, so a
 plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the

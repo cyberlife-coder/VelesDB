@@ -115,7 +115,9 @@ pub(crate) mod condition_tree;
 mod edge_query;
 mod hash_join;
 mod join_row;
+pub(crate) mod join_where;
 mod pattern_match;
+pub(crate) mod pushdown;
 mod quality_route;
 mod query_vectors;
 mod read_access;
@@ -126,6 +128,10 @@ mod show_collections;
 pub use show_collections::show_collections_rows;
 mod truncate_row;
 pub use truncate_row::truncate_row;
+mod runnable;
+pub use runnable::ensure_runnable;
+#[cfg(feature = "persistence")]
+pub(crate) use runnable::{check_search, ensure_match_runnable, AGGREGATE_FUNCTIONS_MISSING};
 mod score_context;
 mod set_operation;
 mod side_qualifier;
@@ -149,8 +155,6 @@ pub use score_context::{
 pub use set_operation::{
     compound_window, execute_compound, operand_queries, row_key, CompoundWindow,
 };
-#[cfg(feature = "persistence")]
-pub(crate) use side_qualifier::base_column;
 pub use side_qualifier::{base_alias, base_side, resolve_base_qualifiers};
 #[cfg(feature = "persistence")]
 pub(crate) use similarity_route::needs_exact_similarity_scan;

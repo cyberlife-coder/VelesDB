@@ -94,3 +94,12 @@ crates/velesdb-migrate/src/transform.rs fn normalize_vector
 # without `persistence` so the cost model can read it, and re-exported from
 # graph::traversal by `pub use`: the public path is unchanged, not a removal.
 crates/velesdb-core/src/collection/graph/traversal.rs const DEFAULT_MAX_DEPTH
+# Moved to velesdb-core/src/velesql/pushdown.rs, which compiles without
+# `persistence` so `velesql::ensure_runnable` can read how a JOIN's WHERE
+# splits, and re-exported from collection/search/query/pushdown.rs by
+# `pub use`: the public path is unchanged, not a removal.
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn extract_join_tables
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn has_pushdown
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn new
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn total_conditions
+crates/velesdb-core/src/collection/search/query/pushdown.rs struct PushdownAnalysis

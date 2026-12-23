@@ -205,5 +205,8 @@ fn fused_under_or_or_not(condition: &Condition) -> bool {
 }
 
 #[cfg(test)]
+#[path = "vector_predicates_built_tests.rs"]
+mod built_tests;
+#[cfg(test)]
 #[path = "vector_predicates_tests.rs"]
 mod tests;

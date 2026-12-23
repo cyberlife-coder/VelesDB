@@ -6,6 +6,8 @@
 //! Extracted from `query_engine.rs` (file line budget).
 
 use crate::collection::search::query::{ScoredSelect, WindowRankInputs};
+use crate::velesql::join_where;
+use crate::velesql::pushdown::{self, PushdownAnalysis};
 use crate::{Result, SearchResult};
 
 use super::Database;
@@ -142,17 +144,7 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         let deferred_let = defer_join_outputs(&mut single_query);
         let window = JoinWindow::take(&mut single_query.select);
-        let validate_let = deferred_let
-            .as_ref()
-            .is_some_and(|bindings| !bindings.is_empty());
-        let selected = self.joined_rows(
-            single_query,
-            select,
-            base_collection,
-            params,
-            ctx,
-            validate_let,
-        )?;
+        let selected = self.joined_rows(single_query, select, base_collection, params, ctx)?;
         let rows = window.apply(
             selected.rows,
             select,
@@ -175,15 +167,10 @@ impl Database {
         base_collection: &crate::collection::Collection,
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
-        validate_deferred_let: bool,
     ) -> Result<ScoredSelect> {
-        let (analysis, post_join_filters) = self.prepare_join_filters(
-            &mut query,
-            base_collection,
-            select,
-            params,
-            validate_deferred_let,
-        )?;
+        let (analysis, filters) = Self::prepare_join_pushdown(&mut query, params)?;
+        let post_join_filters =
+            self.bind_post_join_text_matches(base_collection, select, filters)?;
         let row_budget = Self::join_row_budget(select, &post_join_filters);
         // A RIGHT or FULL join tells an unmatched joined point only against
         // every base row, so it reads them all at once.
@@ -225,7 +212,9 @@ impl Database {
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<ScoredSelect> {
         query.select.limit = Some(u64::try_from(fetch).unwrap_or(u64::MAX));
-        crate::velesql::QueryValidator::validate(query)?;
+        // Part of a statement checked whole: its columns, window and LET are
+        // set apart, which adds no predicate.
+        debug_assert!(crate::velesql::ensure_runnable(query).is_ok());
         collection.execute_select_in_context(query, params, ctx)
     }
 
@@ -245,14 +234,12 @@ impl Database {
         for join in &select.joins {
             // Each join side is filtered by the pushed predicates on ITS
             // columns only: another side's predicate would empty its store.
-            let sides = crate::collection::search::query::pushdown::extract_join_tables(
-                std::slice::from_ref(join),
-            );
+            let sides = pushdown::extract_join_tables(std::slice::from_ref(join));
             let pushed: Vec<crate::velesql::Condition> = plan
                 .analysis
                 .column_store_filters
                 .iter()
-                .filter(|c| crate::collection::search::query::pushdown::reads_only(c, &sides))
+                .filter(|c| pushdown::reads_only(c, &sides))
                 .cloned()
                 .collect();
             let step = JoinStep {
@@ -280,73 +267,37 @@ impl Database {
         Ok(results)
     }
 
-    /// Prepare the predicates for each side and validate any LET that will run
-    /// on the joined rows against the same base query that normally checks it.
-    fn prepare_join_filters(
-        &self,
-        query: &mut crate::velesql::Query,
-        base: &crate::collection::Collection,
-        select: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-        validate_deferred_let: bool,
-    ) -> Result<(
-        crate::collection::search::query::pushdown::PushdownAnalysis,
-        Vec<crate::velesql::Condition>,
-    )> {
-        let (analysis, filters) = Self::prepare_join_pushdown(query, params)?;
-        if validate_deferred_let {
-            crate::collection::Collection::validate_deferred_let(&query.select, params)?;
-        }
-        let filters = self.bind_post_join_text_matches(base, select, filters)?;
-        Ok((analysis, filters))
-    }
-
-    /// Resolves which side each text `MATCH` reads
-    /// ([`Self::resolve_join_text_matches`]) and the WHERE parameters, runs
-    /// pushdown analysis, and strips from the base query every predicate the
-    /// joined rows answer
-    /// ([`PushdownAnalysis::joined_row_filters`]).
-    ///
-    /// [`PushdownAnalysis::joined_row_filters`]: crate::collection::search::query::pushdown::PushdownAnalysis::joined_row_filters
+    /// Splits the WHERE of `query` between its base read and the joined rows
+    /// (`velesql::join_where`, the split its refusals were decided on), and
+    /// clears its JOINs: `query` is left as the base read, and the predicates
+    /// the joined rows answer are returned with the analysis that pushes the
+    /// one-sided ones below their INNER join.
     ///
     /// All sides and retries read the same bound parameters and `NOW()` instant.
     fn prepare_join_pushdown(
-        single_query: &mut crate::velesql::Query,
+        query: &mut crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<(
-        crate::collection::search::query::pushdown::PushdownAnalysis,
-        Vec<crate::velesql::Condition>,
-    )> {
-        Self::resolve_join_text_matches(&mut single_query.select)?;
-        if let Some(cond) = single_query.select.where_clause.take() {
-            single_query.select.where_clause =
-                Some(crate::velesql::bind_query_condition(&cond, params)?);
-        }
-
-        let analysis = Self::analyze_join_pushdown_for_select(&single_query.select);
-
-        // The base rows are filtered by the predicates on the base collection
-        // only; the rest run on the joined rows (`join_base_rows`). Below a
-        // RIGHT or FULL join a base predicate would hide the base row a joined
-        // point matches, so the whole WHERE holds on the joined rows there.
-        let resolved_where = single_query.select.where_clause.clone();
-        let outer = single_query.select.keeps_unmatched_side_rows();
-        let base = crate::velesql::base_side(&single_query.select).to_string();
-        single_query.select.joins.clear();
-        if outer {
-            single_query.select.where_clause = None;
-            return Ok((analysis, resolved_where.into_iter().collect()));
-        }
-        let joined_row_filters = analysis.joined_row_filters();
-        let base_where = if joined_row_filters.is_empty() {
-            resolved_where
+    ) -> Result<(PushdownAnalysis, Vec<crate::velesql::Condition>)> {
+        let select = &mut query.select;
+        let bound = join_where::resolve_join_text_matches(select)?
+            .map(|condition| crate::velesql::bind_query_condition(&condition, params))
+            .transpose()?;
+        let analysis = join_where::analyze_join_where(select, bound.as_ref());
+        let base = join_where::base_where(select, bound.as_ref(), &analysis);
+        tracing::debug!(
+            column_store = analysis.column_store_filters.len(),
+            graph = analysis.graph_filters.len(),
+            post_join = analysis.post_join_filters.len(),
+            has_pushdown = analysis.has_pushdown(),
+            "JOIN pushdown analysis"
+        );
+        let joined_row_filters = if select.keeps_unmatched_side_rows() {
+            bound.into_iter().collect()
         } else {
-            Self::strip_pushed_conditions(resolved_where.as_ref(), &joined_row_filters)
+            analysis.joined_row_filters()
         };
-        // What stays on the base query reads the base rows, before any join:
-        // a column the FROM side's name qualifies is theirs.
-        single_query.select.where_clause =
-            base_where.map(|condition| crate::velesql::resolve_base_qualifiers(&condition, &base));
+        select.joins.clear();
+        select.where_clause = base;
         Ok((analysis, joined_row_filters))
     }
 
@@ -389,7 +340,7 @@ impl Database {
 struct JoinPlan<'a> {
     /// The SELECT with its original FROM, JOINs and result window.
     select: &'a crate::velesql::SelectStatement,
-    analysis: &'a crate::collection::search::query::pushdown::PushdownAnalysis,
+    analysis: &'a PushdownAnalysis,
     /// The predicates that hold on the joined rows.
     post_join_filters: &'a [crate::velesql::Condition],
     /// Joined rows needed at most.

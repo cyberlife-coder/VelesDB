@@ -60,7 +60,7 @@ impl Collection {
     /// resolved query vectors plus the fusion config, routed to
     /// [`multi_query_search`](Self::multi_query_search). Walks `AND` and
     /// groups only — a `NEAR_FUSED` under `OR`/`NOT` is refused first by
-    /// [`validate_similarity_query_structure`](Self::validate_similarity_query_structure)
+    /// [`validate_vector_predicates`](crate::velesql::validate_vector_predicates)
     /// — and reuses [`bind_vector`](crate::velesql::bind_vector) for each `VectorExpr`.
     pub(crate) fn extract_fused_vectors(
         condition: &Condition,

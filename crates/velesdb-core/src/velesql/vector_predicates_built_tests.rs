@@ -29,7 +29,7 @@ fn test_validate_single_similarity_and_metadata_ok() {
         Box::new(make_similarity_condition()),
         Box::new(make_compare_condition()),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn test_validate_similarity_or_metadata_ok() {
         Box::new(make_similarity_condition()),
         Box::new(make_compare_condition()),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn test_validate_multiple_similarity_with_and_ok() {
         Box::new(make_similarity_condition()),
         Box::new(make_similarity_condition()),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn test_validate_multiple_similarity_with_or_fails() {
         Box::new(make_similarity_condition()),
         Box::new(make_similarity_condition()),
     );
-    let result = Collection::validate_similarity_query_structure(&cond);
+    let result = validate_vector_predicates(&cond);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("OR"));
 }
@@ -74,7 +74,7 @@ fn test_validate_three_similarity_with_and_ok() {
             Box::new(make_similarity_condition()),
         )),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn test_validate_metadata_only_ok() {
         Box::new(make_compare_condition()),
         Box::new(make_compare_condition()),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn test_validate_metadata_or_ok() {
         Box::new(make_compare_condition()),
         Box::new(make_compare_condition()),
     );
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }
 
 fn make_fused_condition() -> Condition {
@@ -121,7 +121,7 @@ fn test_validate_fused_and_sparse_fails() {
         Box::new(make_fused_condition()),
         Box::new(make_sparse_condition()),
     );
-    let result = Collection::validate_similarity_query_structure(&cond);
+    let result = validate_vector_predicates(&cond);
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("NEAR_FUSED"));
 }
@@ -140,7 +140,7 @@ fn test_validate_two_sparse_searches_fail() {
             Box::new(make_sparse_condition()),
         ),
     ] {
-        let err = Collection::validate_similarity_query_structure(&cond).unwrap_err();
+        let err = validate_vector_predicates(&cond).unwrap_err();
         assert!(err.to_string().contains("2 SPARSE_NEAR"), "{err}");
     }
 }
@@ -152,5 +152,5 @@ fn test_validate_one_sparse_search_with_a_dense_one_ok() {
     });
     let cond = Condition::And(Box::new(dense), Box::new(make_sparse_condition()));
 
-    assert!(Collection::validate_similarity_query_structure(&cond).is_ok());
+    assert!(validate_vector_predicates(&cond).is_ok());
 }

@@ -1,5 +1,5 @@
 //! JOIN execution strategies: the lookup and index shortcuts, the generic
-//! hash join, and condition pushdown stripping.
+//! hash join.
 
 use crate::{Error, Result, SearchResult};
 
@@ -119,56 +119,6 @@ impl Database {
             None,
         ));
         left
-    }
-
-    /// Rebuilds a WHERE clause excluding conditions that were pushed down.
-    ///
-    /// Walks the condition tree and removes conditions present in the `pushed` set.
-    /// For AND nodes, removes pushed children and collapses single-child ANDs.
-    /// Returns `None` if all conditions were pushed.
-    pub(super) fn strip_pushed_conditions(
-        where_clause: Option<&crate::velesql::Condition>,
-        pushed: &[crate::velesql::Condition],
-    ) -> Option<crate::velesql::Condition> {
-        let condition = where_clause?;
-        if pushed.iter().any(|p| p == condition) {
-            return None;
-        }
-        Self::strip_condition_recursive(condition, pushed)
-    }
-
-    /// Recursively strips pushed conditions from a condition tree.
-    fn strip_condition_recursive(
-        condition: &crate::velesql::Condition,
-        pushed: &[crate::velesql::Condition],
-    ) -> Option<crate::velesql::Condition> {
-        use crate::velesql::Condition as C;
-        match condition {
-            C::And(left, right) => {
-                let l = if pushed.iter().any(|p| p == left.as_ref()) {
-                    None
-                } else {
-                    Self::strip_condition_recursive(left, pushed)
-                };
-                let r = if pushed.iter().any(|p| p == right.as_ref()) {
-                    None
-                } else {
-                    Self::strip_condition_recursive(right, pushed)
-                };
-                match (l, r) {
-                    (Some(l), Some(r)) => Some(C::And(Box::new(l), Box::new(r))),
-                    (Some(c), None) | (None, Some(c)) => Some(c),
-                    (None, None) => None,
-                }
-            }
-            // Pushdown analysis classifies a group's inside, so a group is
-            // stripped through, not kept whole.
-            C::Group(inner) if !pushed.iter().any(|p| p == inner.as_ref()) => {
-                Self::strip_condition_recursive(inner, pushed).map(|kept| C::Group(Box::new(kept)))
-            }
-            C::Group(_) => None,
-            _ => Some(condition.clone()),
-        }
     }
 
     /// Executes a single JOIN using the optimal strategy: lookup, filtered, or full.
