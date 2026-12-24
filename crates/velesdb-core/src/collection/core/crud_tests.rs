@@ -1173,7 +1173,7 @@ fn test_phase2_does_not_skip_with_sparse_vectors() {
 
 /// Issue #425: BM25 skip in bulk path must still index text when payloads exist.
 ///
-/// Regression: the bulk path's BM25 update (`apply_payload_effects`)
+/// Regression: the bulk path's BM25 update (`apply_payload_text`)
 /// must NOT be skipped when at least one point has a payload containing text.
 #[test]
 fn test_bulk_bm25_skip_does_not_lose_text() {

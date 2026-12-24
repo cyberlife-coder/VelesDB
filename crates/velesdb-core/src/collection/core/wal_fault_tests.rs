@@ -200,6 +200,11 @@ fn posted(collection: &Collection, term: u32) -> Vec<u64> {
     ids
 }
 
+/// The BM25 change of a write that gives `id` the text `text`.
+fn add_text(collection: &Collection, id: u64, text: &str) {
+    collection.change_text_index(&collection.text_wal_shared(), &[(id, text.to_owned())], &[]);
+}
+
 /// A BM25 change whose WAL append fails leaves nothing in `bm25.wal`: the
 /// index holds the change all the same, from the payloads it was made for,
 /// and the WAL takes the next one.
@@ -208,17 +213,17 @@ fn a_bm25_change_whose_wal_append_fails_leaves_the_wal_as_it_was() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let wal = dir.path().join("bm25.wal");
     let collection = vectors(dir.path());
-    collection.change_text_index(&[(1, "alpha".to_owned())], &[]);
+    add_text(&collection, 1, "alpha");
     let acknowledged = len(&wal);
     assert!(acknowledged > 0, "premise: the WAL holds the change");
 
     let flush = fault::fail_next_flush_after(BM25_WAL, 5);
-    collection.change_text_index(&[(2, "beta".to_owned())], &[]);
+    add_text(&collection, 2, "beta");
     drop(flush);
 
     assert_eq!(len(&wal), acknowledged, "no fragment is left in the WAL");
     assert_eq!(collection.storage.text_index.len(), 2);
-    collection.change_text_index(&[(3, "gamma".to_owned())], &[]);
+    add_text(&collection, 3, "gamma");
     assert!(len(&wal) > acknowledged, "the WAL takes appends");
     assert_eq!(collection.storage.text_index.len(), 3);
 }
@@ -231,21 +236,21 @@ fn a_bm25_wal_that_could_not_be_cut_back_takes_changes_again_after_a_flush() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let wal = dir.path().join("bm25.wal");
     let collection = vectors(dir.path());
-    collection.change_text_index(&[(1, "alpha".to_owned())], &[]);
+    add_text(&collection, 1, "alpha");
 
     let rollbacks = fault::fail_rollbacks(BM25_WAL);
     let fsync = fault::fail_next_fsync(BM25_WAL);
-    collection.change_text_index(&[(2, "beta".to_owned())], &[]);
+    add_text(&collection, 2, "beta");
     drop(fsync);
     let refused = len(&wal);
-    collection.change_text_index(&[(3, "gamma".to_owned())], &[]);
+    add_text(&collection, 3, "gamma");
     assert_eq!(len(&wal), refused, "the file may hold the failed append");
 
     collection
         .flush_full()
         .expect("test: snapshot, WAL emptied");
     assert_eq!(len(&wal), 0);
-    collection.change_text_index(&[(4, "delta".to_owned())], &[]);
+    add_text(&collection, 4, "delta");
     assert!(len(&wal) > 0, "an emptied WAL takes the change");
     drop(rollbacks);
     assert_eq!(collection.storage.text_index.len(), 4);

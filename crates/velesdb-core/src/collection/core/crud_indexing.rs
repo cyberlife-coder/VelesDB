@@ -132,41 +132,22 @@ impl Collection {
         self.apply_range_index_changes(changes);
     }
 
-    /// The payload-derived state a batch of payload writes changes beyond its
-    /// storage guard: the persisted column histograms, then BM25 — the one
-    /// routine every write path runs (the vector upsert, the metadata upsert,
-    /// both bulk paths and the node-payload write), so a payload written by
+    /// The histogram half of what a batch of payload writes changes beyond
+    /// its storage guard; BM25 is the other ([`Self::apply_payload_text`]).
+    /// Every write path runs both — the vector upsert, the metadata upsert,
+    /// both bulk paths and the node-payload write — so a payload written by
     /// any of them is counted and searchable alike. The secondary, label and
-    /// range indexes are not: each path maintains them under its payload
-    /// write guard ([`Self::index_payload_writes`]).
+    /// range indexes are not among them: each path maintains them under its
+    /// payload write guard ([`Self::index_payload_writes`]).
     ///
     /// `writes` is each write's `(id, payload stored)` in batch order, `None`
     /// for a write that deleted the payload; `old_payloads` is positional, the
     /// pre-batch payload of each id's first occurrence and `None` for a repeat
-    /// (what `row_reads::old_payloads` returns). The caller has stored and synced
-    /// the payloads, so the BM25 WAL never leads payload durability.
+    /// (what `row_reads::old_payloads` returns).
     ///
-    /// The histograms count only each id's last write (Bug #47) in one
-    /// decrement-and-increment cycle (Bug #49). BM25 appends the batch to
-    /// its WAL under one durability barrier (#389, #1797), then changes in
-    /// memory — see [`Self::classify_text_mutations`] for which writes add,
-    /// remove or do nothing. A batch that stores and replaces no payload reads no
-    /// statistics file, and one that stores no payload into an empty index
-    /// skips BM25 without classifying it.
-    pub(super) fn apply_payload_effects(
-        &self,
-        writes: &[(u64, Option<&Value>)],
-        old_payloads: &[Option<Value>],
-    ) {
-        self.apply_payload_histograms(writes, old_payloads);
-        self.apply_payload_text(writes, old_payloads, |adds, removes| {
-            self.change_text_index(adds, removes);
-        });
-    }
-
-    /// The histogram half of [`Self::apply_payload_effects`]: each id's last
-    /// write counted, in one decrement-and-increment cycle; a batch that
-    /// stores and replaces no payload reads no statistics file.
+    /// Only each id's last write counts (Bug #47), in one
+    /// decrement-and-increment cycle (Bug #49); a batch that stores and
+    /// replaces no payload reads no statistics file.
     ///
     /// LOCK ORDER: stats_io_mutex(12), with no other collection lock held.
     pub(super) fn apply_payload_histograms(
@@ -185,11 +166,12 @@ impl Collection {
         }
     }
 
-    /// The BM25 half of [`Self::apply_payload_effects`]: the batch's adds and
-    /// removes ([`Self::classify_text_mutations`]) handed to `change` — the
-    /// change a write makes under the guard it holds — unless there are
-    /// none; a batch that stores no payload into an empty index skips it
-    /// without classifying it.
+    /// The BM25 half ([`Self::apply_payload_histograms`]): the batch's adds
+    /// and removes ([`Self::classify_text_mutations`]) handed to `change` —
+    /// [`RowStores::change_text_index`](super::size::RowStores::change_text_index),
+    /// under the locks the payloads were stored and synced under — unless
+    /// there are none; a batch that stores no payload into an empty index
+    /// skips it without classifying it.
     pub(super) fn apply_payload_text(
         &self,
         writes: &[(u64, Option<&Value>)],
@@ -207,29 +189,10 @@ impl Collection {
         }
     }
 
-    /// Appends `adds` and `removes` to the BM25 WAL under one barrier, then
-    /// applies them in memory — WAL-before-apply — holding `text_wal` shared
-    /// across both, so the BM25 snapshot `flush_full` takes cannot fall
-    /// between them: a change is in the snapshot, or in the WAL that
-    /// survives its truncate (`Collection::flush_bm25_index`).
-    ///
-    /// A WAL that refuses the batch — an open, write, flush or fsync failure
-    /// — is logged and refuses nothing else: the payloads are stored, the
-    /// index changes in memory as they did, and an open that finds the WAL
-    /// without the change makes it from them (`bm25_coverage.rs`).
-    ///
-    /// LOCK ORDER: text_wal(1a, shared), with no collection lock held;
-    /// nothing is taken under it but the BM25 index's own locks.
-    pub(super) fn change_text_index(&self, adds: &[(u64, String)], removes: &[u64]) {
-        let ordered = self.text_wal_shared();
-        self.change_text_index_ordered(&ordered, adds, removes);
-    }
-
     /// `text_wal` taken shared: what every BM25 change holds across its WAL
-    /// append and its in-memory apply ([`Self::change_text_index`]), and what
-    /// a delete takes before its node locks and storage guards, so that it
-    /// never waits for a BM25 snapshot holding them
-    /// ([`Self::change_text_index_ordered`]).
+    /// append and its in-memory apply ([`Self::change_text_index`]). A row
+    /// write and a delete take it before their node locks and storage guards,
+    /// so that they never wait for a BM25 snapshot holding them.
     ///
     /// LOCK ORDER: text_wal(1a), taken with no collection lock held — which
     /// a unit test checks here, on every BM25 change and delete it drives.
@@ -246,17 +209,28 @@ impl Collection {
         self.storage.text_wal.read()
     }
 
-    /// [`Self::change_text_index`] under the `text_wal` guard the caller
-    /// already holds — a delete, which takes it first and keeps it across
-    /// its storage writes. Taking it again here could deadlock: a snapshot
-    /// queued for the exclusive guard parks every new shared taker.
-    pub(super) fn change_text_index_ordered(
+    /// Appends `adds` and `removes` to the BM25 WAL under one barrier, then
+    /// applies them in memory — WAL-before-apply — under the `text_wal` guard
+    /// the caller took before its node locks, so the BM25 snapshot
+    /// `flush_full` takes cannot fall between them: a change is in the
+    /// snapshot, or in the WAL that survives its truncate
+    /// (`Collection::flush_bm25_index`). Taking the guard again here could
+    /// deadlock: a snapshot queued for it parks every new shared taker.
+    ///
+    /// A WAL that refuses the batch — an open, write, flush or fsync failure
+    /// — is logged and refuses nothing else: the payloads are stored, the
+    /// index changes in memory as they did, and an open that finds the WAL
+    /// without the change makes it from them (`bm25_coverage.rs`).
+    ///
+    /// LOCK ORDER: text_wal(1a, shared, the caller's); nothing is taken here
+    /// but the BM25 index's own locks.
+    pub(super) fn change_text_index(
         &self,
-        ordered: &TextWalShared<'_>,
+        text_wal: &TextWalShared<'_>,
         adds: &[(u64, String)],
         removes: &[u64],
     ) {
-        if let Err(error) = self.append_text_batch_to_wal(ordered, adds, removes) {
+        if let Err(error) = self.append_text_batch_to_wal(text_wal, adds, removes) {
             tracing::warn!(
                 %error,
                 collection = %self.storage.path.display(),
@@ -331,11 +305,11 @@ impl Collection {
     }
 
     /// Writes the whole batch to the BM25 WAL under one durability barrier,
-    /// through the WAL's append lock (`ordered` holds its appender): the
+    /// through the WAL's append lock (`text_wal` holds its appender): the
     /// batch is in the file whole, or the file is as it was.
     pub(super) fn append_text_batch_to_wal(
         &self,
-        ordered: &TextWalShared<'_>,
+        text_wal: &TextWalShared<'_>,
         adds: &[(u64, String)],
         removes: &[u64],
     ) -> Result<()> {
@@ -349,7 +323,7 @@ impl Collection {
             .chain(removes.iter().map(|id| WalOp::Remove { id: *id }))
             .collect();
         wal_append_batch(
-            &mut ordered.lock(),
+            &mut text_wal.lock(),
             &wal_path_for_bm25(&self.storage.path),
             &ops,
         )

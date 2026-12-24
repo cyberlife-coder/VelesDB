@@ -511,8 +511,8 @@ impl Collection {
     /// lazy-training state, so points run sequentially under one cache
     /// guard. The secondary, label and range indexes are not phase-2 work:
     /// `write_payloads` updates them under the payload lock; nor
-    /// are BM25 and the histograms, which [`Self::apply_payload_effects`]
-    /// updates for the batch.
+    /// is BM25, changed under the row write's locks, or the histograms
+    /// ([`Self::apply_payload_histograms`]).
     fn per_point_updates(&self, points: &[Point], storage_mode: StorageMode) {
         if !matches!(storage_mode, StorageMode::ProductQuantization) {
             return;
@@ -591,52 +591,66 @@ impl Collection {
     /// [`Self::upsert_metadata`] on a vector collection: replaces the
     /// payloads of points that store a vector, after refusing a batch that
     /// carries one (it writes none) and the runtime limits.
-    /// The payload effects (histograms, BM25) follow the stored payloads
-    /// once the guards are released, as on the vector upsert path.
+    ///
+    /// A row write ([`Self::write_rows`]) of one store: the batch's payloads
+    /// and its BM25 change are made under one hold of `text_wal` and of the
+    /// node locks, and the whole batch is refused, before anything is
+    /// written, when one id stores no vector — a payload there would be no
+    /// row. Every write that may remove a vector takes those locks first, so
+    /// that stays true while the payloads are stored. A refused write stored
+    /// nothing. No vector guard is taken: a vector write or a search never
+    /// waits for this write's store and sync. The histograms follow once the
+    /// locks are released.
     fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<(Report, ())> {
         let name = self.storage.config.read().name.clone();
         if points.iter().any(|point| !point.vector.is_empty()) {
             return Err(crate::Error::VectorNotAllowed(name));
         }
         self.enforce_upsert_limits(points)?;
-        let old_payloads = self.store_metadata_rows(&name, points)?;
-        self.apply_payload_effects(&payload_writes(points), &old_payloads);
+        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
+        let writes = payload_writes(points);
+        let old_payloads = self.write_rows(RowUniverse::Vectors, &ids, |stores| {
+            #[cfg(test)]
+            super::write_hooks::after_node_membership();
+            let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
+            if !ids.iter().all(stores_vector) {
+                return Err(crate::Error::VectorRequired(name));
+            }
+            let old_payloads = stores.payloads(&ids, StoreEffect::StoresOrRemoves, |storage| {
+                self.store_row_payloads(points, storage)
+            })?;
+            self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
+                stores.change_text_index(adds, removes);
+            });
+            Ok(old_payloads)
+        })?;
+        self.apply_payload_histograms(&writes, &old_payloads);
         self.bump_generation_with_mirror_upserts(points);
         Ok((Report::Upserted(points.len()), ()))
     }
 
-    /// Stores the payloads of a batch of the rows of the vector collection
-    /// `name` and brings the secondary, label and range indexes in line with
-    /// them; returns each point's pre-batch payload ([`old_payloads`]),
-    /// for the histograms. A point without a payload deletes the stored one.
-    /// The whole batch is refused, before anything is written, when one id
-    /// stores no vector ([`Self::write_payloads_of_vector_rows`]). A refused
-    /// write stored nothing and leaves the indexes as they are.
-    ///
-    /// LOCK ORDER: node_locks(1c) → payload_storage(3) → as
-    /// [`Self::index_payload_writes`]; the payload log's sync runs under
-    /// `payload_storage`.
-    fn store_metadata_rows(
+    /// Stores the payloads of `points` in `storage` and brings the secondary,
+    /// label and range indexes in line with them; returns each point's
+    /// pre-batch payload ([`old_payloads`]). A point without a payload
+    /// deletes the stored one. A refused write leaves the indexes as they
+    /// are.
+    fn store_row_payloads(
         &self,
-        name: &str,
         points: &[Point],
+        storage: &mut LogPayloadStorage,
     ) -> Result<Vec<Option<serde_json::Value>>> {
-        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
-        self.write_payloads_of_vector_rows(name, &ids, |payload_storage| {
-            // Bug #46: only the first occurrence of an id reads its pre-batch
-            // payload; a repeat gets `None`, so the histograms decrement it
-            // once and the indexes resolve it to the batch's own previous
-            // occurrence (`payload_changes`).
-            let old_payloads = old_payloads(points.iter().map(|p| p.id), payload_storage)?;
-            // Last-writer-wins deduped, under one barrier.
-            let dedup_map = Self::build_dedup_map(points);
-            Self::write_deduped_payloads(points, payload_storage, &dedup_map)?;
-            self.index_payload_writes(
-                points.iter().map(|p| (p.id, p.payload.as_ref())),
-                &old_payloads,
-            );
-            Ok(old_payloads)
-        })
+        // Bug #46: only the first occurrence of an id reads its pre-batch
+        // payload; a repeat gets `None`, so the histograms decrement it
+        // once and the indexes resolve it to the batch's own previous
+        // occurrence (`payload_changes`).
+        let old_payloads = old_payloads(points.iter().map(|p| p.id), storage)?;
+        // Last-writer-wins deduped, under one barrier.
+        Self::write_deduped_payloads(points, storage, &Self::build_dedup_map(points))?;
+        self.index_payload_writes(
+            points.iter().map(|p| (p.id, p.payload.as_ref())),
+            &old_payloads,
+        );
+        Ok(old_payloads)
     }
 }
 

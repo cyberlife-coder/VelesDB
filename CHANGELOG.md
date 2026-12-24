@@ -3116,6 +3116,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The text of a row follows its payload when its payload alone is written**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before,
+  as in 8.2.0: `upsert_metadata` on a vector collection stored the payloads,
+  let go of the row, and changed the text index afterwards. Two such writes
+  of one row could change the text in the other order, and a text search
+  then found the row by a payload it no longer had, across restarts; a
+  whole flush could fall in between, after which a refusal of the text log,
+  or a stop, lost the text of an acknowledged write. After: the payloads and
+  their text are changed under one hold of the row, as every other write of
+  a row does. A payload write waits for a flush that is writing the
+  snapshot of the text index before it stores, not after.
+
 - **A payload the disk fails to read is not taken for an absent one** (core,
   REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before, as in
   8.2.0: `CREATE INDEX` answered success with the rows it could not read

@@ -1,8 +1,7 @@
 //! A vector collection's rows are its vectors (`RowUniverse::Vectors`): no
 //! row write stores a payload for an id without one — `upsert_metadata`
-//! checks it under the id's node lock
-//! (`Collection::write_payloads_where_vectors`), and an upsert, bulk or not,
-//! stores both under those locks (`Collection::write_rows`), against a
+//! checks it under the id's node lock, and an upsert, bulk or not, stores
+//! both under those locks (`Collection::write_rows`), against a
 //! delete racing them — and no read reaches what an earlier version stored there — a
 //! payload `upsert_metadata` wrote without a vector, with its BM25 document
 //! and sparse vectors — which stays on disk, unreachable, until a delete of
@@ -39,15 +38,16 @@ fn sparse(weight: f32) -> SparseVector {
 /// payload there without a vector: the payload, its BM25 document and its
 /// histogram counts — and sparse vectors, which a bulk write could add.
 fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
-    collection
-        .write_payloads_beside_vectors(
-            RowUniverse::Vectors,
-            &[id],
-            StoreEffect::Stores,
-            |_, storage| storage.store(id, payload),
-        )
-        .expect("test: legacy payload");
-    collection.apply_payload_effects(&[(id, Some(payload))], &[None]);
+    let (writes, before) = ([(id, Some(payload))], [None]);
+    collection.write_rows(RowUniverse::Vectors, &[id], |stores| {
+        stores
+            .payloads(&[id], StoreEffect::Stores, |log| log.store(id, payload))
+            .expect("test: legacy payload");
+        collection.apply_payload_text(&writes, &before, |adds, removes| {
+            stores.change_text_index(adds, removes);
+        });
+    });
+    collection.apply_payload_histograms(&writes, &before);
     collection
         .apply_sparse_batch_upsert([Point::sparse_only(id, sparse(10.0), None)].iter())
         .expect("test: legacy sparse vector");

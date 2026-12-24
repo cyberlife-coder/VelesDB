@@ -480,17 +480,16 @@ collection lock, and no thread holding one waits on the global pool
 
 `text_wal` (1a) is taken shared by every BM25 change, across its WAL append
 and its in-memory apply, always with no collection lock held
-(`Collection::text_wal_shared` checks it in every unit test): by a write's
-payload effects once its storage guards are released; by every row write
-and by a delete before their node locks and storage guards (1c, 2, 3, 4, 7,
-9), which they take under it and release before they release `text_wal`
-(`Collection::write_rows`). `flush_full` takes it exclusively, holding no
-other collection lock, across the payload log position it records (read
-under `payload_storage`, 3, released at once), the BM25 snapshot and the WAL
-truncate. So a write waiting for that snapshot holds no guard a reader or
-another writer waits on. Nothing else is taken while it is held but what a
-row write or a delete takes after it, that read, and the BM25 index's own
-locks.
+(`Collection::text_wal_shared` checks it in every unit test): by every row
+write and by a delete before their node locks and storage guards (1c, 2, 3,
+4, 7, 9), which they take under it and release before they release
+`text_wal` (`Collection::write_rows`). `flush_full` takes it exclusively,
+holding no other collection lock, across the payload log position it records
+(read under `payload_storage`, 3, released at once), the BM25 snapshot and
+the WAL truncate. So a write waiting for that snapshot holds no guard a
+reader or another writer waits on. Nothing else is taken while it is held
+but what a row write or a delete takes after it, that read, and the BM25
+index's own locks.
 
 `edge_wal_lock` (3b) has these acquisition patterns:
 
@@ -723,10 +722,9 @@ coverage marker records. So every change holds
 `text_wal` shared across its append and its apply
 (`Collection::change_text_index`), always taken with no other collection
 lock held (`Collection::text_wal_shared` checks it in every unit test): a
-payload write's effects take it once their storage guards are released; a
-row write and a delete take it first, before their node
-locks and storage write guards (1c, 2, 3, 4, 7), and hold it through their
-BM25 change (`Collection::change_text_index_ordered`). `flush_full` holds it
+row write — of payloads alone too — and a delete take it first, before
+their node locks and storage write guards (1c, 2, 3, 4, 7), and hold it
+through their BM25 change. `flush_full` holds it
 exclusively, with no other collection lock, from the serialization through
 the truncate (`Collection::flush_bm25_index`): a change lands wholly before
 the snapshot, which holds it, or wholly after the truncate, in the WAL.
@@ -830,10 +828,11 @@ the DML writes that run through them, on every kind of collection — takes
 `text_wal` (1a) shared, then the node locks of its ids, and holds both
 across its payload store, its vector store (payloads first), its sparse
 vectors and its BM25 change (`Collection::write_rows`); on a vector
-collection a payload write to its rows alone (`upsert_metadata`) checks
-that its ids store vectors through the vector store's shared id index under
-those locks (`Collection::write_payloads_where_vectors`); and a delete takes
-them before its storage guards. So a delete of an id lands wholly before or
+collection a row write of payloads alone (`upsert_metadata`) checks that its
+ids store vectors through the vector store's shared id index under those
+locks, and changes its BM25 documents under them
+(`two_payload_writes_of_a_row_leave_its_text_as_its_payload`); and a delete
+takes them before its storage guards. So a delete of an id lands wholly before or
 after a write of it — the row keeps its vector, its payload and its sparse
 vectors or loses them all, and its BM25 document follows whichever came last
 (`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no

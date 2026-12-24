@@ -183,8 +183,7 @@ impl Collection {
     /// created, so a pre-existing (non-BM25) collection reopened by
     /// newer code does not gain a spurious empty snapshot.
     ///
-    /// LOCK ORDER: text_wal(1a, exclusive) → payload_storage(3, read),
-    /// released.
+    /// LOCK ORDER: text_wal(1a, exclusive) → payload_storage(3, read), released.
     pub(super) fn flush_bm25_index(&self) -> Result<()> {
         if self.storage.text_index.is_empty() {
             return Ok(());

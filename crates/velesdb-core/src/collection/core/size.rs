@@ -28,9 +28,8 @@
 //!   writes that run through them — stores its payloads then its vectors,
 //!   and makes its BM25 change and its sparse change, under the node locks
 //!   of its ids — as a row write does on every kind of collection
-//!   ([`Collection::write_rows`]); a payload write to its rows alone —
-//!   `upsert_metadata` ([`Collection::write_payloads_where_vectors`]) —
-//!   checks, under those locks, that each id stores a vector; and every
+//!   ([`Collection::write_rows`]); one of payloads alone — `upsert_metadata`
+//!   — checks, under those locks, that each id stores a vector; and every
 //!   write that may remove one — a delete — takes them first. So a delete
 //!   lands wholly before or after a write of the same id: a row keeps both
 //!   its vector and its payload or loses both, and a payload stored belongs
@@ -255,63 +254,6 @@ impl Collection {
         written
     }
 
-    /// The payload write on a vector collection's rows alone: refuses,
-    /// before writing anything, a batch naming an id that stores no vector —
-    /// a payload there would be no row — holding the node locks of `ids`
-    /// from that check through `write` ([`Self::write_payloads_where_vectors`]).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::VectorRequired`](crate::Error::VectorRequired), naming the
-    /// collection `name`, when an id stores no vector; else `write`'s error.
-    ///
-    /// LOCK ORDER: node_locks(1c) → payload_storage(3) → what `write` takes.
-    pub(crate) fn write_payloads_of_vector_rows<T>(
-        &self,
-        name: &str,
-        ids: &[u64],
-        write: impl FnOnce(&mut LogPayloadStorage) -> crate::error::Result<T>,
-    ) -> crate::error::Result<T> {
-        self.write_payloads_where_vectors(ids, |stores_vector, payloads| {
-            if !ids.iter().all(|&id| stores_vector(id)) {
-                return Err(crate::Error::VectorRequired(name.to_string()));
-            }
-            write(payloads)
-        })
-    }
-
-    /// How a payload is written to a vector collection's rows apart from
-    /// their vectors — `upsert_metadata`; an upsert writes its payloads
-    /// through [`RowStores::payloads`], beside the vectors of the same call,
-    /// without this check. Under the node locks of `ids`, `write`
-    /// gets whether each id stores a vector — read through the vector store's shared id index, no vector
-    /// guard taken — and stores a payload only where one does, so the
-    /// payload belongs to a row. Every write that may remove a vector of a
-    /// vector collection takes the locks of its ids first
-    /// ([`Self::write_vector_store`], [`Self::write_both_stores`]), so the
-    /// answer stays true while `write` stores. A vector write or a search
-    /// never waits for this write's store and sync. A vector collection's
-    /// size counts its vectors, so nothing moves it.
-    ///
-    /// [`Self::write_payloads_of_vector_rows`] refuses a batch naming an id
-    /// without a vector.
-    ///
-    /// LOCK ORDER: node_locks(1c) → payload_storage(3) → what `write` takes.
-    pub(crate) fn write_payloads_where_vectors<T>(
-        &self,
-        ids: &[u64],
-        write: impl FnOnce(&dyn Fn(u64) -> bool, &mut LogPayloadStorage) -> T,
-    ) -> T {
-        let _nodes = self.storage.node_locks.lock(&distinct(ids));
-        #[cfg(test)]
-        super::write_hooks::after_node_membership();
-        let stores_vector = |id: u64| self.storage.held_vector_ids.contains(id);
-        let mut payloads = self.storage.payload_storage.write();
-        let written = write(&stores_vector, &mut payloads);
-        drop(payloads);
-        written
-    }
-
     /// Runs `write` on the payload store under its write guard and moves the
     /// size by what it changed; `rows` are the collection's
     /// ([`Collection::row_universe`], read by the caller before it takes any
@@ -400,8 +342,8 @@ impl Collection {
     /// removes. It holds the node locks of its ids too: on a graph, so no
     /// write measuring against one store's membership of them runs
     /// meanwhile; on a vector collection, so no payload write that checked
-    /// they store vectors ([`Self::write_payloads_of_vector_rows`]) runs
-    /// meanwhile; on every kind, so no row write of them
+    /// they store vectors (`upsert_metadata`) runs meanwhile; on every kind,
+    /// so no row write of them
     /// ([`Self::write_rows`]) runs between its stores and its sparse
     /// vectors.
     ///
@@ -528,11 +470,11 @@ impl RowStores<'_> {
     }
 
     /// Applies the write's BM25 change under the `text_wal` guard this holds
-    /// ([`Collection::change_text_index_ordered`]), so a delete of one of its
+    /// ([`Collection::change_text_index`]), so a delete of one of its
     /// ids sees the document added or not at all.
     pub(crate) fn change_text_index(&self, adds: &[(u64, String)], removes: &[u64]) {
         self.collection
-            .change_text_index_ordered(&self.text_wal, adds, removes);
+            .change_text_index(&self.text_wal, adds, removes);
     }
 }
 

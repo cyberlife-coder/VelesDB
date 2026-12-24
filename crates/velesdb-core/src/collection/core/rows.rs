@@ -14,7 +14,7 @@
 //! payload write, which never touches the vector store — a zero-length vector
 //! must not reach storage or the HNSW index of a graph without embeddings.
 //! Both writes run the same payload effects (BM25, histograms:
-//! `Collection::apply_payload_effects`), and both store the sparse vectors a
+//! `Collection::apply_payload_histograms`), and both store the sparse vectors a
 //! row carries, which are independent of its dense one. Every write entry
 //! point of a graph — `upsert`, `write_back`, `upsert_bulk`,
 //! `upsert_bulk_from_raw`, `upsert_metadata`, streaming (which drains through

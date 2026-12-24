@@ -351,7 +351,7 @@ impl Collection {
     ) -> Result<()> {
         let mut steps = RunToEnd::new("delete");
         if steps.run("payload storage", payloads) {
-            self.change_text_index_ordered(text_wal, &[], ids);
+            self.change_text_index(text_wal, &[], ids);
             self.unindex_deleted(ids, old_payloads);
         }
         steps.run("sparse indexes", self.delete_from_sparse_indexes(ids));
