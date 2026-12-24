@@ -41,7 +41,7 @@ pub(crate) struct PowerCut(PathBuf);
 pub(crate) fn watch(dir: &Path) -> PowerCut {
     let mut disks = HashMap::new();
     for (path, inode) in files(dir) {
-        let durable = std::fs::read(path).expect("test: a file");
+        let durable = did(std::fs::read(path));
         let disk = Disk {
             seen: durable.len() as u64,
             durable,
@@ -53,12 +53,18 @@ pub(crate) fn watch(dir: &Path) -> PowerCut {
     PowerCut(dir.to_path_buf())
 }
 
+/// What a step of the recording gave: one that fails fails the test.
+#[track_caller]
+fn did<T, E: std::fmt::Debug>(step: std::result::Result<T, E>) -> T {
+    step.unwrap_or_else(|error| panic!("test: the power-cut recording: {error:?}"))
+}
+
 /// The files of `dir`, with their inodes.
 fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
-    let entries = std::fs::read_dir(dir).expect("test: the directory");
+    let entries = did(std::fs::read_dir(dir));
     let entry = |entry: std::io::Result<std::fs::DirEntry>| {
-        let entry = entry.expect("test: an entry");
-        let metadata = entry.metadata().expect("test: metadata");
+        let entry = did(entry);
+        let metadata = did(entry.metadata());
         (metadata.is_file()).then(|| (entry.path(), metadata.ino()))
     };
     entries.filter_map(entry).collect()
@@ -73,15 +79,15 @@ impl Drop for PowerCut {
 impl PowerCut {
     /// The directory as a power cut leaves it now.
     pub(crate) fn now(&self) -> tempfile::TempDir {
-        let copy = tempfile::tempdir().expect("test: temp dir");
+        let copy = did(tempfile::tempdir());
         for (path, inode) in files(&self.0) {
-            let to = copy.path().join(path.file_name().expect("test: a name"));
+            let to = copy.path().join(did(path.file_name().ok_or("no name")));
             let log = path.extension().is_some_and(|e| e == "wal" || e == "log");
             let bytes = match on_disk(inode).filter(|_| log) {
                 Some(durable) => durable,
-                None => std::fs::read(path).expect("test: a file"),
+                None => did(std::fs::read(path)),
             };
-            std::fs::write(to, bytes).expect("test: copy");
+            did(std::fs::write(to, bytes));
         }
         copy
     }
@@ -96,7 +102,7 @@ fn on_disk(inode: u64) -> Option<Vec<u8>> {
 fn record(file: &File, event: impl FnOnce(&mut Disk, u64)) {
     DISKS.with(|disks| {
         if let Some(disks) = disks.borrow_mut().as_mut() {
-            let metadata = file.metadata().expect("test: metadata");
+            let metadata = did(file.metadata());
             event(disks.entry(metadata.ino()).or_default(), metadata.len());
         }
     });
@@ -111,20 +117,18 @@ pub(crate) fn synced(file: &File, ok: bool) {
         if !ok {
             return;
         }
-        disk.durable
-            .resize(usize::try_from(len).expect("test: small"), 0);
+        disk.durable.resize(did(usize::try_from(len)), 0);
         for range in written {
-            let small = |at| usize::try_from(at).expect("test: small");
+            let small = |at| did(usize::try_from(at));
             let bytes = small(range.start)..small(range.end.min(len));
-            file.read_exact_at(&mut disk.durable[bytes], range.start)
-                .expect("test: read back");
+            did(file.read_exact_at(&mut disk.durable[bytes], range.start));
         }
     });
 }
 
 /// [`synced`] of the log at `path`, whose handle may not read.
 pub(crate) fn synced_at(path: &Path, ok: bool) {
-    synced(&File::open(path).expect("test: the log"), ok);
+    synced(&did(File::open(path)), ok);
 }
 
 /// `file` was cut to `len` bytes.
