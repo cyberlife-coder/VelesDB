@@ -298,4 +298,52 @@ with lizard before quoting it.
 **Status: OPEN.**
 
 ---
+
+## A write spans several logs, with no commit record across them
+
+**Finding.** A write appends to `vectors.wal`, then `payloads.log`, then the
+logs of the indexes its points touch (`sparse[-name].wal`, `bm25.wal`). Each
+append is whole or taken back in its own file. A process stopped between two
+of them leaves the first for the next open, for a write no caller was told
+had succeeded: a row's new vector beside its old payload, or a row without
+the sparse vectors it came with, which nothing on disk tells from a row that
+has none.
+
+**Mitigation in place.** An acknowledged write is in every log, and a write
+that is refused while the process runs is taken back from each
+(`write_rows_whole` in `collection/core/row_undo.rs`,
+`BatchAppends::all_or_none`). A crash between two appends, or a take-back the
+disk refuses, is the only case left, and is documented in
+[`CONCURRENCY_MODEL.md`](CONCURRENCY_MODEL.md) and
+[`STORAGE_FORMAT.md`](STORAGE_FORMAT.md).
+
+**Remediation.** One commit record per write — its number, and the length of
+each log behind it — written last, which the open cuts every log back to. It
+is a change of the on-disk format, and of the count of `fsync`s of a write:
+decide it with the next format version, not in a fix.
+
+**Status: OPEN.**
+
+---
+
+## Two owners of "append, or take it back"
+
+**Finding.** `AppendLog` (`storage/append_log.rs`) appends to `vectors.wal`
+and `payloads.log`, and `WalTail` (`index/wal_framing.rs`) to the index logs.
+Both read where an append starts, cut the file back when it fails, and refuse
+the next append until a cut that failed is done. The rule is written twice,
+and a fix of one has to be looked for in the other.
+
+**Mitigation in place.** Each has its fault tests
+(`storage/append_log_tests.rs`, `collection/core/wal_fault_tests.rs`), and
+one power-cut recording follows both (`storage/power_cut_hooks.rs`).
+
+**Remediation.** One owner of the file's tail — its length, its cut, its
+unsettled state, its directory sync — under both, which keep only their
+framing. A move of 250 to 300 lines with no change of behaviour, in a change
+of its own.
+
+**Status: OPEN.**
+
+---
 Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
