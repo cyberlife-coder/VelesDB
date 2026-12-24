@@ -3200,8 +3200,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open — a variable that holds the collection, a query in progress, a
   stream's batch being written — stays, under a directory that is no collection, 8.2.0
   included: the next create of the name removes it, or is refused with
-  `VELES-039` (REST 409) while the handle is there, and the next open of the
-  database removes it. When neither rename is possible the delete fails, and
+  `VELES-039` (REST 409), which gives the I/O error of the removal and what
+  makes one fail, and the next open of the database removes it. When neither rename is possible the delete fails, and
   the collection, its caches, indexes and limits are as they were.
 
 - **A stream does not keep its collection open** (core, REST server,

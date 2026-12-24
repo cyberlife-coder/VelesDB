@@ -438,13 +438,13 @@ impl Error {
         Self::CollectionUnopenable {
             name: name.to_string(),
             reason: format!(
-                "it was deleted, and its files in `{}` cannot be removed yet: {error}",
+                "it was deleted, and what is left of it in `{}` cannot be removed: {error}",
                 dir.display()
             ),
-            refused: "the create is refused. A handle kept on the deleted collection — a \
-                      variable, a query or a stream's batch in progress — keeps its files \
-                      open: drop it and create again. The next open of the database removes \
-                      them too"
+            refused: "the create is refused. Unmount it if it is a mount point, or give the \
+                      data directory its permissions back, or, on Windows, close the file that \
+                      is open in it: drop the handle kept on the deleted collection. Then \
+                      create again"
                 .to_string(),
         }
     }
