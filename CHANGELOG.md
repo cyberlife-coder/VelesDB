@@ -217,6 +217,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row; use an `INNER` or a `LEFT JOIN` for the matched ones alone. The scope of
   the joined collection is its own, and is refused as before.
 
+- **BREAKING (core, every surface): a column the table's name qualifies in the
+  WHERE of an `UPDATE` or a `DELETE` is the row's own** (core, REST, Python,
+  CLI, WASM, 2026-12-24). `UPDATE docs SET seen = true WHERE docs.x = 1` read a
+  field `x` nested under one named `docs`, in 8.2.0 too: it wrote the rows
+  that hold one, not those a `SELECT` with that WHERE reads, and `WHERE docs.x
+  IS NULL` wrote every row without one. So did a `DELETE`, which 8.2.0 refused
+  unless it named bare ids. After: such a WHERE selects the rows the `SELECT`
+  reads, on core and WASM, and `DELETE FROM docs WHERE docs.id = 3` or `docs.id
+  IN (…)` removes the points it names as `id = 3` does. A column a `SET`
+  assigns is one name, as before: `SET docs.x = 1` is a syntax error.
+  Migration: a field nested under a key equal to the table's name reads as
+  `docs.docs.x`.
+
 - **BREAKING (core, every surface): two sides of a JOIN under one name are
   refused** (core, REST, Python, CLI, WASM, 2026-12-24). In `FROM docs JOIN docs
   ON docs.parent = docs.id`, `FROM docs d JOIN tags d ON …` or a chain that

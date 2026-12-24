@@ -1,4 +1,4 @@
-//! The names of a SELECT, read once for the whole statement.
+//! The names of a statement, read once for all of it.
 //!
 //! What a column name means depends on the FROM alone, never on the clause
 //! or the engine that reads it: [`resolve_names`] writes each name as the
@@ -14,6 +14,9 @@
 //! - A qualifier that names no side is no qualifier: the name is the payload
 //!   path it spells.
 //!
+//! The WHERE of an `UPDATE` or a `DELETE` is that of a SELECT of its table, so
+//! it is read by the first rule.
+//!
 //! An output column keeps the name the statement gives it: a resolved column
 //! or aggregate takes the name it was written with as its alias, and a
 //! `GROUP BY` column, whose name is the key of the group's row, stays as
@@ -28,23 +31,24 @@ use std::borrow::Cow;
 use super::ast::{AggregateArg, AggregateFunction, WindowOrderKey, LEGACY_WINDOW_SCORE};
 use super::condition_tree::map_leaf_columns;
 use super::join_where::JoinSides;
-use super::side_qualifier::base_column;
+use super::side_qualifier::{base_column, resolve_base_qualifiers};
 use super::{
-    base_side, Column, Condition, OrderByExpr, Query, SelectColumns, SelectOrderBy,
+    base_side, Column, Condition, DmlStatement, OrderByExpr, Query, SelectColumns, SelectOrderBy,
     SelectStatement, PRIMARY_VECTOR_FIELD,
 };
 
-/// `query` with every name of its SELECT, and of each operand of its
-/// compound, written as the rows carry it (module docs). A statement that is
-/// no SELECT comes back as it is, and so does a scalar subquery: it is a
-/// statement of its own, resolved when it runs.
+/// `query` with every name of its SELECT, of each operand of its compound,
+/// and of the WHERE an `UPDATE` or a `DELETE` selects rows by, written as the
+/// rows carry it (module docs). Any other statement comes back as it is, and
+/// so does a scalar subquery: it is a statement of its own, resolved when it
+/// runs.
 ///
 /// Resolving is for the statement as it is written: a name it resolved is
 /// the row's own, and is not to be read against an alias a second time.
 #[must_use]
 pub fn resolve_names(query: &Query) -> Cow<'_, Query> {
     if !query.is_select_query() {
-        return Cow::Borrowed(query);
+        return resolve_written_rows(query);
     }
     let mut resolved = query.clone();
     let Some(compound) = &mut resolved.compound else {
@@ -70,6 +74,28 @@ pub fn resolve_names(query: &Query) -> Cow<'_, Query> {
             }
         }
     }
+    Cow::Owned(resolved)
+}
+
+/// `query`, no SELECT, with the WHERE its `UPDATE` or `DELETE` selects rows
+/// by read on its table.
+fn resolve_written_rows(query: &Query) -> Cow<'_, Query> {
+    let mut dml = match &query.dml {
+        Some(dml @ (DmlStatement::Update(_) | DmlStatement::Delete(_))) => dml.clone(),
+        _ => return Cow::Borrowed(query),
+    };
+    match &mut dml {
+        DmlStatement::Update(update) => {
+            let condition = update.where_clause.take();
+            update.where_clause = condition.map(|c| resolve_base_qualifiers(&c, &update.table));
+        }
+        DmlStatement::Delete(delete) => {
+            delete.where_clause = resolve_base_qualifiers(&delete.where_clause, &delete.table);
+        }
+        _ => {}
+    }
+    let mut resolved = query.clone();
+    resolved.dml = Some(dml);
     Cow::Owned(resolved)
 }
 

@@ -409,6 +409,9 @@ once for the whole statement (`velesql::resolve_names`, core and WASM):
   it spells — `meta.lang` reads a nested field, and `zz.cat` a `cat` nested
   under `zz`, `null` in a row without one — except in a JOIN's text `MATCH`,
   where it is refused (`VELES-010`).
+- **In an `UPDATE` or a `DELETE`**, the table's name qualifies a column of the
+  WHERE as it does in a SELECT of that table: `docs.cat` in `DELETE FROM docs`
+  is the row's own `cat`.
 
 Without an ORDER BY, joined rows come in the order of the FROM rows, a row's
 matches by ascending point id, then a RIGHT or FULL join's points without a
@@ -3473,7 +3476,10 @@ DELETE FROM events WHERE status = 'expired' AND created_at < 1000
 a `SELECT` with the same `WHERE` reads: a vector collection's points with a
 vector, a metadata collection's rows, and every stored node of a graph — one
 with an embedding, a payload or both (`DELETE … WHERE id = …` removes the
-named ids whatever they store). A DML `WHERE` filters on metadata: a
+named ids whatever they store, and so does `… WHERE docs.id = …` on `docs`).
+A column a `SET` assigns is one name, never qualified: `SET docs.cat = 'x'` is
+a syntax error, and a quoted `` `docs.cat` `` a field of that literal name. A
+DML `WHERE` filters on metadata: a
 `similarity()`, `NEAR`, graph `MATCH` or full-text `MATCH` predicate is refused
 with `VELES-010`, checked before any `$name` is bound — so such a `WHERE` is
 `VELES-010` even when its parameter is unbound, and an unbound parameter of a
