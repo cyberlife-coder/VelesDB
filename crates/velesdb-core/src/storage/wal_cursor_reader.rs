@@ -88,21 +88,10 @@ impl WalCursor for LogWalCursor {
             return Ok(Vec::new());
         }
         let durable_len = self.durable_len()?;
-        let mut pos = from.offset();
-        if pos >= durable_len {
+        if from.offset() >= durable_len {
             return Ok(Vec::new());
         }
-
-        let mut file = File::open(&self.log_path)?;
-        let mut out = Vec::new();
-        while out.len() < max && pos < durable_len {
-            let Some(record) = read_one_frame(&mut file, pos, durable_len)? else {
-                break; // torn tail or unknown marker: stop cleanly
-            };
-            pos = record.next.offset();
-            out.push(record);
-        }
-        Ok(out)
+        read_frames(File::open(&self.log_path)?, from.offset(), max, durable_len)
     }
 
     fn tail_position(&self) -> WalPosition {
@@ -122,6 +111,25 @@ impl WalCursor for LogWalCursor {
     fn advance_low_watermark(&self, consumer: WalConsumerId, up_to: WalPosition) {
         self.registry.advance(consumer, up_to);
     }
+}
+
+/// Reads up to `max` framed records from `pos` on, and stops cleanly at a torn
+/// tail or an unknown marker.
+fn read_frames(
+    mut file: File,
+    mut pos: u64,
+    max: usize,
+    durable_len: u64,
+) -> crate::Result<Vec<WalRecord>> {
+    let mut out = Vec::new();
+    while out.len() < max && pos < durable_len {
+        let Some(record) = read_one_frame(&mut file, pos, durable_len)? else {
+            break;
+        };
+        pos = record.next.offset();
+        out.push(record);
+    }
+    Ok(out)
 }
 
 /// Reads one framed record starting at `pos`.
