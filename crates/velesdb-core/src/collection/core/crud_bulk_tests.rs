@@ -69,7 +69,7 @@ fn indexed_vector(coll: &Collection, id: u64) -> Option<Vec<f32>> {
 }
 
 /// The mapped slots no graph search can reach.
-fn unlinked_slots(coll: &Collection) -> Vec<usize> {
+pub(super) fn unlinked_slots(coll: &Collection) -> Vec<usize> {
     let index = &coll.storage.index;
     index
         .inner

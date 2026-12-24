@@ -3116,6 +3116,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `flush` beside another one no longer loses points of a bulk load**
+  (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
+  in 8.2.0, on a collection with the async index builder: a flush that
+  found another one running gave up, and by doing so declared the running
+  one over. The next flush then ran beside it, both took the same points
+  off the queue, and the second also took as many that nothing had
+  indexed: a vector search missed them until the collection was opened
+  again, or one of the two flushes panicked. After: a flush that gives up
+  leaves the running one alone.
+
 - **A collection is deleted on Windows too, whatever keeps it open, and a
   delete that is refused changes nothing** (core, REST server, CLI, Python,
   Node, mobile, Tauri, 2026-12-24). Before: a delete removed the files with

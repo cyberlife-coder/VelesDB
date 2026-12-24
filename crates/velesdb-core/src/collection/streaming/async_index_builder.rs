@@ -39,9 +39,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct Building<'a>(&'a AtomicBool);
 
 impl<'a> Building<'a> {
-    /// Sets the flag, or `None` when another flush holds it.
+    /// Sets the flag, or `None` when another flush holds it. The guard is
+    /// made only by the call that set the flag: one made and dropped by a
+    /// call that did not would clear the flag of the flush that runs.
     fn start(flag: &'a AtomicBool) -> Option<Self> {
-        (!flag.swap(true, Ordering::AcqRel)).then_some(Self(flag))
+        (!flag.swap(true, Ordering::AcqRel)).then(|| Self(flag))
     }
 }
 

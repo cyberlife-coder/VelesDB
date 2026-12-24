@@ -26,6 +26,8 @@ mod crud_bulk;
 #[cfg(all(test, feature = "persistence"))]
 mod crud_bulk_fault_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod crud_bulk_flush_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod crud_bulk_tests;
 mod crud_helpers;
 mod crud_histogram;
