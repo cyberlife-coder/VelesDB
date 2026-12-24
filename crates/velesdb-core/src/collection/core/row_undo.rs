@@ -15,15 +15,16 @@
 //!
 //! No record spans the logs: a crash between two of them can leave a part of
 //! a write (`docs/CONCURRENCY_MODEL.md`, "What a row write is after a
-//! crash"). The same goes for a write that could be taken back in memory and
-//! not on disk, its log refusing that too.
+//! crash"). A write taken back in memory and not on disk, its log refusing
+//! that too, is taken back there before the log accepts anything more
+//! (`storage::append_log`): a stop before that can leave a part of it.
 
 use super::rows::{carries_sparse, AbsentFields};
 use super::size::{distinct, RowStores, StoreEffect};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::point::Point;
-use crate::storage::VectorStorage;
+use crate::storage::{LogPlace, VectorStorage};
 
 /// What the stores held of a write's ids before it.
 struct RowsBefore {
@@ -60,8 +61,9 @@ impl Collection {
                 if let Err(error) = self.take_back(stores, &before) {
                     tracing::error!(
                         %error,
-                        "a refused row write could not be taken off every log: \
-                         the next open may show a part of it"
+                        "a refused row write is not off every log yet: until its log \
+                         accepts a write, a flush or its close, an open may show a \
+                         part of it"
                     );
                 }
             })
@@ -102,11 +104,12 @@ impl Collection {
 
     /// Puts back what the stores held, as far as the write changed it.
     fn take_back(&self, stores: &RowStores<'_>, before: &RowsBefore) -> Result<()> {
-        let vectors = if stores.changed_vectors() {
-            let ids: Vec<u64> = before.vectors.iter().map(|&(id, _)| id).collect();
-            stores.vectors(&ids, |store| store.put_back(&before.vectors))
-        } else {
+        let appended = stores.vectors_appended();
+        let vectors = if appended.is_empty() {
             Ok(())
+        } else {
+            let ids: Vec<u64> = before.vectors.iter().map(|&(id, _)| id).collect();
+            stores.vectors(&ids, |store| store.put_back(&before.vectors, &appended))
         };
         let appended = stores.payloads_appended();
         if !appended.is_empty() {
@@ -122,7 +125,7 @@ impl Collection {
         &self,
         stores: &RowStores<'_>,
         before: &RowsBefore,
-        appended: &[std::ops::Range<u64>],
+        appended: &[std::ops::Range<LogPlace>],
     ) -> Result<()> {
         let ids: Vec<u64> = before.payloads.iter().map(|&(id, _)| id).collect();
         stores.payloads(&ids, StoreEffect::StoresOrRemoves, |store| {

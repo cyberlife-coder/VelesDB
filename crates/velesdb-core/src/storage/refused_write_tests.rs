@@ -300,3 +300,103 @@ fn a_refused_payload_write_keeps_the_records_held_before_it() {
     let after = [1, 3].map(|id| (id, payload(id))).to_vec();
     assert_eq!(payloads_of(&reopened), after);
 }
+
+/// A write that this log accepted and another one refused, taken back while
+/// another record is behind it and the disk is full: this log owes what
+/// undoes it, takes nothing before, and writes it first.
+#[test]
+fn a_payload_log_writes_what_it_owes_before_anything_else() {
+    type Then = fn(LogPayloadStorage) -> Option<LogPayloadStorage>;
+    let write: Then = |mut store| {
+        store.store(3, &payload(3)).expect("test: room again");
+        Some(store)
+    };
+    let flush: Then = |mut store| {
+        PayloadStorage::flush(&mut store).expect("test: room again");
+        Some(store)
+    };
+    let close: Then = |_| None;
+    for (what, then) in [("write", write), ("flush", flush), ("close", close)] {
+        let dir = TempDir::new().expect("test: temp dir");
+        let mut store = LogPayloadStorage::new(dir.path()).expect("test: open");
+        store.store(1, &payload(1)).expect("test: row 1");
+        let (before, start) = (store.positions(&[1, 2]), store.log_place());
+        store
+            .store_batch(&[(1, &payload(9)), (2, &payload(2))])
+            .expect("test: accepted here");
+        let written = start..store.log_place();
+        store.store(3, &payload(3)).expect("test: behind it");
+
+        let full = fault::refuse_appends(&[PAYLOAD_LOG]);
+        store.put_back(&before, &[written]).expect_err("test: full");
+        store.store(4, &payload(4)).expect_err("test: still full");
+        drop(full);
+        let after = [1, 3].map(|id| (id, payload(id))).to_vec();
+        assert_eq!(payloads_of(&store), after, "{what}: live");
+        let _open = then(store);
+        let reopened = LogPayloadStorage::new(crashed(dir.path()).path()).expect("test: reopen");
+        assert_eq!(payloads_of(&reopened), after, "{what}: reopened");
+    }
+}
+
+/// A store of vectors 1 and 2, its log empty, with a write of 2 and 3 to
+/// take back: what they held, and what the write appended.
+fn to_take_back(dir: &Path) -> (MmapStorage, impl Fn(&mut MmapStorage) -> io::Result<()>) {
+    let mut store = MmapStorage::new(dir, DIM).expect("test: open");
+    let rows = [(1, &vector(1)[..]), (2, &vector(2)[..])];
+    store.store_rows(&rows).expect("test: rows 1 and 2");
+    drop(store);
+    let mut store = MmapStorage::new(dir, DIM).expect("test: its log replayed");
+    let start = store.log_place();
+    store
+        .store_rows(&[(2, &vector(9)), (3, &vector(3))])
+        .expect("test: accepted here");
+    let written = start..store.log_place();
+    let before = [(2, Some(vector(2))), (3, None)];
+    let put_back =
+        move |store: &mut MmapStorage| store.put_back(&before, std::slice::from_ref(&written));
+    (store, put_back)
+}
+
+/// The vector a write replaced is in the data file alone once the write is
+/// cut off the log. The system may have written the refused one there: a
+/// power cut finds the one put back.
+#[cfg(unix)]
+#[test]
+fn a_vector_put_back_is_on_the_disk_before_the_log_says_nothing_of_it() {
+    use super::power_cut_hooks as power_cut;
+
+    let dir = TempDir::new().expect("test: temp dir");
+    let (mut store, put_back) = to_take_back(dir.path());
+    let disk = power_cut::watch(dir.path());
+    let data = std::fs::File::open(dir.path().join("vectors.dat")).expect("test: data file");
+    power_cut::mapped_synced(&data, 0..64);
+
+    put_back(&mut store).expect("test: taken back");
+    let after = [1, 2].map(|id| (id, vector(id))).to_vec();
+    assert_eq!(vectors_of(&store), after, "live");
+    let reopened = MmapStorage::new(disk.now().path(), DIM).expect("test: reopen");
+    assert_eq!(vectors_of(&reopened), after, "after the cut");
+}
+
+/// A consumer of the log may have read the records: they stay, and what
+/// undoes them is written behind.
+#[test]
+fn a_log_a_consumer_reads_is_not_cut() {
+    for consumer in [false, true] {
+        let dir = TempDir::new().expect("test: temp dir");
+        let (mut store, put_back) = to_take_back(dir.path());
+        if consumer {
+            store.register_consumer();
+        }
+        let log = dir.path().join("vectors.wal");
+        let written = std::fs::read(&log).expect("test: read");
+        put_back(&mut store).expect("test: taken back");
+        let now = std::fs::read(&log).expect("test: read");
+        assert_eq!(now.len() > written.len(), consumer);
+        assert_eq!(now.starts_with(&written), consumer);
+        let reopened = MmapStorage::new(crashed(dir.path()).path(), DIM).expect("test: reopen");
+        let after = [1, 2].map(|id| (id, vector(id))).to_vec();
+        assert_eq!(vectors_of(&reopened), after, "{consumer}");
+    }
+}

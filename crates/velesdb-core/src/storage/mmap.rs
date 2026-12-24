@@ -609,6 +609,7 @@ impl MmapStorage {
         // EPIC-033/US-004: Convert ShardedIndex to flat HashMap for serialization
         // EPIC-069/US-001: fsync index file for crash recovery on Windows
         let index_path = self.path.join("vectors.idx");
+        self.wal.write().keep();
         Self::persist_index_file(&index_path, &self.index)
     }
 

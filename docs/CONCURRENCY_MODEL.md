@@ -842,11 +842,17 @@ the sparse logs each take their part of a row write in one append, or refuse
 it. Refused by one of them, the write is taken back from those that accepted
 it, under the node locks it still holds, before its error returns
 (`Collection::write_rows_whole`, `collection/core/row_undo.rs`): an error
-means that no read finds any row of the batch, and `Ok` that every search
-finds all of them. A read running meanwhile may see the rows of a write that
-is then refused, as it may see those of one not yet acknowledged. The BM25
-WAL refuses no write: the texts are in the payload log, and an open indexes
-the ones the WAL does not hold.
+means that no read finds any row of the batch, nor a later open, and `Ok`
+that every search finds all of them. The records are cut off the log they
+are last in; where another write's are behind them, what undoes them is
+appended. A disk that refuses that too leaves a log that owes it: the log
+writes it, or makes its cut, before it accepts anything more, at a flush and
+when it is closed (`storage::append_log`), and only a stop or a power cut
+before that can show a part of the failed write at the next open. What is
+owed is therefore before every later write of these ids. A read running
+meanwhile may see the rows of a write that is then refused, as it may see
+those of one not yet acknowledged. The BM25 WAL refuses no write: the texts
+are in the payload log, and an open indexes the ones the WAL does not hold.
 
 **What a row write is after a crash.** No record spans the logs. An
 acknowledged write is whole at the next open (under `DurabilityMode::Fsync`,

@@ -22,7 +22,7 @@
 //!
 //! Snapshot format and I/O are handled by the [`super::snapshot`] module.
 
-use super::append_log::{AppendLog, Barrier, PAYLOAD_LOG};
+use super::append_log::{AppendLog, Barrier, LogPlace, PAYLOAD_LOG};
 use super::log_payload_io::{push_store_record, push_tombstones};
 use super::quarantine::keep_parts_beside;
 use super::snapshot;
@@ -286,6 +286,7 @@ impl LogPayloadStorage {
 
         let index = self.index.read();
         let wal_pos = *self.write_offset.read();
+        self.wal.write().keep();
 
         snapshot::create_snapshot_file(&self.path, &index, wal_pos)?;
 
@@ -304,6 +305,11 @@ impl LogPayloadStorage {
     /// it ([`Self::ids_written_since`]).
     pub(crate) fn wal_position(&self) -> u64 {
         *self.write_offset.read()
+    }
+
+    /// Where the log ends, as [`Self::put_back`] takes it.
+    pub(crate) fn log_place(&self) -> LogPlace {
+        self.wal.read().place()
     }
 
     /// The ids whose stored payload was written at or after `position`
@@ -343,11 +349,12 @@ impl LogPayloadStorage {
     /// # Errors
     ///
     /// The I/O error of the log: the ids hold what they held all the same,
-    /// until the next open, which may replay the write.
+    /// and so do they at the next open once the log could be cut or written
+    /// ([`AppendLog::append_or_owe`]).
     pub(crate) fn put_back(
         &mut self,
         before: &[(u64, Option<u64>)],
-        appended: &[Range<u64>],
+        appended: &[Range<LogPlace>],
     ) -> io::Result<()> {
         {
             let mut index = self.index.write();
@@ -360,13 +367,16 @@ impl LogPayloadStorage {
         }
         self.changes
             .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
-        if self.cut_last_records(appended)? {
+        let cut = self.wal.write().cut_last(appended);
+        self.follow_the_log();
+        if cut? {
             return Ok(());
         }
         let records = self.records_of(before.iter().map(|&(id, _)| id))?;
-        let appended = self.wal.write().append(&records, self.durability.into());
+        let barrier = self.durability.into();
+        let written = self.wal.write().append_or_owe(&records, barrier);
         self.follow_the_log();
-        appended.map(drop)
+        written
     }
 
     /// The records a replay makes `ids` hold what they hold now from.
@@ -387,23 +397,6 @@ impl LogPayloadStorage {
     fn follow_the_log(&self) {
         let end = self.wal.read().end();
         *self.write_offset.write() = end;
-    }
-
-    /// Cuts `appended` off the end of the log, and answers whether it could:
-    /// `false`, with nothing or only the last of them cut, when a record of
-    /// another write is behind one of them, or a snapshot of the index counts
-    /// on it.
-    fn cut_last_records(&mut self, appended: &[Range<u64>]) -> io::Result<bool> {
-        let snapshot = *self.last_snapshot_wal_pos.read();
-        for range in appended.iter().rev() {
-            if self.wal.read().end() != range.end || snapshot > range.start {
-                return Ok(false);
-            }
-            let cut = self.wal.write().cut_to(range.start);
-            self.follow_the_log();
-            cut?;
-        }
-        Ok(true)
     }
 
     /// Returns `true` when a payload is stored under `id` — an index lookup,

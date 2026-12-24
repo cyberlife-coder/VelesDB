@@ -98,6 +98,7 @@ pub use traits::{PayloadStorage, VectorStorage};
 pub use wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
 pub use wal_cursor_reader::LogWalCursor;
 
+pub(crate) use append_log::LogPlace;
 /// The names a test arms a fault of a store's log for
 /// (`index::wal_framing::fault`).
 #[cfg(test)]

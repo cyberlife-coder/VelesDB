@@ -17,12 +17,20 @@
 //! log remembers how much of it is synced, and once a sync failed it writes
 //! the rest again, from the file, before it takes or syncs anything more.
 //!
+//! A write that several logs take part in can be refused by another one
+//! after this one accepted it. [`AppendLog::cut_last`] takes its records off
+//! again, which a full disk allows; where something else counts on them,
+//! [`AppendLog::append_or_owe`] writes behind them what undoes them, and
+//! where the disk refuses that, the log owes it: it writes it before it
+//! takes anything more, at the next barrier, and when it is closed.
+//!
 //! The logs of the indexes (`index/wal_framing.rs`) keep the same rule over
 //! files they open for each append. This one keeps its file open and holds
 //! records back in a writer until a barrier.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -58,6 +66,15 @@ impl From<DurabilityMode> for Barrier {
     }
 }
 
+/// Where a log ends at some moment. A position alone says nothing once the
+/// log was emptied since: other records may end there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LogPlace {
+    /// How often the log was shortened to records it no longer needs.
+    emptied: u64,
+    at: u64,
+}
+
 /// A store's log, open for appends. See the module documentation.
 pub(super) struct AppendLog {
     /// What the log is called in messages, and what a test arms a fault for.
@@ -66,6 +83,12 @@ pub(super) struct AppendLog {
     /// Where the accepted records end: in the file, or in what the writer
     /// holds behind it.
     end: u64,
+    /// See [`LogPlace`].
+    emptied: u64,
+    /// Nothing before this is cut off: something on the disk counts on it.
+    kept: u64,
+    /// Records that undo accepted ones, which the log refused.
+    owed: Vec<u8>,
     /// Bytes of a refused batch may be behind [`Self::end`], in the file.
     uncut: bool,
     /// How much of the file a sync that succeeded covers.
@@ -97,6 +120,9 @@ impl AppendLog {
             name,
             writer: BufWriter::new(Arc::new(file)),
             end,
+            emptied: 0,
+            kept: 0,
+            owed: Vec::new(),
             uncut: false,
             synced: if on_disk { end } else { 0 },
             doubted: !on_disk,
@@ -109,6 +135,55 @@ impl AppendLog {
         self.end
     }
 
+    /// [`Self::end`], as [`Self::cut_last`] takes it.
+    pub(super) fn place(&self) -> LogPlace {
+        LogPlace {
+            emptied: self.emptied,
+            at: self.end,
+        }
+    }
+
+    /// Keeps what the log holds now from [`Self::cut_last`]: a file that
+    /// counts on it is about to be written.
+    pub(super) fn keep(&mut self) {
+        self.kept = self.end;
+    }
+
+    /// Cuts `written`, the appends of one write in their order, off the end
+    /// of the log, and answers whether it could: `false`, with nothing cut,
+    /// when another record is behind one of them or something counts on them.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the cut: the log takes nothing more until it is made.
+    pub(super) fn cut_last(&mut self, written: &[Range<LogPlace>]) -> io::Result<bool> {
+        let mut start = self.place();
+        for append in written.iter().rev() {
+            if append.end != start {
+                return Ok(false);
+            }
+            start = append.start;
+        }
+        if start.at < self.kept {
+            return Ok(false);
+        }
+        self.shorten(start.at)?;
+        Ok(true)
+    }
+
+    /// Appends `records`, which undo accepted ones, or owes them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::append`]: the log then owes `records` (module doc).
+    pub(super) fn append_or_owe(&mut self, records: &[u8], barrier: Barrier) -> io::Result<()> {
+        let written = self.append(records, barrier);
+        if written.is_err() {
+            self.owed.extend_from_slice(records);
+        }
+        written.map(drop)
+    }
+
     /// Appends `records`, all of them or none, and returns where they
     /// start.
     ///
@@ -119,12 +194,17 @@ impl AppendLog {
     /// before it still needs, with nothing written.
     pub(super) fn append(&mut self, records: &[u8], barrier: Barrier) -> io::Result<u64> {
         self.settle()?;
+        self.take(records, barrier)
+    }
+
+    /// [`Self::append`] to a log that owes nothing.
+    fn take(&mut self, records: &[u8], barrier: Barrier) -> io::Result<u64> {
         let start = self.end;
         let end = start + records.len() as u64;
         let accepted = self.write(records).and_then(|()| self.reach(barrier, end));
         if let Err(refused) = accepted {
             self.uncut = true;
-            if let Err(error) = self.settle() {
+            if let Err(error) = self.mend() {
                 tracing::error!(%error, "the next open may replay a refused write");
             }
             return Err(refused);
@@ -163,6 +243,12 @@ impl AppendLog {
     ///
     /// The I/O error of the flush, the truncation or its sync.
     pub(super) fn cut_to(&mut self, len: u64) -> io::Result<()> {
+        self.emptied += 1;
+        self.kept = self.kept.min(len);
+        self.shorten(len)
+    }
+
+    fn shorten(&mut self, len: u64) -> io::Result<()> {
         // What the writer holds is dropped by the cut below, not left to
         // land behind it.
         self.end = self.end.min(len);
@@ -170,28 +256,44 @@ impl AppendLog {
         self.settle()
     }
 
-    /// Repairs what a failure left: takes a refused batch off the log if one
-    /// is still on it, and writes again what a failed sync leaves in doubt.
+    /// Repairs what a failure left ([`Self::mend`]), and writes what the log
+    /// owes.
     fn settle(&mut self) -> io::Result<()> {
+        self.mend()?;
+        if self.owed.is_empty() {
+            return Ok(());
+        }
+        let owed = std::mem::take(&mut self.owed);
+        if let Err(error) = self.take(&owed, Barrier::Synced) {
+            self.owed = owed;
+            let name = self.name;
+            let why = "what undoes a refused write cannot be written";
+            return Err(refuses(name, why, &error));
+        }
+        // Behind what it undoes, and inside the range of the append it lets
+        // through.
+        self.keep();
+        Ok(())
+    }
+
+    /// Takes a refused batch off the log if one is still on it, and writes
+    /// again what a failed sync leaves in doubt.
+    fn mend(&mut self) -> io::Result<()> {
         if !self.uncut && !self.doubted {
             return Ok(());
         }
         self.repair().map_err(|error| {
-            let name = self.name;
             let why = if self.uncut {
                 "a refused write left bytes in it that cannot be removed"
             } else {
                 "a sync of it failed, and what it holds since the one before cannot be written \
                  again"
             };
-            io::Error::new(
-                error.kind(),
-                format!("{name} refuses writes: {why} ({error}); every write tries again"),
-            )
+            refuses(self.name, why, &error)
         })
     }
 
-    /// [`Self::settle`]: the cut, the rewrite, then one sync of both.
+    /// [`Self::mend`]: the cut, the rewrite, then one sync of both.
     fn repair(&mut self) -> io::Result<()> {
         if self.uncut {
             self.cut_back()?;
@@ -292,6 +394,23 @@ impl AppendLog {
         }
         synced
     }
+}
+
+impl Drop for AppendLog {
+    /// A log is closed as [`AppendLog::barrier`] leaves it, if it can be.
+    fn drop(&mut self) {
+        if let Err(error) = self.settle() {
+            tracing::error!(%error, "the next open may replay a refused write");
+        }
+    }
+}
+
+/// The refusal of a log that has something to repair first.
+fn refuses(name: &str, why: &str, error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("{name} refuses writes: {why} ({error}); every write tries again"),
+    )
 }
 
 #[cfg(test)]

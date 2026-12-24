@@ -3448,7 +3448,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `upsert`, an `upsert_bulk`, an `upsert_bulk_from_raw` or a
   `store_node_payloads` that returns an error has changed nothing, for any
   read or at the next open: the rows it had stored are taken back, the ones
-  it had replaced are there again. A refusal of the text index's own log no
+  it had replaced are there again, on a disk that is full and stays full
+  too. One case is left, where the disk refuses that as well: it neither
+  cuts nor syncs a log, or another write is behind the failed one in it and
+  what undoes the failed one cannot be appended. No read shows the failed
+  write; the log refuses writes and flushes until it could be put right,
+  which it tries first at each of them and when it is closed. A process
+  stopped, or a power cut, before that can leave rows of the failed write
+  in part at the next open: a new payload, a new vector, or both without the
+  sparse vectors. A refusal of the text index's own log no
   longer fails a write or a delete: the text is in the payload, the index
   follows it at once, and an open reads it from there.
   `docs/CONCURRENCY_MODEL.md` says what a crash can leave of a write that

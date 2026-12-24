@@ -71,7 +71,7 @@
 //! `size_tests.rs` drives every write path of every kind of collection and
 //! compares the count with a recount.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -80,7 +80,7 @@ use rustc_hash::FxHashSet;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::lock_audit::{Mutex, MutexGuard};
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, LogPlace, MmapStorage, PayloadStorage, VectorStorage};
 
 impl RowUniverse {
     /// The size counted from both stores: O(1), except for a graph whose two
@@ -442,9 +442,10 @@ pub(crate) struct RowStores<'c> {
     rows: RowUniverse,
     /// What the write appended to the payload log, in order, each range
     /// measured under the store's guard: what taking it back needs.
-    payloads_appended: RefCell<Vec<Range<u64>>>,
-    /// Whether the write changed the vector store.
-    changed_vectors: Cell<bool>,
+    payloads_appended: RefCell<Vec<Range<LogPlace>>>,
+    /// The same for the vector log, an empty range where it has none: empty
+    /// while the write changed no vector.
+    vectors_appended: RefCell<Vec<Range<LogPlace>>>,
     text_wal: super::crud_indexing::TextWalShared<'c>,
     _nodes: Vec<MutexGuard<'c, ()>>,
 }
@@ -462,13 +463,13 @@ impl RowStores<'_> {
     }
 
     /// What the write appended to the payload log so far, in order.
-    pub(super) fn payloads_appended(&self) -> Vec<Range<u64>> {
+    pub(super) fn payloads_appended(&self) -> Vec<Range<LogPlace>> {
         self.payloads_appended.borrow().clone()
     }
 
-    /// Whether the write changed the vector store.
-    pub(super) fn changed_vectors(&self) -> bool {
-        self.changed_vectors.get()
+    /// What each change of the vector store appended to its log, in order.
+    pub(super) fn vectors_appended(&self) -> Vec<Range<LogPlace>> {
+        self.vectors_appended.borrow().clone()
     }
 
     /// Runs `write` on the payload store as
@@ -484,10 +485,10 @@ impl RowStores<'_> {
         write: impl FnOnce(&dyn Fn(u64) -> bool, &mut LogPayloadStorage) -> T,
     ) -> T {
         let write = |has_vector: &dyn Fn(u64) -> bool, payloads: &mut LogPayloadStorage| {
-            let start = payloads.wal_position();
+            let start = payloads.log_place();
             let written = write(has_vector, payloads);
-            let end = payloads.wal_position();
-            if end > start {
+            let end = payloads.log_place();
+            if end != start {
                 self.payloads_appended.borrow_mut().push(start..end);
             }
             written
@@ -509,10 +510,11 @@ impl RowStores<'_> {
     /// write only stores, for which it takes none.
     pub(crate) fn vectors<T>(&self, ids: &[u64], write: impl FnOnce(&mut MmapStorage) -> T) -> T {
         let write = |vectors: &mut MmapStorage| {
-            let before = vectors.changes().revision();
+            let (before, start) = (vectors.changes().revision(), vectors.log_place());
             let written = write(vectors);
             if vectors.changes().revision() != before {
-                self.changed_vectors.set(true);
+                let appended = start..vectors.log_place();
+                self.vectors_appended.borrow_mut().push(appended);
             }
             written
         };
@@ -578,7 +580,7 @@ impl Collection {
             collection: self,
             rows,
             payloads_appended: RefCell::default(),
-            changed_vectors: Cell::new(false),
+            vectors_appended: RefCell::default(),
             text_wal,
             _nodes: nodes,
         })

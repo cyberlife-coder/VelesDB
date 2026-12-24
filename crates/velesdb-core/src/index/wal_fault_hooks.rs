@@ -8,6 +8,9 @@
 //! - [`fail_next_write`]: the write of a store's batch puts half of it in
 //!   the file and fails — what a batch the writer cannot hold leaves on a
 //!   full disk.
+//! - [`refuse_appends`]: every write of a batch to the logs named fails
+//!   with nothing written, for as long as it is armed: a disk that is full
+//!   and stays full, where a file can still be cut.
 //! - [`fail_next_flush_after`]: the flush writes the first bytes of the
 //!   buffered append to the file and fails — what a full disk leaves, a
 //!   fragment of an entry.
@@ -124,6 +127,7 @@ type ForContext = Slot<&'static str>;
 thread_local! {
     static NEXT: Slot<(&'static str, Fault)> = const { Slot::new() };
     static ROLLBACKS: ForContext = const { Slot::new() };
+    static REFUSED: Slot<&'static [&'static str]> = const { Slot::new() };
     static CUT: ForContext = const { Slot::new() };
     static TRUNCATE_SYNC: ForContext = const { Slot::new() };
     static REMOVAL: Slot<()> = const { Slot::new() };
@@ -140,6 +144,12 @@ fn due(slot: &'static std::thread::LocalKey<ForContext>, context: &str) -> bool 
 pub(crate) fn fail_next_write(context: &'static str) -> Armed {
     let fault = (context, Fault::TornWrite);
     Slot::required(&NEXT, "a WAL write that fails", fault)
+}
+
+/// Refuses every batch written to a store's log of `contexts` on this
+/// thread for as long as the guard lives.
+pub(crate) fn refuse_appends(contexts: &'static [&'static str]) -> Armed {
+    Slot::optional(&REFUSED, "WAL appends that are refused", contexts)
 }
 
 /// Fails the next flush of a `context` WAL on this thread, once `written`
@@ -225,7 +235,8 @@ pub(super) fn removal() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The torn write [`fail_next_write`] armed for `context`, once: writes
+/// The refusal [`refuse_appends`] keeps armed for `context`, or the torn
+/// write [`fail_next_write`] armed for it, once: writes
 /// what the writer holds, then half of `batch` straight to the file, and
 /// fails.
 pub(crate) fn torn_write<W: Write>(
@@ -233,6 +244,10 @@ pub(crate) fn torn_write<W: Write>(
     batch: &[u8],
     context: &str,
 ) -> std::io::Result<()> {
+    let refused = REFUSED.with(|all| all.read(|contexts| contexts.contains(&context)));
+    if refused == Some(true) {
+        return Err(std::io::Error::other("test: WAL append refused"));
+    }
     let armed = NEXT.with(|next| {
         next.take_if(|(armed, fault)| *armed == context && matches!(fault, Fault::TornWrite))
     });

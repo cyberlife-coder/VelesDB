@@ -27,6 +27,9 @@ struct Disk {
     seen: u64,
     /// What was written in place since.
     again: Vec<Range<u64>>,
+    /// Whether a part of it was synced through a mapping
+    /// ([`mapped_synced`]): it is no log, and shown as one.
+    mapped: bool,
 }
 
 thread_local! {
@@ -45,7 +48,7 @@ pub(crate) fn watch(dir: &Path) -> PowerCut {
         let disk = Disk {
             seen: durable.len() as u64,
             durable,
-            again: Vec::new(),
+            ..Disk::default()
         };
         disks.insert(inode, disk);
     }
@@ -83,7 +86,7 @@ impl PowerCut {
         for (path, inode) in files(&self.0) {
             let to = copy.path().join(did(path.file_name().ok_or("no name")));
             let log = path.extension().is_some_and(|e| e == "wal" || e == "log");
-            let bytes = match on_disk(inode).filter(|_| log) {
+            let bytes = match on_disk(inode, log) {
                 Some(durable) => durable,
                 None => did(std::fs::read(path)),
             };
@@ -93,9 +96,14 @@ impl PowerCut {
     }
 }
 
-/// What the disk has of the log with this inode, if it is known.
-fn on_disk(inode: u64) -> Option<Vec<u8>> {
-    DISKS.with(|disks| Some(disks.borrow().as_ref()?.get(&inode)?.durable.clone()))
+/// What the disk has of the file with this inode, if it is known and it is a
+/// `log` or a mapped file a sync was recorded of.
+fn on_disk(inode: u64, log: bool) -> Option<Vec<u8>> {
+    DISKS.with(|disks| {
+        let disks = disks.borrow();
+        let disk = disks.as_ref()?.get(&inode)?;
+        (log || disk.mapped).then(|| disk.durable.clone())
+    })
 }
 
 /// Runs `event` on what the disk has of `file`, when a test watches.
@@ -142,4 +150,12 @@ pub(crate) fn cut(file: &File, len: u64) {
 /// `range` of `file` was written again, in place.
 pub(crate) fn wrote_again(file: &File, range: Range<u64>) {
     record(file, |disk, _| disk.again.push(range));
+}
+
+/// `range` of `file`, written through a mapping, reached the disk: by a sync,
+/// or because the system wrote it, which it may at any moment.
+pub(crate) fn mapped_synced(file: &File, range: Range<u64>) {
+    record(file, |disk, _| disk.mapped = true);
+    wrote_again(file, range);
+    synced(file, true);
 }

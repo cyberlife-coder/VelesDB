@@ -10,13 +10,14 @@
 //! `Drop` only performs best-effort sync and must not be relied on as a commit point.
 
 use super::MmapStorage;
-use crate::storage::append_log::Barrier;
+use crate::storage::append_log::{Barrier, LogPlace};
 use crate::storage::log_payload::{crc32_hash, DurabilityMode};
 use crate::storage::traits::VectorStorage;
 use crate::storage::vector_bytes::{bytes_to_vector, vector_to_bytes};
 
 use rustc_hash::FxHashMap;
 use std::io;
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 /// Per-entry overhead of a store frame: op(1) + id(8) + len(4) + crc(4).
@@ -179,15 +180,25 @@ impl MmapStorage {
         Ok(())
     }
 
-    /// Takes back a write of ids that held `before` it what it says: their
-    /// vector, or none. One append of the log at the configured barrier, then
-    /// the data file and the index.
+    /// Where the log ends, as [`Self::put_back`] takes it.
+    pub(crate) fn log_place(&self) -> LogPlace {
+        self.wal.read().place()
+    }
+
+    /// Takes back a write that appended `written` to the log and whose ids
+    /// held `before` it what it says: their vector, or none. The data file
+    /// and the log ([`Self::take_off_the_log`]), then the index.
     ///
     /// # Errors
     ///
     /// The I/O error of the log: the ids hold what they held all the same,
-    /// until the next open, which may replay the write.
-    pub(crate) fn put_back(&mut self, before: &[(u64, Option<Vec<f32>>)]) -> io::Result<()> {
+    /// and so do they at the next open once the log could be cut or written
+    /// (`AppendLog::append_or_owe`).
+    pub(crate) fn put_back(
+        &mut self,
+        before: &[(u64, Option<Vec<f32>>)],
+        written: &[Range<LogPlace>],
+    ) -> io::Result<()> {
         let held: Vec<(u64, &[f32])> = before
             .iter()
             .filter_map(|(id, vector)| Some((*id, vector.as_deref()?)))
@@ -195,17 +206,10 @@ impl MmapStorage {
         let new = before.iter().filter(|(_, vector)| vector.is_none());
         let new: Vec<u64> = new.map(|&(id, _)| id).collect();
         let vector_size = self.dimension * std::mem::size_of::<f32>();
-        let logged = if self.durability == DurabilityMode::None {
-            Ok(())
-        } else {
-            let mut frames = store_frames(&held, vector_size);
-            frames.extend(delete_frames(&new));
-            let mut wal = self.wal.write();
-            wal.append(&frames, self.durability.into()).map(drop)
-        };
         self.changes
             .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
         self.write_vectors_to_mmap(&held, vector_size, &FxHashMap::default())?;
+        let logged = self.take_off_the_log(&held, &new, written);
         for id in new {
             if logged.is_ok() {
                 self.remove_from_index_and_punch(id);
@@ -215,6 +219,52 @@ impl MmapStorage {
             }
         }
         logged
+    }
+
+    /// Cuts `written` off the log, or writes behind it the vectors of `held`
+    /// and the deletion of `new`.
+    ///
+    /// Cut, the write leaves the data file alone to say what the ids of
+    /// `held` hold, and the refused vectors were written there in place: so
+    /// it is synced first. A consumer of the log may have read the records.
+    fn take_off_the_log(
+        &self,
+        held: &[(u64, &[f32])],
+        new: &[u64],
+        written: &[Range<LogPlace>],
+    ) -> io::Result<()> {
+        if self.durability == DurabilityMode::None {
+            return Ok(());
+        }
+        let read_by_none = self.watermarks().min_watermark().is_none();
+        let may_cut = read_by_none && self.sync_vectors(held).is_ok();
+        let mut wal = self.wal.write();
+        if may_cut && wal.cut_last(written)? {
+            return Ok(());
+        }
+        let mut frames = store_frames(held, self.dimension * std::mem::size_of::<f32>());
+        frames.extend(delete_frames(new));
+        wal.append_or_owe(&frames, self.durability.into())
+    }
+
+    /// Syncs the part of the data file the ids of `held` are in, where the
+    /// mode makes a write last through a power cut.
+    fn sync_vectors(&self, held: &[(u64, &[f32])]) -> io::Result<()> {
+        let places = || held.iter().filter_map(|&(id, _)| self.index.get(id));
+        let (Some(first), Some(last)) = (places().min(), places().max()) else {
+            return Ok(());
+        };
+        if self.durability != DurabilityMode::Fsync {
+            return Ok(());
+        }
+        let len = last - first + self.dimension * std::mem::size_of::<f32>();
+        self.mmap.read().flush_range(first, len)?;
+        #[cfg(all(test, unix))]
+        crate::storage::power_cut_hooks::mapped_synced(
+            &self.data_file,
+            first as u64..(first + len) as u64,
+        );
+        Ok(())
     }
 
     /// Stores `vectors`, their log entries brought to `barrier`: every store
