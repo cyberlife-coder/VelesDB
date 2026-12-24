@@ -1,7 +1,7 @@
 //! Tests for the quarantine names: nothing kept is ever replaced.
 
 use super::{
-    is_quarantine_name, keep_bytes_beside, move_aside_at, move_directory_aside,
+    is_quarantine_name, keep_bytes_beside, keep_parts_beside, move_aside_at, move_directory_aside,
     move_directory_aside_at,
 };
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
@@ -95,4 +95,19 @@ fn test_a_directory_that_is_not_there_is_not_moved_aside() {
     assert!(move_directory_aside(&data.path().join("docs")).is_err());
 
     assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+}
+
+/// A copy that stops half way is a copy of nothing: the bytes are still in
+/// the file, and every open that fails so would leave one more.
+#[test]
+fn test_a_copy_that_could_not_be_written_whole_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("payloads.log");
+    std::fs::write(&log, b"abc").unwrap();
+
+    let stopped = keep_parts_beside(&log, &[1..2, 2..9]).expect_err("three bytes in all");
+
+    assert_eq!(stopped.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(std::fs::read(&log).unwrap(), b"abc");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

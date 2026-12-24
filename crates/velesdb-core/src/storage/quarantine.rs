@@ -91,7 +91,7 @@ pub(crate) fn move_aside_at(file: &Path, millis: u128) -> std::io::Result<PathBu
 /// # Errors
 ///
 /// Returns the I/O error of the reservation, the write, its fsync or the
-/// directory sync. The caller then cuts nothing: bytes that are not kept
+/// directory sync, and what was written is removed. The caller then cuts nothing: bytes that are not kept
 /// durably are not removed from where they are.
 pub(crate) fn keep_bytes_beside(file: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     keep_beside(file, |kept| kept.write_all(bytes))
@@ -123,11 +123,15 @@ fn keep_beside(
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
     let (mut kept, target) = reserve_beside(file, unix_millis())?;
-    write(&mut kept)?;
-    kept.sync_all()?;
+    let written = write(&mut kept).and_then(|()| kept.sync_all());
+    drop(kept);
     #[cfg(test)]
     hooks::written();
-    sync_parent_directory(&target)?;
+    if let Err(error) = written.and_then(|()| sync_parent_directory(&target)) {
+        // The bytes stay where they are: a copy of them would only mislead.
+        let _ = std::fs::remove_file(&target);
+        return Err(error);
+    }
     Ok(target)
 }
 
