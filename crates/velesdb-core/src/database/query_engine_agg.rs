@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use super::query_engine_join::JoinWindow;
+use super::query_engine_join::unwindow;
 use super::read_authorization::{AuthorizedQuery, GateDecisions};
 use super::Database;
 use crate::Result;
@@ -130,7 +130,7 @@ impl Database {
         select.group_by = None;
         select.having = None;
         // DISTINCT, ORDER BY, OFFSET and LIMIT are the groups'.
-        JoinWindow::take(select);
+        unwindow(select);
         let budget = select.clone();
         let rows = self
             .joined_rows(rows_query, &budget, scope, collection, params, &ctx)?

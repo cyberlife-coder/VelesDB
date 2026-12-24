@@ -13,15 +13,20 @@ use crate::point::SearchResult;
 use super::{pushdown, ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
-/// Names retained for compound ordering and the primary score's source.
+/// Names a set operand retains for its compound's ordering, `None` for a
+/// statement of its own, and the primary score's source.
 #[derive(Clone, Copy)]
 pub(crate) struct WindowRankInputs<'a> {
-    names: &'a [String],
+    names: Option<&'a [String]>,
     pub(super) source: super::WindowScoreSource,
 }
 
 impl<'a> WindowRankInputs<'a> {
-    pub(crate) fn new(source: super::WindowScoreSource, names: &'a [String]) -> Self {
+    pub(crate) fn new(
+        source: super::WindowScoreSource,
+        ctx: &'a crate::guardrails::QueryContext,
+    ) -> Self {
+        let names = ctx.window_rank_inputs.as_deref();
         Self { names, source }
     }
 }
@@ -563,13 +568,10 @@ impl Collection {
         }
         results.truncate(limit);
 
-        // Issue #473: Inject LET binding values into result payloads so they
-        // appear in SELECT projection and API responses.
-        if !let_bindings.is_empty() {
-            let per_result_let = Self::evaluate_let_for_results(let_bindings, &results);
-            inject_let_into_payloads(&mut results, &per_result_let);
+        // A set operand's bindings are its compound's to publish.
+        if rank_inputs.names.is_none() {
+            Self::publish_let_bindings(let_bindings, &mut results);
         }
-
         inputs.publish(&mut results, &stmt.columns, skip);
         Ok(results)
     }
@@ -595,27 +597,37 @@ impl Collection {
                 stmt,
                 results,
                 &mut keys.window,
-                rank_inputs.names,
+                rank_inputs.names.unwrap_or_default(),
                 rank_inputs.source.higher_first(metric),
             );
         }
         if order_by.is_empty() {
             return Ok(keys.window);
         }
-        let per_result_let = if let_bindings.is_empty() {
-            Vec::new()
-        } else {
-            Self::evaluate_let_for_results(let_bindings, results)
-        };
+        let per_result_let = Self::evaluate_let_for_results(let_bindings, results);
         self.apply_prepared_order(results, order_by, &mut keys, &per_result_let, leading);
         Ok(keys.window)
     }
 
-    /// Evaluates LET bindings for every result, producing per-result binding maps.
+    /// Writes the value of each LET binding into the payload of each result,
+    /// where the projection and the API responses read it (issue #473).
+    pub(super) fn publish_let_bindings(
+        let_bindings: &[crate::velesql::LetBinding],
+        results: &mut [SearchResult],
+    ) {
+        let per_result_let = Self::evaluate_let_for_results(let_bindings, results);
+        inject_let_into_payloads(results, &per_result_let);
+    }
+
+    /// Evaluates LET bindings for every result, producing per-result binding
+    /// maps: none without a binding.
     pub(super) fn evaluate_let_for_results(
         let_bindings: &[crate::velesql::LetBinding],
         results: &[SearchResult],
     ) -> Vec<Vec<(String, f32)>> {
+        if let_bindings.is_empty() {
+            return Vec::new();
+        }
         results
             .iter()
             .map(|r| {

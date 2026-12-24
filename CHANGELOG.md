@@ -217,6 +217,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row; use an `INNER` or a `LEFT JOIN` for the matched ones alone. The scope of
   the joined collection is its own, and is refused as before.
 
+- **BREAKING (core, every surface): a `LET` beside a JOIN or a compound reads
+  the rows the `ORDER BY` reads** (core, REST, Python, CLI, 2026-12-24). In
+  8.2.0 it was evaluated before: over a JOIN, on the FROM table's rows, so a
+  field of the joined side read `0`, and `LET x = …` lost to a field `x` of
+  that side; over a `UNION`, `INTERSECT` or `EXCEPT`, on the first operand's
+  rows only, so the others held no binding and the `ORDER BY` of the combined
+  rows did not sort by it. After: on the joined rows the WHERE keeps, and on
+  the combined rows; `DISTINCT` compares them without it, as over a table.
+  Migration: over a JOIN, a bare field in a binding is the last side's that
+  holds it, as in the projection, so read a FROM table's field the other sides
+  hold too under a name they do not; and name no binding like a side whose
+  columns the statement projects.
+
 - **BREAKING (core, every surface): a column the table's name qualifies in the
   WHERE of an `UPDATE` or a `DELETE` is the row's own** (core, REST, Python,
   CLI, WASM, 2026-12-24). `UPDATE docs SET seen = true WHERE docs.x = 1` read a

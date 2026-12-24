@@ -2062,6 +2062,23 @@ LET <name> = <arithmetic_expression>
 - LET names take **highest priority** in variable resolution (overrides component scores).
 - Case-insensitive keyword (`LET`, `let`, `Let` all work).
 
+#### The rows a binding reads
+
+A binding is evaluated on the rows the statement's `ORDER BY` reads, before its
+`LIMIT` and `OFFSET`, and holds that value in the projection:
+
+- Over a JOIN, the joined rows its WHERE keeps. A bare field reads the
+  flat view of the row ([Joined rows](#joined-rows)). A binding named like a
+  field, or like a side, hides it in the projection, as it does a field of a
+  table.
+- Over a compound, the combined rows. The rows a set operator compares hold no
+  binding, so a `LET` never keeps two equal rows apart. An operand that keeps
+  its own `ORDER BY` reads the binding on its own rows there.
+- `DISTINCT` runs first, on a table as over a JOIN: it does not compare the
+  binding, a listed one included.
+- `similarity()` in a binding is the row's score, the one an
+  `ORDER BY similarity(field, $v)` computes when there is one.
+
 #### Unsupported query shapes
 
 A LET binding reads the rows a SELECT returns, or the groups of a vector

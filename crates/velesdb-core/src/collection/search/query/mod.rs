@@ -214,6 +214,8 @@ impl Collection {
     }
 
     /// Runs a native compound using its first collection's ordering policy.
+    /// Its `LET` bindings are read on the combined rows, as a SELECT's are on
+    /// its own: for the ORDER BY, then for the page it leaves.
     pub(crate) fn execute_compound_read(
         &self,
         query: &crate::velesql::Query,
@@ -221,13 +223,19 @@ impl Collection {
         run_operand: &mut dyn FnMut(&crate::velesql::Query) -> Result<Vec<SearchResult>>,
     ) -> Result<Vec<SearchResult>> {
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
-        crate::velesql::execute_compound(
+        let bindings = &query.let_bindings;
+        let mut page = crate::velesql::execute_compound(
             query,
             higher_is_better,
             u64::try_from(MAX_LIMIT).unwrap_or(u64::MAX),
             run_operand,
-            |rows, order_by| self.apply_order_by(rows, order_by, params),
-        )
+            |rows, order_by| {
+                let bound = Self::evaluate_let_for_results(bindings, rows);
+                self.apply_order_by_with_let(rows, order_by, params, &bound, rows.len())
+            },
+        )?;
+        Self::publish_let_bindings(bindings, &mut page);
+        Ok(page)
     }
 
     /// Runs an operand and retains only the rank inputs its compound will order.
@@ -238,7 +246,7 @@ impl Collection {
         inputs: Vec<String>,
     ) -> Result<Vec<SearchResult>> {
         let mut ctx = self.prepare_query_context(query, "default")?;
-        ctx.window_rank_inputs = inputs;
+        ctx.window_rank_inputs = Some(inputs);
         self.execute_in_query_context(query, params, &ctx)
             .map(|(rows, _)| rows)
     }

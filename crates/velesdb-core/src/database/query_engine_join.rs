@@ -59,8 +59,10 @@ impl<'a> JoinedRead<'a> {
             .prepare_query_context(query, "default")?
             .for_join_input();
         let statement = self.statement.query();
-        ctx.window_rank_inputs =
-            crate::velesql::compound_rank_inputs(statement, &query.select.columns);
+        ctx.window_rank_inputs = statement
+            .compound
+            .is_some()
+            .then(|| crate::velesql::compound_rank_inputs(statement, &query.select.columns));
         let rows = if query.select.joins.is_empty() {
             collection.execute_in_query_context(query, params, &ctx)?.0
         } else {
@@ -151,16 +153,16 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         let select = &query.select;
         let mut rows_query = query.clone();
-        let deferred_let = defer_join_outputs(&mut rows_query);
-        let window = JoinWindow::take(&mut rows_query.select);
+        defer_join_outputs(&mut rows_query);
         let selected = self.joined_rows(rows_query, select, scope, base_collection, params, ctx)?;
-        let rows = window.apply(
-            selected.rows,
+        let limit = select.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT);
+        let rows = base_collection.apply_select_postprocessing(
             select,
-            base_collection,
+            selected.rows,
             params,
-            deferred_let.as_deref(),
-            WindowRankInputs::new(selected.source, &ctx.window_rank_inputs),
+            usize::try_from(limit).unwrap_or(usize::MAX),
+            &query.let_bindings,
+            WindowRankInputs::new(selected.source, ctx),
         )?;
         base_collection.check_read_deadline(ctx)?;
         Ok(rows)
@@ -436,73 +438,28 @@ fn scope_base_rows(base: Vec<SearchResult>, alias: &str) -> Vec<SearchResult> {
 
 /// Keep the base scan on source points. Vector groups aggregate the joined
 /// rows that survive WHERE, including every match for the same base point.
-/// Window functions and LET bindings also need their joined or grouped inputs.
-fn defer_join_outputs(
-    query: &mut crate::velesql::Query,
-) -> Option<Vec<crate::velesql::LetBinding>> {
+/// Window functions, LET bindings and the window need the joined or grouped
+/// rows too.
+fn defer_join_outputs(query: &mut crate::velesql::Query) {
+    query.let_bindings.clear();
     let select = &mut query.select;
+    unwindow(select);
     if select.is_vector_group_by() {
         select.columns = crate::velesql::SelectColumns::All;
         select.group_by = None;
         select.having = None;
-    } else if !select.columns.clear_window_functions() {
-        return None;
+    } else {
+        select.columns.clear_window_functions();
     }
-    Some(std::mem::take(&mut query.let_bindings))
 }
 
-/// The clauses a JOIN applies to its joined rows rather than to the base
-/// collection: DISTINCT, ORDER BY, OFFSET, LIMIT (the SELECT default when
-/// absent).
-pub(super) struct JoinWindow {
-    distinct: crate::velesql::DistinctMode,
-    order_by: Option<Vec<crate::velesql::SelectOrderBy>>,
-    offset: Option<u64>,
-    limit: Option<u64>,
-}
-
-impl JoinWindow {
-    /// Moves the window out of `select`, leaving the base query unwindowed.
-    pub(super) fn take(select: &mut crate::velesql::SelectStatement) -> Self {
-        Self {
-            distinct: std::mem::take(&mut select.distinct),
-            order_by: select.order_by.take(),
-            offset: select.offset.take(),
-            limit: select.limit.take(),
-        }
-    }
-
-    /// The joined rows, deduplicated, ordered and windowed.
-    fn apply(
-        self,
-        mut rows: Vec<SearchResult>,
-        select: &crate::velesql::SelectStatement,
-        collection: &crate::collection::Collection,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-        deferred_let: Option<&[crate::velesql::LetBinding]>,
-        rank_inputs: WindowRankInputs<'_>,
-    ) -> Result<Vec<SearchResult>> {
-        let limit = usize::try_from(self.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
-            .unwrap_or(usize::MAX);
-        if let Some(bindings) = deferred_let {
-            return collection.apply_select_postprocessing(
-                select,
-                rows,
-                params,
-                limit,
-                bindings,
-                rank_inputs,
-            );
-        }
-        if self.distinct == crate::velesql::DistinctMode::All {
-            rows = crate::velesql::distinct_evaluator::apply_distinct(rows, &select.columns);
-        }
-        if let Some(order_by) = &self.order_by {
-            collection.apply_order_by(&mut rows, order_by, params)?;
-        }
-        let offset = usize::try_from(self.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-        Ok(rows.into_iter().skip(offset).take(limit).collect())
-    }
+/// Removes from `select` the clauses a JOIN applies to its joined rows rather
+/// than to the base collection: DISTINCT, ORDER BY, OFFSET, LIMIT.
+pub(super) fn unwindow(select: &mut crate::velesql::SelectStatement) {
+    select.distinct = crate::velesql::DistinctMode::default();
+    select.order_by = None;
+    select.offset = None;
+    select.limit = None;
 }
 
 /// How many base rows the JOIN path fetches. A bounded window keeps the base

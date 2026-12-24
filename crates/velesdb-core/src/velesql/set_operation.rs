@@ -19,6 +19,9 @@
 //!   `EXCEPT` return distinct rows; `UNION ALL` keeps every row. A row met
 //!   twice keeps its first position and the better of its scores, with that
 //!   score's breakdown (`vector_score`, ...).
+//! - **`LET`.** A binding reads the rows the ORDER BY beside it reads: an
+//!   operand's for its own, the combined ones for the window's and in the
+//!   projection. The rows a set operator compares hold none.
 //! - **Ceiling.** Every operand and the window are held to the engine's
 //!   ceiling, a written `LIMIT` too.
 //! - **Order.** The window's `ORDER BY` when there is one; otherwise the rows
@@ -154,7 +157,8 @@ pub fn compound_window(query: &Query) -> CompoundWindow<'_> {
 
 /// The operands of `query`'s compound, each a standalone query an engine runs
 /// as it runs any SELECT: the last without its window (it belongs to the
-/// compound), and every operand without a `LIMIT` capped at `ceiling`.
+/// compound), every operand without a `LIMIT` capped at `ceiling`, and each
+/// with the statement's `LET` bindings, which only its own `ORDER BY` reads.
 #[must_use]
 pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
     let mut first = query.clone();
@@ -163,7 +167,10 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
         .compound
         .iter()
         .flat_map(|c| c.operations.iter())
-        .map(|(_, select)| Query::new_select(select.clone()));
+        .map(|(_, select)| Query {
+            let_bindings: query.let_bindings.clone(),
+            ..Query::new_select(select.clone())
+        });
     let mut operands: Vec<Query> = std::iter::once(first).chain(rest).collect();
     if let Some(last) = operands.last_mut().filter(|_| query.compound.is_some()) {
         last.select.order_by = None;

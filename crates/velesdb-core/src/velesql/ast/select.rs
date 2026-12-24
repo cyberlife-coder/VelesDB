@@ -178,10 +178,9 @@ impl SelectColumns {
         }
     }
 
-    /// Remove windows for deferred evaluation and return whether any were present.
+    /// Remove windows for deferred evaluation.
     #[cfg(feature = "persistence")]
-    pub(crate) fn clear_window_functions(&mut self) -> bool {
-        let had_windows = !self.window_functions().is_empty();
+    pub(crate) fn clear_window_functions(&mut self) {
         match self {
             Self::Mixed {
                 window_functions, ..
@@ -191,7 +190,6 @@ impl SelectColumns {
             } => window_functions.clear(),
             _ => {}
         }
-        had_windows
     }
 
     /// Borrow all window expressions from this SELECT list.

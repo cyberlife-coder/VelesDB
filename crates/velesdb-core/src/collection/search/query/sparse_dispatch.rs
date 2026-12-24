@@ -248,7 +248,7 @@ impl Collection {
                 query,
                 params,
                 results,
-                super::WindowRankInputs::new(source, &ctx.window_rank_inputs),
+                super::WindowRankInputs::new(source, ctx),
             )
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         self.check_guardrails_and_record(ctx, results.len())?;
