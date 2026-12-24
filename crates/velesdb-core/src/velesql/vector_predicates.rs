@@ -108,7 +108,7 @@ fn reject_unexecutable_fused_search(condition: &Condition) -> Result<()> {
     {
         return Err(Error::Query(
             "NEAR_FUSED must be the only vector predicate and cannot appear under OR/NOT; \
-             combine it only with AND <metadata filter>."
+             AND it with metadata conditions or graph MATCH predicates."
                 .to_string(),
         ));
     }
