@@ -154,6 +154,47 @@ fn a_join_stops_returning_a_point_that_expired_in_the_cache() {
     assert_eq!(joined(), 1);
 }
 
+/// GIVEN a chain whose last join is on the `id` of an earlier side
+/// WHEN it runs
+/// THEN it reads the points those rows name, whichever side it is, and not
+/// the whole side; a qualifier that names no side is a payload path, whose
+/// value may equal an id without being one, so that side is read whole.
+#[test]
+fn a_join_on_the_id_of_an_earlier_side_reads_the_points_it_names() {
+    for (on, whole) in [
+        ("a.id = c.id", false),
+        ("b.id = c.id", false),
+        ("meta.id = c.id", true),
+    ] {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            db.create_metadata_collection(name).unwrap();
+            let points = (1..=3u32).map(|id| {
+                let meta = serde_json::json!({ "id": f64::from(id) });
+                let payload = serde_json::json!({ "k": 4 - id, "meta": meta });
+                Point::metadata_only(u64::from(id), payload)
+            });
+            let collection = db.get_metadata_collection(name).unwrap();
+            collection.upsert(points).unwrap();
+        }
+        let sql = format!("SELECT * FROM a JOIN b ON a.k = b.id JOIN c ON {on} WHERE a.id < 3");
+        let rows = run_sql(&db, &sql).unwrap();
+        let id = |row: &crate::SearchResult, side: &str| {
+            row.point.payload.as_ref().unwrap()[side]["id"].as_u64()
+        };
+        let mut read: Vec<_> = rows
+            .iter()
+            .map(|row| (id(row, "a"), id(row, "c")))
+            .collect();
+        read.sort_unstable();
+        let named = |a: u64| if on.starts_with("a.") { a } else { 4 - a };
+        assert_eq!(read, [1, 2].map(|a| (Some(a), Some(named(a)))), "{on}");
+        let cached = db.join_store_cache.read().contains_key("c");
+        assert_eq!(cached, whole, "{on}: whether the whole side was read");
+    }
+}
+
 // =========================================================================
 // Indexed non-PK JOIN — served from a secondary index, no ColumnStore
 // =========================================================================

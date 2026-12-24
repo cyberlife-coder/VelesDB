@@ -7904,6 +7904,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **Core: a JOIN on the `id` of an earlier side reads by id** (core, REST,
+  Python, CLI, 2026-12-24). In `a JOIN b ON a.k = b.id JOIN c ON b.id = c.id`,
+  the points of `c` were all read, because `b` is not the FROM table; those
+  the rows name are now read, as for `a.id`. Answers do not change.
+
 - **Core: a joined collection with expiring points is cached** (core, REST,
   Python, CLI, 2026-12-24). A JOIN keeps the points of the collection it joins
   until that collection changes; one point with a TTL disabled it, so every

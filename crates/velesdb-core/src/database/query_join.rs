@@ -60,7 +60,7 @@ impl Database {
 
     /// The ids of the joined points that can match a row of `rows`, ascending,
     /// when the rows' keys tell them without reading the side: the keys
-    /// themselves for the FROM row's `id` joined on `id`, else a lookup per
+    /// themselves for an earlier side's `id` joined on `id`, else a lookup per
     /// distinct key in the joined column's secondary index. `None` reads the
     /// whole side: for a RIGHT or FULL join, which keeps the points without a
     /// match, for a join after one, which has a row for each point of that
@@ -85,15 +85,16 @@ impl Database {
         Some(ids)
     }
 
-    /// The ids `rows`' keys are, when the base key is the FROM row's `id`.
+    /// The ids `rows`' keys are, when the base key is the `id` of a side the
+    /// rows carry; under a qualifier that names none it is a payload path.
     fn ids_named(
         rows: &[SearchResult],
         keys: &JoinKeys,
         prior_aliases: &[&str],
     ) -> Option<Vec<u64>> {
         let side = keys.base.table.as_deref();
-        let of_from = side.is_none_or(|side| prior_aliases.first() == Some(&side));
-        (of_from && keys.base.column == "id").then(|| {
+        let of_a_side = side.is_none_or(|side| prior_aliases.contains(&side));
+        (of_a_side && keys.base.column == "id").then(|| {
             rows.iter()
                 .filter_map(|row| keys.base_value(row)?.as_u64())
                 .collect()
