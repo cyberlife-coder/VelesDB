@@ -156,7 +156,7 @@ fn a_page_of_a_chain_is_a_slice_of_its_rows() {
 /// Beside a search the chain's rows are those of the base rows it found, best
 /// first, each with the search's score, at any `LIMIT`.
 #[test]
-fn a_page_of_a_searched_chain_keeps_the_searchs_order_and_scores() {
+fn a_page_of_a_searched_chain_keeps_its_order_and_scores() {
     let (_dir, db) = fixture();
     for first in TYPES {
         for second in TYPES {
