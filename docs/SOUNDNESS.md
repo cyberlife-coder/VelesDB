@@ -5,7 +5,7 @@
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
 >
-> **Inventory today**: **36 production files** hold `unsafe`, in the crates
+> **Inventory today**: **35 production files** hold `unsafe`, in the crates
 > `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
 > [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
 > derives that list from the tree and fails when one of those files is not
@@ -44,7 +44,6 @@ VelesDB uses `unsafe` code in the following categories:
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
-| **OS handles (Windows)** | Reopening a file by handle to truncate an append-only log | `storage/append_log.rs` |
 | **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
@@ -792,36 +791,6 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 ```rust
 // SAFETY: fallocate is a valid syscall, fd is a valid file descriptor
 let ret = unsafe { libc::fallocate(fd, mode, offset as libc::off_t, len as libc::off_t) };
-```
-
-### Module: `crates/velesdb-core/src/storage/append_log.rs`
-
-**Function**: `truncate_append_file()`, Windows build only (`#[cfg(windows)]`).
-The other targets call `File::set_len` and hold no `unsafe` here. It is
-reached from `AppendLog::cut_back`, which takes a refused batch off the end of
-the vector or the payload WAL, and from the cuts of an open and a compaction.
-
-**Unsafe operations**:
-1. `ReOpenFile(file.as_raw_handle(), GENERIC_WRITE, …)` — an append-only
-   Windows handle has no right to resize its file, so the same file is
-   reopened by handle with write access; by handle, so that a path moved or
-   replaced in the meantime cannot redirect the repair
-2. `std::fs::File::from_raw_handle(handle)` on the handle `ReOpenFile` returned
-
-**Invariants**:
-1. The `&File` borrow keeps the source handle open for the whole call
-2. The result is compared with `INVALID_HANDLE_VALUE` and the function returns
-   `io::Error::last_os_error()` before the handle is wrapped
-3. `from_raw_handle` receives a handle nothing else owns: `ReOpenFile` creates
-   a new one, and the `File` built from it closes it when `set_len` returns,
-   on success and on failure
-
-**Why It's Sound**:
-```rust
-// SAFETY: from_raw_handle takes sole ownership of a valid file handle.
-// - ReOpenFile returned a fresh handle and its failure sentinel was checked.
-let repair_file = unsafe { std::fs::File::from_raw_handle(handle) };
-repair_file.set_len(len)
 ```
 
 ---
