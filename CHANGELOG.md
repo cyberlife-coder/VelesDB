@@ -160,7 +160,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
   so fix the statement as for a run; drop the `LET` of an aggregate over one
   of these searches, which nothing read, and in WASM that of a `MATCH`;
-  select the aggregate alone in a scalar subquery; in WASM, expect a refusal in place of an empty answer for the shapes
+  select the aggregate alone in a scalar subquery; in WASM, expect a refusal
+  in place of an empty answer for the shapes
   `docs/guides/WASM_VELESQL.md` lists as rejected.
 
 - **BREAKING (core, every surface): a search of the FROM side means the same
@@ -199,7 +200,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own in the WHERE, nested paths included, and the joined row's flat field in
   every clause after it, as before. The row scope an observer sets on the
   FROM collection reads that collection's rows, whatever sides are joined.
-  Migration: qualify the joined side's column the WHERE filters on (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
+  Migration: qualify the joined side's column the WHERE filters on
+  (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
 
 - **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
   own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
@@ -3624,7 +3626,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement writes (`d.cat`, `count_d.x`). In a JOIN, `ORDER BY
   similarity(d.vector, $v)` ranks by the FROM row's own vector, and a
   threshold on a joined side's field (`similarity(o.emb, $v) > 0.7`) is tested
-  on the joined row, where an INNER or LEFT JOIN answered no row. A qualifier
+  on the joined row, where an INNER or LEFT JOIN answered no row. A scalar
+  subquery selecting `id`, qualified or not, returns the point id: it was
+  `NULL`, so `x = (SELECT id FROM other LIMIT 1)` matched no row. A qualifier
   naming no side is still the payload path it spells. Migration: a payload
   field nested under a key equal to the FROM side's name reads as
   `name.key.field`, in every clause.
