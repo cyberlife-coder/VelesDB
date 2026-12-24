@@ -11,7 +11,6 @@ use serde_json::json;
 use super::dir_moves::TOMBSTONE;
 use super::open_hooks::{fail_next, fail_no_more, Step};
 use super::Database;
-use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 use crate::{DistanceMetric, Error, Point, VectorCollection};
 
 fn create(db: &Database) -> crate::Result<()> {
@@ -71,13 +70,15 @@ fn assert_no_collection(db: &Database) {
 
 /// The delete succeeds, the kept handle writes nothing, and no getter,
 /// list, load or second delete finds a collection. What could be removed
-/// is gone.
+/// is gone: everything on Unix, on Windows not the files `kept` has open.
 #[test]
 fn a_collection_deleted_in_place_is_no_collection() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let (db, kept) = left_in_place(dir.path());
 
-    assert_eq!(entries(&dir.path().join("v")), [TOMBSTONE]);
+    let left = entries(&dir.path().join("v"));
+    assert_eq!(left[0], TOMBSTONE);
+    assert!(cfg!(windows) || left.len() == 1, "{left:?}");
     assert_no_collection(&db);
     let refused = kept.upsert(row(3)).expect_err("the collection is gone");
     assert!(matches!(refused, Error::CollectionDropped(_)), "{refused}");
@@ -156,8 +157,10 @@ fn a_directory_with_both_files_is_a_collection() {
 /// Nothing is removed until the rename that committed the delete is on
 /// disk: with the rename undone by a power cut and files removed, the
 /// collection would be found again, part of it.
+#[cfg(unix)] // only there is a directory synced
 #[test]
 fn nothing_is_removed_before_the_delete_is_on_disk() {
+    use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
     for in_place in [false, true] {
         let dir = tempfile::tempdir().expect("test: tempdir");
         let db = Database::open(dir.path()).expect("test: database");

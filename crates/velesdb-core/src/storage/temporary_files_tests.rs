@@ -23,14 +23,16 @@ fn entries(dir: &Path) -> Vec<String> {
 #[test]
 fn a_sweep_leaves_a_live_writer_its_file() {
     let dir = tempfile::tempdir().expect("test: tempdir");
-    let (_file, writing) = create(dir.path(), &dir.path().join("file.bin")).expect("test: create");
+    let (file, writing) = create(dir.path(), &dir.path().join("file.bin")).expect("test: create");
     std::fs::write(dir.path().join("file.bin.tmp.a1B2c3"), b"torn").expect("test: left");
 
     sweep(&dir.path().join("."), is_ours);
 
     let name = writing.path().file_name().expect("test: name");
     assert_eq!(entries(dir.path()), [name.to_string_lossy()]);
-    drop(writing);
+    // Closed first, as `atomic_write` does: Windows keeps the name of an
+    // open file.
+    drop((file, writing));
     assert!(entries(dir.path()).is_empty(), "removed by its writer");
 }
 
