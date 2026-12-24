@@ -195,19 +195,5 @@ impl<'a, W: WalEntries> Search<'a, W> {
 /// The bytes the replays of this thread decoded or hashed, and the entries
 /// they walked, for the test that holds them to the length of the log.
 #[cfg(test)]
-pub(crate) mod work {
-    thread_local! {
-        static DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    pub(crate) fn add(bytes: usize) {
-        DONE.with(|done| done.set(done.get() + bytes + 1));
-    }
-
-    /// What `replay` costs.
-    pub(crate) fn of(replay: impl FnOnce()) -> usize {
-        DONE.with(|done| done.set(0));
-        replay();
-        DONE.with(std::cell::Cell::get)
-    }
-}
+#[path = "wal_work_hooks.rs"]
+pub(crate) mod work;
