@@ -1,8 +1,9 @@
 //! Create, write, flush, delete and create again, for each kind of
 //! collection, on every platform: the Windows job of
 //! `.github/workflows/compat-matrix.yml` runs this file. Windows renames no
-//! directory while a file in it is open or mapped, and a create and a
-//! delete both rename one.
+//! directory while a file in it is open or mapped: every delete is
+//! committed inside the directory there, and what is left removed once the
+//! files are closed.
 
 #![cfg(feature = "persistence")]
 
@@ -78,11 +79,35 @@ fn a_collection_is_created_deleted_and_created_again() {
     }
 }
 
-/// A handle kept over the delete has the files open. Unix deletes the
-/// collection, and the handle is refused; Windows may refuse the delete,
-/// and the collection is then as it was until the handle is dropped.
+/// No collection is under the name, to anyone.
+fn assert_deleted(db: &Database, kind: &str) {
+    assert!(db.list_collections().is_empty(), "{kind}");
+    assert!(db.get_any_collection("c").is_none(), "{kind}");
+    let again = db.delete_collection("c").expect_err("deleted already");
+    assert!(matches!(again, Error::CollectionNotFound(_)), "{again}");
+}
+
+/// Something keeps the files of the deleted `c` open. Unix removes them
+/// all the same, and the name is free. Windows keeps them, and a create is
+/// refused, saying so, until `let_go` closes them.
+fn assert_created_again(db: &Database, kind: &str, let_go: impl FnOnce()) {
+    if cfg!(windows) {
+        let refused = db
+            .create_metadata_collection("c")
+            .expect_err("the files are held");
+        assert_eq!(refused.code(), "VELES-039", "{refused}");
+        assert_deleted(db, kind);
+        let_go();
+    }
+    create(db, kind);
+    assert_eq!(rows(&collection(db)), 0, "{kind}: a new collection");
+    write(&collection(db), 1).expect("a write");
+}
+
+/// A handle kept over the delete has the files open: the collection is
+/// deleted all the same, and the handle is refused.
 #[test]
-fn a_kept_handle_never_leaves_half_a_collection() {
+fn a_collection_is_deleted_whatever_handle_keeps_it() {
     for kind in KINDS {
         let dir = tempfile::tempdir().expect("a directory");
         let db = Database::open(dir.path()).expect("the database");
@@ -91,22 +116,29 @@ fn a_kept_handle_never_leaves_half_a_collection() {
         write(&kept, 1).expect("a write");
         assert_eq!(db.flush_all(), 0, "{kind}: a flush failed");
 
-        match db.delete_collection("c") {
-            Ok(()) => {
-                let refused = write(&kept, 2).expect_err("the collection is gone");
-                assert!(matches!(refused, Error::CollectionDropped(_)), "{refused}");
-            }
-            Err(error) => {
-                assert!(cfg!(windows), "{kind}: {error}");
-                write(&kept, 2).expect("writable through the handle");
-                write(&collection(&db), 3).expect("and through the database");
-                assert_eq!(rows(&collection(&db)), 3, "{kind}: whole");
-                drop(kept);
-                db.delete_collection("c")
-                    .expect("once the handle is dropped");
-            }
-        }
+        db.delete_collection("c").expect("the delete");
+
+        let refused = write(&kept, 2).expect_err("the collection is gone");
+        assert!(matches!(refused, Error::CollectionDropped(_)), "{refused}");
+        assert_deleted(&db, kind);
+        assert_created_again(&db, kind, || drop(kept));
+    }
+}
+
+/// The next open removes what a handle kept from being removed.
+#[test]
+fn an_open_removes_what_a_handle_kept() {
+    for kind in KINDS {
+        let dir = tempfile::tempdir().expect("a directory");
+        let db = Database::open(dir.path()).expect("the database");
         create(&db, kind);
-        assert_eq!(rows(&collection(&db)), 0, "{kind}: a new collection");
+        let kept = collection(&db);
+        write(&kept, 1).expect("a write");
+        db.delete_collection("c").expect("the delete");
+        drop((kept, db));
+
+        let db = Database::open(dir.path()).expect("the next open");
+        assert_deleted(&db, kind);
+        assert_eq!(left_in(dir.path()), [""; 0], "{kind}");
     }
 }

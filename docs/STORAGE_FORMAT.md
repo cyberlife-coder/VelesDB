@@ -56,13 +56,25 @@ Quarantine Files). They are no collections: start-up skips them.
 A delete renames the collection's directory aside first, in one step, to
 `.deleting-<unix ms>-<n>-<name>` in the data directory, then removes it
 from there: a crash, or a file that cannot be removed, leaves the whole
-collection under its name, or nothing under it. A rename that fails
-leaves the collection as it was, open and writable. A collection's name
+collection under its name, or nothing under it. The rename is made with
+the collection open; Windows refuses it then, and so can a mount point.
+The collection's `config.json` is renamed to `.velesdb-deleted` instead,
+the tombstone, and the directory is no collection from there on: it holds
+no `config.json`, which 8.2.0 takes for no collection too. Its files are
+removed once the database has closed them, or, if something else keeps
+them open, by the next create of the name — refused with `VELES-039`
+until it can — or the next open of the database. When both renames fail,
+the delete fails and has changed nothing. A directory with both
+`config.json` and the tombstone is a collection, and the tombstone is
+ignored: a delete never leaves the pair, so someone put the
+`config.json` back. No file is removed before the rename is on disk. A
+collection's name
 never starts with a dot, so a `.creating-*` or `.deleting-*` entry is
 never a collection: it is a create a crash stopped before its rename, or
 a removal a crash stopped or that failed, and the database's open
 removes it — for a link, what it leads to, then the link — before it
-loads any collection.
+loads any collection, and so it does with a directory left under a
+collection's name with the tombstone.
 
 Any other directory of the data directory without `config.json` — another
 program's state kept there, or what a create of an earlier build, which
@@ -746,8 +758,9 @@ VelesDB handles corruption gracefully:
 | Missing sparse index file (one the manifest or the directory names) | The collection's open fails; nothing is moved. A quarantine file beside the index changes nothing |
 | Sparse index file of a format version this build does not read, or that cannot be read | The collection's open fails; nothing is moved |
 | `.creating-*` or `.deleting-*` entry of the data directory (a create a crash stopped before its rename; a delete's removal that a crash stopped, or that failed) | Removed by the database's open before any collection is loaded; never loaded |
+| Collection directory with `.velesdb-deleted` and no `config.json` (a delete that could not move the directory, its files still held) | No collection: never loaded or listed. Removed by the database's open and by a create of the name, which is refused (`VELES-039`) while it cannot be |
 | Collection that fails to open | Left out of the database, the reason logged as an error; a create of its name is refused with the reason (`VELES-039`), `DROP COLLECTION` moves its directory to `<name>.unreadable-<ms>` and frees the name |
-| Directory of the data directory without `config.json` (not the database's) | Left as it is and listed nowhere; a create or a delete of its name is refused (`VELES-039`), naming it |
+| Directory of the data directory without `config.json` or `.velesdb-deleted` (not the database's) | Left as it is and listed nowhere; a create or a delete of its name is refused (`VELES-039`), naming it |
 
 See `tests/crash_recovery/corruption.rs` for comprehensive corruption tests.
 

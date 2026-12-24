@@ -1,9 +1,11 @@
-//! A delete is whole: the collection's directory is renamed aside in one
-//! step, then the name is unregistered, then the moved directory removed
-//! (`dir_moves`). A move that fails leaves the collection as it was, open
-//! and writable; a removal that fails leaves the name free, and the
-//! database's next open removes what is left. A crash at any point leaves
-//! the whole collection under its name, or nothing.
+//! A delete is whole: it is committed in one step — the collection's
+//! directory renamed aside, or, where that is refused, its `config.json`
+//! renamed to the tombstone — then the name is unregistered, then what is
+//! left removed (`dir_moves`). A commit that fails leaves the collection as
+//! it was, open and writable (`refused_delete_tests`); a removal that fails
+//! leaves no collection, and the next open, or the next create of the name,
+//! removes what is left. A crash at any point leaves the whole collection
+//! under its name, or none.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -98,7 +100,7 @@ fn after_crash(copy: &Crashed) -> (Option<(usize, usize)>, Vec<String>) {
     (found, entries(crashed.path()))
 }
 
-/// The rename aside refused: the delete fails, and the collection stays
+/// Both renames refused: the delete fails, and the collection stays
 /// registered, whole and writable — through a getter and through a
 /// handle kept across the delete — in this process and the next.
 #[test]
@@ -109,8 +111,13 @@ fn a_delete_whose_move_fails_leaves_the_collection_alive_and_writable() {
     let before = entries(&dir.path().join("g"));
 
     fail_next(Step::MoveAside);
-    db.delete_collection("g").expect_err("the move is refused");
+    fail_next(Step::Bury);
+    let refused = db.delete_collection("g").expect_err("both are refused");
 
+    let said = refused.to_string();
+    for step in ["MoveAside", "Bury"] {
+        assert!(said.contains(step), "both reasons: {said}");
+    }
     assert_eq!(entries(&dir.path().join("g")), before, "nothing removed");
     assert!(moved_aside(dir.path()).is_empty());
     let again = db.get_graph_collection("g").expect("still registered");
@@ -164,38 +171,55 @@ fn a_delete_whose_removal_stops_part_way_frees_the_name_and_the_open_removes_the
     assert_eq!(held(&g), (0, 0), "nothing of the old one");
 }
 
-/// A crash before the move leaves the whole collection; a crash after it
-/// leaves nothing under the name, and the open removes the moved
-/// directory.
+/// A crash before the commit leaves the whole collection; a crash after it
+/// none, and the open removes what is left — whichever way the delete was
+/// committed.
 #[test]
 fn a_crash_at_any_point_of_a_delete_leaves_the_collection_whole_or_nothing() {
-    for (at, expected) in [(At::Deleting, Some((3, 1))), (At::Unregistering, None)] {
-        let dir = tempfile::tempdir().expect("test: tempdir");
-        let db = Database::open(dir.path()).expect("test: database");
-        drop(graph(&db));
-        let (_armed, copy) = crash_copy_at(at, dir.path());
+    let points = [
+        (At::Deleting, Some((3, 1))),
+        (At::Unregistering, None),
+        (At::LettingGo, None),
+    ];
+    for in_place in [false, true] {
+        for (at, expected) in points {
+            let dir = tempfile::tempdir().expect("test: tempdir");
+            let db = Database::open(dir.path()).expect("test: database");
+            drop(graph(&db));
+            let (_armed, copy) = crash_copy_at(at, dir.path());
+            if in_place {
+                fail_next(Step::MoveAside);
+            }
 
-        db.delete_collection("g").expect("the delete");
+            db.delete_collection("g").expect("the delete");
 
-        let (found, left) = after_crash(&copy);
-        assert_eq!(found, expected, "a crash at {at:?}");
-        assert!(
-            left.iter().all(|name| !name.starts_with('.')),
-            "no leftover after the open: {left:?}"
-        );
+            let (found, left) = after_crash(&copy);
+            assert_eq!(found, expected, "a crash at {at:?}, in place {in_place}");
+            let there: &[&str] = match expected {
+                Some(_) => &["g", "velesdb.lock"],
+                None => &["velesdb.lock"],
+            };
+            assert_eq!(left, there, "after a crash at {at:?} and an open");
+        }
     }
 }
 
-/// A delete that returned leaves nothing in the data directory.
+/// A delete that returned leaves nothing in the data directory, committed
+/// in place too: with the files closed, the directory moves.
 #[test]
 fn a_delete_leaves_nothing_behind() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
-    drop(graph(&db));
+    for in_place in [false, true] {
+        drop(graph(&db));
+        if in_place {
+            fail_next(Step::MoveAside);
+        }
 
-    db.delete_collection("g").expect("the delete");
+        db.delete_collection("g").expect("the delete");
 
-    assert_eq!(entries(dir.path()), ["velesdb.lock"]);
+        assert_eq!(entries(dir.path()), ["velesdb.lock"]);
+    }
 }
 
 /// A moved directory that is a link — a collection whose directory was
@@ -236,12 +260,12 @@ fn in_use(dir: &Path) -> Vec<String> {
     mapped.chain(open).filter(|path| inside(path)).collect()
 }
 
-/// Windows renames no directory while a file in it is open or mapped. The
-/// create's rename and the delete's, on every platform, come after the
-/// collection closed its files.
+/// Windows renames no directory while a file in it is open or mapped. A
+/// create renames the collection it built with its files closed, and a
+/// delete removes what it left with the registered handle closed.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_collection_closes_its_files_before_its_directory_is_renamed() {
+fn a_create_and_a_delete_close_the_files_before_they_move_and_remove_them() {
     type Create = fn(&Database);
     let kinds: [(&str, Create); 3] = [
         ("vector", |db| {
@@ -268,7 +292,7 @@ fn a_collection_closes_its_files_before_its_directory_is_renamed() {
         for (at, act) in [
             (At::Built, Box::new(|| create(&db)) as Box<dyn Fn()>),
             (
-                At::Moving,
+                At::LettingGo,
                 Box::new(|| db.delete_collection("c").expect("the delete")),
             ),
         ] {
@@ -285,23 +309,4 @@ fn a_collection_closes_its_files_before_its_directory_is_renamed() {
             assert!(used.is_empty(), "{kind} at {at:?}: {used:?}");
         }
     }
-}
-
-/// A delete that could not move a collection it closed opens it again: it
-/// is registered, whole and writable, as before.
-#[test]
-fn a_delete_whose_move_fails_opens_the_collection_it_closed() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let db = Database::open(dir.path()).expect("test: database");
-    drop(graph(&db));
-
-    fail_next(Step::MoveAside);
-    db.delete_collection("g").expect_err("the move is refused");
-
-    assert_eq!(db.list_collections(), ["g"], "registered, not only on disk");
-    let again = db.get_graph_collection("g").expect("test: g");
-    assert_eq!(held(&again), (3, 1));
-    again.add_edge(edge(2, 2)).expect("writable");
-    db.delete_collection("g").expect("the next delete");
-    assert!(db.list_collections().is_empty());
 }

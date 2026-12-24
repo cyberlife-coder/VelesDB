@@ -5,11 +5,13 @@
 //! - [`graph_ops`](super::graph_ops) — graph collection create/get
 //! - [`metadata_ops`](super::metadata_ops) — metadata-only collection create/get
 
+use crate::collection::auto_reindex::AutoReindexManager;
 use crate::collection::AnyCollection;
 use crate::collection::Collection;
 use crate::{CollectionType, DistanceMetric, Error, Result, StorageMode};
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use parking_lot::RwLock;
 
@@ -39,8 +41,9 @@ impl Database {
     /// registry holds the name or a collection is at its directory's path;
     /// `Error::CollectionUnopenable` when that directory holds a collection
     /// that could not be opened (`Database::taken_on_disk_error`), or is
-    /// not the database's — no `config.json` (`Database::create_refusal`);
-    /// `Error::GuardRail` at the cap.
+    /// not the database's — no `config.json` (`Database::create_refusal`),
+    /// or is what a delete could not remove yet, and still cannot be
+    /// (`dir_moves::remove_deleted`); `Error::GuardRail` at the cap.
     pub(super) fn reserve_collection_name<'a>(&'a self, name: &'a str) -> Result<Reservation<'a>> {
         crate::validation::validate_collection_name(name)?;
         let lock = self.names.lock(name);
@@ -50,6 +53,7 @@ impl Database {
         }
 
         let collection_path = self.collection_dir(name)?;
+        remove_if_deleted(name, &collection_path)?;
         if crate::storage::presence::is_there(&collection_path)? {
             return Err(self.create_refusal(name, &collection_path));
         }
@@ -511,14 +515,23 @@ impl Database {
     ///   message says why the open failed. The same error if the name's
     ///   directory is no collection — no `config.json`:
     ///   it is left as it is, and the message names it.
-    /// - [`Error::Io`] if the collection's directory cannot be moved aside
-    ///   (on Windows, while another handle keeps the collection open), and
-    ///   the collection is then as it was, registered, whole and writable;
-    ///   or if the directory of a collection that cannot be opened cannot be
-    ///   moved to its quarantine name.
+    /// - [`Error::Io`] if neither the collection's directory nor its
+    ///   `config.json` can be renamed: the delete changed nothing, and the
+    ///   collection is as it was, in the registry and on disk; or if the
+    ///   directory of a collection that cannot be opened cannot be moved to
+    ///   its quarantine name.
+    ///
+    /// # A collection another handle keeps open
+    ///
+    /// It is deleted too, and the handle takes no write any more
+    /// ([`Error::CollectionDropped`]). Windows keeps the files the handle
+    /// has open: they stay under the collection's name, which holds no
+    /// collection, until a create of the name or the next open removes
+    /// them, and the create is refused ([`Error::CollectionUnopenable`])
+    /// while the handle is there.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
-        self.remove_collection(name)?;
+        let callback = self.remove_collection(name)?;
 
         if let Some(ref obs) = self.observer {
             obs.on_collection_deleted(name);
@@ -526,6 +539,8 @@ impl Database {
 
         self.schema_version
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The caller's code, last: the name is free, and nothing is held.
+        drop(callback);
 
         Ok(())
     }
@@ -537,100 +552,64 @@ impl Database {
     /// gone, the registries no longer hold the name and the directory's
     /// claim is given back: a create that waited finds the name free.
     ///
-    /// The delete is whole (`dir_moves`): the directory is renamed aside
-    /// in one step, under the directory's gate held alone — the writes in
+    /// The delete is whole (`dir_moves`): it is committed in one step —
+    /// the directory renamed aside, or its `config.json` where that is
+    /// refused — under the directory's gate held alone: the writes in
     /// progress through a handle on it end first, and the ones that come
-    /// wait. The registered handle closes its files before the rename
-    /// ([`Self::close_registered`]): Windows renames no directory while a
-    /// file in it is open or mapped, and fails the delete of a collection
-    /// another handle keeps open. A rename that fails leaves the
-    /// collection as it was, registered ([`Self::register_again`]), and the
-    /// writes that waited run. One that succeeds ends the directory's life
-    /// (`wal_appender::forget_dir_after`): every handle kept on it is
-    /// refused from then on. The moved directory is then removed; a
-    /// removal that fails is logged, and the next open removes what is
-    /// left.
+    /// wait. The collection stays open and registered until then, so a
+    /// delete that is refused has changed nothing: the writes that waited
+    /// run, and nothing was closed, unregistered or purged. One that is
+    /// committed ends the directory's life (`wal_appender::forget_dir_after`):
+    /// every handle kept on it is refused from then on. The registered
+    /// handle is then dropped, which closes its files unless another keeps
+    /// them open, and what is left of the directory removed; what cannot be
+    /// is logged, and removed by the next open or create of the name.
     ///
     /// A name no registry holds is settled by
     /// `Database::drop_unregistered`: not found, or a collection that
     /// cannot be opened, whose directory is moved aside. A getter that no
     /// longer finds the name registered waits for its lock, and answers by
     /// how the delete ended.
-    fn remove_collection(&self, name: &str) -> Result<()> {
+    ///
+    /// Returns the collection's auto-reindex manager, which holds the
+    /// caller's callback, for the caller to drop once the name's lock is
+    /// released.
+    fn remove_collection(&self, name: &str) -> Result<Option<Arc<AutoReindexManager>>> {
         let _deleting = self.names.lock(name);
         if !self.collection_exists_in_registry(name)
             && self.drop_unregistered(name)? == Dropped::MovedAside
         {
-            return Ok(());
+            return Ok(None);
         }
         let collection_path = self.collection_dir(name)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
-        let mut kept = None;
-        let moved = crate::index::wal_appender::forget_dir_after(&collection_path, || {
-            kept = self.close_registered(name);
-            super::dir_moves::move_aside_for_delete(&collection_path)
-        });
-        let aside = match moved {
-            Ok(aside) => aside,
-            Err(error) => {
-                self.register_again(name, kept);
-                return Err(error.into());
-            }
-        };
+        let deleted = crate::index::wal_appender::forget_dir_after(&collection_path, || {
+            super::dir_moves::commit_delete(&collection_path)
+        })?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Unregistering);
-        self.remove_from_all_registries(name);
+        let closed = self.remove_from_all_registries(name);
+        let callback = closed.as_ref().and_then(Collection::auto_reindex_manager);
+        drop(closed);
         self.open_dirs.release(name);
-        if let Some(aside) = aside {
-            super::dir_moves::remove_or_log(&aside);
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::LettingGo);
+        if let Some(deleted) = deleted {
+            super::dir_moves::let_go(&deleted);
         }
-        Ok(())
+        Ok(callback)
     }
 
-    /// Takes the collection `name` out of its registry and closes it, for a
-    /// delete that holds the name's lock and the directory's gate. When
-    /// another handle keeps it open it stays so, and is returned.
-    fn close_registered(&self, name: &str) -> Option<AnyCollection> {
-        let vector = self.vector_colls.write().remove(name);
-        let graph = self.graph_colls.write().remove(name);
-        let metadata = self.metadata_colls.write().remove(name);
-        vector
-            .map(AnyCollection::Vector)
-            .or(graph.map(AnyCollection::Graph))
-            .or(metadata.map(AnyCollection::Metadata))
-            .filter(|closed| closed.inner().is_open_elsewhere())
-    }
-
-    /// Registers again the collection `name` a delete took out and could not
-    /// move: the handle another one `kept` open, else the collection opened
-    /// from its directory. An open that fails is logged and remembered, as
-    /// a getter's.
-    fn register_again(&self, name: &str, kept: Option<AnyCollection>) {
-        let name_of = || name.to_string();
-        match kept {
-            Some(AnyCollection::Vector(c)) => {
-                self.vector_colls.write().insert(name_of(), c);
-            }
-            Some(AnyCollection::Graph(c)) => {
-                self.graph_colls.write().insert(name_of(), c);
-            }
-            Some(AnyCollection::Metadata(c)) => {
-                self.metadata_colls.write().insert(name_of(), c);
-            }
-            None => {
-                self.open_any_from_disk(name);
-            }
-        }
-    }
-
-    /// Removes a collection from all registries and stats cache.
-    fn remove_from_all_registries(&self, name: &str) {
-        self.vector_colls.write().remove(name);
-        self.graph_colls.write().remove(name);
-        self.metadata_colls.write().remove(name);
-        self.collection_stats.write().remove(name);
-        self.join_store_cache.write().remove(name);
+    /// Removes a collection from all registries and caches; returns the
+    /// registered handle, to be dropped with no registry locked.
+    fn remove_from_all_registries(&self, name: &str) -> Option<Collection> {
+        let vector = taken(&self.vector_colls, name).map(|c| c.inner);
+        let graph = taken(&self.graph_colls, name).map(|c| c.inner);
+        let metadata = taken(&self.metadata_colls, name).map(|c| c.inner);
+        taken(&self.collection_stats, name);
+        taken(&self.join_store_cache, name);
+        vector.or(graph).or(metadata)
     }
 
     /// Creates a new collection with a specific type (Vector, Graph, or `MetadataOnly`).
@@ -771,6 +750,21 @@ impl Database {
     }
 }
 
+/// Removes the directory `dir` of `name` when it is what a delete left of a
+/// collection (`dir_moves::remove_deleted`), for a create.
+///
+/// # Errors
+///
+/// `Error::CollectionUnopenable` when it cannot be removed; the I/O error of
+/// a path that cannot be looked at.
+fn remove_if_deleted(name: &str, dir: &std::path::Path) -> Result<()> {
+    if super::dir_moves::is_deleted(dir)? {
+        super::dir_moves::remove_deleted(dir)
+            .map_err(|error| Error::create_over_deleted(name, dir, &error))?;
+    }
+    Ok(())
+}
+
 /// `handle` of every collection of one `registry`, whose guard is released
 /// before this returns.
 fn handles_of<C, H>(
@@ -780,6 +774,12 @@ fn handles_of<C, H>(
     let registry = registry.read();
     let named = |(name, coll): (&String, &C)| (name.clone(), handle(coll));
     registry.iter().map(named).collect()
+}
+
+/// Takes the entry `name` out of one `registry`, whose guard is released
+/// before this returns.
+fn taken<C>(registry: &RwLock<HashMap<String, C>>, name: &str) -> Option<C> {
+    registry.write().remove(name)
 }
 
 /// `handle` of the collection `name` of one `registry`, as [`handles_of`].

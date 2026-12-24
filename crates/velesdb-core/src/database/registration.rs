@@ -476,7 +476,8 @@ impl Database {
     /// # Errors
     ///
     /// `Error::CollectionNotFound` when no open of the name's directory
-    /// failed, or the directory is gone or holds no collection any more;
+    /// failed, or the directory is gone or holds no collection any more, or
+    /// is what a delete left of one (`dir_moves::is_deleted`);
     /// `Error::CollectionUnopenable` when the collection is behind a link
     /// and cannot be opened, or the directory is not the database's; the
     /// I/O error of a move that failed.
@@ -591,7 +592,8 @@ pub(super) enum Dropped {
 /// not make it — a create renames a collection onto its name whole — so
 /// it is no collection and not the database's to move or remove. Nothing
 /// at `dir`, or a collection — a directory holding `config.json`, or a
-/// link to one — is not.
+/// link to one — is not, nor is what a delete left of one
+/// (`dir_moves::is_deleted`).
 ///
 /// # Errors
 ///
@@ -602,5 +604,6 @@ fn is_foreign(dir: &Path) -> std::io::Result<bool> {
     }
     let leads_to_a_directory = present(std::fs::metadata(dir))?.is_some_and(|m| m.is_dir());
     Ok(!leads_to_a_directory
-        || present(std::fs::symlink_metadata(dir.join("config.json")))?.is_none())
+        || (present(std::fs::symlink_metadata(dir.join("config.json")))?.is_none()
+            && !super::dir_moves::is_deleted(dir)?))
 }

@@ -275,7 +275,9 @@ pub enum Error {
     /// moved a sparse index that does not decode aside — and nothing else
     /// was changed. Also the refusal of a create or a delete of a name
     /// whose directory holds no `config.json`: it is no collection and not
-    /// the database's, which leaves it as it is.
+    /// the database's, which leaves it as it is. Also the refusal of a
+    /// create over what is left of a deleted collection while a handle kept
+    /// on it has its files open.
     /// A conflict with what is on disk, not a malformed request: REST
     /// answers `409 Conflict`, and it never counts toward a circuit
     /// breaker.
@@ -419,6 +421,29 @@ impl Error {
             refused: "the delete is refused, and nothing was changed: there is no collection \
                       of that name, and the database does not move or remove a directory it \
                       did not make. Move it out of the data directory by hand"
+                .to_string(),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory `dir` is what a delete left of a collection, and cannot be
+    /// removed yet for `error`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn create_over_deleted(
+        name: &str,
+        dir: &std::path::Path,
+        error: &std::io::Error,
+    ) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: format!(
+                "it was deleted, and its files in `{}` cannot be removed yet: {error}",
+                dir.display()
+            ),
+            refused: "the create is refused. A handle kept on the deleted collection — a \
+                      variable, a query in progress, a stream — keeps its files open: drop it \
+                      and create again. The next open of the database removes them too"
                 .to_string(),
         }
     }

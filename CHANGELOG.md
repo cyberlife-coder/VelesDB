@@ -3115,16 +3115,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A delete closes the collection's files before it removes them** (core,
-  2026-12-24). Before: a delete removed the files with the database's own
-  handle open on them, which Windows refuses for a mapped file: the delete
-  failed, with part of the files gone. After: the registered handle is
-  closed first, on every platform, and the directory moved aside only then.
-  On Windows the delete still fails while another handle — a variable that
-  keeps the collection, a query in progress, an enabled stream — has it
-  open, and the collection is then whole and usable: drop the handle and
-  delete again. A getter that asks for the name during the delete waits for
-  its end.
+- **A collection is deleted on Windows too, whatever keeps it open, and a
+  delete that is refused changes nothing** (core, REST server, CLI, Python,
+  Node, mobile, Tauri, 2026-12-24). Before: a delete removed the files with
+  the database's own handle open on them, which Windows refuses for a
+  mapped file: the delete failed, with part of the files gone. After: where
+  the collection's directory cannot be renamed, the delete is committed by
+  renaming its `config.json` to `.velesdb-deleted` in it, and the files are
+  removed once the database has closed them. A file another handle keeps
+  open — a variable that holds the collection, a query in progress, an
+  enabled stream — stays, under a directory that is no collection, 8.2.0
+  included: the next create of the name removes it, or is refused with
+  `VELES-039` (REST 409) while the handle is there, and the next open of the
+  database removes it. When neither rename is possible the delete fails, and
+  the collection, its caches, indexes and limits are as they were.
 
 - **An edge removal that failed is no longer answered as "no such edge"**
   (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge
@@ -3238,9 +3242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went first. After: the directory is renamed aside in one step, to
   `.deleting-<unix ms>-<n>-<name>` in the data directory, while the
   writes through a handle on it are held off; then the name is
-  unregistered and the moved directory removed. A rename that fails fails
-  the delete (`Error::Io`, REST 500) and leaves the collection registered,
-  whole and writable. A removal that fails is logged, and the delete
+  unregistered and the moved directory removed. A delete that cannot be
+  committed fails (`Error::Io`, REST 500) and leaves the collection
+  registered, whole and writable. A removal that fails is logged, and the delete
   succeeds: the name is free, and the database's next open removes what
   is left, before it loads any collection. See STORAGE_FORMAT.md, "File
   Layout".

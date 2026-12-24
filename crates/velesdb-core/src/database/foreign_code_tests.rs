@@ -307,6 +307,60 @@ fn a_flush_skips_a_collection_deleted_meanwhile() {
     }
 }
 
+/// The same between the delete's commit and its unregistering: the
+/// collection is still in its registry, and has nothing to flush.
+#[test]
+fn a_flush_skips_a_collection_whose_delete_is_committed() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let (db, _acting) = observed(dir.path());
+    let flushing = Arc::clone(&db);
+    let _armed = run_once_at(At::Unregistering, move || {
+        assert!(flushing.get_vector_collection("v").is_some());
+        assert_eq!(flushing.flush_all(), 0);
+        run(&flushing, "FLUSH").expect("test: FLUSH");
+        run(&flushing, "FLUSH FULL").expect("test: FLUSH FULL");
+    });
+    db.delete_collection("v").expect("test: deleted");
+}
+
+/// Uses the database when it is dropped, as what a caller's callback holds
+/// may.
+struct UsesOnDrop(Weak<Database>, std::sync::mpsc::Sender<()>);
+
+impl Drop for UsesOnDrop {
+    fn drop(&mut self) {
+        if let Some(db) = self.0.upgrade() {
+            assert!(db.get_any_collection("v").is_none(), "deleted");
+            db.create_metadata_collection("v")
+                .expect("the name is free");
+            let _ = self.1.send(());
+        }
+    }
+}
+
+/// The delete drops the last handle on the collection, and with it the
+/// callback the caller gave its auto-reindex manager: with nothing held.
+#[test]
+fn what_a_deleted_collection_held_of_the_caller_s_uses_the_database_as_it_goes() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let (db, _acting) = observed(dir.path());
+    let (dropped, drops) = channel();
+    let held = UsesOnDrop(Arc::downgrade(&db), dropped);
+    let manager = crate::collection::auto_reindex::AutoReindexManager::with_defaults();
+    manager.on_event(move |_| {
+        let _held = &held;
+    });
+    db.get_vector_collection("v")
+        .expect("test: v")
+        .attach_auto_reindex(Arc::new(manager));
+    let deleted = {
+        let db = Arc::clone(&db);
+        started(move || db.delete_collection("v").expect("test: deleted"))
+    };
+    assert_ends(&drops, "the drop of the callback");
+    assert_ends(&deleted, "the delete");
+}
+
 /// The caller's points are taken before the write starts: walking them may
 /// use the collection, even delete it.
 #[test]

@@ -91,7 +91,11 @@ mod query_qualifier_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod recreated_collection_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod refused_delete_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod stats_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod tombstone_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod training_tests;
 #[cfg(all(test, feature = "persistence"))]

@@ -69,7 +69,7 @@ registry update:
 |-----------|-----------------------------------|
 | lazy open | a second look at the registries … the registry insert |
 | create | the name check (registries, then disk) … the staging directory made and the collection's directory in it claimed, the collection built there, renamed onto the name under the claims' lock, and opened … the registry insert |
-| delete | the registry check … the directory's life ending (the writes in it left; see "A handle kept across a delete"), the directory renamed aside in one step — a rename that fails leaves the life going on and the collection as it was — the life ended, the registry entries removed, the directory's claim given back and the moved directory removed (a collection that cannot be opened: its directory moved to its quarantine name instead) |
+| delete | the registry check … the directory's life ending (the writes in it left; see "A handle kept across a delete"), the delete committed in one step, the directory renamed aside or its `config.json` to the tombstone — if both fail the life goes on and nothing has changed — the life ended, the registry entries removed and the handle they held closed, the directory's claim given back and what is left of it removed (a collection that cannot be opened: its directory moved to its quarantine name instead) |
 | load | the registry check … the registry insert |
 
 The second of two such operations on one name waits, then acts on what the
@@ -98,7 +98,9 @@ reentrant. Under it:
 - a delete takes `open_dirs` when no registry holds the name (was an open
   of this directory tried, and did it fail?), then, one at a time, the
   write locks of the three registries, `collection_stats` and
-  `join_store_cache`, and `open_dirs` again to give the claim back;
+  `join_store_cache`, and `open_dirs` again to give the claim back; what
+  the collection held of the caller's — the callback of its auto-reindex
+  manager — is dropped after the name's lock is released;
 - a lazy open and a load take `open_dirs` for the claim, then
   `guardrail_limits` (read) and under it the registry's write lock;
 - every one of them reads the three registries, one at a time, for its
@@ -999,17 +1001,21 @@ to — and holds what it got until it ends: the check and the write are one
 critical section. A write that calls another write method enters again,
 on its thread, without waiting.
 
-A delete, under the name's lock, ends the life around the rename of the
-directory aside (`index::wal_appender::forget_dir_after`): it keeps new
-writes out and waits until the writes in have left; takes the registered
-handle out of its registry and closes it; renames the directory; then marks
-the life dead and forgets it. The files are closed before the rename because
-Windows renames no directory while a file in it is open or mapped; there,
-the rename fails while a kept handle has the collection open. A rename that
-fails registers the collection again (`Database::register_again`) and leaves
-the life going on: the writes that waited run, and a kept handle writes on
-into the collection. A write that entered before the delete completes;
-every write through the handle after it is refused,
+A delete, under the name's lock, ends the life around the rename that
+commits it (`index::wal_appender::forget_dir_after`): it keeps new writes
+out and waits until the writes in have left; renames the directory aside;
+then marks the life dead and forgets it. The collection stays open and
+registered through all of it: a delete that is refused closed,
+unregistered, bumped and purged nothing, the life goes on, and the writes
+that waited run. Windows renames no directory while a file in it is open
+or mapped, so there the delete is committed inside the directory, by the
+rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
+After the commit the delete unregisters the collection, drops the handle
+the registry held, with no registry locked, and removes what is left; a
+file another handle keeps open is left to the next create of the name or
+the next open. Between the commit and the unregistering a getter still
+answers the registered handle, whose writes are refused. A write that
+entered before the delete completes; every write through the handle after it is refused,
 `Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
 for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
 and touches no file. An open of the directory ends the life a previous open

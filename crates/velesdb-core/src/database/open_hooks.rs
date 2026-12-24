@@ -6,7 +6,7 @@
 //! guard its arming returns disarms it, and fails the test if the point
 //! was never reached (`crate::hook_guard`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::hook_guard::{Armed, Slot};
 
@@ -27,16 +27,18 @@ pub(crate) enum At {
     Published,
     /// A collection is about to be put in its registry.
     Registering,
-    /// A delete is about to move the collection's directory aside.
+    /// A delete is about to commit: to rename the collection's directory
+    /// aside.
     Deleting,
     /// A flush of every collection took its handles, and is about to flush
     /// them.
     Flushing,
-    /// A delete is about to rename the collection's directory aside.
-    Moving,
-    /// A delete moved the directory aside and is about to give the name
-    /// back, then remove the moved directory.
+    /// A delete is committed, and is about to unregister the collection,
+    /// give the name back, then remove what is left of its directory.
     Unregistering,
+    /// A delete unregistered the collection and closed its handle, and is
+    /// about to remove what is left of the directory.
+    LettingGo,
     /// A getter looked at the directory of its name and is about to claim
     /// it.
     Claiming,
@@ -57,14 +59,17 @@ pub(crate) enum Counted {
 /// A step on disk a test makes fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// A delete's rename of the collection's directory aside.
+    /// The rename of a collection's directory aside: a delete's, or that
+    /// of a directory a delete left under its name.
     MoveAside,
+    /// A delete's rename of `config.json` to the tombstone.
+    Bury,
     /// The removal of a leftover: a directory a delete moved aside.
     RemoveLeftover,
 }
 
 thread_local! {
-    static FAIL: Cell<Option<Step>> = const { Cell::new(None) };
+    static FAIL: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
     static HOOK: Slot<(At, Box<dyn FnOnce()>)> = const { Slot::new() };
     static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
 }
@@ -87,19 +92,27 @@ pub(crate) fn reached(at: At) {
     }
 }
 
-/// Makes the next `step` this thread takes fail, once.
+/// Makes the next `step` this thread takes fail, once; asked twice, the
+/// next two.
 pub(crate) fn fail_next(step: Step) {
-    FAIL.with(|fail| fail.set(Some(step)));
+    FAIL.with(|fail| fail.borrow_mut().push(step));
+}
+
+/// Forgets the failures asked for and not met.
+pub(crate) fn fail_no_more() {
+    FAIL.with(|fail| fail.borrow_mut().clear());
 }
 
 /// Called by the operation before `step`: the error a test asked for.
 pub(crate) fn refused(step: Step) -> std::io::Result<()> {
-    let armed = FAIL.with(Cell::take);
-    if armed == Some(step) {
-        return Err(std::io::Error::other(format!("test: {step:?} refused")));
-    }
-    FAIL.with(|fail| fail.set(armed));
-    Ok(())
+    FAIL.with(|fail| {
+        let mut fail = fail.borrow_mut();
+        let Some(asked) = fail.iter().position(|asked| *asked == step) else {
+            return Ok(());
+        };
+        fail.remove(asked);
+        Err(std::io::Error::other(format!("test: {step:?} refused")))
+    })
 }
 
 /// Called by the operation for each thing it does that is counted.
