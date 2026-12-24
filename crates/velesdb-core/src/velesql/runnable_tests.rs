@@ -341,3 +341,22 @@ fn a_bare_match_clause_is_refused_as_its_statement_is() {
         assert!(text.contains(words), "{sql}: {text}");
     }
 }
+
+/// The FROM side's qualifier changes no decision on a statement without a
+/// JOIN: `d.vector` is the point's own vector, `d.emb` the field `emb`.
+#[test]
+fn a_from_side_qualifier_decides_nothing() {
+    for sql in [
+        "LET q = 1.0 SELECT COUNT(*) FROM docs d WHERE similarity(d.vector, $v) > 0.5",
+        "LET q = 1.0 SELECT COUNT(*) FROM docs d WHERE similarity(d.emb, $v) > 0.5",
+        "LET q = 1.0 SELECT COUNT(*) FROM docs d WHERE NOT (similarity(d.vector, $v) > 0.5)",
+        "SELECT * FROM docs d WHERE d.t MATCH 'a' AND d.t MATCH 'b'",
+        "SELECT * FROM docs d WHERE similarity(d.emb, $v) > 0.5 ORDER BY similarity(d.emb, $v)",
+    ] {
+        let bare = sql.replace("d.", "");
+        assert_eq!(refusal(sql), refusal(&bare), "{sql}");
+    }
+    let refused = "LET q = 1.0 SELECT COUNT(*) FROM docs d WHERE similarity(d.emb, $v) > 0.5";
+    assert!(refusal(refused).is_some_and(|text| text.contains("exhaustive")));
+    assert_eq!(refusal(&refused.replace("d.emb", "d.vector")), None);
+}

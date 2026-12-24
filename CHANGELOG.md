@@ -3597,6 +3597,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row held another `b.x` came back alone, its other sides `null`. After:
   nothing is pushed below a join that a RIGHT or FULL one follows.
 
+- **The `NOT` of an ordering against another type holds in WASM** (WASM,
+  2026-12-24). `WHERE NOT (id <= 'a')` returned no row: the executor read it
+  as `id > 'a'`, false for a number as well. A value of another type is known
+  different, so the comparison is false and its negation true, as in core.
+
 - **`DISTINCT` applies to the groups of a `GROUP BY`** (core, every surface,
   2026-12-23). `SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY category`
   returned one row per category, in core and in WASM: only a vector

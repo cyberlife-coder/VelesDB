@@ -1,23 +1,26 @@
 use super::*;
-use velesdb_core::velesql::{
-    Comparison, InCondition, Parser, SimilarityCondition, Value, VectorExpr,
-};
+use velesdb_core::velesql::{InCondition, Parser, SimilarityCondition, Value, VectorExpr};
 
 fn parse_cond(sql: &str) -> Condition {
     let q = Parser::parse(sql).expect("test: parse");
     q.select.where_clause.expect("test: where")
 }
 
-// --- flip_compare_op ----------------------------------------------------
+// --- NOT over an ordering ------------------------------------------------
 
+/// An ordering is false for a value of another type, whichever way it
+/// points, so its negation is no ordering: the `NOT` stays.
 #[test]
-fn test_flip_compare_op_is_logical_complement() {
-    assert_eq!(flip_compare_op(CompareOp::Gt), CompareOp::Lte);
-    assert_eq!(flip_compare_op(CompareOp::Gte), CompareOp::Lt);
-    assert_eq!(flip_compare_op(CompareOp::Lt), CompareOp::Gte);
-    assert_eq!(flip_compare_op(CompareOp::Lte), CompareOp::Gt);
-    assert_eq!(flip_compare_op(CompareOp::Eq), CompareOp::NotEq);
-    assert_eq!(flip_compare_op(CompareOp::NotEq), CompareOp::Eq);
+fn not_of_an_ordering_keeps_its_not() {
+    for operator in [CompareOp::Gt, CompareOp::Gte, CompareOp::Lt, CompareOp::Lte] {
+        let ordering = Condition::Comparison(Comparison {
+            column: "x".into(),
+            operator,
+            value: Value::String("a".into()),
+        });
+        let negated = Condition::Not(Box::new(ordering));
+        assert_eq!(push_not_inward(negated.clone()), negated);
+    }
 }
 
 // --- push_not_inward: pure AST-shape tests ------------------------------

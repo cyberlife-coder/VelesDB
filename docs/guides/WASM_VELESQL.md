@@ -274,19 +274,19 @@ core's `QueryValidator` first, so a refusal carries the same `[Vnnn]` code.
 
 | Family | WASM vs core | Pinned by |
 |---|---|---|
-| `WHERE`: comparisons, `IN`, `BETWEEN`, `LIKE` / `ILIKE`, `IS NULL`, `AND` / `OR` / `NOT` | Same rows — core's payload filter runs in both | `cases` X001–X020, `number_cases`, `join_cases` J015 (`IS NULL`) |
-| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N034, `cases` X021–X022 |
+| `WHERE`: comparisons, `IN`, `BETWEEN`, `LIKE` / `ILIKE`, `IS NULL`, `AND` / `OR` / `NOT` | Same rows — core's payload filter runs in both | `cases` X001–X020 and X023, `number_cases`, `join_cases` J015 (`IS NULL`) |
+| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N036, `cases` X021–X022 |
 | `NEAR_FUSED` + `USING FUSION` `rrf` / `average` / `maximum` | Same ids and scores; `weighted` / `rsf` refused by both (V012) | `fusion_cases`, `rejected_cases` |
 | `SPARSE_NEAR` alone, or beside a `NEAR` with or without `USING FUSION` | Same ids and scores | `velesql_sparse_parity_tests.rs` (against a core `Database`) |
 | `ORDER BY`, `DISTINCT`, `LIMIT` / `OFFSET`, nulls ordering | Same order; a NaN score ranks last, as in core | `cases`, `null_order_cases`, `near_cases`; NaN: `vector_ops_tests.rs`, `velesql_match_rank_tests.rs` |
-| Projection, aliases, window functions | Same rows | `projection_cases` P001–P009 |
-| `GROUP BY` / `HAVING` / aggregates, vector `GROUP BY` | Same groups and values | `aggregate_cases` G001–G027, `vector_group_cases` V001–V010 |
+| Projection, aliases, window functions | Same rows | `projection_cases` P001–P090 |
+| `GROUP BY` / `HAVING` / aggregates, vector `GROUP BY` | Same groups and values | `aggregate_cases` G001–G029, `vector_group_cases` V001–V011 |
 | `UNION` / `INTERSECT` / `EXCEPT` | Same ids, in order | `setops_cases` S001–S008 |
-| `JOIN` (`INNER` / `LEFT` / `RIGHT` / `FULL`, any column) | Same joined rows | `join_cases` J001–J018 |
+| `JOIN` (`INNER` / `LEFT` / `RIGHT` / `FULL`, any column) | Same joined rows | `join_cases` J001–J022 |
 | `INSERT` / `UPSERT` / `UPDATE` / `DELETE` | Same effect; a row and a `SET` list are bound by core's DML binder (`velesql::bind_insert_row`, `bind_update_assignments`), so the same refusals in the same words, an `UPDATE` or a `DELETE` resolves its collection, then refuses a WHERE holding a `similarity()`, `NEAR`, graph or full-text `MATCH` predicate with core's `VELES-010` before any `$name` is bound (`velesql::check_dml_where`), then an `UPDATE` binds before it reads a row (an unbound `$v` refuses it whatever its WHERE matches; a WHERE matching no row updates none), and a `DELETE` binds its WHERE before it reads the ids it names (`id = $id`, `id IN ($a, $b)`); a bound `vector` has the collection's dimension — one of another dimension refused with `VELES-004`, an empty one with `VELES-016`, every row of a vector collection storing a vector | `dml_cases` W001–W012, `velesql_exec_error_code_tests.rs` |
 | Fixed-length `MATCH`: hops, anonymous nodes, inline properties, `WHERE`, `ORDER BY` | Same rows; edges are stored beside the collection rather than on it (D004, storage only) | `match_cases` M001–M006; labels, relationship properties, repeated aliases and `@collection` against core's semantics in `velesql_match_parity_tests.rs` |
 | `vector NEAR` in a `MATCH` `WHERE` | Same ids and scores, on a similarity and on a distance metric; the same `V021` refusals | `match_near_cases` MN001–MN006, `rejected_cases` R034–R040 |
-| Shapes core's validator refuses; DML vector parameters of the wrong type; a query vector of another dimension, whatever the operator, boolean position, ORDER BY or MATCH plan; an unbound `DELETE … WHERE id = $id`; an `UPDATE` on a missing collection | Same `[Vnnn]` code; same `VELES-038` / `VELES-004` / `VELES-002`, carried as core's error | `rejected_cases` R001–R031 |
+| Shapes core's validator refuses; DML vector parameters of the wrong type; a query vector of another dimension, whatever the operator, boolean position, ORDER BY or MATCH plan; an unbound `DELETE … WHERE id = $id`; an `UPDATE` on a missing collection | Same `[Vnnn]` code; same `VELES-038` / `VELES-004` / `VELES-002`, carried as core's error | `rejected_cases` R001–R032, R041–R053 |
 | `NOW()` / `INTERVAL` | Same — `NOW()` reads the page's clock | `crates/velesdb-wasm/tests/velesql_temporal_web.rs` |
 
 What WASM does **not** run, refused by name (the next section lists the

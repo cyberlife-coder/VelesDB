@@ -16,7 +16,7 @@
 //! executor still evaluates `NOT p` by inversion in that case, so the
 //! behaviour is unchanged for these leaves.
 
-use velesdb_core::velesql::{CompareOp, Condition};
+use velesdb_core::velesql::{CompareOp, Comparison, Condition};
 
 use crate::velesql_similarity::flip_similarity_op;
 
@@ -26,7 +26,8 @@ use crate::velesql_similarity::flip_similarity_op;
 /// - `NOT (A AND B)` → `NOT A OR NOT B`
 /// - `NOT (A OR B)`  → `NOT A AND NOT B`
 /// - `NOT NOT A`     → `A`
-/// - `NOT (col op v)` → `col flip(op) v`
+/// - `NOT (col = v)` / `NOT (col != v)` → the other one. An ordering keeps
+///   its `NOT`: `x <= 'a'` is false for a number, and so is `x > 'a'`.
 /// - `NOT (col IN (..))` / `NOT (col NOT IN (..))` → toggles `negated`
 /// - `NOT (sim(...) op t)` → `sim(...) flip(op) t`
 /// - `NOT (Group(x))` → `Group(push_not_inward(NOT x))`
@@ -69,11 +70,8 @@ fn push_not(cond: Condition) -> Condition {
         Condition::Or(l, r) => Condition::And(Box::new(push_not(*l)), Box::new(push_not(*r))),
         // NOT Group(x) → Group(NOT x), keep pushing inside.
         Condition::Group(inner) => Condition::Group(Box::new(push_not(*inner))),
-        // NOT (col op v) → col flip(op) v
-        Condition::Comparison(mut c) => {
-            c.operator = flip_compare_op(c.operator);
-            Condition::Comparison(c)
-        }
+        // NOT (col = v) → col != v, and back.
+        Condition::Comparison(c) => negate_comparison(c),
         // NOT (col IN/NOT IN (...)) → toggle the negated flag.
         Condition::In(mut c) => {
             c.negated = !c.negated;
@@ -94,23 +92,15 @@ fn push_not(cond: Condition) -> Condition {
     }
 }
 
-/// 6-way flip for comparison operators. Mirrors [`flip_similarity_op`]
-/// but lives here so the [`push_not`] path doesn't need to go through
-/// the similarity module for plain comparisons.
-fn flip_compare_op(op: CompareOp) -> CompareOp {
-    match op {
-        CompareOp::Gt => CompareOp::Lte,
-        CompareOp::Gte => CompareOp::Lt,
-        CompareOp::Lt => CompareOp::Gte,
-        CompareOp::Lte => CompareOp::Gt,
+/// `=` for `!=` and back; an ordering keeps its `NOT`, false as it is for a
+/// value of another type whichever way it points.
+fn negate_comparison(mut comparison: Comparison) -> Condition {
+    comparison.operator = match comparison.operator {
         CompareOp::Eq => CompareOp::NotEq,
         CompareOp::NotEq => CompareOp::Eq,
-        // Reason: `CompareOp` is `#[non_exhaustive]`. Unknown variants
-        // keep their original operator (identity). The WHERE evaluator
-        // also defaults such variants to `false`, so the worst case is
-        // a conservative filter, never a silently wrong polarity.
-        _ => op,
-    }
+        _ => return Condition::Not(Box::new(Condition::Comparison(comparison))),
+    };
+    Condition::Comparison(comparison)
 }
 
 #[cfg(test)]
