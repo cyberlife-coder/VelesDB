@@ -1611,6 +1611,18 @@
       "expected_code": "VELES-010",
       "query": "EXPLAIN SELECT * FROM docs d JOIN docs_l2 ON d.id = docs_l2.id JOIN docs docs_l2 ON d.id = docs_l2.id",
       "note": "the same in a chain, explained"
+    },
+    {
+      "id": "R057",
+      "expected_code": "V011",
+      "query": "SELECT * FROM docs d JOIN docs_l2 o ON d.id = o.id WHERE MATCH (o)-[:R]->(x)",
+      "note": "a graph predicate anchored on a joined side: it walks the graph of the FROM collection"
+    },
+    {
+      "id": "R058",
+      "expected_code": "V011",
+      "query": "EXPLAIN SELECT * FROM docs d LEFT JOIN docs ON d.year = docs.id WHERE NOT MATCH (docs)-[:R]->(x)",
+      "note": "the same on a joined side its table names, in a self-join, explained"
     }
   ],
   "dml_cases": [

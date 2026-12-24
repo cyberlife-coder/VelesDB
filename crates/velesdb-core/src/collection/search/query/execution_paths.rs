@@ -40,13 +40,14 @@ impl Collection {
 
     /// Extracts and validates the anchor alias from the first node in a MATCH predicate.
     ///
-    /// Mirrors the V011 anchor rule (`validation_anchor.rs`): an anchor alias
-    /// declared in FROM/JOIN binds explicitly; otherwise the leftmost node
+    /// Mirrors the V011 anchor rule (`validation_anchor.rs`): the FROM side's
+    /// name binds explicitly; otherwise the leftmost node
     /// binds implicitly to the FROM rows, guarded by G1 (a declared alias in
     /// a non-anchor position) and G3 (no `@collection` override on the
-    /// anchor). G2 (implicit anchor shared across MATCH predicates) is
-    /// validation-only: it needs the whole WHERE tree, and every execution
-    /// path runs `QueryValidator::validate` before reaching this point.
+    /// anchor). G2 (implicit anchor shared across MATCH predicates) and the
+    /// refusal of an anchor on a joined side are validation-only: they need the
+    /// whole statement, and every execution path runs
+    /// `QueryValidator::validate` before reaching this point.
     fn resolve_anchor_alias(
         predicate: &crate::velesql::GraphMatchPredicate,
         from_aliases: &[String],

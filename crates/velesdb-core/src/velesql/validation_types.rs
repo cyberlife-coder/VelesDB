@@ -136,8 +136,9 @@ pub enum ValidationErrorKind {
     /// Subquery used in a WHERE clause; parsed but not yet executable.
     SubqueryNotExecutable,
     /// MATCH predicate in SELECT WHERE whose anchor (first node) alias is
-    /// missing, or whose implicit binding to the FROM rows violates a guard
-    /// (G1 inverted direction, G2 cross-predicate alias, G3 @collection).
+    /// missing, names a joined side, or whose implicit binding to the FROM
+    /// rows violates a guard (G1 inverted direction, G2 cross-predicate alias,
+    /// G3 @collection).
     GraphMatchAnchorMismatch,
     /// USING FUSION clause is misconfigured: applied to fewer than two fusable
     /// branches, weights that do not sum to 1.0 (RSF) or are negative, or a
@@ -224,7 +225,7 @@ kind_texts! {
     UnsupportedArithmeticSimilarity => "V008", "Parameterized similarity(field, $vec) inside arithmetic expressions is not yet supported";
     InvalidLetBinding => "V009", "LET bindings are not supported with DDL or DML statements";
     SubqueryNotExecutable => "V010", "Subqueries are parsed but not yet executable";
-    GraphMatchAnchorMismatch => "V011", "MATCH predicate anchor must be an alias declared in FROM/JOIN";
+    GraphMatchAnchorMismatch => "V011", "MATCH predicate must be anchored on the FROM collection";
     FusionMisconfigured => "V012", "USING FUSION clause is misconfigured";
     InvalidSearchMode => "V013", "Invalid search mode";
     InvalidEfSearch => "V014", "Invalid ef_search value";

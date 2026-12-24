@@ -190,6 +190,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `similarity()` threshold, run one statement per alternative and merge
   their rows.
 
+- **BREAKING (core, every surface): a graph predicate anchored on a joined
+  side is refused** (core, WASM, 2026-12-24). `FROM c AS q JOIN d AS r ON
+  q.k = r.id WHERE MATCH (r)-[:R]->(x)` was accepted, and tested the node of
+  `q` in the graph of `c`: a `MATCH` predicate in a WHERE walks the graph of
+  the FROM collection, never a joined one's, so the rows were those of
+  `MATCH (q)-[:R]->(x)`. After: an anchor that names a joined side — by its
+  alias, or by its table when it has none, a self-join included — is refused
+  with `V011` (`VELES-010`) by the run, by `EXPLAIN` and in WASM. Migration: to
+  keep the rows, anchor the pattern on the FROM side, `MATCH (q)-[:R]->(x)`;
+  to walk the joined collection's graph, put that collection in the FROM.
+
 - **BREAKING (core, every surface): a column the WHERE of a JOIN does not
   qualify is the FROM side's own, under every type of JOIN** (core, WASM,
   2026-12-23). Its meaning depended on the statement around it. In 8.2.0 core

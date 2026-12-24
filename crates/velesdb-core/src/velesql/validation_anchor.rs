@@ -3,12 +3,14 @@
 //! Separated from `validation.rs` to keep each file under the 500 NLOC limit.
 //!
 //! The first node of a MATCH pattern (the *anchor*) binds the pattern to the
-//! FROM rows. Binding is **explicit** when the anchor alias is declared in
-//! FROM/JOIN, and **implicit** when no pattern alias matches a declared alias
-//! — the leftmost node then binds to the FROM rows. Implicit binding is
+//! FROM rows. Binding is **explicit** when the anchor is the FROM side's name,
+//! and **implicit** when no pattern alias matches a declared alias — the
+//! leftmost node then binds to the FROM rows. An anchor that names a joined
+//! side is refused: the predicate walks the FROM collection's graph, so it
+//! would test the FROM row under another side's name. Implicit binding is
 //! guarded by:
 //! - **G1**: a declared alias in a non-anchor position means the pattern
-//!   direction is inverted — the anchor must be that alias;
+//!   direction is inverted — the anchor must be the FROM side's name;
 //! - **G2**: the implicit anchor alias must not appear in another graph
 //!   predicate of the same WHERE (ambiguous — chain into a single pattern);
 //! - **G3**: the anchor node must not carry a `@collection` override (its
@@ -20,22 +22,25 @@
 //! annotation is refused rather than ignored.
 //!
 //! The runtime mirror (`resolve_anchor_alias` in `execution_paths.rs`)
-//! enforces G1/G3 only; G2 needs the whole WHERE tree and is validation-only.
+//! enforces G1/G3 only; G2 and the refusal of a joined side's name need the
+//! whole statement and are validation-only.
 
 use std::collections::{HashMap, HashSet};
 
-use super::ast::{Condition, GraphMatchPredicate};
+use super::ast::{Condition, GraphMatchPredicate, JoinClause, SelectStatement};
 use super::graph_pattern::{Direction, GraphPattern};
 use super::validation_types::{ValidationError, ValidationErrorKind};
+use super::{base_side, side_alias};
 
 /// Validates every `GraphMatch` predicate anchor in a SELECT WHERE condition
-/// tree, after a G2 pre-pass collecting aliases shared across predicates.
+/// tree of `stmt`, after a G2 pre-pass collecting aliases shared across
+/// predicates.
 pub(super) fn walk_graph_match_anchors(
     condition: &Condition,
-    from_aliases: &[String],
+    stmt: &SelectStatement,
 ) -> Result<(), ValidationError> {
     let shared_aliases = collect_shared_pattern_aliases(condition);
-    walk_anchors(condition, from_aliases, &shared_aliases)
+    walk_anchors(condition, stmt, &shared_aliases)
 }
 
 /// G2 pre-pass: node aliases referenced by two or more distinct graph
@@ -80,19 +85,19 @@ fn accumulate_pattern_aliases<'c>(condition: &'c Condition, counts: &mut HashMap
 /// Recursive walk checking each `GraphMatch` predicate anchor.
 fn walk_anchors(
     condition: &Condition,
-    from_aliases: &[String],
+    stmt: &SelectStatement,
     shared_aliases: &HashSet<String>,
 ) -> Result<(), ValidationError> {
     match condition {
         Condition::GraphMatch(predicate) => {
-            check_graph_match_anchor(predicate, from_aliases, shared_aliases)
+            check_graph_match_anchor(predicate, stmt, shared_aliases)
         }
         Condition::And(l, r) | Condition::Or(l, r) => {
-            walk_anchors(l, from_aliases, shared_aliases)?;
-            walk_anchors(r, from_aliases, shared_aliases)
+            walk_anchors(l, stmt, shared_aliases)?;
+            walk_anchors(r, stmt, shared_aliases)
         }
         Condition::Not(inner) | Condition::Group(inner) => {
-            walk_anchors(inner, from_aliases, shared_aliases)
+            walk_anchors(inner, stmt, shared_aliases)
         }
         _ => Ok(()),
     }
@@ -102,7 +107,7 @@ fn walk_anchors(
 /// explicit-or-implicit binding rule.
 fn check_graph_match_anchor(
     predicate: &GraphMatchPredicate,
-    from_aliases: &[String],
+    stmt: &SelectStatement,
     shared_aliases: &HashSet<String>,
 ) -> Result<(), ValidationError> {
     let nodes = &predicate.pattern.nodes;
@@ -113,11 +118,33 @@ fn check_graph_match_anchor(
              e.g. MATCH (d:Doc)-[:REL]->(x)",
         ));
     };
+    check_anchor_side(predicate, anchor, stmt)?;
     // Explicit anchor — or a bare FROM, where any anchor is accepted.
-    if !from_aliases.is_empty() && from_aliases.iter().all(|a| a != anchor) {
-        check_implicit_anchor(predicate, anchor, from_aliases, shared_aliases)?;
+    if !stmt.from_alias.is_empty() && stmt.from_alias.iter().all(|a| a != anchor) {
+        check_implicit_anchor(predicate, anchor, stmt, shared_aliases)?;
     }
     check_no_annotation(predicate)
+}
+
+/// The anchor names no joined side (see the module docs).
+fn check_anchor_side(
+    predicate: &GraphMatchPredicate,
+    anchor: &str,
+    stmt: &SelectStatement,
+) -> Result<(), ValidationError> {
+    let named = |join: &JoinClause| side_alias(join.alias.as_deref(), &join.table) == anchor;
+    if !stmt.joins.iter().any(named) {
+        return Ok(());
+    }
+    Err(v011(
+        format!("MATCH ({anchor})"),
+        format!(
+            "'{anchor}' names a joined side, and a MATCH predicate in SELECT WHERE is \
+             anchored on the FROM collection, whose graph it walks. Anchor the pattern on \
+             the FROM side, e.g. {rewritten}, or put '{anchor}' in the FROM",
+            rewritten = render_pattern_with_anchor(&predicate.pattern, base_side(stmt), anchor)
+        ),
+    ))
 }
 
 /// No node of a predicate carries a `@collection` annotation (see the module
@@ -146,10 +173,10 @@ fn check_no_annotation(predicate: &GraphMatchPredicate) -> Result<(), Validation
 fn check_implicit_anchor(
     predicate: &GraphMatchPredicate,
     anchor: &str,
-    from_aliases: &[String],
+    stmt: &SelectStatement,
     shared_aliases: &HashSet<String>,
 ) -> Result<(), ValidationError> {
-    check_g1_inverted_anchor(predicate, anchor, from_aliases)?;
+    check_g1_inverted_anchor(predicate, anchor, stmt)?;
     let nodes = &predicate.pattern.nodes;
     // G3: a @collection anchor resolves outside the FROM collection and
     // cannot bind implicitly to its rows.
@@ -160,8 +187,7 @@ fn check_implicit_anchor(
                 "MATCH anchor alias '{anchor}' carries a @collection override and \
                  cannot bind implicitly to the FROM rows. Anchor the pattern on a \
                  declared alias, e.g. {rewritten}",
-                rewritten =
-                    render_pattern_with_anchor(&predicate.pattern, &from_aliases[0], anchor)
+                rewritten = render_pattern_with_anchor(&predicate.pattern, base_side(stmt), anchor)
             ),
         ));
     }
@@ -181,11 +207,11 @@ fn check_implicit_anchor(
 }
 
 /// G1: a declared alias elsewhere in the pattern means the anchor must be
-/// that alias (the pattern direction is likely inverted).
+/// the FROM side's name (the pattern direction is likely inverted).
 fn check_g1_inverted_anchor(
     predicate: &GraphMatchPredicate,
     anchor: &str,
-    from_aliases: &[String],
+    stmt: &SelectStatement,
 ) -> Result<(), ValidationError> {
     let declared = predicate
         .pattern
@@ -193,17 +219,18 @@ fn check_g1_inverted_anchor(
         .iter()
         .skip(1)
         .filter_map(|node| node.alias.as_deref())
-        .find(|alias| from_aliases.iter().any(|f| f == alias));
+        .find(|alias| stmt.from_alias.iter().any(|f| f == alias));
     let Some(declared) = declared else {
         return Ok(());
     };
+    let base = base_side(stmt);
     Err(v011(
         format!("MATCH ({anchor})"),
         format!(
             "MATCH anchor alias '{anchor}' is not declared in FROM/JOIN while \
-             '{declared}' is. Anchor the pattern on '{declared}', \
+             '{declared}' is. Anchor the pattern on '{base}', \
              e.g. {rewritten}",
-            rewritten = render_pattern_with_anchor(&predicate.pattern, declared, anchor)
+            rewritten = render_pattern_with_anchor(&predicate.pattern, base, anchor)
         ),
     ))
 }

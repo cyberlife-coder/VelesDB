@@ -87,6 +87,71 @@ fn test_g1_rejected_under_not() {
 }
 
 // =============================================================================
+// A joined side anchors nothing: a predicate walks the FROM collection's graph
+// =============================================================================
+
+/// A side is named by its alias, or by its table when it has none; the FROM
+/// side's own name and one that names no side anchor the FROM rows.
+#[test]
+fn test_an_anchor_on_a_joined_side_is_rejected() {
+    for (join, anchor) in [
+        ("docs AS d JOIN other AS o ON d.k = o.id", "o"),
+        ("docs JOIN other AS o ON docs.k = o.id", "o"),
+        ("docs AS d LEFT JOIN other ON d.k = other.id", "other"),
+        ("docs AS d FULL JOIN docs AS m ON d.k = m.id", "m"),
+        ("docs AS d RIGHT JOIN docs ON d.k = docs.id", "docs"),
+        (
+            "docs AS d JOIN other AS o ON d.k = o.id JOIN third AS t ON o.k = t.id",
+            "t",
+        ),
+    ] {
+        let base = if join.starts_with("docs AS d") {
+            "d"
+        } else {
+            "docs"
+        };
+        for wrap in ["{}", "NOT ({})", "d.x = 1 OR {}", "d.x = 1 AND ({})"] {
+            let sql = |anchor: &str| {
+                let pattern = format!("MATCH ({anchor})-[:R]->(z)");
+                format!(
+                    "SELECT * FROM {join} WHERE {}",
+                    wrap.replace("{}", &pattern)
+                )
+            };
+            let msg = validate(&sql(anchor)).expect_err(&sql(anchor)).to_string();
+            assert!(msg.contains("V011"), "{msg}");
+            assert!(
+                msg.contains(&format!(
+                    "'{anchor}' names a joined side, and a MATCH predicate in SELECT WHERE is \
+                     anchored on the FROM collection"
+                )),
+                "{msg}"
+            );
+            assert!(msg.contains(&format!("MATCH ({base})-[:R]->(z)")), "{msg}");
+            for held in [base, "free"] {
+                validate(&sql(held)).unwrap_or_else(|e| panic!("{}: {e}", sql(held)));
+            }
+        }
+    }
+}
+
+/// A joined alias elsewhere in the pattern: accepted after the FROM alias,
+/// where it names a node of the pattern, and refused by G1 otherwise, without
+/// the advice to anchor on it.
+#[test]
+fn test_a_joined_alias_past_the_anchor() {
+    let from = "SELECT * FROM docs AS d JOIN other AS o ON d.k = o.id WHERE";
+    validate(&format!("{from} MATCH (d)-[:R]->(o)")).expect("anchored on the FROM alias");
+    let msg = validate(&format!("{from} MATCH (z)-[:R]->(o)"))
+        .expect_err("G1")
+        .to_string();
+    assert!(
+        msg.contains("V011") && msg.contains("MATCH (d)-[:R]->(o)"),
+        "{msg}"
+    );
+}
+
+// =============================================================================
 // G2: implicit anchor shared with another graph predicate is ambiguous
 // =============================================================================
 

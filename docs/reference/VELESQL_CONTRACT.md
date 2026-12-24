@@ -85,11 +85,12 @@ Rules:
 - `SELECT ... WHERE ... AND MATCH (...)` is supported and does not require
   `collection` in body when `FROM <collection>` is present.
 - The MATCH anchor (first node of the pattern) must carry an alias; when the
-  `FROM`/`JOIN` clauses declare aliases, the anchor alias either is one of
-  them (explicit binding) or — when no pattern alias matches a declared
+  `FROM`/`JOIN` clauses declare aliases, the anchor alias either is the FROM
+  one (explicit binding) or — when no pattern alias matches a declared
   alias — binds implicitly to the FROM rows, guarded by G1/G2/G3 (see the
-  spec's "Anchor rule (V011)"). Violations fail validation with error code
-  `V011`. When `FROM` has no alias, any anchor alias is accepted.
+  spec's "Anchor rule (V011)"). An anchor that names a joined side is refused:
+  the pattern walks the FROM collection's graph. Violations fail validation
+  with error code `V011`.
 - Execution note: graph predicates that are AND-required by the WHERE clause
   take the GraphFirst anchored fetch — the pattern is evaluated first and
   retrieval is exhaustive within its anchor set (NEAR, metadata-only,

@@ -151,7 +151,7 @@ impl QueryValidator {
         stmt.where_clause.as_ref().map_or(Ok(()), |condition| {
             // V011 anchor rule (explicit and implicit binding, guards
             // G1/G2/G3) lives in `validation_anchor.rs`.
-            super::validation_anchor::walk_graph_match_anchors(condition, &stmt.from_alias)
+            super::validation_anchor::walk_graph_match_anchors(condition, stmt)
         })
     }
 

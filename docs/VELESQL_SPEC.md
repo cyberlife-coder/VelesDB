@@ -1389,18 +1389,25 @@ any other scalar conditions.
 **Anchor rule (V011) — explicit and implicit.** The first node of the pattern
 (the *anchor*) must carry an alias. The pattern binds to the FROM rows:
 
-- **Explicitly** — when the anchor alias is one of the aliases declared by
-  `FROM` or a `JOIN`, the pattern is anchored on the rows of that table.
+- **Explicitly** — when the anchor alias is the name of the FROM side: its
+  alias or, without one, its table.
 - **Implicitly** — when **no** alias in the pattern matches a declared alias,
   the leftmost node binds to the FROM rows. Three guards apply:
   - **G1**: if a pattern alias *does* match a declared alias, the anchor must
-    be that alias (catches inverted pattern directions);
+    be the FROM alias (catches inverted pattern directions);
   - **G2**: the implicit anchor alias must not appear in another `MATCH`
     predicate of the same WHERE clause — chain into a single pattern instead,
     e.g. `MATCH (m)-[:R]->(f)-[:S]->(g)`;
   - **G3**: the anchor node must not carry a `@collection` override (it would
     resolve outside the FROM collection).
-- When `FROM` has no alias, any anchor alias is accepted.
+- When neither `FROM` nor a `JOIN` declares an alias, any anchor alias that
+  does not name a joined table is accepted.
+
+**Never on a joined side (V011).** A predicate walks the graph of the FROM
+collection, so an anchor that names a joined side — its alias or, without one,
+its table, in a self-join too — is refused. Anchor the pattern on the FROM
+side, or put the joined collection in the FROM. After the anchor, a node may
+carry a joined side's name: it is a node of the pattern, not that side's row.
 
 `NOT MATCH` applies the same rule uniformly (exact dual of the positive case).
 
@@ -1415,7 +1422,7 @@ annotated collection's properties with a standalone `MATCH` statement.
 > pattern exists *anywhere* in the graph.
 
 Violations are rejected at validation time with error code `V011`
-(`MATCH predicate anchor must be an alias declared in FROM/JOIN`):
+(`MATCH predicate must be anchored on the FROM collection`):
 
 ```sql
 -- OK: anchor 'd' matches the FROM alias (explicit)
@@ -1434,6 +1441,13 @@ LIMIT 10
 -- anchor the pattern on it instead, e.g. MATCH (d)-[:REL]->(w)
 SELECT * FROM docs AS d
 WHERE category = 'tech' AND MATCH (w)-[:REL]->(d)
+LIMIT 10
+```
+
+```velesql-error
+-- Rejected with V011: 'o' names a joined side; anchor the pattern on 'd'
+SELECT * FROM docs AS d JOIN owners AS o ON d.owner_id = o.id
+WHERE MATCH (o)-[:REL]->(x)
 LIMIT 10
 ```
 
