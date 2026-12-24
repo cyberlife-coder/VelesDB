@@ -28,6 +28,7 @@ use super::helpers::{
         (status = 201, description = "Index created", body = IndexResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -155,7 +156,8 @@ pub async fn list_indexes(
     ),
     responses(
         (status = 200, description = "Index deleted", body = Object),
-        (status = 404, description = "Index or collection not found", body = ErrorResponse)
+        (status = 404, description = "Index or collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse)
     )
 )]
 pub async fn delete_index(

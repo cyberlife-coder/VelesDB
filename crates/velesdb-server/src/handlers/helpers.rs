@@ -199,6 +199,28 @@ pub(crate) fn core_error_body(error: &velesdb_core::Error) -> (StatusCode, Json<
     )
 }
 
+/// The answer of both routes that remove an edge: `404` (`VELES-020`) only
+/// for an edge that is not there, the status of its error for a removal that
+/// failed. The message names the collection.
+///
+/// # Errors
+///
+/// Every outcome but a removal.
+pub(crate) fn edge_removal_answer(
+    removed: velesdb_core::Result<bool>,
+    edge_id: u64,
+    collection: &str,
+) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
+    let error = match removed {
+        Ok(true) => return Ok(StatusCode::NO_CONTENT),
+        Ok(false) => velesdb_core::Error::EdgeNotFound(edge_id),
+        Err(error) => error,
+    };
+    let (status, Json(mut body)) = core_error_body(&error);
+    body.error = format!("{} in collection '{collection}'", body.error);
+    Err((status, Json(body)))
+}
+
 /// Build an error response from a [`velesdb_core::Error`], automatically
 /// deriving the HTTP status code from the error variant.
 pub(crate) fn auto_core_error_response(error: &velesdb_core::Error) -> axum::response::Response {

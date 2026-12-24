@@ -110,6 +110,7 @@ pub async fn get_collection_config(
     responses(
         (status = 200, description = "Index rebuilt", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Rebuild failed", body = ErrorResponse)
     )
 )]
@@ -156,6 +157,7 @@ pub async fn rebuild_index(
     responses(
         (status = 200, description = "Index vacuumed", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Vacuum failed", body = ErrorResponse)
     )
 )]
@@ -199,6 +201,7 @@ pub async fn vacuum_collection(
     responses(
         (status = 200, description = "Storage compacted", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Compaction failed", body = ErrorResponse)
     )
 )]
@@ -244,6 +247,7 @@ pub async fn compact_collection(
     responses(
         (status = 200, description = "Locality reordered", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Reorder failed", body = ErrorResponse)
     )
 )]
@@ -283,6 +287,7 @@ pub async fn reorder_for_locality(
         (status = 200, description = "Collection analyzed", body = CollectionStatsResponse),
         (status = 400, description = "A read the access gate denied with a client error, or a scope narrowing this read cannot apply (VELES-009)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Analysis failed, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse)
     )
 )]

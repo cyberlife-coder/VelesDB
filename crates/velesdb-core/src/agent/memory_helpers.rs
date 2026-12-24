@@ -553,7 +553,9 @@ pub(super) fn verify_relation_endpoints(
     if alive.iter().flatten().count() == 2 {
         return Ok(());
     }
-    let _ = collection.remove_edge(edge_id);
+    if let Err(e) = collection.try_remove_edge(edge_id) {
+        tracing::warn!("edge {edge_id} is left without one of its endpoints: {e}");
+    }
     Err(AgentMemoryError::NotFound(format!(
         "a relation endpoint ({from_id} or {to_id}) was deleted concurrently"
     )))
@@ -918,14 +920,17 @@ pub(super) fn incoming_relations_of_bounded(
 ///
 /// # Errors
 ///
-/// Returns `CollectionError` when the collection cannot be resolved.
+/// Returns `CollectionError` when the collection cannot be resolved or the
+/// removal failed, which leaves the edge in place.
 pub(super) fn unrelate_edge(
     db: &Database,
     collection_name: &str,
     edge_id: u64,
 ) -> Result<bool, AgentMemoryError> {
     let collection = get_collection(db, collection_name)?;
-    Ok(collection.remove_edge(edge_id))
+    collection
+        .try_remove_edge(edge_id)
+        .map_err(|e| AgentMemoryError::CollectionError(e.to_string()))
 }
 
 #[cfg(test)]

@@ -23,8 +23,8 @@ use crate::types::ErrorResponse;
 use crate::AppState;
 
 use super::super::helpers::{
-    authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
-    run_blocking,
+    authorize_unscoped_read, auto_core_error_response, edge_removal_answer, error_response,
+    get_collection_or_404, run_blocking,
 };
 
 use velesdb_core::EXPIRES_AT_KEY;
@@ -130,6 +130,7 @@ fn relation_properties(
         (status = 201, description = "Relation created", body = RelateResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -229,6 +230,7 @@ fn random_edge_id() -> u64 {
     responses(
         (status = 204, description = "Relation removed"),
         (status = 404, description = "Collection or edge not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "graph"
@@ -243,22 +245,9 @@ pub async fn unrelate_points(
     };
 
     // Edge removal takes write locks and persists — run it on the blocking pool.
-    let removed = match run_blocking(move || coll.remove_edge(edge_id)).await {
-        Ok(removed) => removed,
-        Err(resp) => return resp,
-    };
-    if removed {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        let err = velesdb_core::Error::EdgeNotFound(edge_id);
-        (
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
-                error: format!("{err} in collection '{name}'"),
-                code: Some(err.code().to_string()),
-            }),
-        )
-            .into_response()
+    match run_blocking(move || coll.try_remove_edge(edge_id)).await {
+        Ok(removed) => edge_removal_answer(removed, edge_id, &name).into_response(),
+        Err(resp) => resp,
     }
 }
 
@@ -339,6 +328,7 @@ pub async fn get_point_relations(
         (status = 204, description = "TTL set successfully"),
         (status = 400, description = "Non-object payload", body = ErrorResponse),
         (status = 404, description = "Collection or point not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),

@@ -223,7 +223,7 @@ pub(crate) fn handle_remove_edge(
     edge_id: u64,
 ) -> anyhow::Result<()> {
     let col = open_graph(path, collection)?;
-    if col.remove_edge(edge_id) {
+    if col.try_remove_edge(edge_id)? {
         col.flush()
             .map_err(|e| anyhow::anyhow!("Flush failed: {e}"))?;
         crate::info!(
@@ -359,7 +359,7 @@ pub(crate) fn handle_graph_doctor(
 
     let fixed = match mode {
         DoctorMode::Purge => {
-            let n = graph_doctor::purge_phantom_edges(&col, &phantoms);
+            let n = graph_doctor::purge_phantom_edges(&col, &phantoms)?;
             if n > 0 {
                 col.flush()
                     .map_err(|e| anyhow::anyhow!("Flush failed: {e}"))?;

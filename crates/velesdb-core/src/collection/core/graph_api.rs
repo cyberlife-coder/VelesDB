@@ -540,6 +540,17 @@ impl Collection {
         self.remove_edge_detailed(edge_id).removed()
     }
 
+    /// Removes an edge by ID: `Ok(false)` only when there was no such edge.
+    /// The one place an [`EdgeRemoval`] becomes an answer or an error.
+    pub(crate) fn try_remove_edge(&self, edge_id: u64) -> Result<bool> {
+        match self.remove_edge_detailed(edge_id) {
+            EdgeRemoval::Removed => Ok(true),
+            EdgeRemoval::Absent => Ok(false),
+            EdgeRemoval::Failed(reason) => Err(crate::Error::Storage(reason)),
+            EdgeRemoval::Dropped(name) => Err(crate::Error::CollectionDropped(name)),
+        }
+    }
+
     /// Removes an edge from the graph by ID, reporting WHY when it does not
     /// happen.
     ///

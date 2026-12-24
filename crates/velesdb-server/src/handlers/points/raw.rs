@@ -39,6 +39,7 @@ use crate::AppState;
         (status = 200, description = "Points upserted", body = Object),
         (status = 400, description = "Malformed body or dimension mismatch", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 415, description = "Content-Type is not application/octet-stream", body = ErrorResponse)
     )
 )]

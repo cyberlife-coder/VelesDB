@@ -405,14 +405,12 @@ impl GraphCollection {
     /// Returns [`Error::Storage`](crate::Error::Storage) (`VELES-006`) when the
     /// write-ahead log refuses the removal, which leaves the edge in place, or
     /// when the store finds the edge in its index but not in its source shard.
-    /// `TRUNCATE` codes the same two failures the same way.
+    /// `TRUNCATE` codes the same two failures the same way. Returns
+    /// [`Error::CollectionDropped`](crate::Error::CollectionDropped)
+    /// (`VELES-040`) when the collection was deleted since the handle was
+    /// opened.
     pub fn try_remove_edge(&self, edge_id: u64) -> Result<bool> {
-        match self.remove_edge_detailed(edge_id) {
-            EdgeRemoval::Removed => Ok(true),
-            EdgeRemoval::Absent => Ok(false),
-            EdgeRemoval::Failed(reason) => Err(crate::Error::Storage(reason)),
-            EdgeRemoval::Dropped(name) => Err(crate::Error::CollectionDropped(name)),
-        }
+        self.inner.try_remove_edge(edge_id)
     }
 
     /// Removes an edge from the graph by ID, reporting WHY when it does not

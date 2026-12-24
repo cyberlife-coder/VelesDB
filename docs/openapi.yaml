@@ -101,7 +101,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)"
+          description: "A collection of that name exists (`VELES-001`), another caller deleted it before its options were stored (`VELES-040`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)"
           content:
             application/json:
               schema:
@@ -203,6 +203,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Analysis failed, or a read the access gate denied with an engine error (its own code)
           content:
@@ -232,6 +238,12 @@ paths:
                 type: object
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -346,6 +358,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Flush failed
           content:
@@ -431,6 +449,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: An edge of that id exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -472,6 +496,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: An edge of one of the ids exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -547,6 +577,12 @@ paths:
           description: Edge removed successfully
         "404":
           description: Edge or collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -776,6 +812,12 @@ paths:
           description: Payload stored successfully
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -1026,6 +1068,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Rebuild failed
           content:
@@ -1095,6 +1143,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
   "/collections/{name}/indexes/{label}/{property}":
@@ -1135,6 +1189,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/locality/reorder":
     post:
       tags:
@@ -1158,6 +1218,12 @@ paths:
                 type: object
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -1265,6 +1331,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
   "/collections/{name}/points/delete":
@@ -1302,6 +1374,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -1350,6 +1428,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -1524,6 +1608,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/points/{id}/relations":
     get:
       tags:
@@ -1611,6 +1701,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -1658,6 +1754,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -1691,6 +1793,12 @@ paths:
           description: Relation removed
         "404":
           description: Collection or edge not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:
@@ -2231,6 +2339,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
   "/collections/{name}/stream/insert":
@@ -2311,6 +2425,12 @@ paths:
                 type: object
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The collection was deleted since it was looked up (`VELES-040`)
           content:
             application/json:
               schema:

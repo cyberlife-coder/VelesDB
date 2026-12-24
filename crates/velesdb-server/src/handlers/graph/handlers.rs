@@ -195,6 +195,7 @@ fn created_or_core_error<T>(
         (status = 201, description = "Edge added successfully"),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
+        (status = 409, description = "An edge of that id exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -258,6 +259,7 @@ fn build_edge(request: AddEdgeRequest) -> Result<GraphEdge, (StatusCode, Json<Er
         (status = 201, description = "Edges added successfully", body = AddEdgesBatchResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected", body = ErrorResponse),
+        (status = 409, description = "An edge of one of the ids exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),

@@ -911,6 +911,26 @@ mod tests {
         assert!(sm.relations(1).unwrap().is_empty());
     }
 
+    /// A relation the edge log refuses to remove is an error, not `false`,
+    /// which says there was none.
+    #[test]
+    fn test_unrelate_the_log_refuses_is_an_error() {
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::open(dir.path()).unwrap());
+        let sm = make_semantic(Arc::clone(&db));
+        let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
+        sm.store(1, "context", &emb).unwrap();
+        sm.store(2, "fact", &emb).unwrap();
+        let edge_id = sm.relate(1, 2, "RELATES_TO", None).unwrap();
+        let wal = dir.path().join(sm.collection_name()).join("edges.wal");
+        std::fs::remove_file(&wal).unwrap();
+        std::fs::create_dir(&wal).unwrap();
+
+        let err = sm.unrelate(edge_id).unwrap_err().to_string();
+        assert!(err.contains("write-ahead log refused"), "{err}");
+        assert_eq!(sm.relations(1).unwrap().len(), 1);
+    }
+
     /// incoming_relations() is the mirror of relations(): the edge `1 -> 2`
     /// is visible from `2`'s side with its source intact, and only there.
     #[test]

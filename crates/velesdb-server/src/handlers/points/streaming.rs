@@ -343,6 +343,7 @@ fn stream_insert_result_to_response(
         (status = 200, description = "Streaming enabled", body = Object),
         (status = 400, description = "A buffer_size of 0 or past the channel's limit, or a flush_interval_ms of 0 (VELES-009)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]

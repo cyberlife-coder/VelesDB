@@ -243,7 +243,11 @@ fn cmd_graph_remove_edge(db: &Database, parts: &[&str]) -> CommandResult {
         Err(_) => return CommandResult::Error(format!("Invalid edge ID: {}", parts[3])),
     };
 
-    if col.remove_edge(edge_id) {
+    let removed = match col.try_remove_edge(edge_id) {
+        Ok(removed) => removed,
+        Err(e) => return CommandResult::Error(format!("Failed to remove edge {edge_id}: {e}")),
+    };
+    if removed {
         println!(
             "{} Edge {} removed",
             "\u{2705}".green(),

@@ -84,14 +84,16 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns `CollectionNotFound` if no collection has that name.
+    /// Returns `CollectionNotFound` if no collection has that name, and the
+    /// error of a removal that failed: `deleted: false` says only that there
+    /// was no such edge.
     pub(super) fn execute_delete_edge(
         &self,
         stmt: &crate::velesql::DeleteEdgeStatement,
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation("DELETE_EDGE", &stmt.collection)?;
         let collection = self.resolve_edge_collection(&stmt.collection)?;
-        let removed = collection.remove_edge(stmt.edge_id);
+        let removed = collection.try_remove_edge(stmt.edge_id)?;
         let payload = serde_json::json!({
             "deleted": removed,
             "edge_id": crate::api_types::serde_id::id_to_json(stmt.edge_id),

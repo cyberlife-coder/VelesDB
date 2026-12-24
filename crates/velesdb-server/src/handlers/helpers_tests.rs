@@ -157,3 +157,26 @@ fn test_query_status_follows_the_caller_error_classification() {
         }
     }
 }
+
+#[test]
+fn an_edge_removal_answers_404_only_for_an_absent_edge() {
+    use velesdb_core::Error;
+    let status = |removed| match edge_removal_answer(removed, 7, "kg") {
+        Ok(status) => (status, None),
+        Err((status, Json(body))) => (status, body.code),
+    };
+    let code = |code: &str| Some(code.to_string());
+    assert_eq!(status(Ok(true)), (StatusCode::NO_CONTENT, None));
+    assert_eq!(
+        status(Ok(false)),
+        (StatusCode::NOT_FOUND, code("VELES-020"))
+    );
+    assert_eq!(
+        status(Err(Error::CollectionDropped("kg".into()))),
+        (StatusCode::CONFLICT, code("VELES-040"))
+    );
+    assert_eq!(
+        status(Err(Error::Storage("refused".into()))),
+        (StatusCode::INTERNAL_SERVER_ERROR, code("VELES-006"))
+    );
+}

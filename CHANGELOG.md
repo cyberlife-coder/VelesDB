@@ -3115,6 +3115,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An edge removal that failed is no longer answered as "no such edge"**
+  (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge
+  log refused the removal, which leaves the edge in place, both REST edge
+  deletes answered `404` (`VELES-020`), `DELETE EDGE` returned
+  `deleted: false`, the CLI printed "not found", its `graph doctor --purge`
+  skipped the edge, and the agent memories' `unrelate` returned `false`.
+  After: each reports the error: `500` (`VELES-006`) over REST, and `409`
+  (`VELES-040`) for a collection deleted meanwhile. An edge that is not
+  there is answered as before. `VectorCollection` and `AnyCollection` have
+  the `try_remove_edge` that `GraphCollection` has. The OpenAPI document
+  declares the `409` on every operation that writes to a collection.
+
 - **A file that cannot be looked at fails the open instead of passing for
   one that is not there** (core, 2026-12-24). Before: an I/O error or a
   missing permission on `vectors.wal`, `vectors.idx`, the HNSW, property or
@@ -3393,9 +3405,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Database::load_collections`; creates count themselves under the cap
   before they make anything; a directory is opened under one name only —
   a getter of another name that leads to it returns `None` and says so in
-  the log once. A create that fails removes the directory it left empty.
-  The observer is still told of each create and delete, after the name is
-  released.
+  the log once. The observer is still told of each create and delete, after
+  the name is released.
 
 - **A flush rewrites a sparse index's snapshot only when the index
   changed** (core, 2026-12-14). Since a sparse WAL carries the generation
