@@ -302,7 +302,15 @@
     {
       "name": "let-beside-near-fused",
       "sql": "LET s = 1.0 SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $v]",
-      "refusal": "LET bindings are not supported with NEAR_FUSED",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 6,
+      "text": "syntax"
+    },
+    {
+      "name": "let-beside-an-aggregate-over-near-fused",
+      "sql": "LET s = 1.0 SELECT COUNT(*) FROM docs WHERE vector NEAR_FUSED [$v, $v]",
+      "refusal": "LET bindings are not supported beside an aggregate over a NEAR_FUSED",
       "plan": "invalid",
       "analyze": "invalid",
       "text": "syntax"
