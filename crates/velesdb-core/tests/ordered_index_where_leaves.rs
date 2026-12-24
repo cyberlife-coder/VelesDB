@@ -240,6 +240,37 @@ fn a_leaf_beside_another_keeps_both() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
+/// A `NEAR_FUSED` returns its `LIMIT` of the rows its graph predicates admit,
+/// one or several, best first: it reads past the rows they refuse.
+#[test]
+fn a_fused_search_fills_its_limit_with_the_rows_its_patterns_admit() {
+    let (_dir, db, _scope) = fixture();
+    // Every odd id starts an edge to the next id, whose `k` is `id % 3`.
+    let patterns: [(&str, Holds); 3] = [
+        ("MATCH (a)-[:R]->(b)", |id| id % 2 == 1),
+        ("MATCH (a)-[:R]->(b) AND MATCH (m)-[:R]->(n {k: 1})", |id| {
+            id % 2 == 1 && id % 3 == 0
+        }),
+        (
+            "MATCH (a)-[:R]->(b) AND NOT MATCH (m)-[:R]->(n {k: 1})",
+            |id| id % 2 == 1 && id % 3 != 0,
+        ),
+    ];
+    let fused = "SELECT * FROM c WHERE vector NEAR_FUSED [$v, $w] USING FUSION 'rrf'";
+    let all = answer(&db, &format!("{fused} LIMIT 100")).expect("test: runs");
+    for (pattern, holds) in patterns {
+        let mut admitted = all.clone();
+        admitted.retain(|(id, _)| holds(id));
+        for limit in [3, 100] {
+            let sql = format!("{fused} AND {pattern} LIMIT {limit}");
+            let page: Vec<u64> = admitted.iter().take(limit).map(|(id, _)| *id).collect();
+            let rows = answer(&db, &sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let read: Vec<u64> = rows.iter().map(|(id, _)| *id).collect();
+            assert_eq!(read, page, "{sql}");
+        }
+    }
+}
+
 /// The rows of the reported statements, by hand: a word's rows hold it.
 #[test]
 fn a_text_match_beside_a_metadata_condition_keeps_its_word() {

@@ -22,12 +22,12 @@ type Row = (u64, u64, &'static str);
 const ROWS: [(&str, &[Row]); 3] = [
     (
         "c",
-        &[(1, 1, "lunch menu"), (2, 2, "merger"), (3, 3, "lunch")],
+        &[(1, 1, "lunch menu"), (2, 2, "merger"), (3, 3, "lunch plum")],
     ),
     (
         "d",
         &[
-            (1, 3, "kiwi"),
+            (1, 3, "kiwi plum"),
             (2, 7, "kiwi plum"),
             (3, 1, "plum"),
             (9, 9, "fig"),
@@ -69,7 +69,16 @@ fn hit(table: &str, id: Option<u64>, word: &str) -> bool {
 /// What a WHERE says of a joined row, from the ids of its sides `c` and `d`.
 type Judge = fn(Option<u64>, Option<u64>) -> bool;
 
-const PREDICATES: [(&str, Judge); 13] = [
+const PREDICATES: [(&str, Judge); 15] = [
+    // One word searched on both sides: each side has hits of its own.
+    (
+        "NOT (c.body MATCH 'plum' AND d.body MATCH 'plum')",
+        |c, d| !(hit("c", c, "plum") && hit("d", d, "plum")),
+    ),
+    (
+        "NOT (c.body MATCH 'plum') OR d.body MATCH 'plum'",
+        |c, d| !hit("c", c, "plum") || hit("d", d, "plum"),
+    ),
     ("NOT (c.body MATCH 'merger')", |c, _| !hit("c", c, "merger")),
     ("NOT (c.body MATCH 'lunch')", |c, _| !hit("c", c, "lunch")),
     ("NOT (c.body MATCH 'nowhere')", |_, _| true),
