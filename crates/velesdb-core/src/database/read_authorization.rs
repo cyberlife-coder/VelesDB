@@ -689,3 +689,7 @@ const fn unscoped_name(site: &ReadSite<'_>) -> Option<&'static str> {
         ReadSite::Target(_) | ReadSite::WrittenRows(_) => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "read_authorization_tests.rs"]
+mod tests;

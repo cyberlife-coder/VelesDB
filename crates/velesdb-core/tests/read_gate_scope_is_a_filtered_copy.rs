@@ -52,7 +52,7 @@ const NAMES: [[&str; 3]; 9] = [
 ];
 
 /// What reads one table, `{f}` its name.
-const TABLE: [&str; 12] = [
+const TABLE: [&str; 15] = [
     "SELECT * FROM {from}",
     "SELECT * FROM {from} WHERE {f}.k > 1 OR {f}.tenant = 'b'",
     "SELECT * FROM {from} WHERE {f}.tenant IS NULL OR c.tenant = 'b'",
@@ -65,10 +65,16 @@ const TABLE: [&str; 12] = [
     "SELECT * FROM {from} WHERE {f}.k > (SELECT MIN(k) FROM c) ORDER BY {f}.id LIMIT 2",
     "SELECT {f}.k FROM {from} UNION SELECT k FROM c WHERE k > 1",
     "SELECT * FROM d EXCEPT SELECT * FROM {from} WHERE tenant = 'b' OR id < 9",
+    // By the indexed column, in its order: a word out of scope finds no row.
+    // No MATCH ranks here: a BM25 score weighs the terms of the whole
+    // collection, so a copy scores the same rows otherwise.
+    "SELECT * FROM {from} ORDER BY {f}.k LIMIT 2",
+    "SELECT * FROM {from} WHERE {f}.body MATCH 'c2' OR {f}.body MATCH 'c4' ORDER BY {f}.k DESC LIMIT 3",
+    "SELECT * FROM {from} WHERE {f}.k > 0 AND NOT ({f}.body MATCH 'c1') ORDER BY {f}.k LIMIT 2",
 ];
 
 /// What reads a JOIN, `{f}`, `{g}` its first two sides.
-const JOINED: [&str; 17] = [
+const JOINED: [&str; 19] = [
     "SELECT * FROM {from}",
     "SELECT * FROM {from} WHERE {f}.id IS NOT NULL",
     "SELECT * FROM {from} WHERE {f}.id IS NULL OR {f}.tenant = 'b'",
@@ -83,6 +89,9 @@ const JOINED: [&str; 17] = [
     "SELECT {g}.k, COUNT(*) AS tenant FROM {from} GROUP BY {g}.k",
     "SELECT * FROM {from} UNION ALL SELECT * FROM c",
     "SELECT k FROM c WHERE k > 0 UNION SELECT {f}.k AS k FROM {from}",
+    // The operand's own scope, not that of the statement's first read.
+    "SELECT * FROM d UNION ALL SELECT * FROM {from}",
+    "SELECT * FROM {from} ORDER BY {f}.k DESC, {f}.id, {g}.id LIMIT 3",
     // Words of rows in and out of scope, and of no row.
     "SELECT * FROM {from} WHERE NOT ({f}.body MATCH 'c2')",
     "SELECT COUNT(*) AS n FROM {from} WHERE NOT ({f}.body MATCH 'c1' OR {f}.body MATCH 'c4')",
@@ -159,6 +168,7 @@ fn fill(db: &Database, name: &str, rows: Rows) {
         Point::new(id, vec![x, 1.0], Some(payload))
     });
     collection.upsert(points).expect("test: rows");
+    collection.create_index("k").expect("test: index k");
 }
 
 /// The database a policy scopes, and one whose `c` holds only the rows in
