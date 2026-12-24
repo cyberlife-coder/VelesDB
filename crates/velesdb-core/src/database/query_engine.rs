@@ -611,12 +611,13 @@ impl Database {
     /// pins the structural "zero-overhead when no observer" half of the gate
     /// deterministically, without a flaky timing threshold.
     #[cfg(test)]
-    pub(crate) fn read_gate_cow_for_test<'q>(
+    pub(super) fn read_gate_cow_for_test<'q>(
         &self,
         query: &'q crate::velesql::Query,
         params: &'q std::collections::HashMap<String, serde_json::Value>,
+        decisions: &'q GateDecisions,
     ) -> Result<std::borrow::Cow<'q, crate::velesql::Query>> {
-        self.authorize_statement(query, params, &GateDecisions::default())
+        self.authorize_statement(query, params, decisions)
             .map(AuthorizedQuery::into_query)
     }
 
@@ -660,7 +661,7 @@ impl Database {
         // ([`PlanCaching::Skip`]) builds no key.
         let store = caching == PlanCaching::Store && !self.plan_is_cached(query, params);
 
-        let results = self.execute_select_query(query, params, probe)?;
+        let results = self.execute_select_query(authorized, params, probe)?;
 
         // Populate cache on miss (CACHE-02). The plan is built now, and keyed
         // by what it was built on (`populate_plan_cache`): a write or an index
@@ -763,12 +764,13 @@ impl Database {
     /// Executes the SELECT portion of a query, resolving JOINs if present.
     fn execute_select_query(
         &self,
-        query: &crate::velesql::Query,
+        authorized: &AuthorizedQuery<'_>,
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
     ) -> Result<Vec<SearchResult>> {
+        let query = authorized.query();
         let first = self.resolve_collection(&query.select.from)?;
-        let joined = super::query_engine_join::JoinedRead::begin(query, &first);
+        let joined = super::query_engine_join::JoinedRead::begin(authorized, &first);
         // A compound has several strategies. Only a single SELECT can publish one.
         let probe = probe.filter(|_| query.compound.is_none());
         let mut run = |operand: &crate::velesql::Query| {

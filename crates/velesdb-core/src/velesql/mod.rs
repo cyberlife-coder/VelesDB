@@ -162,8 +162,6 @@ pub use side_qualifier::{base_alias, base_side};
 pub(crate) use similarity_route::needs_exact_similarity_scan;
 pub use similarity_threshold::{similarity_holds, SIMILARITY_EQ_TOLERANCE};
 pub use statement_names::resolve_names;
-#[cfg(feature = "persistence")]
-pub(crate) use statement_names::scope_condition;
 pub use vector_predicates::{
     payload_vector, validate_vector_predicates, METADATA_MATCH_SCORE, PRIMARY_VECTOR_FIELD,
 };

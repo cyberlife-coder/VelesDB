@@ -198,10 +198,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the joined row, where a later side overwrites an earlier one. After: one
   rule on both engines (`docs/VELESQL_SPEC.md`, Joined rows): the FROM side's
   own in the WHERE, nested paths included, and the joined row's flat field in
-  every clause after it, as before. The row scope an observer sets on the
-  FROM collection reads that collection's rows, whatever sides are joined.
+  every clause after it, as before.
   Migration: qualify the joined side's column the WHERE filters on
   (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
+
+- **BREAKING (core, every surface): the row scope an observer sets narrows the
+  rows as they are read, never the statement's names** (core, 2026-12-24). The
+  `filter` of an `AllowWithScope` on the FROM collection of a JOIN was AND-ed
+  to the statement's `WHERE`, which holds on joined rows: a `RIGHT` or `FULL
+  JOIN` returned no joined point whose FROM row is out of scope. After: the
+  scope of a JOIN's FROM side narrows its base read, in a statement, an
+  aggregate and an operand of a `UNION`, `INTERSECT` or `EXCEPT`, so every
+  statement answers what it answers over a copy of the collection holding only
+  the rows in scope (a text `MATCH` still scores by the whole collection's term
+  statistics). A scope whose column names a joined collection is refused with
+  `VELES-009`, whatever alias the statement gives it. Migration: under a scope
+  a `RIGHT` or `FULL JOIN` also returns the joined points left without a FROM
+  row; use an `INNER` or a `LEFT JOIN` for the matched ones alone. The scope of
+  the joined collection is its own, and is refused as before.
 
 - **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
   own rows alone, and no handle runs a JOIN** (core, 2026-12-23).

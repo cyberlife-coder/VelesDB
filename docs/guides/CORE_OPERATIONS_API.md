@@ -48,10 +48,15 @@ reads core runs or gates, and not for an ungated search on a collection handle.
 
 - `Allow` — run the read unmodified (the default);
 - `Deny(error)` — abort with that error and no results;
-- `AllowWithScope(scope)` — run it with `scope.filter`, a VelesQL
-  `Condition`, AND-composed into the query's own filter, so a scope can only
-  narrow a result set. `scope.tenant` is forwarded for audit and routing; core
-  does not turn it into a filter.
+- `AllowWithScope(scope)` — run it on the rows `scope.filter`, a VelesQL
+  `Condition`, keeps. The filter reads the collection's own rows as they are
+  read, so no name the statement binds (an alias, a `LET`, an output name)
+  changes what it means, and the answer is the one the statement gives over a
+  copy of the collection holding only those rows: a `RIGHT` or `FULL JOIN`
+  keeps a joined point whose `FROM` row is out of scope, as one without a
+  match. One thing is not: a text `MATCH` scores by the term statistics of the
+  whole collection. `scope.tenant` is forwarded for audit and routing; core does not turn
+  it into a filter.
 
 A VelesQL statement can read several collections, and each is decided on its
 own: the collection it targets (its `FROM`, or the `_collection` parameter a

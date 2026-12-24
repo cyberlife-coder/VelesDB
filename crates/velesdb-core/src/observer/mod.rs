@@ -140,12 +140,14 @@ pub trait DatabaseObserver: Send + Sync {
     /// answer is replayed for the statement's lifetime, so a logging or
     /// metering observer never double-counts one logical query.
     ///
-    /// A scope is AND-composed into the `WHERE` of the target and of each
-    /// operand, and of an `UPDATE` or a `DELETE`, which then neither writes
-    /// nor counts a row outside it; on a read with no row filter to compose it
-    /// into (a traversal, a JOIN's secondary side, `@collection` enrichment,
-    /// `SELECT EDGES`, `DELETE EDGE`) a
-    /// scope filter refuses the statement with
+    /// A scope narrows the rows read of the target and of each operand, a
+    /// JOIN's `FROM` side included, before the statement sees them: it answers
+    /// what it answers over a copy of the collection holding only those rows.
+    /// So it does for the rows an `UPDATE` or a `DELETE` selects, which then
+    /// neither writes nor counts a row outside it. On a read with no row
+    /// filter to compose it into (a traversal, a JOIN's secondary side,
+    /// `@collection` enrichment, `SELECT EDGES`, `DELETE EDGE`) a scope filter
+    /// refuses the statement with
     /// [`Error::Config`](crate::Error::Config) instead of running it unscoped.
     ///
     /// Premium extensions can implement this to enforce RBAC, tenant scoping,

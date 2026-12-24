@@ -10,6 +10,7 @@ use crate::velesql::join_where::{self, JoinWhere};
 use crate::velesql::{pushdown, JoinClause};
 use crate::{Result, SearchResult};
 
+use super::read_authorization::{narrow_where, AuthorizedQuery};
 use super::Database;
 
 #[cfg(test)]
@@ -18,15 +19,16 @@ mod clock_tests;
 
 /// The leading collection owns the final output quota of a statement containing a JOIN.
 pub(super) struct JoinedRead<'a> {
-    statement: &'a crate::velesql::Query,
+    statement: &'a AuthorizedQuery<'a>,
     ctx: crate::guardrails::QueryContext,
 }
 
 impl<'a> JoinedRead<'a> {
     pub(super) fn begin(
-        query: &'a crate::velesql::Query,
+        statement: &'a AuthorizedQuery<'a>,
         leading: &crate::collection::Collection,
     ) -> Option<Self> {
+        let query = statement.query();
         let other_selects = query
             .compound
             .iter()
@@ -39,7 +41,7 @@ impl<'a> JoinedRead<'a> {
             return None;
         }
         Some(Self {
-            statement: query,
+            statement,
             ctx: leading.guard_rails().create_context(),
         })
     }
@@ -56,14 +58,16 @@ impl<'a> JoinedRead<'a> {
         let mut ctx = collection
             .prepare_query_context(query, "default")?
             .for_join_input();
+        let statement = self.statement.query();
         ctx.window_rank_inputs =
-            crate::velesql::compound_rank_inputs(self.statement, &query.select.columns);
+            crate::velesql::compound_rank_inputs(statement, &query.select.columns);
         let rows = if query.select.joins.is_empty() {
             collection.execute_in_query_context(query, params, &ctx)?.0
         } else {
-            db.execute_joined_select(query.clone(), &query.select, collection, params, &ctx)?
+            let scope = self.statement.scope_of(&query.select)?;
+            db.execute_joined_select(query, scope, collection, params, &ctx)?
         };
-        if query.select.from != self.statement.select.from {
+        if query.select.from != statement.select.from {
             collection.guard_rails().circuit_breaker.record_success();
         }
         if let (Some(slot), Some(strategy)) = (probe, ctx.executed_filter_strategy()) {
@@ -134,19 +138,22 @@ impl Database {
         }
     }
 
-    /// Execute the base scan, join its matches, then group and window those
-    /// joined rows using the original SELECT.
+    /// Execute the base scan of `query`, a SELECT with JOINs, join its matches,
+    /// then group and window those joined rows using the original SELECT.
+    /// `scope` narrows the base scan ([`Self::joined_rows`]).
     fn execute_joined_select(
         &self,
-        mut single_query: crate::velesql::Query,
-        select: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
+        scope: Option<crate::velesql::Condition>,
         base_collection: &crate::collection::Collection,
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Vec<SearchResult>> {
-        let deferred_let = defer_join_outputs(&mut single_query);
-        let window = JoinWindow::take(&mut single_query.select);
-        let selected = self.joined_rows(single_query, select, base_collection, params, ctx)?;
+        let select = &query.select;
+        let mut rows_query = query.clone();
+        let deferred_let = defer_join_outputs(&mut rows_query);
+        let window = JoinWindow::take(&mut rows_query.select);
+        let selected = self.joined_rows(rows_query, select, scope, base_collection, params, ctx)?;
         let rows = window.apply(
             selected.rows,
             select,
@@ -162,15 +169,22 @@ impl Database {
     /// The joined rows of `query` (a SELECT with JOINs, its window removed),
     /// WHERE applied, in base order. `select` supplies the original JOIN
     /// scope and the window that bounds how many joined rows are needed.
+    /// `scope`, the read gate's ([`AuthorizedQuery::scope_of`]), narrows the
+    /// base read whatever the types of the joins: a base row out of it is not
+    /// there for them, and no name of the statement reaches it.
     pub(super) fn joined_rows(
         &self,
         mut query: crate::velesql::Query,
         select: &crate::velesql::SelectStatement,
+        scope: Option<crate::velesql::Condition>,
         base_collection: &crate::collection::Collection,
         params: &std::collections::HashMap<String, serde_json::Value>,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<ScoredSelect> {
         let split = Self::prepare_join_pushdown(&mut query, params)?;
+        if let Some(scope) = scope {
+            narrow_where(&mut query.select.where_clause, scope);
+        }
         let post_join_filters =
             self.bind_post_join_text_matches(base_collection, select, split.joined)?;
         let joins = executed_joins(select, split.needs_base_row);

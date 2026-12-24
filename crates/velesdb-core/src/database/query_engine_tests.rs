@@ -575,7 +575,10 @@ fn test_read_gate_no_observer_is_borrowed_single_pointer_check() {
 
     let query = Parser::parse("SELECT * FROM docs WHERE title = 'alpha'").unwrap();
     let params = std::collections::HashMap::new();
-    let gated = db.read_gate_cow_for_test(&query, &params).unwrap();
+    let decisions = crate::database::read_authorization::GateDecisions::default();
+    let gated = db
+        .read_gate_cow_for_test(&query, &params, &decisions)
+        .unwrap();
 
     // No observer ⇒ the gate must borrow, never clone.
     assert!(
@@ -601,7 +604,10 @@ fn test_read_gate_allow_observer_is_borrowed_no_clone() {
 
     let query = Parser::parse("SELECT * FROM docs").unwrap();
     let params = std::collections::HashMap::new();
-    let gated = db.read_gate_cow_for_test(&query, &params).unwrap();
+    let decisions = crate::database::read_authorization::GateDecisions::default();
+    let gated = db
+        .read_gate_cow_for_test(&query, &params, &decisions)
+        .unwrap();
 
     // Allow decision ⇒ borrowed, unmodified query (Requirement 1.6): the only
     // arm that clones is AllowWithScope, so the common allow path stays

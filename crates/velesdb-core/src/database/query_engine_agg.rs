@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::query_engine_join::JoinWindow;
-use super::read_authorization::GateDecisions;
+use super::read_authorization::{AuthorizedQuery, GateDecisions};
 use super::Database;
 use crate::Result;
 
@@ -33,8 +33,8 @@ impl Database {
     /// before reading anything: a [`Deny`](crate::AccessDecision::Deny) aborts
     /// it with the observer's error, and an
     /// [`AllowWithScope`](crate::AccessDecision::AllowWithScope) filter is
-    /// AND-composed into its `WHERE`, so `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`,
-    /// `GROUP BY` and `HAVING` see only the scoped rows.
+    /// applied to the rows read of the collection, so `COUNT`, `SUM`, `AVG`,
+    /// `MIN`, `MAX`, `GROUP BY` and `HAVING` see only the scoped rows.
     ///
     /// # Errors
     ///
@@ -80,7 +80,7 @@ impl Database {
         let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;
         if !authorized.query().select.joins.is_empty() {
-            return self.aggregate_joined(authorized.query(), &collection, params);
+            return self.aggregate_joined(&authorized, &collection, params);
         }
         collection.aggregate_resolved(authorized.query(), params)
     }
@@ -115,10 +115,12 @@ impl Database {
     /// was dropped and the base collection aggregated alone.
     fn aggregate_joined(
         &self,
-        query: &crate::velesql::Query,
+        authorized: &AuthorizedQuery<'_>,
         collection: &crate::collection::Collection,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let query = authorized.query();
+        let scope = authorized.scope_of(&query.select)?;
         let ctx = collection
             .prepare_query_context(query, "default")?
             .for_join_input();
@@ -131,7 +133,7 @@ impl Database {
         JoinWindow::take(select);
         let budget = select.clone();
         let rows = self
-            .joined_rows(rows_query, &budget, collection, params, &ctx)?
+            .joined_rows(rows_query, &budget, scope, collection, params, &ctx)?
             .rows;
         let result = crate::collection::Collection::aggregate_rows(query, &rows, params, &|| {
             collection.check_read_deadline(&ctx)

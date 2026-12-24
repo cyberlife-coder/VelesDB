@@ -60,10 +60,9 @@ pub struct QueryAccessContext<'a> {
 ///
 /// Reuses the existing [`velesql::Condition`](crate::velesql::Condition)
 /// AST language for row/collection narrowing — no parallel filter type is
-/// introduced. Using the `VelesQL` condition (rather than the lower-level
-/// [`filter::Condition`](crate::filter::Condition)) lets `apply_scope`
-/// AND-compose the constraint directly into a query's WHERE clause, which is
-/// itself a `velesql::Condition`.
+/// introduced. It is a predicate on the scoped collection's own rows, applied
+/// as they are read: no name a statement binds, its aliases and its `LET`s
+/// included, reaches it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub struct AccessScope {
@@ -71,9 +70,9 @@ pub struct AccessScope {
     /// adapter-level routing; row/collection narrowing that core *enforces*
     /// is expressed through `filter` below (kept policy-free in core).
     pub tenant: Option<String>,
-    /// A `VelesQL` filter condition AND-composed into the query's WHERE
-    /// clause before execution. Reuses the existing `velesql::Condition`
-    /// language — no parallel filter type is introduced.
+    /// A `VelesQL` filter condition on the rows of the collection the
+    /// decision is about, its columns the rows' own. Reuses the existing
+    /// `velesql::Condition` language — no parallel filter type is introduced.
     pub filter: Option<Condition>,
 }
 
@@ -92,7 +91,8 @@ pub enum AccessDecision {
     /// `Database::gated_search_outcome` returns it apart from the search's own
     /// outcome so the server's search handlers record only the latter.
     Deny(crate::Error),
-    /// Execute with the given scope AND-composed into the filter pipeline
-    /// (Requirement 1.5).
+    /// Execute on the rows the given scope keeps (Requirement 1.5): the
+    /// answer is the one the statement gives over a copy of the collection
+    /// holding only those rows.
     AllowWithScope(AccessScope),
 }

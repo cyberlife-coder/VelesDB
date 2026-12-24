@@ -14,8 +14,12 @@
 //!
 //! * `Deny(err)` aborts the statement with exactly `err`;
 //! * a scope filter on a collection the statement filters row by row — the
-//!   collection it reads first, and each set-operation operand — is
-//!   AND-composed into that select's own `WHERE`, so it can only narrow;
+//!   collection it reads first, and each set-operation operand — narrows the
+//!   rows read of it, before anything the statement writes sees them: joined
+//!   to the `WHERE` of a select on that one table, and, beside a JOIN, whose
+//!   `WHERE` holds on joined rows, to the read of its `FROM` side
+//!   ([`AuthorizedQuery::scope_of`]). The answer is the one the statement
+//!   gives over a copy of the collection holding only the rows in scope;
 //! * a scope filter on a read that has no row filter to compose into (a graph
 //!   traversal, a JOIN's secondary collection, `@collection` enrichment,
 //!   `SELECT EDGES`) refuses the statement with [`Error::Config`] rather than
@@ -63,8 +67,10 @@ use super::Database;
 /// The parameters a statement executes with.
 type Params = HashMap<String, serde_json::Value>;
 
-/// A statement the read gate has admitted, every scope the observer returned
-/// already folded into it, together with the collection it reads first.
+/// A statement the read gate has admitted, together with the collection it
+/// reads first. Every scope the observer returned is folded into it, but for
+/// the one on the `FROM` side of a JOIN, which the executor of the JOIN asks
+/// for ([`scope_of`](Self::scope_of)).
 ///
 /// Built only by [`Database::authorize_statement`]. The executors that read
 /// collection data for a statement take this type rather than a [`Query`],
@@ -73,6 +79,8 @@ type Params = HashMap<String, serde_json::Value>;
 pub(super) struct AuthorizedQuery<'q> {
     query: Cow<'q, Query>,
     target: Option<&'q str>,
+    /// What the gate decided, `None` when no observer decides anything.
+    decisions: Option<&'q GateDecisions>,
 }
 
 impl<'q> AuthorizedQuery<'q> {
@@ -88,6 +96,31 @@ impl<'q> AuthorizedQuery<'q> {
     /// ([`Database::resolve_read_target`]).
     pub(super) fn target(&self) -> Option<&'q str> {
         self.target
+    }
+
+    /// The scope on the rows `select`, one of the statement's own with a
+    /// JOIN, reads of its `FROM` collection, their columns written as the
+    /// row's own; `None` when it reads them all.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when the gate decided no such read: it does not run
+    /// unscoped.
+    pub(super) fn scope_of(&self, select: &SelectStatement) -> Result<Option<Condition>> {
+        let Some(decisions) = self.decisions else {
+            return Ok(None);
+        };
+        match decisions.find(&select.from, derive_select_operation_kind(select)) {
+            Some(StoredDecision::Allow) => Ok(None),
+            Some(StoredDecision::Scope(scope)) => Ok(scope
+                .filter
+                .map(|filter| crate::velesql::resolve_base_qualifiers(&filter, &select.from))),
+            None => Err(Error::Config(format!(
+                "the read gate decided no read of '{}' for this statement; refusing to run it \
+                 unscoped",
+                select.from
+            ))),
+        }
     }
 
     /// The statement as the gate handed it back, borrowed when nothing was
@@ -174,55 +207,26 @@ impl GateDecisions {
     }
 }
 
-/// Refuses a scope whose columns are qualified with one of `select`'s JOIN
-/// tables or aliases (fail closed, `VELES-009`).
-///
-/// A scope is a predicate on the *scoped* collection's own rows, so its
-/// column references must be unqualified payload paths (or qualify the
-/// collection itself). Once composed into the WHERE of a select that JOINs,
-/// pushdown classifies a `join_table.col` conjunct as belonging to the join
-/// side ([`analyze_for_pushdown`]) and applies it to that store — where a
-/// `LEFT JOIN` keeps every base row anyway, so the base would be returned
-/// unscoped. Refusing is the only answer that cannot leak.
-///
-/// [`analyze_for_pushdown`]: crate::collection::search::query::pushdown::analyze_for_pushdown
-fn require_join_free_scope(select: &SelectStatement, filter: &Condition) -> Result<()> {
-    if select.joins.is_empty() {
-        return Ok(());
-    }
-    let join_tables =
-        crate::collection::search::query::pushdown::extract_join_tables(&select.joins);
-    if let Some(column) = join_qualified_column(filter, &join_tables) {
-        return Err(Error::Config(format!(
-            "observer scope column '{column}' names a JOIN table; a scope \
-             must predicate on the scoped collection's own rows (unqualified \
-             payload paths) — refusing to run unscoped"
-        )));
-    }
-    Ok(())
-}
-
-/// The first column reference in `filter` qualified with a name in
-/// `join_tables` (`table.column`), or `None` when none qualifies.
-fn join_qualified_column<'c>(
-    filter: &'c Condition,
-    join_tables: &std::collections::HashSet<String>,
-) -> Option<&'c str> {
-    let column = crate::velesql::condition_tree::leaf_column(filter);
-    if let Some(c) = column {
-        return c
-            .split_once('.')
-            .filter(|(table, _)| join_tables.contains(*table))
-            .map(|_| c);
-    }
-    match filter {
-        Condition::And(l, r) | Condition::Or(l, r) => {
-            join_qualified_column(l, join_tables).or_else(|| join_qualified_column(r, join_tables))
-        }
-        Condition::Not(inner) | Condition::Group(inner) => {
-            join_qualified_column(inner, join_tables)
-        }
-        _ => None,
+/// Refuses a scope one of whose columns is qualified with a collection that
+/// `select` joins (fail closed, `VELES-009`). A scope is a predicate on the
+/// *scoped* collection's own rows, and is read on them alone: a policy that
+/// names another collection meant rows this read cannot narrow.
+fn require_own_columns(select: &SelectStatement, scope: &Condition) -> Result<()> {
+    use crate::velesql::condition_tree::{any_subtree, leaf_column};
+    let qualifies = |table: &str| {
+        any_subtree(scope, &|leaf| {
+            let column = leaf_column(leaf).and_then(|column| column.split_once('.'));
+            column.is_some_and(|(qualifier, _)| qualifier == table)
+        })
+    };
+    match select.joins.iter().find(|join| qualifies(&join.table)) {
+        None => Ok(()),
+        Some(join) => Err(Error::Config(format!(
+            "observer scope on '{}' has a column of '{}', a JOIN table; a scope must predicate on \
+             the scoped collection's own rows (unqualified payload paths) — refusing to run \
+             unscoped",
+            select.from, join.table
+        ))),
     }
 }
 
@@ -244,10 +248,14 @@ impl Database {
         &self,
         query: &'q Query,
         params: &'q Params,
-        decisions: &GateDecisions,
+        decisions: &'q GateDecisions,
     ) -> Result<AuthorizedQuery<'q>> {
         let target = crate::velesql::collection_target(query, params)?;
-        let admitted = |query| AuthorizedQuery { query, target };
+        let admitted = |query| AuthorizedQuery {
+            query,
+            target,
+            decisions: self.observer.is_some().then_some(decisions),
+        };
         // No observer: the zero-overhead fast path.
         if self.observer.is_none() {
             return Ok(admitted(Cow::Borrowed(query)));
@@ -446,8 +454,10 @@ impl Database {
 
     /// A SELECT reads its target, each set-operation operand, and the
     /// secondary collection of every JOIN. The scope of the target and of each
-    /// operand joins that select's `WHERE`; a JOIN's secondary side must be
-    /// allowed unscoped. The statement is cloned only when a scope narrows it.
+    /// operand joins that select's `WHERE`, or stays decided for its base read
+    /// when it has a JOIN ([`Self::where_scope`]); a JOIN's secondary side
+    /// must be allowed unscoped. The statement is cloned only when a scope
+    /// narrows it.
     fn authorize_select<'q>(
         &self,
         query: &'q Query,
@@ -455,14 +465,10 @@ impl Database {
         decisions: &GateDecisions,
     ) -> Result<Cow<'q, Query>> {
         let mut scoped: Option<Query> = None;
-        if let Some(name) = target {
-            if let Some(filter) =
-                self.scope_filter(name, derive_operation_kind(query), decisions)?
-            {
-                require_join_free_scope(&query.select, &filter)?;
-                let owned = scoped.get_or_insert_with(|| query.clone());
-                let filter = crate::velesql::scope_condition(&query.select, &filter);
-                narrow_where(&mut owned.select.where_clause, filter);
+        if target.is_some() {
+            if let Some(filter) = self.where_scope(&query.select, decisions)? {
+                let select = &mut scoped.get_or_insert_with(|| query.clone()).select;
+                narrow_where(&mut select.where_clause, filter);
             }
         }
         self.authorize_sites(query, false, decisions)?;
@@ -500,23 +506,38 @@ impl Database {
         Ok(())
     }
 
-    /// The observer's answer for each set-operation operand, in order (its
-    /// JOINs were allowed with every other site, [`Self::authorize_sites`]).
+    /// The scope that joins the `WHERE` of each set-operation operand, in
+    /// order (its JOINs were allowed with every other site,
+    /// [`Self::authorize_sites`]).
     fn operand_filters(
         &self,
         compound: &CompoundQuery,
         decisions: &GateDecisions,
     ) -> Result<Vec<Option<Condition>>> {
-        let mut filters = Vec::with_capacity(compound.operations.len());
-        for (_, operand) in &compound.operations {
-            let operation = derive_select_operation_kind(operand);
-            let filter = self.scope_filter(&operand.from, operation, decisions)?;
-            if let Some(filter) = &filter {
-                require_join_free_scope(operand, filter)?;
-            }
-            filters.push(filter.map(|f| crate::velesql::scope_condition(operand, &f)));
+        let operands = compound.operations.iter();
+        operands
+            .map(|(_, operand)| self.where_scope(operand, decisions))
+            .collect()
+    }
+
+    /// Decides what `select` reads of its `FROM` collection, and answers the
+    /// scope that joins its `WHERE`, its columns the row's own
+    /// ([`crate::velesql::resolve_base_qualifiers`]): none when it reads every
+    /// row, and none when it has a JOIN, whose base read takes it from the decision
+    /// ([`AuthorizedQuery::scope_of`]).
+    fn where_scope(
+        &self,
+        select: &SelectStatement,
+        decisions: &GateDecisions,
+    ) -> Result<Option<Condition>> {
+        let operation = derive_select_operation_kind(select);
+        let scope = self.scope_filter(&select.from, operation, decisions)?;
+        if let Some(scope) = &scope {
+            require_own_columns(select, scope)?;
         }
-        Ok(filters)
+        Ok(scope
+            .filter(|_| select.joins.is_empty())
+            .map(|scope| crate::velesql::resolve_base_qualifiers(&scope, &select.from)))
     }
 
     /// [`read_gate_raw`](Self::read_gate_raw) behind the statement memo: the
@@ -588,7 +609,7 @@ impl Database {
         &self,
         query: &'q Query,
         params: &'q std::collections::HashMap<String, serde_json::Value>,
-        decisions: &GateDecisions,
+        decisions: &'q GateDecisions,
     ) -> Result<AuthorizedQuery<'q>> {
         let authorized = self.authorize_statement(query, params, decisions)?;
         self.resolve_read_sources(query, params)?;

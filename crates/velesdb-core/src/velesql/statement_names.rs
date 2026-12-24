@@ -316,18 +316,6 @@ fn map_window_names(columns: &mut SelectColumns, map: &dyn Fn(&str) -> Option<St
     }
 }
 
-/// `scope`, a predicate on the rows of `select`'s FROM collection written with
-/// their own column names or the collection's name before them, as the
-/// resolved WHERE of `select` holds it ([`resolve_names`]).
-#[cfg(feature = "persistence")]
-pub(crate) fn scope_condition(select: &SelectStatement, scope: &Condition) -> Condition {
-    let side = (!select.joins.is_empty()).then(|| base_side(select));
-    map_leaf_columns(scope, &|_, column| {
-        let own = base_column(column, &select.from).unwrap_or(column);
-        Some(side.map_or_else(|| own.to_string(), |side| format!("{side}.{own}")))
-    })
-}
-
 #[cfg(test)]
 #[path = "statement_names_tests.rs"]
 mod tests;
