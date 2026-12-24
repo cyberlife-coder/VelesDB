@@ -397,11 +397,11 @@ fn a_limit_keeps_the_first_ids_with_or_without_an_index() {
     }
 }
 
-/// A dotted join column is a path into the payload, though an index of that
-/// name exists: it keys a field spelled with the dot.
+/// A dotted join column is a path into the payload, and its index holds the
+/// value at that path, not one a field spelled with the dot stores.
 #[test]
-fn an_index_named_like_a_path_answers_for_no_nested_column() {
-    let nested = |id: u64| (id, json!({"meta": {"k": id}}));
+fn a_dotted_join_column_matches_by_its_path_with_or_without_its_index() {
+    let nested = |id: u64| (id, json!({"meta": {"k": id}, "meta.k": 5 - id}));
     let stored = [
         vec![nested(1), nested(2)],
         vec![nested(2), nested(3)],

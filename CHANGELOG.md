@@ -3733,6 +3733,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows matched. After: it reads the over-fetch window the other shapes with a
   pattern under `NOT` or `OR` read (`docs/VELESQL_SPEC.md`, over-fetch window).
 
+- **An index on a dotted field answers for the nested value** (core, every
+  surface, 2026-12-24). `CREATE INDEX ON docs (`meta.x`)` indexed a payload
+  key spelled `meta.x`, dot included, while a WHERE reads `x` inside `meta`:
+  with the index, `WHERE meta.x = 1` returned no row of a collection whose
+  payloads nest the field, alone or beside a `NEAR` or a text `MATCH`. After:
+  the index holds the value the WHERE reads, and an equality, a range and a
+  JOIN on that field use it as any other index. A payload key that contains a
+  dot is indexed by none, as no WHERE reads one; an `ORDER BY`, which does
+  before it follows the path, sorts such a field without the index. Nothing to
+  migrate: an index is rebuilt from the payloads when a collection opens.
+
 - **A graph predicate beside a `NEAR_FUSED` filters its rows** (core, every
   surface, 2026-12-24). `vector NEAR_FUSED [$a, $b] AND MATCH (d)-[:R]->(x)`
   returned the fused rows whether or not they start the pattern: the fusion

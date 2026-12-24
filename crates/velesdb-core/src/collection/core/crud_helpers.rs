@@ -6,6 +6,7 @@ use crate::index::{JsonValue, SecondaryIndex};
 use crate::lock_audit::WriteGuard as RwLockWriteGuard;
 use crate::point::Point;
 use crate::quantization::{PQVector, ProductQuantizer, StorageMode};
+use crate::velesql::json_path::payload_path;
 use std::collections::HashMap;
 
 const PQ_TRAINING_SAMPLES: usize = 128;
@@ -110,7 +111,8 @@ impl Collection {
     }
 
     /// Updates all secondary indexes for one payload write: the old payload's
-    /// values removed, the new one's inserted (`None` for a delete).
+    /// values removed, the new one's inserted (`None` for a delete), each read
+    /// at the indexed path as the WHERE reads it ([`payload_path`]).
     pub(crate) fn update_secondary_indexes_on_upsert(
         &self,
         id: u64,
@@ -120,13 +122,13 @@ impl Collection {
         let indexes = self.query.secondary_indexes.read();
         for (field, index) in indexes.iter() {
             if let Some(old_value) = old_payload
-                .and_then(|p| p.get(field))
+                .and_then(|p| payload_path(p, field))
                 .and_then(JsonValue::from_json)
             {
                 self.remove_from_secondary_index(index, &old_value, id);
             }
             if let Some(new_value) = new_payload
-                .and_then(|p| p.get(field))
+                .and_then(|p| payload_path(p, field))
                 .and_then(JsonValue::from_json)
             {
                 self.insert_into_secondary_index(index, new_value, id);

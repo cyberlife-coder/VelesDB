@@ -374,7 +374,6 @@ impl Collection {
         if let Some(bitmap) = extracted
             .ordered_prefilter
             .as_ref()
-            .filter(|p| p.covers_scan)
             .and_then(|p| p.bitmap.as_ref())
         {
             return Ok(bitmap.iter().map(u64::from).collect());
@@ -429,13 +428,7 @@ impl Collection {
                     })
             )
         });
-        // Secondary indexes read a literal top-level key (`backfill_single_payload`).
-        // A WHERE with that dotted spelling follows a nested path.
-        let nested = Self::index_reads_dotted_field(&metadata);
         let filter = crate::filter::Filter::new(crate::filter::Condition::from(metadata));
-        if nested {
-            return filter.condition.point_ids().map(HashSet::from_iter);
-        }
         if has_range {
             if let Some(bitmap) = self.ordered_range_bitmap(&filter) {
                 return Some(bitmap.iter().map(u64::from).collect());
@@ -443,16 +436,6 @@ impl Collection {
         }
         self.try_index_accelerated_ids(&filter)
             .map(HashSet::from_iter)
-    }
-
-    pub(super) fn index_reads_dotted_field(metadata: &crate::velesql::Condition) -> bool {
-        use crate::velesql::{condition_tree::any_subtree, Condition};
-        any_subtree(metadata, &|leaf| match leaf {
-            Condition::Comparison(c) => c.column.contains('.'),
-            Condition::Between(c) => c.column.contains('.'),
-            Condition::In(c) => c.column.contains('.'),
-            _ => false,
-        })
     }
 
     /// Every row id of `universe`, read under the storage guards.

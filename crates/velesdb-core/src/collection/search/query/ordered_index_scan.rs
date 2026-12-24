@@ -286,11 +286,7 @@ fn ordered_index_scan_applies(stmt: &crate::velesql::SelectStatement) -> Option<
         crate::velesql::OrderByExpr::Field(ref name) => name.as_str(),
         _ => return None,
     };
-    // `id` is the point id, which no payload index orders.
-    let orders_by_id = keys
-        .iter()
-        .any(|k| matches!(&k.expr, crate::velesql::OrderByExpr::Field(name) if name == "id"));
-    if orders_by_id || !plain_query_shape(stmt) {
+    if no_index_sorts(lead_field, keys) || !plain_query_shape(stmt) {
         return None;
     }
     let filter = route_metadata_filter(stmt.where_clause.as_ref());
@@ -299,6 +295,16 @@ fn ordered_index_scan_applies(stmt: &crate::velesql::SelectStatement) -> Option<
     } else {
         multi_key_plan(lead_field, keys, &filter)
     }
+}
+
+/// Whether no payload index gives the order of `keys`: `id` is the point id,
+/// and a dotted name sorts by the payload key it spells before the path
+/// (`row_field`), where an index holds the path alone.
+fn no_index_sorts(lead_field: &str, keys: &[crate::velesql::SelectOrderBy]) -> bool {
+    use crate::velesql::OrderByExpr;
+    let mut exprs = keys.iter().map(|key| &key.expr);
+    lead_field.contains('.')
+        || exprs.any(|expr| matches!(expr, OrderByExpr::Field(name) if name == "id"))
 }
 
 /// Single-key route: plain or pure-metadata-filtered on the lead field.

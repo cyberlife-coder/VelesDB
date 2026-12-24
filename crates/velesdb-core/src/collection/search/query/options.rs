@@ -167,8 +167,6 @@ impl ExtractedComponents {
 pub(super) struct OrderedPrefilter {
     pub(super) filter: crate::filter::Filter,
     pub(super) bitmap: Option<roaring::RoaringBitmap>,
-    /// Payload indexes read literal field names; WHERE follows dotted paths.
-    pub(super) covers_scan: bool,
 }
 
 /// Bundles the parameters for [`Collection::finalize_query_results`] to stay

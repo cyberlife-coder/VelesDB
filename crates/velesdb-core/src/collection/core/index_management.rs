@@ -7,6 +7,7 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::{JsonValue, SecondaryIndex};
 use crate::lock_audit::RwLock;
+use crate::velesql::json_path::payload_path;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -145,7 +146,8 @@ impl Collection {
         }
     }
 
-    /// Indexes a single payload entry for the given field, if present.
+    /// Indexes the value a single payload holds at the path `field_name`, if
+    /// any: the reading the WHERE has of the same name ([`payload_path`]).
     ///
     /// Callers are responsible for deduplication (see
     /// `build_and_backfill_secondary_index`).
@@ -156,7 +158,7 @@ impl Collection {
         tree_guard: &mut std::collections::BTreeMap<JsonValue, crate::index::secondary::IdSet>,
     ) {
         if let Ok(Some(payload)) = payload_storage.retrieve(id) {
-            if let Some(val) = payload.get(field_name) {
+            if let Some(val) = payload_path(&payload, field_name) {
                 if let Some(key) = JsonValue::from_json(val) {
                     tree_guard.entry(key).or_default().insert(id);
                 }

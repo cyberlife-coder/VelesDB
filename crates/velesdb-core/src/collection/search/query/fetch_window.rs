@@ -400,7 +400,6 @@ impl Collection {
         if strategy == crate::velesql::ExecutionStrategy::GraphFirst {
             return NearPath::Rows;
         }
-        let covers_scan = !Self::index_reads_dotted_field(&metadata);
         let filter = crate::filter::Filter::new(metadata.into());
         let bitmap = self.build_prefilter_bitmap(&filter);
         let path = if bitmap.is_some() {
@@ -408,11 +407,7 @@ impl Collection {
         } else {
             NearPath::PostFilter
         };
-        extracted.ordered_prefilter = Some(super::options::OrderedPrefilter {
-            filter,
-            bitmap,
-            covers_scan,
-        });
+        extracted.ordered_prefilter = Some(super::options::OrderedPrefilter { filter, bitmap });
         path
     }
 

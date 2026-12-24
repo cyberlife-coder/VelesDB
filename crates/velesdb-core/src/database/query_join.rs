@@ -104,15 +104,14 @@ impl Database {
     /// The ids the joined column's secondary index holds for `rows`' keys: at
     /// least those that match, as the index keys a number by its `f64`, which
     /// two integers past 2^53 may share, and still names an expired point.
-    /// `None` when no index answers for the column — it keys a field by its
-    /// literal name, never a dotted path — or for a key, as it keys no array
-    /// or object.
+    /// `None` when no index answers for the column, or for a key, as it keys
+    /// no array or object.
     fn ids_indexed(
         rows: &[SearchResult],
         keys: &JoinKeys,
         collection: &Collection,
     ) -> Option<Vec<u64>> {
-        if keys.side.contains('.') || !collection.indexed_field_names().contains(&keys.side) {
+        if !collection.indexed_field_names().contains(&keys.side) {
             return None;
         }
         let distinct = rows
