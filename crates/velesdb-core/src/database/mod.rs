@@ -75,6 +75,8 @@ mod guardrails_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod kept_life_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod name_lock_tests;

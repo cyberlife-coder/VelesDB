@@ -310,7 +310,8 @@ impl Collection {
     ///
     /// Must be called before `stream_insert`; otherwise stream inserts fail
     /// with "not configured". Mirrors the REST `/stream/enable` endpoint and
-    /// the Tauri binding. Calling it again replaces the existing ingester.
+    /// the Tauri binding. Calling it again goes on under the new settings,
+    /// and keeps the points that wait to be written.
     ///
     /// Args:
     ///     config: Optional `StreamingIngestConfig`. Defaults to the engine

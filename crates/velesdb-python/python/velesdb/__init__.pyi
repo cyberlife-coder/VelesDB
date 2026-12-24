@@ -598,7 +598,9 @@ class Collection:
         """Enable streaming ingestion on this collection.
 
         Must be called before :meth:`stream_insert`; calling it again
-        replaces the existing ingester.
+        goes on under the new settings, and keeps the points that wait.
+        Closing the database, by letting go of it and of every collection
+        object, writes them.
 
         Args:
             config: Optional :class:`StreamingIngestConfig`. Defaults to the

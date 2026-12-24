@@ -21,6 +21,8 @@
 //! reported hands its whole body to [`Collection::run_write`], the only
 //! caller of the observer here: the body runs in the gate and returns what
 //! it did ([`Report`]), and the observer hears of it once the gate is left.
+//! A stream's write, made under the lock of its queue, is told once that is
+//! let go too ([`Untold`]).
 //! The body is given owned data, so an iterator of the caller is walked
 //! before the gate too.
 //!
@@ -49,6 +51,13 @@ pub(crate) enum Report {
     Upserted(usize),
     /// A delete of this many ids.
     Deleted(usize),
+}
+
+/// What a write that is done has to tell the observer.
+#[must_use = "the observer has not been told"]
+pub(crate) struct Untold {
+    reporter: UpsertReporterSlot,
+    report: Report,
 }
 
 /// Shared by every clone of one collection, so the registry's copy and the
@@ -81,24 +90,41 @@ impl Collection {
     /// Not called inside another write: the observer would run in that one's
     /// gate. `write_gate_tests.rs` reads the sources for it, and every test
     /// that observes checks it, with every lock of the collection
-    /// ([`Self::tell`]).
+    /// ([`Untold::tell`]).
     ///
     /// # Errors
     ///
     /// [`Error::CollectionDropped`](crate::Error::CollectionDropped) once
     /// the collection was deleted; else `write`'s error.
     pub(crate) fn run_write<T>(&self, write: impl FnOnce() -> Result<(Report, T)>) -> Result<T> {
-        let alive = self.alive()?;
-        let (report, written) = write()?;
-        drop(alive);
-        self.tell(report);
+        let (untold, written) = self.run_untold(write)?;
+        untold.tell();
         Ok(written)
     }
 
+    /// [`Self::run_write`] for a caller that holds something the observer
+    /// must not run under: it tells it once it let that go.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run_write`].
+    pub(crate) fn run_untold<T>(
+        &self,
+        write: impl FnOnce() -> Result<(Report, T)>,
+    ) -> Result<(Untold, T)> {
+        let alive = self.alive()?;
+        let (report, written) = write()?;
+        drop(alive);
+        let reporter = Arc::clone(&self.runtime.upsert_reporter);
+        Ok((Untold { reporter, report }, written))
+    }
+}
+
+impl Untold {
     /// Calls the observer. A write of zero points stored nothing, a delete
     /// of none removed nothing: neither is reported.
-    fn tell(&self, report: Report) {
-        let Some(reporter) = self.runtime.upsert_reporter.get() else {
+    pub(crate) fn tell(self) {
+        let Some(reporter) = self.reporter.get() else {
             return;
         };
         #[cfg(test)]
@@ -111,7 +137,7 @@ impl Collection {
             "the observer runs with no lock and no directory gate held"
         );
         let (observer, name) = (&reporter.observer, &reporter.collection);
-        match report {
+        match self.report {
             Report::Upserted(0) | Report::Deleted(0) => {}
             Report::Upserted(count) => observer.on_upsert(name, count),
             Report::Deleted(count) => observer.on_delete(name, count),

@@ -3718,7 +3718,7 @@
           "points"
         ],
         "summary": "Enable streaming ingestion on a collection.",
-        "description": "Spawns the background drain task so subsequent calls to\n`/collections/{name}/stream/insert` accept points instead of returning a\n`409 Conflict` \"streaming not configured\" error. Omitted body fields fall\nback to the engine defaults. Calling this again replaces the existing\ningester (the old drain task is aborted).\n\nReturns `200 OK` on success, `400 Bad Request` (`VELES-009`) for a config\nthe pipeline cannot run with, and `404 Not Found` when the collection does\nnot exist.",
+        "description": "Spawns the background drain task so subsequent calls to\n`/collections/{name}/stream/insert` accept points instead of returning a\n`409 Conflict` \"streaming not configured\" error. Omitted body fields fall\nback to the engine defaults. Calling this again goes on under the new\nsettings, and keeps the points that wait to be written.\n\nReturns `200 OK` on success, `400 Bad Request` (`VELES-009`) for a config\nthe pipeline cannot run with, and `404 Not Found` when the collection does\nnot exist.",
         "operationId": "enable_streaming",
         "parameters": [
           {

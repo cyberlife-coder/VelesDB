@@ -21,7 +21,7 @@ use velesdb_core::Point;
 
 // Configure the pipeline
 let config = StreamingConfig {
-    buffer_size: 10_000,     // channel capacity (backpressure threshold)
+    buffer_size: 10_000,     // points that may wait (backpressure threshold)
     batch_size: 128,         // flush every 128 points
     flush_interval_ms: 50,   // ...or every 50 ms, whichever comes first
 };
@@ -42,11 +42,11 @@ match collection.stream_insert(point) {
 
 ## Backpressure
 
-The send path is non-blocking (`try_send`). When the bounded channel is at
-capacity, `stream_insert` returns `BackpressureError::BufferFull` — the caller
-must retry after a short delay or drop the point. If the background drain task
-exits unexpectedly, `BackpressureError::DrainTaskDead` is returned;
-`NotConfigured` means `enable_streaming` was never called.
+The send path is non-blocking (`try_send`). When `buffer_size` points wait,
+`stream_insert` returns `BackpressureError::BufferFull` — the caller must retry
+after a short delay or drop the point. If the background drain task exits
+unexpectedly, `BackpressureError::DrainTaskDead` is returned; `NotConfigured`
+means `enable_streaming` was never called.
 
 Dropping points silently is never done for you: backpressure is always
 surfaced as an error value.
@@ -56,10 +56,18 @@ surfaced as an error value.
 The stream does not keep its collection open. Deleting the collection stops
 it: `stream_insert` on a handle kept meanwhile returns
 `BackpressureError::CollectionDropped`, and the points still queued are
-refused, and logged with their number. When the last handle on the
-collection is dropped, the drain writes the points the channel holds, then
-ends; nothing waits for it, and a runtime that is shut down first loses
-them.
+refused, and logged with their number.
+
+When the last handle on the collection is dropped, that drop writes the
+points still queued, on the thread that drops it, before it returns: the
+collection is then closed, and a database can be opened on the directory at
+once. It waits for the batch being written, if one is, and for nothing the
+runtime has to run, so it does the same on a runtime's worker or once the
+runtime was shut down. A stop of the process before that loses the points
+still queued: a point is durable once it is written, not when it is queued.
+
+Enabling streaming again goes on under the new configuration, and keeps the
+points still queued.
 
 ## When a streamed point is searchable
 

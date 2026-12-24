@@ -65,9 +65,8 @@ impl Collection {
     /// the `stream_ingester` field. Points can then be submitted via
     /// [`stream_insert`](Self::stream_insert).
     ///
-    /// Calling this when streaming is already active replaces the existing
-    /// ingester (the old drain task is aborted, and the points it holds are
-    /// lost).
+    /// Calling this when streaming is already active goes on under the new
+    /// `config`: the points that wait stay, before those sent from now on.
     ///
     /// Future: auto-enable from persisted StreamingConfig on open (STREAM-01)
     ///
@@ -79,22 +78,24 @@ impl Collection {
     pub fn enable_streaming(&self, config: StreamingConfig) -> crate::error::Result<()> {
         let _alive = self.alive()?;
         config.validate()?;
-        let mut drained = self.clone();
-        // Not this handle's slot, which holds the ingester: the drain task
-        // would keep the collection that keeps the task.
-        drained.streaming.stream_ingester = std::sync::Arc::default();
-        let ingester = StreamIngester::new(drained, config);
-        let replaced = self.streaming.stream_ingester.write().replace(ingester);
-        if let Some(replaced) = replaced {
-            replaced.abort();
+        let mut slot = self.streaming.stream_ingester.write();
+        if let Some(running) = slot.as_mut() {
+            running.reconfigure(config);
+            return Ok(());
         }
+        let mut drained = self.clone();
+        // Not this handle's slot, which holds the ingester: the stream would
+        // keep the collection that keeps the stream.
+        drained.streaming.stream_ingester = std::sync::Arc::default();
+        *slot = Some(StreamIngester::new(drained, config));
+        drop(slot);
         Ok(())
     }
 
     /// Stops the stream of a collection its delete unregistered, which
-    /// takes no write any more: the drain task gives its handle back, so
-    /// that the delete closes the collection's files, and reports the
-    /// points it still holds refused, as any the collection refuses.
+    /// takes no write any more: the stream gives its handle back, so that
+    /// the delete closes the collection's files, and the points that wait
+    /// are reported refused, as any the collection refuses.
     pub(crate) fn stop_streaming(&self) {
         let ingester = self.streaming.stream_ingester.write().take();
         if let Some(ingester) = ingester {

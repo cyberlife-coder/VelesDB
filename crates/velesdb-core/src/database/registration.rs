@@ -386,10 +386,10 @@ impl Database {
         }
     }
 
-    /// Opens the collection of kind `C` in `path` and admits it into its
-    /// registry under `name`. A failure is logged and remembered
-    /// ([`Database::open_failed`]) and returned as its reason.
+    /// Opens the collection of kind `C` in `path` and registers it under
+    /// `name`; a failure is logged, remembered and returned as its reason.
     fn open_and_admit<C: Kind>(&self, name: &str, path: &Path) -> std::result::Result<C, String> {
+        super::persistence::take_over(path);
         let coll = C::open(path.to_path_buf()).map_err(|error| {
             let reason = error.to_string();
             self.open_failed(name, path, &reason);

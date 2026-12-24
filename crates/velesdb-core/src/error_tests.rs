@@ -425,7 +425,8 @@ fn test_collection_dropped_is_its_own_caller_error() {
         message.starts_with("[VELES-040] Collection 'docs' was dropped since this handle"),
         "{message}"
     );
-    assert!(message.ends_with("get the collection again"), "{message}");
+    let remedy = "get the collection again from the database";
+    assert!(message.ends_with(remedy), "{message}");
 }
 
 #[test]

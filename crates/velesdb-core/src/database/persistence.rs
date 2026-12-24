@@ -6,6 +6,16 @@ use crate::Result;
 use super::registration::OnDisk;
 use super::Database;
 
+/// What the database does of the collection directory `dir` before it opens
+/// the collection there: it holds `velesdb.lock`, and no handle on it.
+///
+/// The directory's life ends (`index::dir_life`): a handle kept from a
+/// database closed since reads on what it holds, and every write through it
+/// is refused from here on.
+pub(super) fn take_over(dir: &std::path::Path) {
+    crate::index::wal_appender::forget_dir(dir);
+}
+
 impl Database {
     /// Loads existing collections from disk.
     ///

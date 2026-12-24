@@ -448,6 +448,7 @@ taken with no other collection lock held).
 
 | Position | Lock | Notes |
 |----------|------|-------|
+| before 0 | `StreamQueue::collection` (`collection/streaming/ingester.rs`) | Held for a whole write of a stream's batch, taken in no life and under no other lock. See "The end of a stream" |
 | 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
 | 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
@@ -1025,19 +1026,43 @@ rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
 After the commit the delete unregisters the collection, stops its stream,
 drops the handle the registry held, with no registry locked, and removes
 what is left; a file another handle keeps open is left to the next create
-of the name or the next open. A stream's drain task is no such handle: it
-writes through a slot the delete empties (`StreamIngester::let_go`), since
-a task ends only when its runtime runs it, and the points it still holds
-are refused and logged. The handle in the slot has no stream of its own, so
-the task and the collection do not keep each other. Between the commit and the unregistering a getter still
+of the name or the next open. A stream's handle is no such one: it is in
+the stream's queue, which the delete empties (`StreamIngester::let_go`), and
+the points that wait are refused and logged. Between the commit and the
+unregistering a getter still
 answers the registered handle, whose writes are refused. A write that
 entered before the delete completes; every write through the handle after it is refused,
 `Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
 for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
-and touches no file. An open of the directory ends the life a previous open
-in the process left, the same way, and gets a new one: a collection
-created again under the name, or a database opened again, is not written
-through a handle of the one before.
+and touches no file. A database ends the life of a directory before it
+opens the collection there (`database/persistence.rs`, `take_over`), the
+same way, and gets a new one: it holds `velesdb.lock` and no handle on the
+collection, so a handle that is kept is one of a database closed since. It
+reads on what it holds and is refused every write
+(`a_handle_kept_over_a_reopen_writes_nothing`). `Collection::open` by path
+ends no life: it holds no lock that says it is alone. And a life is known in
+its process only: a database that another process opens while a handle is
+kept after its `Database` was dropped is written through that handle.
+
+**The end of a stream.** The points of a stream wait in a queue
+(`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the
+batch they are in is written, and holds the handle they are written through,
+one without a stream of its own, so that the collection and its stream do
+not keep each other. Two consumers write from it: the drain task, on tokio's
+blocking pool, and the thread that drops the ingester with the last handle
+on the collection. Each takes the queue's `collection` mutex, takes a batch,
+writes it, and lets go, so the thread that drops finds every point written
+or waiting, and writes those that wait before the drop returns
+(`the_last_handle_dropped_leaves_nothing_to_write`): it waits for a batch
+that is being written, never for a task to run. That mutex comes before
+position 0: the write enters the life and takes every lock inside, and
+nobody waits for it in a life or under a collection lock
+(`lock_audit::assert_outside_every_write` checks it in every unit test).
+The last handle is dropped by the application, by a `Database` that is
+dropped, or by a delete, each with no registry locked. The observer hears of
+a batch once the mutex is let go, so it may delete the collection. The
+points themselves are under a second, leaf mutex, held to add or to take
+some: a producer never waits for a write.
 
 Every `pub` method of a collection type enters the life, directly or
 through a method that does, or is declared read-only with its reason:

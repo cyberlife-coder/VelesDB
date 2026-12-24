@@ -287,7 +287,8 @@ collection.enable_streaming()  # or: engine defaults
 
 The drain task flushes asynchronously, so a point is not searchable the instant
 `stream_insert()` returns — poll `collection.is_empty()` or `count()` if you
-need to wait for it.
+need to wait for it. Closing the database, by letting go of it and of every
+collection object, writes the points still queued.
 
 ## Sparse vector search
 

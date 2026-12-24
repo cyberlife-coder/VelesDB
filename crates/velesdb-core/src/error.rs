@@ -294,16 +294,16 @@ pub enum Error {
     /// A write through a handle whose collection was dropped since the
     /// handle was opened (VELES-040).
     ///
-    /// The collection was deleted, or deleted and another created under
-    /// its name: its directory is not that collection's any more, and the
-    /// handle writes nothing to it. The write is refused whole, with
+    /// The collection was deleted, or deleted and another created under its
+    /// name, or its database was closed and opened again: its directory is
+    /// not the handle's any more. The write is refused whole, with
     /// nothing written; get the collection from the database again. A
     /// caller error, not an engine failure: REST answers `409 Conflict`,
     /// and it never counts toward a circuit breaker.
     #[error(
         "[VELES-040] Collection '{0}' was dropped since this handle was opened: it was \
-         deleted, or deleted and created again, and the handle takes no write; get the \
-         collection again"
+         deleted, or deleted and created again, or its database was opened again, and the \
+         handle takes no write; get the collection again from the database"
     )]
     CollectionDropped(String),
 }

@@ -402,11 +402,12 @@ version incompatibility, or internal bugs:
 ### VELES-040: CollectionDropped
 
 - **Variant**: `CollectionDropped(String)` -- the collection's name
-- **Message**: `Collection '{name}' was dropped since this handle was opened: it was deleted, or deleted and created again, and the handle takes no write; get the collection again`
-- **Cause**: A write through a collection handle — a `Collection`, `VectorCollection`, `GraphCollection` or `MetadataCollection`, or a binding's collection object, which holds one — kept across a `Database::delete_collection` (`DROP COLLECTION`) of its collection, and maybe a create of the same name since. The directory is not that collection's any more: the handle writes nothing to it, and the write is refused whole, before anything is written.
+- **Message**: `Collection '{name}' was dropped since this handle was opened: it was deleted, or deleted and created again, or its database was opened again, and the handle takes no write; get the collection again from the database`
+- **Cause**: A write through a collection handle — a `Collection`, `VectorCollection`, `GraphCollection` or `MetadataCollection`, or a binding's collection object, which holds one — kept across a `Database::delete_collection` (`DROP COLLECTION`) of its collection, and maybe a create of the same name since; or kept after its `Database` was dropped, once a `Database` is opened on the same directory in the process (Rust only: a Python or mobile collection object keeps its database open, and that open is refused with `VELES-031`). The directory is not that handle's any more: the handle writes nothing to it, and the write is refused whole, before anything is written.
 - **Resolution**: Get the collection from the database again (`Database::get_*_collection`, or the binding's getter) and write through the new handle.
 - **Surfaces**: REST `409 Conflict` (a request that raced the delete of its collection); Python `CollectionDroppedError`, a `VelesDBError` subclass; TypeScript SDK `CollectionDroppedError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-040`; the CLI prints the message.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
+- **Not covered**: a handle kept after its `Database` was dropped still writes while no other database is open on the directory, and one in another process that opens it then is not known to the handle. Drop the handles with their database.
 
 ---
 

@@ -10,7 +10,7 @@ import os
 
 import pytest
 import velesdb
-from velesdb import CollectionDroppedError
+from velesdb import CollectionDroppedError, DatabaseLockedError, StreamingIngestConfig
 
 pytestmark = pytest.mark.skipif(velesdb is None, reason="velesdb not built")
 
@@ -58,3 +58,19 @@ def test_a_kept_collection_object_writes_nothing_after_a_delete(tmp_path, name, 
     assert "VELES-040" in str(refused.value), name
     assert _files(str(tmp_path / "c")) == before, name
     assert db.get_collection("c").info()["dimension"] == 8
+
+
+def test_a_kept_collection_object_keeps_its_database_open(tmp_path):
+    db = velesdb.Database(str(tmp_path))
+    kept = db.create_collection("c", dimension=4)
+    del db
+
+    with pytest.raises(DatabaseLockedError):
+        velesdb.Database(str(tmp_path))
+
+    kept.upsert([_point(1, 4)])
+    kept.enable_streaming(StreamingIngestConfig(flush_interval_ms=3_600_000))
+    kept.stream_insert([_point(i, 4) for i in (2, 3)])
+    del kept
+    db = velesdb.Database(str(tmp_path))
+    assert len(db.get_collection("c").get([1, 2, 3])) == 3, "queued points too"

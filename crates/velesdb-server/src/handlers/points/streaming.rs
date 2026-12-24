@@ -325,8 +325,8 @@ fn stream_insert_result_to_response(
 /// Spawns the background drain task so subsequent calls to
 /// `/collections/{name}/stream/insert` accept points instead of returning a
 /// `409 Conflict` "streaming not configured" error. Omitted body fields fall
-/// back to the engine defaults. Calling this again replaces the existing
-/// ingester (the old drain task is aborted).
+/// back to the engine defaults. Calling this again goes on under the new
+/// settings, and keeps the points that wait to be written.
 ///
 /// Returns `200 OK` on success, `400 Bad Request` (`VELES-009`) for a config
 /// the pipeline cannot run with, and `404 Not Found` when the collection does

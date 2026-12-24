@@ -1,6 +1,6 @@
-//! A collection and the task that drains its stream do not keep each other:
-//! a delete takes the collection from the task, and the last handle dropped
-//! ends it.
+//! A collection and its stream do not keep each other: a delete takes the
+//! collection from the stream, and the last handle dropped writes what waits
+//! and ends it.
 
 use std::path::Path;
 use std::time::Duration;
@@ -106,42 +106,165 @@ fn a_producer_with_a_kept_handle_is_told_of_the_delete() {
     });
 }
 
-/// A database dropped with points in a stream: the task writes them, as it
-/// did, and then lets the collection go.
-#[test]
-fn a_stream_writes_what_it_holds_and_ends_with_the_last_handle() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let db = Database::open(dir.path()).expect("test: database");
+/// How a stream is ended with points in it: the runtime it ran on, and the
+/// thread that drops the last handle.
+type End = fn(&Path, u64);
+
+fn on_a_runtime_of_one_thread(data: &Path, queued: u64) {
     runtime().block_on(async {
-        drop(streaming(&db, 3));
+        let db = Database::open(data).expect("test: database");
+        drop(streaming(&db, queued));
         drop(db);
-        for _ in 0..200 {
-            if !holds_files(dir.path()) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!holds_files(dir.path()), "the task ended");
+        assert_all_there(data, queued);
     });
-    let db = Database::open(dir.path()).expect("test: reopen");
-    let v = db.get_vector_collection("v").expect("test: v");
-    assert_eq!(v.len(), 4, "the points queued are written");
 }
 
-/// A stream enabled again replaces the first, which writes nothing more,
-/// and neither keeps the collection past its delete.
+fn on_a_worker(data: &Path, queued: u64) {
+    let runtime = tokio::runtime::Runtime::new().expect("test: runtime");
+    let path = data.to_path_buf();
+    let task = runtime.spawn(async move {
+        let db = Database::open(&path).expect("test: database");
+        drop(streaming(&db, queued));
+        drop(db);
+        assert_all_there(&path, queued);
+    });
+    runtime.block_on(task).expect("test: the task");
+}
+
+fn with_the_blocking_pool_full(data: &Path, queued: u64) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("test: runtime");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let _full = runtime.spawn_blocking(move || held.recv());
+    let _in = runtime.enter();
+    let db = Database::open(data).expect("test: database");
+    let v = db_with_batches_of(&db, 2);
+    for id in 0..queued {
+        v.stream_insert(point(id)).expect("test: queued");
+    }
+    // The task hands a batch to the pool, which does not run it.
+    std::thread::sleep(Duration::from_millis(100));
+    drop((v, db));
+    assert_all_there(data, queued);
+    drop(release);
+}
+
+fn once_the_runtime_is_gone(data: &Path, queued: u64) {
+    let gone = runtime();
+    let v = {
+        let _in = gone.enter();
+        let db = Database::open(data).expect("test: database");
+        streaming(&db, queued)
+    };
+    gone.shutdown_background();
+    let refused = v.stream_insert(point(50)).expect_err("nothing drains");
+    assert!(matches!(refused, BackpressureError::DrainTaskDead));
+    drop(v);
+    assert_all_there(data, queued);
+}
+
+fn during_a_panic(data: &Path, queued: u64) {
+    let runtime = runtime();
+    let _in = runtime.enter();
+    let panicked = std::panic::catch_unwind(|| {
+        let db = Database::open(data).expect("test: database");
+        let _v = streaming(&db, queued);
+        panic!("test: with a stream open");
+    });
+    assert!(panicked.is_err());
+    assert_all_there(data, queued);
+}
+
+/// The collection `v` holds the point written and the `queued` ones, in the
+/// files that a database opened now reads, and nothing has them open.
+fn assert_all_there(data: &Path, queued: u64) {
+    assert!(!holds_files(data), "closed");
+    let db = Database::open(data).expect("test: reopen");
+    let v = db.get_vector_collection("v").expect("test: v");
+    assert_eq!(v.len() as u64, 1 + queued, "every point queued");
+}
+
+fn db_with_batches_of(db: &Database, batch: usize) -> VectorCollection {
+    db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
+        .expect("test: create");
+    let v = db.get_vector_collection("v").expect("test: v");
+    v.upsert([point(100)]).expect("test: written");
+    v.enable_streaming(StreamingConfig::new(16, batch, 3_600_000))
+        .expect("test: stream");
+    v
+}
+
+/// The last handle dropped writes what waits before it returns, whatever the
+/// runtime does: the files are closed, and a database opened at once reads
+/// every point.
 #[test]
-fn a_stream_replaced_lets_the_collection_go() {
+fn the_last_handle_dropped_leaves_nothing_to_write() {
+    let ends: [(&str, End); 5] = [
+        ("a runtime of one thread", on_a_runtime_of_one_thread),
+        ("a worker", on_a_worker),
+        ("a full blocking pool", with_the_blocking_pool_full),
+        ("a runtime gone", once_the_runtime_is_gone),
+        ("a panic", during_a_panic),
+    ];
+    for (how, end) in ends {
+        eprintln!("dropped on, or with, {how}");
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        end(dir.path(), 5);
+    }
+}
+
+/// Deletes the collection it hears of, once, from the thread it hears it on.
+#[derive(Default)]
+struct Deletes(std::sync::OnceLock<std::sync::Weak<Database>>);
+
+impl crate::DatabaseObserver for Deletes {
+    fn on_upsert(&self, collection: &str, _count: usize) {
+        if let Some(db) = self.0.get().and_then(std::sync::Weak::upgrade) {
+            let _ = db.delete_collection(collection);
+        }
+    }
+}
+
+/// The observer hears of a streamed batch with nothing held: it may delete
+/// the collection, which ends the stream it hears of.
+#[test]
+fn an_observer_may_delete_the_collection_of_a_streamed_batch() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let runtime = tokio::runtime::Runtime::new().expect("test: runtime");
+    let _in = runtime.enter();
+    let deletes = std::sync::Arc::new(Deletes::default());
+    let db = Database::open_with_observer(dir.path(), deletes.clone()).expect("test: database");
+    let db = std::sync::Arc::new(db);
+    let v = db_with_batches_of(&db, 1);
+    let _ = deletes.0.set(std::sync::Arc::downgrade(&db));
+    v.stream_insert(point(1)).expect("test: queued");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while db.get_vector_collection("v").is_some() {
+        assert!(std::time::Instant::now() < deadline, "the delete ends");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A stream enabled again goes on with the points of the first, in their
+/// order, before those it is sent; neither keeps the collection past its
+/// delete.
+#[test]
+fn a_stream_enabled_again_keeps_the_points_that_wait() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
     runtime().block_on(async {
         let v = streaming(&db, 3);
-        v.enable_streaming(StreamingConfig::new(16, 1, 3_600_000))
+        v.enable_streaming(StreamingConfig::new(16, 4, 3_600_000))
             .expect("test: again");
-        v.stream_insert(point(50)).expect("test: queued");
+        v.stream_insert(Point::without_payload(0, vec![0.0, 9.0]))
+            .expect("test: queued");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(v.len(), 2, "the second's point, none of the first's");
+        assert_eq!(v.len(), 4, "the point written, and 0, 1, 2");
+        let latest = v.get(&[0]).remove(0).expect("test: point 0");
+        assert_eq!(latest.vector, vec![0.0, 9.0], "the one sent last");
         drop(v);
 
         db.delete_collection("v").expect("the delete");

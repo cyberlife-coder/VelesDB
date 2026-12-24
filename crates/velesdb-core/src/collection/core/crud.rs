@@ -12,7 +12,7 @@ use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
-use crate::collection::write_telemetry::Report;
+use crate::collection::write_telemetry::{Report, Untold};
 use crate::error::Result;
 use crate::point::Point;
 use crate::quantization::StorageMode;
@@ -45,6 +45,12 @@ impl Collection {
     pub fn upsert(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
         let points = points.into_iter().collect();
         self.run_write(|| self.upsert_rows(points, AbsentFields::Replace))
+    }
+
+    /// [`Self::upsert`], the observer left for the caller to tell.
+    pub(crate) fn upsert_untold(&self, points: Vec<Point>) -> Result<Untold> {
+        self.run_untold(|| self.upsert_rows(points, AbsentFields::Replace))
+            .map(|(untold, ())| untold)
     }
 
     /// Writes back rows read from this collection ([`Self::get`], a query)

@@ -91,6 +91,24 @@ pub(crate) fn assert_no_guard_held() {
     });
 }
 
+/// Panics, under `cfg(test)`, when this thread holds a collection lock guard
+/// or is in a collection's directory (`index::dir_life`).
+///
+/// Called where a thread waits for a whole write on another one: the lock a
+/// stream's queue is written under comes before position 0. Compiles to
+/// nothing outside unit tests.
+#[inline]
+#[track_caller]
+pub(crate) fn assert_outside_every_write() {
+    #[cfg(test)]
+    assert_eq!(
+        (guards_held(), crate::pools::Awaited::held()),
+        (0, 0),
+        "a thread waits for a stream's write holding a collection lock or a directory's life \
+         (docs/CONCURRENCY_MODEL.md, Collection-level lock order)"
+    );
+}
+
 /// The number of collection lock guards this thread holds now.
 #[cfg(test)]
 pub(crate) fn guards_held() -> usize {

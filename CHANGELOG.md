@@ -38,6 +38,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the message. Migration: a caller that keeps a collection handle across a
   delete gets it again from the database before writing.
 
+- **BREAKING (core, Rust API): a write through a handle kept from a
+  database that was closed is refused once the directory is opened again**
+  (core, 2026-12-24). Before: a collection handle outlives its `Database`,
+  and went on writing into the files after another `Database` was opened on
+  the directory in the same process: two writers, each unaware of the other,
+  whose rows were lost or changed at the next open. After: `Database::open`
+  ends the life of every collection it opens; a handle kept from before
+  reads on what it holds, and every write through it is refused with
+  `Error::CollectionDropped` (`VELES-040`). Migration: get the collection
+  again from the new database. A handle whose database was dropped still
+  writes while no other one is open on the directory, and a database opened
+  by another process then is not known to it: drop the handles with their
+  database. A Python or mobile collection object keeps its database open, so
+  the second open is refused with `VELES-031`, as before.
+
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
   create is whole, and a directory that is no collection is left alone
   and its name refused** (core, REST server, CLI, Python, Node, mobile,
@@ -3196,8 +3211,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their disk space used, until the process ended, and so did those of a
   collection whose database was closed. After: a delete stops the stream
   and closes the files; the points still queued are refused, and logged with
-  their number. When the last handle is dropped without a delete, the task
-  writes the points it holds, then ends.
+  their number. When the last handle is dropped without a delete, the drop
+  itself writes the points still queued before it returns: the files are
+  closed then, a database opened at once finds every point, and a runtime
+  that was shut down meanwhile, which lost them, no longer does. The thread
+  that drops the last handle does that work. `enable_streaming` on a
+  collection that streams already keeps the points still queued, which it
+  dropped, and `buffer_size` counts every point not yet written, the
+  micro-batch being gathered included: a full queue is written whatever
+  `batch_size` is.
 
 - **`TRAIN QUANTIZER` from a rayon job no longer waits for a delete it runs
   itself** (core, 2026-12-24). A training, or a bulk load with the async
