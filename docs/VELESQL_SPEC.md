@@ -867,6 +867,9 @@ the text search, a graph predicate's post-filter, a scan, an aggregate
 (`COUNT(*)` with a `MATCH` counts the rows the SELECT returns), a JOIN's
 filters, a MATCH statement's WHERE (`d.content MATCH 'x'` tests the node
 `d` binds). The hit set is computed once per query (`velesql::text_match`).
+It is true or false, never unknown: a joined row whose side is absent (an
+outer JOIN's unmatched row) is no hit, so `NOT (d.content MATCH 'x')` keeps
+it. A graph predicate of a JOIN's WHERE follows the same rule.
 
 **Which MATCH ranks.** The one `MATCH` the WHERE AND-requires (reached from
 its root through `AND` and groups) ranks a SELECT: alone, by BM25, returning

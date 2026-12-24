@@ -188,7 +188,7 @@ impl Database {
             narrow_where(&mut query.select.where_clause, scope);
         }
         let post_join_filters =
-            self.bind_post_join_text_matches(base_collection, select, split.joined)?;
+            self.bind_joined_memberships(base_collection, select, split.joined, params)?;
         let joins = executed_joins(select, split.needs_base_row);
         let row_budget = Self::join_row_budget(select, &post_join_filters);
         // A RIGHT or FULL join tells an unmatched joined point only against

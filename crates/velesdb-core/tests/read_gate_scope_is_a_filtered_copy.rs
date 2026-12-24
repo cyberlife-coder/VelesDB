@@ -68,7 +68,7 @@ const TABLE: [&str; 12] = [
 ];
 
 /// What reads a JOIN, `{f}`, `{g}` its first two sides.
-const JOINED: [&str; 14] = [
+const JOINED: [&str; 17] = [
     "SELECT * FROM {from}",
     "SELECT * FROM {from} WHERE {f}.id IS NOT NULL",
     "SELECT * FROM {from} WHERE {f}.id IS NULL OR {f}.tenant = 'b'",
@@ -83,6 +83,10 @@ const JOINED: [&str; 14] = [
     "SELECT {g}.k, COUNT(*) AS tenant FROM {from} GROUP BY {g}.k",
     "SELECT * FROM {from} UNION ALL SELECT * FROM c",
     "SELECT k FROM c WHERE k > 0 UNION SELECT {f}.k AS k FROM {from}",
+    // Words of rows in and out of scope, and of no row.
+    "SELECT * FROM {from} WHERE NOT ({f}.body MATCH 'c2')",
+    "SELECT COUNT(*) AS n FROM {from} WHERE NOT ({f}.body MATCH 'c1' OR {f}.body MATCH 'c4')",
+    "SELECT * FROM {from} WHERE {f}.body MATCH 'c5' OR NOT ({g}.body MATCH 'd8' AND {f}.body MATCH 'c3')",
 ];
 
 /// What writes the rows its `WHERE` selects.

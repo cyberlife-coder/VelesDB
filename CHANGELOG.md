@@ -3684,6 +3684,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A graph predicate of a JOIN's WHERE tests the FROM side's row, never the
+  joined point's id** (core, every surface, 2026-12-24). The unmatched row of
+  a `RIGHT` or `FULL JOIN` carries the joined point's id, and
+  `WHERE MATCH (c)-[:R]->(x)` looked that id up among the nodes of `c`: the
+  row was kept or dropped by an edge of an unrelated node, one the observer's
+  scope may hide included. After: a row with no FROM side starts no pattern,
+  so `MATCH` is false for it and `NOT MATCH` true, as a text `MATCH` is
+  (`docs/VELESQL_SPEC.md`, What a MATCH selects).
+
 - **`LIMIT` and `OFFSET` cut the rows of the whole chain of joins** (core,
   2026-12-23). `LIMIT + OFFSET` also bounded the rows of every join before
   the last one, so `FROM a JOIN b ... JOIN c ... LIMIT 1` could answer no row

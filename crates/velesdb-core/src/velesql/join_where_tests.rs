@@ -145,6 +145,11 @@ fn a_missing_base_row_is_judged_three_valued() {
         ("x = 1 AND x IS NOT NULL", Some(false)),
         ("x IS NOT NULL AND x = 1", Some(false)),
         ("y IS NULL AND x IS NULL", Some(true)),
+        // A missing row is in no set of rows.
+        ("t MATCH 'a'", Some(false)),
+        ("NOT (t MATCH 'a')", Some(true)),
+        ("MATCH (d)-[:R]->(y)", Some(false)),
+        ("x = 1 OR NOT MATCH (d)-[:R]->(y)", Some(true)),
     ] {
         let condition_ast = where_of(condition).expect("test: where");
         assert_eq!(without_base_row(&condition_ast), held, "{condition}");

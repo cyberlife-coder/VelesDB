@@ -343,6 +343,8 @@ fn without_base_row(predicate: &Condition) -> Option<bool> {
     let not = |held: Option<bool>| held.map(|held| !held);
     match predicate {
         Condition::IsNull(leaf) => Some(leaf.is_null),
+        // No row is one of the hits of a text, nor a node a pattern starts at.
+        Condition::Match(_) | Condition::GraphMatch(_) => Some(false),
         Condition::Group(inner) => without_base_row(inner),
         Condition::Not(inner) => not(without_base_row(inner)),
         Condition::Or(left, right) => either(without_base_row(left), without_base_row(right)),

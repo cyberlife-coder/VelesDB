@@ -59,17 +59,13 @@ fn no_match_ranks_beside_a_ranking_that_fuses_no_text() {
     }
 }
 
-fn hits(leaf: &MatchCondition) -> InCondition {
+fn hits(leaf: &MatchCondition) -> Condition {
     let ids: Vec<u64> = if leaf.query == "x" {
         vec![3, 1]
     } else {
         vec![]
     };
-    InCondition {
-        column: "id".to_string(),
-        values: ids.into_iter().map(Value::from).collect(),
-        negated: false,
-    }
+    id_membership("id".to_string(), ids.into_iter().map(Value::from).collect())
 }
 
 fn bind(condition: &Condition, keep: Option<&MatchCondition>) -> Condition {
@@ -112,7 +108,7 @@ fn a_refused_membership_fails_the_binding() {
     let condition = where_of("SELECT * FROM d WHERE NOT (body MATCH 'x')");
 
     let err = bind_text_matches(&condition, None, &mut |_| {
-        Err::<InCondition, _>(crate::error::Error::Query("no text index".to_string()))
+        Err::<Condition, _>(crate::error::Error::Query("no text index".to_string()))
     })
     .expect_err("test: refused");
 

@@ -1,6 +1,6 @@
 //! A WHERE's text `MATCH` leaves, bound to this collection's BM25 hits
 //! before the WHERE is evaluated (`velesql::text_match`): one leaf may stay
-//! the query's ranking, every other one becomes the `IN` list of its hits'
+//! the query's ranking, every other one becomes a test of its hits'
 //! ids, read from the text index once per distinct query.
 //!
 //! LOCK ORDER: a binding reads the text index under its own locks, with no
@@ -8,13 +8,14 @@
 //! guard.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::velesql::text_match::{
-    bind_text_matches, holds_text_match, match_statement_id, TextRanking,
+    bind_text_matches, holds_text_match, id_membership, match_statement_id, TextRanking,
 };
-use crate::velesql::{Condition, InCondition, MatchClause, MatchCondition, Value};
+use crate::velesql::{Condition, GraphMatchPredicate, MatchClause, MatchCondition, Value};
 
 /// One collection's hits for each text query a binding has read, so each
 /// is read from the text index once, however many leaves ask for it
@@ -66,8 +67,8 @@ impl Collection {
     }
 
     /// The membership test of `leaf`: whether the row's id `column` reads is
-    /// one of this collection's hits for its query — the `IN` list every
-    /// binding of a `MATCH` writes, on one collection or a JOIN's sides.
+    /// one of this collection's hits for its query — the [`id_membership`]
+    /// every binding of a `MATCH` writes, on one collection or a JOIN's sides.
     /// `hits` holds this collection's hits for each query read so far, so
     /// each distinct query is read from the text index once.
     pub(crate) fn text_match_membership(
@@ -75,15 +76,32 @@ impl Collection {
         leaf: &MatchCondition,
         column: String,
         hits: &mut TextHits,
-    ) -> InCondition {
-        InCondition {
-            column,
-            values: hits.of(&leaf.query, || self.text_match_ids(&leaf.query)),
-            negated: false,
-        }
+    ) -> Condition {
+        let ids = hits.of(&leaf.query, || self.text_match_ids(&leaf.query));
+        id_membership(column, ids)
     }
 
-    /// `condition` with every `MATCH` but `keep` replaced by the `IN` list
+    /// The membership test of `pattern`, a graph predicate: whether the row
+    /// whose id `column` reads is a node of this collection it starts at.
+    ///
+    /// # Errors
+    ///
+    /// When the pattern cannot be walked.
+    pub(crate) fn graph_match_membership(
+        &self,
+        pattern: &GraphMatchPredicate,
+        column: String,
+        params: &HashMap<String, serde_json::Value>,
+        from_aliases: &[String],
+    ) -> Result<Condition> {
+        let nodes = self.evaluate_graph_match_anchor_ids(pattern, params, from_aliases, None)?;
+        Ok(id_membership(
+            column,
+            nodes.into_iter().map(Value::from).collect(),
+        ))
+    }
+
+    /// `condition` with every `MATCH` but `keep` replaced by the test
     /// of this collection's hits for its query, on the column `column`
     /// names for it (a caller may refuse a `MATCH` it cannot read there)
     /// ([`Self::text_match_membership`]).
