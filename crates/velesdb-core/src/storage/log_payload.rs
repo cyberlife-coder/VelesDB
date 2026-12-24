@@ -23,7 +23,7 @@
 //! Snapshot format and I/O are handled by the [`super::snapshot`] module.
 
 use super::append_log::{AppendLog, Barrier, PAYLOAD_LOG};
-use super::log_payload_io::{push_store_record, tombstones};
+use super::log_payload_io::{push_store_record, push_tombstones};
 use super::snapshot;
 use super::traits::PayloadStorage;
 
@@ -367,7 +367,7 @@ impl LogPayloadStorage {
     /// Returns an error if serialization, the WAL write or its sync fails:
     /// nothing of the batch is stored then.
     pub fn store_batch(&mut self, entries: &[(u64, &serde_json::Value)]) -> io::Result<()> {
-        self.store_all(entries, self.durability.into())
+        self.write_all(entries, &[], self.durability.into())
     }
 
     /// Stores multiple payloads without forcing an fsync at the end.
@@ -389,23 +389,43 @@ impl LogPayloadStorage {
         &mut self,
         entries: &[(u64, &serde_json::Value)],
     ) -> io::Result<()> {
-        self.store_all(entries, Barrier::Flushed)
+        self.write_all(entries, &[], Barrier::Flushed)
     }
 
-    /// Stores `entries`, their records brought to `barrier`: every store of
-    /// this type. The log takes the whole batch or none of it
-    /// (`AppendLog::append`), and the index follows it.
+    /// Writes the payloads of a row write: stores `entries` and deletes the
+    /// payloads of `deletes`, in one append under one barrier. Refused,
+    /// nothing of either is stored or in the log.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization, the WAL write or its sync fails.
+    pub(crate) fn write_rows(
+        &mut self,
+        entries: &[(u64, &serde_json::Value)],
+        deletes: &[u64],
+    ) -> io::Result<()> {
+        // `&mut self` serializes all writers: no store of an id lands between
+        // this read and the write of its tombstone.
+        let live = self.live_ids(deletes);
+        self.write_all(entries, &live, self.durability.into())
+    }
+
+    /// Stores `entries` and deletes `live`, ids the index holds, their
+    /// records brought to `barrier`: every write of this type. The log takes
+    /// the whole batch or none of it (`AppendLog::append`), and the index
+    /// follows it.
     // The wal/index/write_offset triple is held together for the whole record
     // write on purpose: the WAL bytes, the index entries they describe and the
     // offset that bounds them must move as one, or a concurrent reader can see
     // an offset past bytes the index does not yet describe.
     #[expect(clippy::significant_drop_tightening)]
-    fn store_all(
+    fn write_all(
         &mut self,
         entries: &[(u64, &serde_json::Value)],
+        live: &[u64],
         barrier: Barrier,
     ) -> io::Result<()> {
-        if entries.is_empty() {
+        if entries.is_empty() && live.is_empty() {
             return Ok(());
         }
         let mut records = Vec::with_capacity(256);
@@ -413,6 +433,7 @@ impl LogPayloadStorage {
         for &(id, payload) in entries {
             length_fields.push((id, push_store_record(&mut records, id, payload)?));
         }
+        push_tombstones(&mut records, live);
 
         // Scoped block: lock guards released before auto-snapshot (which acquires locks).
         {
@@ -424,7 +445,12 @@ impl LogPayloadStorage {
             for (id, length_field) in length_fields {
                 index.insert(id, start + length_field);
             }
-            self.changes.record(entries.iter().map(|&(id, _)| id));
+            for id in live {
+                index.remove(id);
+            }
+            let stored = entries.iter().map(|&(id, _)| id);
+            let changed: Vec<u64> = stored.chain(live.iter().copied()).collect();
+            self.changes.record(changed);
         }
 
         self.maybe_auto_snapshot();
@@ -456,18 +482,7 @@ impl LogPayloadStorage {
     /// untouched in that case, and nothing of the batch is in the WAL
     /// (`AppendLog::append`): no open replays it.
     pub fn delete_batch(&mut self, ids: &[u64]) -> io::Result<()> {
-        // SAFETY: `&mut self` serializes all writers, so the read-then-write
-        // gap below cannot race a concurrent `store(id)`. If this signature
-        // is ever relaxed to `&self`, fold the check inside `write_tombstones`.
-        let live = self.live_ids(ids);
-        if live.is_empty() {
-            return Ok(());
-        }
-        // The locks are released before the auto-snapshot check, which
-        // itself acquires them (see `create_snapshot`).
-        self.write_tombstones(&live)?;
-        self.maybe_auto_snapshot();
-        Ok(())
+        self.write_rows(&[], ids)
     }
 
     /// The ids of `ids` the index holds, in the order given.
@@ -477,23 +492,6 @@ impl LogPayloadStorage {
             .copied()
             .filter(|id| index.contains_key(id))
             .collect()
-    }
-
-    /// Appends the tombstones of `live` under one sync, then removes them
-    /// from the index. Refused, the batch is off the WAL.
-    // Same wal/index/write_offset triple as `store_all`, for the same reason.
-    #[expect(clippy::significant_drop_tightening)]
-    fn write_tombstones(&mut self, live: &[u64]) -> io::Result<()> {
-        let mut wal = self.wal.write();
-        let mut index = self.index.write();
-        let mut offset = self.write_offset.write();
-        wal.append(&tombstones(live), self.durability.into())?;
-        *offset = wal.end();
-        self.changes.record(live.iter().copied());
-        for id in live {
-            index.remove(id);
-        }
-        Ok(())
     }
 }
 

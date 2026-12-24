@@ -18,7 +18,6 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::hnsw::direct_writer::DirectVectorWriter;
 use crate::point::Point;
-use crate::storage::VectorStorage;
 
 use std::collections::BTreeMap;
 
@@ -376,11 +375,7 @@ impl Collection {
         vectors: &[(u64, &[f32])],
     ) -> Result<()> {
         let ids: Vec<u64> = vectors.iter().map(|&(id, _)| id).collect();
-        stores.vectors(&ids, |storage| {
-            storage.store_batch(vectors)?;
-            storage.flush()?;
-            Ok(())
-        })
+        stores.vectors(&ids, |storage| Ok(storage.store_rows(vectors)?))
     }
 
     /// Stores bulk payload entries through `stores` and updates the label
@@ -436,13 +431,8 @@ impl Collection {
         }
         let ids: Vec<u64> = entries.iter().map(|&(id, _)| id).collect();
         let old_payloads = Self::collect_old_payloads_by_id(ids.iter().copied(), storage);
-        if let Err(error) = storage.store_batch(entries) {
-            // A failed batch is not all-or-nothing: the records written
-            // before the error, or all of them when only the sync failed,
-            // are readable.
-            self.index_payloads_after_failed_write(storage, &ids, &old_payloads);
-            return Err(error.into());
-        }
+        // Refused, nothing of the batch is stored: the indexes stay.
+        storage.store_batch(entries)?;
         self.index_payload_writes(
             entries.iter().map(|&(id, payload)| (id, Some(payload))),
             &old_payloads,

@@ -13,7 +13,7 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::Point;
 use crate::quantization::StorageMode;
-use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, PayloadStorage};
 use crate::velesql::QueryVectorTarget;
 
 use std::collections::HashMap;
@@ -386,7 +386,7 @@ impl Collection {
 
         // Sequential: see the "Sequential I/O" doc section above for why this
         // is no longer `rayon::join` (deadlock under concurrent load).
-        let old_payloads = self.write_and_flush_payloads(stores, points, &dedup_map)?;
+        let old_payloads = self.write_payloads(stores, points, &dedup_map)?;
         #[cfg(test)]
         super::write_hooks::between_row_stores();
         Self::write_deduped_vectors(stores, points, &dedup_map)?;
@@ -394,9 +394,8 @@ impl Collection {
         Ok(old_payloads)
     }
 
-    /// Writes deduped payloads, flushes the storage, and brings the secondary,
-    /// label and range indexes in line with what it stored; returns the old
-    /// payloads.
+    /// Writes deduped payloads and brings the secondary, label and range
+    /// indexes in line with what it stored; returns the old payloads.
     ///
     /// Called sequentially from [`Self::batch_store_all`] (previously via
     /// `rayon::join`, reverted — see that method's doc comment). One
@@ -404,9 +403,8 @@ impl Collection {
     /// the index update, so a concurrent writer cannot store a payload for
     /// these ids in between: the indexes end up describing what storage holds.
     /// A payload-less point deletes the stored payload here, and the indexes
-    /// follow — on an error too: a failed write or flush can leave part or all
-    /// of the batch readable, and the indexes are then rebuilt for these ids
-    /// from what storage holds before the error is returned.
+    /// follow. A refused write stored nothing (`LogPayloadStorage::write_rows`),
+    /// and leaves them as they are.
     ///
     /// Issue #425: Accepts a pre-computed `dedup_map` to avoid rebuilding
     /// the last-writer-wins map redundantly.
@@ -416,7 +414,7 @@ impl Collection {
     ///
     /// LOCK ORDER: as [`Self::write_payload_store`]: payload_storage(3)
     /// → as [`Self::index_payload_writes`].
-    fn write_and_flush_payloads(
+    fn write_payloads(
         &self,
         stores: &RowStores<'_>,
         points: &[Point],
@@ -431,12 +429,7 @@ impl Collection {
         };
         stores.payloads(&ids, effect, |payload_storage| {
             let old_payloads = Self::collect_old_payloads(points, payload_storage);
-            let written = Self::write_deduped_payloads(points, payload_storage, dedup_map)
-                .and_then(|()| payload_storage.flush().map_err(Into::into));
-            if let Err(error) = written {
-                self.index_payloads_after_failed_write(payload_storage, &ids, &old_payloads);
-                return Err(error);
-            }
+            Self::write_deduped_payloads(points, payload_storage, dedup_map)?;
             self.index_payload_writes(
                 points.iter().map(|p| (p.id, p.payload.as_ref())),
                 &old_payloads,
@@ -503,22 +496,15 @@ impl Collection {
             .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_some())
             .filter_map(|(_, p)| p.payload.as_ref().map(|pl| (p.id, pl)))
             .collect();
-        // Deferred: the caller (`write_and_flush_payloads`) ends with
-        // `flush()`, which applies the configured durability barrier once for
-        // stores and tombstones together — `store_batch` + per-id `delete`
-        // here would fsync 1 + N_DELETED times for the same guarantee.
-        storage.store_batch_deferred(&deduped)?;
-
-        // Delete IDs whose final occurrence has payload=None — one batched
-        // tombstone append instead of one barrier per id.
+        // Delete IDs whose final occurrence has payload=None.
         let final_deletes: Vec<u64> = points
             .iter()
             .enumerate()
             .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_none())
             .map(|(_, p)| p.id)
             .collect();
-        storage.delete_batch(&final_deletes)?;
-        Ok(())
+        // One append under one barrier: refused, none of it is stored.
+        Ok(storage.write_rows(&deduped, &final_deletes)?)
     }
 
     /// Writes only the last vector per ID to vector storage, through
@@ -540,9 +526,7 @@ impl Collection {
 
         let ids: Vec<u64> = deduped.iter().map(|&(id, _)| id).collect();
         stores.vectors(&ids, |vector_storage| {
-            vector_storage.store_batch(&deduped)?;
-            vector_storage.flush()?;
-            Ok(())
+            Ok(vector_storage.store_rows(&deduped)?)
         })
     }
 
@@ -551,7 +535,7 @@ impl Collection {
     /// with per-upsert quantization work. Its quantizer carries shared
     /// lazy-training state, so points run sequentially under one cache
     /// guard. The secondary, label and range indexes are not phase-2 work:
-    /// `write_and_flush_payloads` updates them under the payload lock; nor
+    /// `write_payloads` updates them under the payload lock; nor
     /// are BM25 and the histograms, which [`Self::apply_payload_effects`]
     /// updates for the batch.
     fn per_point_updates(&self, points: &[Point], storage_mode: StorageMode) {
@@ -650,12 +634,11 @@ impl Collection {
     /// them; returns each point's pre-batch payload (`collect_old_payloads`),
     /// for the histograms. A point without a payload deletes the stored one.
     /// The whole batch is refused, before anything is written, when one id
-    /// stores no vector ([`Self::write_payloads_of_vector_rows`]). A failed
-    /// write leaves the indexes describing what storage then holds
-    /// ([`Self::index_payloads_after_failed_write`]).
+    /// stores no vector ([`Self::write_payloads_of_vector_rows`]). A refused
+    /// write stored nothing and leaves the indexes as they are.
     ///
     /// LOCK ORDER: node_locks(1c) → payload_storage(3) → as
-    /// [`Self::index_payload_writes`]; the payload flush runs under
+    /// [`Self::index_payload_writes`]; the payload log's sync runs under
     /// `payload_storage`.
     fn store_metadata_rows(
         &self,
@@ -669,14 +652,9 @@ impl Collection {
             // once and the indexes resolve it to the batch's own previous
             // occurrence (`payload_changes`).
             let old_payloads = Self::collect_old_payloads(points, payload_storage);
-            // Last-writer-wins deduped, under the single `flush()` barrier.
+            // Last-writer-wins deduped, under one barrier.
             let dedup_map = Self::build_dedup_map(points);
-            let written = Self::write_deduped_payloads(points, payload_storage, &dedup_map)
-                .and_then(|()| payload_storage.flush().map_err(Into::into));
-            if let Err(error) = written {
-                self.index_payloads_after_failed_write(payload_storage, &ids, &old_payloads);
-                return Err(error);
-            }
+            Self::write_deduped_payloads(points, payload_storage, &dedup_map)?;
             self.index_payload_writes(
                 points.iter().map(|p| (p.id, p.payload.as_ref())),
                 &old_payloads,

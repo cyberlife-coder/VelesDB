@@ -3155,6 +3155,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   therefore stores nothing, where it kept the records before the failed one
   (#2850). The file formats are unchanged.
 
+- **An `fsync` that fails leaves no hole in the vector or payload log**
+  (core, 2026-12-24). Before: a row's vector was written to the log and made
+  live, then synced: a sync that failed returned the error with the new
+  vector live. And a system whose `fsync` fails may drop the bytes it could
+  not write and answer `Ok` to the next one: the records accepted since the
+  last sync that succeeded, a deferred batch's included, could be missing
+  from the disk behind a flush that answered `Ok`, and a power cut then lost
+  them and every record after them. After: a row write is one append per
+  log at the configured durability, its payloads stored and removed
+  together, and is live only once the log accepted it; after a failed sync
+  the log writes what it held since the last good one again, and syncs it,
+  before it accepts or confirms anything more. Under
+  `DurabilityMode::FlushOnly` a single `store` of the vector store now
+  reaches the file before it returns, as documented.
+
 - **A delete of a collection is whole: a failure or a crash leaves the
   whole collection, or nothing** (core, REST server, CLI, Python, Node,
   mobile, Tauri, 2026-12-18). Before: a delete removed the collection's

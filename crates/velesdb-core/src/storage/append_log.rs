@@ -9,16 +9,26 @@
 //! be cut back takes nothing more until it can: every later append, and
 //! every barrier, first tries the cut again and fails while it fails.
 //!
+//! A sync that fails says more than that its batch is refused: the system
+//! may have dropped the pages it could not write, and marks them clean, so
+//! that the next sync answers `Ok` without them. The records accepted since
+//! the last sync that succeeded — a deferred batch's — would be a hole in the
+//! file after a power cut, with every record behind it out of reach. So the
+//! log remembers how much of it is synced, and once a sync failed it writes
+//! the rest again, from the file, before it takes or syncs anything more.
+//!
 //! The logs of the indexes (`index/wal_framing.rs`) keep the same rule over
 //! files they open for each append. This one keeps its file open and holds
 //! records back in a writer until a barrier.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 use super::log_payload::DurabilityMode;
+#[cfg(all(test, unix))]
+use super::power_cut_hooks as power_cut;
 #[cfg(test)]
 use crate::index::wal_framing::fault;
 
@@ -58,7 +68,18 @@ pub(super) struct AppendLog {
     end: u64,
     /// Bytes of a refused batch may be behind [`Self::end`], in the file.
     uncut: bool,
+    /// How much of the file a sync that succeeded covers.
+    synced: u64,
+    /// A sync failed since: the bytes from [`Self::synced`] on may not be on
+    /// the disk, whatever a later sync answers.
+    doubted: bool,
+    /// The same file, open to be cut and written in place: an append handle
+    /// writes at the end only, and cannot resize the file on Windows.
+    repair: File,
 }
+
+/// How much is written again at a time.
+const REWRITE_CHUNK: usize = 1 << 16;
 
 impl AppendLog {
     /// Opens the log at `path`, creating it if it is not there.
@@ -68,12 +89,18 @@ impl AppendLog {
     /// The I/O error of the open.
     pub(super) fn open(path: &Path, name: &'static str) -> io::Result<Self> {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let repair = OpenOptions::new().read(true).write(true).open(path)?;
         let end = file.metadata()?.len();
+        // Nothing says that whoever wrote the file synced it.
+        let on_disk = end == 0 || file.sync_all().is_ok();
         Ok(Self {
             name,
             writer: BufWriter::new(Arc::new(file)),
             end,
             uncut: false,
+            synced: if on_disk { end } else { 0 },
+            doubted: !on_disk,
+            repair,
         })
     }
 
@@ -88,19 +115,21 @@ impl AppendLog {
     /// # Errors
     ///
     /// The I/O error of the write or of `barrier`: the log is then as if
-    /// the batch had never been written. Or that of the cut a failed batch
-    /// still needs, with nothing written.
+    /// the batch had never been written. Or that of the repair a failure
+    /// before it still needs, with nothing written.
     pub(super) fn append(&mut self, records: &[u8], barrier: Barrier) -> io::Result<u64> {
         self.settle()?;
         let start = self.end;
-        if let Err(refused) = self.write(records).and_then(|()| self.reach(barrier)) {
+        let end = start + records.len() as u64;
+        let accepted = self.write(records).and_then(|()| self.reach(barrier, end));
+        if let Err(refused) = accepted {
             self.uncut = true;
             if let Err(error) = self.settle() {
                 tracing::error!(%error, "the next open may replay a refused write");
             }
             return Err(refused);
         }
-        self.end += records.len() as u64;
+        self.end = end;
         Ok(start)
     }
 
@@ -108,11 +137,12 @@ impl AppendLog {
     ///
     /// # Errors
     ///
-    /// The I/O error of the flush or the sync; or that of the cut a failed
-    /// batch still needs.
+    /// The I/O error of the flush or the sync: the records stay accepted,
+    /// and the next barrier that succeeds covers them. Or that of the repair
+    /// a failure before it still needs.
     pub(super) fn barrier(&mut self, barrier: Barrier) -> io::Result<()> {
         self.settle()?;
-        self.reach(barrier)
+        self.reach(barrier, self.end)
     }
 
     /// Makes every record accepted so far readable in the file, without
@@ -123,7 +153,7 @@ impl AppendLog {
     ///
     /// The I/O error of the flush.
     pub(super) fn expose(&mut self) -> io::Result<()> {
-        self.reach(Barrier::Flushed)
+        self.reach(Barrier::Flushed, self.end)
     }
 
     /// Shortens the log to `len` bytes, durably: its records from there on
@@ -140,27 +170,47 @@ impl AppendLog {
         self.settle()
     }
 
-    /// Takes a refused batch off the log if one is still on it.
+    /// Repairs what a failure left: takes a refused batch off the log if one
+    /// is still on it, and writes again what a failed sync leaves in doubt.
     fn settle(&mut self) -> io::Result<()> {
-        if !self.uncut {
+        if !self.uncut && !self.doubted {
             return Ok(());
         }
-        self.cut_back().map_err(|error| {
+        self.repair().map_err(|error| {
             let name = self.name;
+            let why = if self.uncut {
+                "a refused write left bytes in it that cannot be removed"
+            } else {
+                "a sync of it failed, and what it holds since the one before cannot be written \
+                 again"
+            };
             io::Error::new(
                 error.kind(),
-                format!(
-                    "{name} refuses writes: a refused write left bytes in it that cannot be \
-                     removed ({error}); every write tries again"
-                ),
+                format!("{name} refuses writes: {why} ({error}); every write tries again"),
             )
-        })?;
-        self.uncut = false;
+        })
+    }
+
+    /// [`Self::settle`]: the cut, the rewrite, then one sync of both.
+    fn repair(&mut self) -> io::Result<()> {
+        if self.uncut {
+            self.cut_back()?;
+        }
+        let in_file = self.writer.get_ref().metadata()?.len().min(self.end);
+        if self.doubted {
+            self.write_again(self.synced, in_file)?;
+        }
+        #[cfg(test)]
+        let synced = fault::truncate_sync(self.name).and_then(|()| self.repair.sync_all());
+        #[cfg(not(test))]
+        let synced = self.repair.sync_all();
+        self.note_sync(synced, in_file)?;
+        (self.uncut, self.doubted) = (false, false);
         Ok(())
     }
 
     /// Drops everything behind [`Self::end`]: from the writer first, then
-    /// from the file.
+    /// from the file. The cut is not synced.
     fn cut_back(&mut self) -> io::Result<()> {
         let file = Arc::clone(self.writer.get_ref());
         let len = file.metadata()?.len();
@@ -177,11 +227,34 @@ impl AppendLog {
         #[cfg(test)]
         fault::rollback(self.name)?;
         if len > self.end {
-            truncate_append_file(&file, self.end)?;
+            self.repair.set_len(self.end)?;
+            #[cfg(all(test, unix))]
+            power_cut::cut(&self.repair, self.end);
         }
-        #[cfg(test)]
-        fault::truncate_sync(self.name)?;
-        file.sync_all()
+        self.synced = self.synced.min(self.end);
+        Ok(())
+    }
+
+    /// Writes the bytes of the file from `from` to `to` again, where they
+    /// are, so that the next sync has them to write.
+    fn write_again(&mut self, from: u64, to: u64) -> io::Result<()> {
+        let mut chunk = Vec::with_capacity(REWRITE_CHUNK);
+        let mut at = from;
+        while at < to {
+            chunk.clear();
+            self.repair.seek(SeekFrom::Start(at))?;
+            let wanted = (to - at).min(REWRITE_CHUNK as u64);
+            let read = (&self.repair).take(wanted).read_to_end(&mut chunk)? as u64;
+            if read < wanted {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.repair.seek(SeekFrom::Start(at))?;
+            self.repair.write_all(&chunk)?;
+            #[cfg(all(test, unix))]
+            power_cut::wrote_again(&self.repair, at..at + read);
+            at += read;
+        }
+        Ok(())
     }
 
     fn write(&mut self, records: &[u8]) -> io::Result<()> {
@@ -190,7 +263,9 @@ impl AppendLog {
         self.writer.write_all(records)
     }
 
-    fn reach(&mut self, barrier: Barrier) -> io::Result<()> {
+    /// Brings what was written, `end` bytes with what is before it, to
+    /// `barrier`.
+    fn reach(&mut self, barrier: Barrier, end: u64) -> io::Result<()> {
         if barrier == Barrier::Held {
             return Ok(());
         }
@@ -199,50 +274,24 @@ impl AppendLog {
         self.writer.flush()?;
         if barrier == Barrier::Synced {
             #[cfg(test)]
-            fault::fsync(self.name)?;
-            self.writer.get_ref().sync_all()?;
+            let synced = fault::fsync(self.name).and_then(|()| self.writer.get_ref().sync_all());
+            #[cfg(not(test))]
+            let synced = self.writer.get_ref().sync_all();
+            self.note_sync(synced, end)?;
         }
         Ok(())
     }
-}
 
-/// Shortens `file` to `len` bytes.
-#[cfg(not(windows))]
-fn truncate_append_file(file: &File, len: u64) -> io::Result<()> {
-    file.set_len(len)
-}
-
-/// Shortens `file` to `len` bytes.
-///
-/// An append-only Windows handle lacks the right to resize the file. Reopen
-/// the same file by handle so a moved or replaced path cannot redirect repair.
-#[cfg(windows)]
-fn truncate_append_file(file: &File, len: u64) -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        ReOpenFile, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-
-    // SAFETY: ReOpenFile requires a live file handle.
-    // - The File borrow keeps its owned handle open throughout this call.
-    // Reason: reopen the original WAL with resize access, even if its path moved.
-    let handle = unsafe {
-        ReOpenFile(
-            file.as_raw_handle(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            0,
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+    /// Remembers the answer of a sync of a file `len` bytes long.
+    fn note_sync(&mut self, synced: io::Result<()>, len: u64) -> io::Result<()> {
+        #[cfg(all(test, unix))]
+        power_cut::synced(&self.repair, synced.is_ok());
+        match &synced {
+            Ok(()) => self.synced = len,
+            Err(_) => self.doubted = true,
+        }
+        synced
     }
-    // SAFETY: from_raw_handle takes sole ownership of a valid file handle.
-    // - ReOpenFile returned a fresh handle and its failure sentinel was checked.
-    // Reason: File closes the handle on both success and failure of set_len.
-    let repair_file = unsafe { File::from_raw_handle(handle) };
-    repair_file.set_len(len)
 }
 
 #[cfg(test)]

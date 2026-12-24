@@ -32,6 +32,8 @@ use std::path::Path;
 use super::wal_appender::WalTail;
 use crate::error::{Error, Result};
 use crate::storage::atomic_write::sync_parent_directory;
+#[cfg(all(test, unix))]
+use crate::storage::power_cut_hooks as power_cut;
 use crate::storage::snapshot::crc32_hash;
 
 #[path = "wal_replay.rs"]
@@ -526,10 +528,12 @@ fn flush_wal(w: &mut BufWriter<std::fs::File>, wal_path: &Path, context: &str) -
     #[cfg(test)]
     io_counters::record_flush(wal_path, context);
     #[cfg(test)]
-    fault::fsync(context).map_err(|e| Error::Index(format!("{context} fsync: {e}")))?;
-    w.get_ref()
-        .sync_all()
-        .map_err(|e| Error::Index(format!("{context} fsync: {e}")))?;
+    let synced = fault::fsync(context).and_then(|()| w.get_ref().sync_all());
+    #[cfg(not(test))]
+    let synced = w.get_ref().sync_all();
+    #[cfg(all(test, unix))]
+    power_cut::synced_at(wal_path, synced.is_ok());
+    synced.map_err(|e| Error::Index(format!("{context} fsync: {e}")))?;
     #[cfg(test)]
     io_counters::record_sync(wal_path, context);
     let _ = wal_path;
@@ -572,12 +576,16 @@ fn cut_wal_to(wal_path: &Path, len: u64, context: &str) -> std::io::Result<()> {
     };
     if file.metadata()?.len() > len {
         file.set_len(len)?;
+        #[cfg(all(test, unix))]
+        power_cut::cut(&file, len);
     }
     #[cfg(test)]
-    fault::truncate_sync(context)?;
+    let synced = fault::truncate_sync(context).and_then(|()| file.sync_all());
     #[cfg(not(test))]
-    let _ = context;
-    file.sync_all()
+    let (_, synced) = (context, file.sync_all());
+    #[cfg(all(test, unix))]
+    power_cut::synced_at(wal_path, synced.is_ok());
+    synced
 }
 
 /// Truncates the WAL file to zero length and fsyncs the truncation.
@@ -603,8 +611,12 @@ pub(crate) fn wal_truncate(wal_path: &Path, context: &str) -> Result<()> {
         .map_err(|e| Error::Index(format!("{context} truncate open: {e}")))?;
     file.set_len(0)
         .map_err(|e| Error::Index(format!("{context} truncate: {e}")))?;
+    #[cfg(all(test, unix))]
+    power_cut::cut(&file, 0);
     file.sync_all()
         .map_err(|e| Error::Index(format!("{context} truncate fsync: {e}")))?;
+    #[cfg(all(test, unix))]
+    power_cut::synced_at(wal_path, true);
     #[cfg(test)]
     io_counters::record_sync(wal_path, context);
     Ok(())

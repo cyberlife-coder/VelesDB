@@ -113,3 +113,32 @@ fn a_write_one_log_refuses_hides_no_later_row_from_the_next_open() {
         assert_later_rows_survive(log, || fault::fail_next_fsync(log));
     }
 }
+
+/// The same with the power cut instead of the process stopped: what a
+/// refused write's failed sync kept off the disk is no hole before the rows
+/// acknowledged after it, and the refused row is on no disk either.
+#[cfg(unix)]
+#[test]
+fn a_write_refused_at_its_sync_costs_no_later_row_at_a_power_cut() {
+    for (log, _) in LOGS {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let path = dir.path().to_path_buf();
+        let collection = Collection::create(path, 4, DistanceMetric::Euclidean).expect("test");
+        write(&collection, 1).expect("test: row 1");
+        let disk = crate::storage::power_cut_hooks::watch(dir.path());
+        let armed = fault::fail_next_fsync(log);
+        write(&collection, 2).expect_err("test: refused");
+        drop(armed);
+        for id in 3..=5 {
+            write(&collection, id).expect("test: a later row");
+        }
+        let live = answers(&collection);
+        assert!(
+            live.iter().all(|row| !row.contains("None")),
+            "{log}: {live:?}"
+        );
+        let cut = disk.now();
+        let reopened = Collection::open(cut.path().to_path_buf()).expect("test: reopen");
+        assert_eq!(answers(&reopened), live, "{log}: after the cut");
+    }
+}

@@ -11,7 +11,7 @@
 //!
 //! Rather than grow a second procedure beside the first, the single-node entry
 //! point is now a batch of one. `PayloadStorage::store` and
-//! `LogPayloadStorage::store_batch` both funnel into `store_all` —
+//! `LogPayloadStorage::store_batch` both funnel into `write_all` —
 //! same records, same append (`storage::append_log`), same
 //! `maybe_auto_snapshot` — so a one-element batch writes byte-identical WAL and
 //! pays exactly the barrier the single-node contract already promised. One
@@ -78,8 +78,7 @@ impl Collection {
         // payload mirror so it can never serve stale columnar data — and
         // bump the write generation so any cached plan for this collection
         // is invalidated on the next query (CACHE-01). Once for the batch,
-        // not once per node, and after a failed write too: the records it
-        // left readable are new.
+        // not once per node.
         self.invalidate_caches_and_bump_generation();
         written?;
         self.report_upsert(entries.len());
@@ -189,21 +188,17 @@ impl Collection {
         // The one barrier. `store_batch` applies the configured durability
         // mode once for the group, where N calls to `store` applied it N times.
         let stored = storage.store_batch(&batch);
-        let read_back = if stored.is_ok() {
+        if stored.is_ok() {
             let writes = batch
                 .iter()
                 .map(|&(node_id, payload)| (node_id, Some(payload)));
             self.index_payload_writes(writes, &old_payloads);
-            None
-        } else {
-            Some(self.reindex_after_failed_node_write(storage, &ids, &old_payloads))
-        };
+        }
         NodeBatchWrite {
             ids,
             batch,
             old_payloads,
             stored,
-            read_back,
         }
     }
 
@@ -226,26 +221,6 @@ impl Collection {
             self.validate_node_labels_against_schema(payload)?;
         }
         Ok(())
-    }
-
-    /// Reindexes the nodes of a batch whose write returned an error, and
-    /// returns what storage now holds for each of `ids`.
-    ///
-    /// A failed batch is not all-or-nothing: `LogPayloadStorage` makes each
-    /// record readable as it writes it, so the records before the error are
-    /// readable, and all of them when only the sync failed. The indexes follow
-    /// what storage now holds, read back per node; a node the write never
-    /// reached reads back its old payload and keeps its entries.
-    pub(super) fn reindex_after_failed_node_write(
-        &self,
-        storage: &crate::storage::LogPayloadStorage,
-        ids: &[u64],
-        old_payloads: &[Option<Value>],
-    ) -> Vec<Option<Value>> {
-        let held = Self::read_back_payloads(storage, ids);
-        let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
-        self.index_payload_writes(writes, old_payloads);
-        held
     }
 
     /// Enforces strict-schema node-type validation for a node payload write.
@@ -291,9 +266,6 @@ struct NodeBatchWrite<'v> {
     old_payloads: Vec<Option<Value>>,
     /// How the write ended.
     stored: std::io::Result<()>,
-    /// What storage holds for each id after a failed write; `None` when the
-    /// write succeeded and holds `batch`.
-    read_back: Option<Vec<Option<Value>>>,
 }
 
 impl NodePayloads<'_> {
@@ -305,22 +277,12 @@ impl NodePayloads<'_> {
 }
 
 impl NodeBatchWrite<'_> {
-    /// Each id written, with what storage now holds for it: the batch's
-    /// payload, or after a failed write what was read back.
+    /// Each id of the batch, with the payload it writes.
     fn writes(&self) -> Vec<(u64, Option<&Value>)> {
-        match &self.read_back {
-            None => self
-                .batch
-                .iter()
-                .map(|&(node_id, payload)| (node_id, Some(payload)))
-                .collect(),
-            Some(read_back) => self
-                .ids
-                .iter()
-                .copied()
-                .zip(read_back.iter().map(Option::as_ref))
-                .collect(),
-        }
+        self.batch
+            .iter()
+            .map(|&(node_id, payload)| (node_id, Some(payload)))
+            .collect()
     }
 }
 

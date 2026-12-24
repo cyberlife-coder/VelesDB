@@ -27,6 +27,8 @@ mod log_payload_io;
 pub mod metrics;
 mod mmap;
 mod mmap_capacity;
+#[cfg(all(test, unix))]
+pub(crate) mod power_cut_hooks;
 pub(crate) mod quarantine;
 mod sharded_index;
 #[cfg(test)]
@@ -64,6 +66,8 @@ mod loom_tests;
 mod metrics_tests;
 #[cfg(test)]
 mod mmap_durability_tests;
+#[cfg(all(test, unix))]
+mod power_cut_tests;
 #[cfg(test)]
 mod refused_write_tests;
 #[cfg(test)]

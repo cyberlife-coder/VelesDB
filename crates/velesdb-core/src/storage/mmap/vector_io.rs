@@ -73,14 +73,11 @@ fn validate_dimension(expected: usize, actual: usize) -> io::Result<()> {
 }
 
 impl VectorStorage for MmapStorage {
-    /// Under `DurabilityMode::Fsync` the vector is on disk when this returns
-    /// `Ok` (#898); a batch waits for `flush()`.
+    /// Once this returns `Ok` the vector's log entry is as durable as the mode
+    /// makes a write, on the disk under `DurabilityMode::Fsync` (#898); a
+    /// batch waits for `flush()`.
     fn store(&mut self, id: u64, vector: &[f32]) -> io::Result<()> {
-        let barrier = match self.durability {
-            DurabilityMode::Fsync => Barrier::Synced,
-            _ => Barrier::Held,
-        };
-        self.store_all(&[(id, vector)], barrier)
+        self.store_all(&[(id, vector)], self.durability.into())
     }
 
     fn store_batch(&mut self, vectors: &[(u64, &[f32])]) -> io::Result<usize> {
@@ -159,6 +156,22 @@ impl MmapStorage {
     /// without reading the vector itself.
     pub(crate) fn contains(&self, id: u64) -> bool {
         self.index.contains_key(id)
+    }
+
+    /// Stores the vectors of a row write: one append of the log, brought to
+    /// the configured barrier. Accepted, they are as durable as the mode
+    /// makes a write; refused, nothing of them is stored or in the log. A
+    /// store that waits for a later `flush` would be live by the time that
+    /// barrier fails.
+    ///
+    /// Without a log ([`DurabilityMode::None`]) the data file is synced: it
+    /// is all that is written.
+    pub(crate) fn store_rows(&mut self, vectors: &[(u64, &[f32])]) -> io::Result<()> {
+        self.store_all(vectors, self.durability.into())?;
+        if self.durability == DurabilityMode::None {
+            self.mmap.write().flush()?;
+        }
+        Ok(())
     }
 
     /// Stores `vectors`, their log entries brought to `barrier`: every store

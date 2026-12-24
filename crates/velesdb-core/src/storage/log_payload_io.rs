@@ -86,14 +86,13 @@ pub(super) fn push_store_record(
     Ok(length_field as u64)
 }
 
-/// The CRC-protected tombstones of `ids`, one after the other:
+/// Appends the CRC-protected tombstones of `ids` to `records`:
 /// `Marker(0xC4) | ID(8) | CRC32(4)` each.
-pub(super) fn tombstones(ids: &[u64]) -> Vec<u8> {
-    let mut records = Vec::with_capacity(ids.len() * 13);
+pub(super) fn push_tombstones(records: &mut Vec<u8>, ids: &[u64]) {
+    records.reserve(ids.len() * 13);
     for &id in ids {
         records.push(CRC_DELETE_MARKER);
         records.extend_from_slice(&id.to_le_bytes());
         records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
     }
-    records
 }
