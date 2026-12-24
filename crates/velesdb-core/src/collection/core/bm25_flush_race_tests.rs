@@ -7,10 +7,13 @@
 //! `text_wal` exclusively across both, every change holds it shared across
 //! its own two steps, and these tests pause a change between its steps
 //! (`write_hooks`) while a full flush — or, for a delete, the snapshot step
-//! alone — runs.
+//! alone — runs. The marker's position is read under the same exclusive
+//! hold: the last test stops a row write that a log refuses where a
+//! snapshot must not slip in.
 
 #![cfg(all(test, feature = "persistence"))]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -20,9 +23,11 @@ use serde_json::json;
 use crate::collection::graph::GraphSchema;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
+use crate::index::sparse::SparseVector;
+use crate::index::wal_framing::fault;
 use crate::point::Point;
 
-use super::write_hooks::{pause_after_text_wal, pause_before_text_wal};
+use super::write_hooks::{pause_after_text_wal, pause_before_text_wal, pause_between_row_stores};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -215,4 +220,51 @@ fn a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read() {
     let read = read.expect("test: a read of another id waited for the BM25 snapshot");
     assert_eq!(read[0].as_ref().map(|p| p.id), Some(2));
     assert!(collection.get(&[1])[0].is_none(), "the delete ran after it");
+}
+
+fn row(id: u64, text: &str) -> Point {
+    let sparse = BTreeMap::from([(String::new(), SparseVector::new(vec![(7, 1.0)]))]);
+    let payload = Some(json!({"content": text}));
+    Point::with_sparse(id, vec![1.0, 0.0], payload, Some(sparse))
+}
+
+/// The position a snapshot's marker records is one no refused write takes
+/// the payload log back behind. A row write is stopped between its two
+/// stores, its payload in the log, while the snapshot starts; its sparse log
+/// then refuses it, and the payload is cut off again. The next write, whose
+/// BM25 change the WAL refuses, lands where that payload was: an open finds
+/// its text from its payload, which the marker does not cover.
+#[test]
+fn a_snapshot_waits_for_a_refused_write_to_leave_the_payload_log() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(PathBuf::from(dir.path()), 2, DistanceMetric::Cosine)
+        .expect("test: collection");
+    collection.upsert([row(1, "hay")]).expect("test: seed");
+
+    let (flushed_tx, flushed_rx) = mpsc::channel();
+    let flusher = collection.clone();
+    let paused = pause_between_row_stores(move || {
+        let flusher = std::thread::spawn(move || flusher.flush_bm25_index());
+        std::thread::sleep(Duration::from_millis(500));
+        flushed_tx.send(flusher).expect("test: flushing");
+    });
+    let sparse_wal = fault::fail_next_fsync("sparse WAL");
+    let refused = collection.upsert([row(2, &"refused ".repeat(20))]);
+    drop((paused, sparse_wal));
+    assert!(refused.is_err(), "premise: the write is refused");
+    let flusher = flushed_rx.recv().expect("test: the snapshot started");
+    let snapshot = flusher.join().expect("test: the snapshot");
+    snapshot.expect("test: the snapshot succeeds");
+
+    let bm25_wal = fault::fail_next_fsync("BM25 WAL");
+    collection
+        .upsert([row(3, "needle")])
+        .expect("test: acknowledged");
+    drop(bm25_wal);
+    collection
+        .upsert([row(4, &"longer ".repeat(40))])
+        .expect("test: the log ends past the refused write");
+    drop(collection);
+
+    assert!(found(&reopened(dir.path()), 3), "after the reopen");
 }

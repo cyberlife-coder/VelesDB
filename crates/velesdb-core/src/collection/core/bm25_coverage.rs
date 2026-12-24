@@ -16,13 +16,13 @@
 //! So a snapshot is trusted only through the marker this version writes
 //! beside every one it saves ([`Bm25Coverage`]: the fingerprint of that
 //! snapshot's bytes, and the payload log position its writer read before
-//! serializing the index). A payload stored before that position had its
-//! BM25 change in the snapshot, or its id in the WAL after it, or both: the
-//! WAL of a flush that a crash stopped before it emptied it is older than
-//! the snapshot. `flush_full` holds
-//! `text_wal` exclusively from the serialization through the WAL truncate,
-//! and every BM25 change holds it shared from its WAL append through its
-//! in-memory apply (`Collection::flush_bm25_index`). On open:
+//! serializing the index). A payload stored before that position has its
+//! BM25 change in the snapshot; its id may be in the WAL too, which a flush
+//! that a crash stopped did not empty. `flush_full` holds `text_wal`
+//! exclusively from reading the position through the WAL truncate, and every
+//! write of a payload holds it shared from its append to the log through its
+//! BM25 change, or until it is taken back off the log
+//! (`Collection::flush_bm25_index`). On open:
 //!
 //! - a marker for this exact snapshot → the snapshot is loaded; every id
 //!   its WAL names, and every payload written to the log since the recorded

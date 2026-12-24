@@ -171,27 +171,28 @@ impl Collection {
     /// so one waiting for this guard holds none of them: no read or write of
     /// another id queues behind the snapshot's serialization and sync.
     ///
-    /// The marker records the payload log position read before the
-    /// exclusive guard is taken, under `payload_storage` alone. A payload
-    /// stored at or after it is indexed again on open, whatever the snapshot
-    /// holds; one stored before it has its BM25 change done before the guard
-    /// is granted — in the snapshot — or made after the truncate — in the
-    /// WAL — as above.
+    /// The marker records the payload log position read under the exclusive
+    /// guard. Every write of a payload holds `text_wal` shared from before
+    /// it appends to the log until its BM25 change is made or, refused, until
+    /// its records are off the log again: so no write is between the two
+    /// here, and no cut takes the log back behind the position. A payload
+    /// stored before it has its change in the snapshot, and one stored after
+    /// it is indexed again on open.
     ///
     /// Skipped entirely when the index is empty: no snapshot file is
     /// created, so a pre-existing (non-BM25) collection reopened by
     /// newer code does not gain a spurious empty snapshot.
     ///
-    /// LOCK ORDER: payload_storage(3, read), released;
-    /// text_wal(1a, exclusive) alone.
+    /// LOCK ORDER: text_wal(1a, exclusive) → payload_storage(3, read),
+    /// released.
     pub(super) fn flush_bm25_index(&self) -> Result<()> {
         if self.storage.text_index.is_empty() {
             return Ok(());
         }
         let path = &self.storage.path;
-        let payloads_from = self.storage.payload_storage.read().wal_position();
         // Held through the truncate: that is its whole point.
         let snapshot = self.storage.text_wal.write();
+        let payloads_from = self.storage.payload_storage.read().wal_position();
         Self::save_covered_bm25(path, &self.storage.text_index, payloads_from)?;
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(&self.storage.path);
         crate::index::bm25_persistence_wal::wal_truncate(&mut snapshot.lock(), &wal_path)?;

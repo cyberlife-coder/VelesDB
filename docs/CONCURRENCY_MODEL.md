@@ -485,12 +485,12 @@ payload effects once its storage guards are released; by every row write
 and by a delete before their node locks and storage guards (1c, 2, 3, 4, 7,
 9), which they take under it and release before they release `text_wal`
 (`Collection::write_rows`). `flush_full` takes it exclusively, holding no
-other collection lock, across the BM25 snapshot and the WAL truncate; a
-graph's flush reads the payload log position it records beforehand, under
-`payload_storage` (3) alone. So a write waiting for that snapshot holds no
-guard a reader or another writer waits on. Nothing else is taken while it
-is held but what a row write or a delete takes after it and the BM25
-index's own locks.
+other collection lock, across the payload log position it records (read
+under `payload_storage`, 3, released at once), the BM25 snapshot and the WAL
+truncate. So a write waiting for that snapshot holds no guard a reader or
+another writer waits on. Nothing else is taken while it is held but what a
+row write or a delete takes after it, that read, and the BM25 index's own
+locks.
 
 `edge_wal_lock` (3b) has these acquisition patterns:
 
@@ -734,12 +734,16 @@ Because a delete waits for that guard before it takes anything else, no
 read or write of another id waits on a guard a delete holds while the
 snapshot is serialized and synced
 (`a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read`).
-A graph's flush reads the payload log position it records before taking the
-guard, under `payload_storage` (3) alone, which loses nothing: a payload
-stored at or after the position is re-indexed on open, and one stored before
-it has its BM25 change done before the guard is granted (in the snapshot) or
-made after the truncate (in the WAL). Nothing is acquired while `text_wal` is
-held but what a delete takes after it and the BM25 index's own locks.
+The payload log position it records is read under that same exclusive hold
+(`payload_storage`, 3, read, released at once). A write holds `text_wal`
+shared from before its append to the payload log until its BM25 change is
+made or, refused, until its records are off the log again, so none is
+half-way there: a payload stored before the position has its change in the
+snapshot, one stored after it is re-indexed on open, and no refused write
+takes the log back behind the position
+(`a_snapshot_waits_for_a_refused_write_to_leave_the_payload_log`). Nothing is
+acquired while `text_wal` is held but what a row write or a delete takes
+after it, that read, and the BM25 index's own locks.
 A text or sparse search scores its candidates holding only its index's own
 locks (and `sparse_indexes`, 9, for a sparse one), sets aside those a
 filter's prefilter bitmap rules out under `secondary_indexes` (6) alone —
