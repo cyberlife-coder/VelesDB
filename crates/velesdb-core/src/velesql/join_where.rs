@@ -369,8 +369,8 @@ fn undecided_by_the_base_side() -> Error {
     Error::Query(
         "a vector predicate of a JOIN is decided on the FROM side, before the join: under OR or \
          NOT it cannot stand beside a predicate of a joined side nor, below a RIGHT or FULL \
-         JOIN, beside an IS NULL that a missing FROM row makes true. AND it with the rest of \
-         the WHERE, or run one statement per alternative"
+         JOIN, beside an IS NULL or a negated MATCH (text or graph) that a missing FROM row \
+         makes true. AND it with the rest of the WHERE, or run one statement per alternative"
             .to_string(),
     )
 }

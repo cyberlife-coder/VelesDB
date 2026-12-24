@@ -300,10 +300,16 @@ fn a_vector_predicate_the_base_side_cannot_decide_is_refused() {
         "vector NEAR $v OR d.x IS NULL",
         "similarity(vector, $v) > 0.5 OR x IS NULL",
         "NOT (similarity(vector, $v) > 0.5 AND d.x IS NOT NULL)",
+        "similarity(vector, $v) > 0.5 OR NOT (d.t MATCH 'a')",
+        "similarity(vector, $v) > 0.5 OR NOT MATCH (d)-[:R]->(n)",
     ] {
         for kind in ["RIGHT", "FULL"] {
             let text = refusal(&joined(kind, condition)).expect(condition);
             assert!(text.contains(words), "{kind}: {condition}: {text}");
+            assert!(
+                text.contains("an IS NULL or a negated MATCH (text or graph) that a missing"),
+                "{kind}: {condition}: {text}"
+            );
         }
         for kind in ["INNER", "LEFT"] {
             assert_eq!(

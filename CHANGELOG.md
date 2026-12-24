@@ -179,7 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without a FROM row, for which no such predicate holds, is not returned. A
   vector predicate the FROM side cannot decide alone — under `OR` or `NOT`
   beside a predicate of a joined side or, with a RIGHT or FULL JOIN, beside
-  an `IS NULL` a missing FROM row makes true — is refused with `VELES-010`,
+  an `IS NULL` or a negated `MATCH` (text or graph) that a missing FROM row
+  makes true — is refused with `VELES-010`,
   by the run and by `EXPLAIN` (`docs/VELESQL_SPEC.md`, JOIN with Vector
   Search); so is `similarity()` selected or sorted by when only a joined
   side's threshold is there to score it (`V006`). Migration: for the rows a

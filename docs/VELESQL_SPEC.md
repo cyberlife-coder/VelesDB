@@ -505,9 +505,10 @@ supplies alone, and a vector `GROUP BY` over it groups the rows it returns.
 What the FROM side cannot decide alone is refused (`VELES-010`), by the run
 and by `EXPLAIN`: a vector predicate under `OR` or `NOT` beside a predicate of
 a joined side (`vector NEAR $v OR c.name = 'x'`) and, with a RIGHT or FULL
-JOIN, one beside an `IS NULL` that a missing FROM row makes true
-(`vector NEAR $v OR p.name IS NULL`). AND the vector predicate with the rest of
-the WHERE, or run one statement per alternative.
+JOIN, one beside an `IS NULL` or a negated `MATCH` (text or graph) that a
+missing FROM row makes true (`vector NEAR $v OR p.name IS NULL`,
+`vector NEAR $v OR NOT (p.body MATCH 'x')`). AND the vector predicate with the
+rest of the WHERE, or run one statement per alternative.
 
 `similarity()` of a joined side's field (`similarity(c.embedding, $query) > 0.7`)
 is a test of the joined row, on a vector the joined point stores in its
