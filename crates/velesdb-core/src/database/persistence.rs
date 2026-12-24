@@ -154,7 +154,10 @@ impl Database {
     /// it is skipped, and is no failure.
     pub(super) fn flush_each(&self, full: bool) -> Vec<crate::Error> {
         let mut failures = Vec::new();
-        for (name, coll) in self.handles() {
+        let handles = self.handles();
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Flushing);
+        for (name, coll) in handles {
             let flushed = if full {
                 coll.flush_full()
             } else {

@@ -220,3 +220,88 @@ fn an_open_removes_a_moved_link_and_the_directory_behind_it() {
     );
     assert!(!target.exists(), "and what it led to");
 }
+
+/// The files in `dir` this process has open or mapped.
+#[cfg(target_os = "linux")]
+fn in_use(dir: &Path) -> Vec<String> {
+    let dir = dir.canonicalize().expect("test: the directory");
+    let inside = |path: &str| path.contains(dir.to_str().expect("test: UTF-8"));
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("test: maps");
+    let mapped = maps.lines().map(ToString::to_string);
+    let open = std::fs::read_dir("/proc/self/fd")
+        .expect("test: descriptors")
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .map(|file| file.to_string_lossy().into_owned());
+    mapped.chain(open).filter(|path| inside(path)).collect()
+}
+
+/// Windows renames no directory while a file in it is open or mapped. The
+/// create's rename and the delete's, on every platform, come after the
+/// collection closed its files.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_collection_closes_its_files_before_its_directory_is_renamed() {
+    type Create = fn(&Database);
+    let kinds: [(&str, Create); 3] = [
+        ("vector", |db| {
+            db.create_vector_collection("c", 4, crate::DistanceMetric::Cosine)
+                .expect("test: vector");
+            let c = db.get_vector_collection("c").expect("test: c");
+            c.upsert(vec![crate::Point::without_payload(1, vec![1.0; 4])])
+                .expect("test: row");
+        }),
+        ("graph", |db| {
+            db.create_graph_collection("c", GraphSchema::schemaless())
+                .expect("test: graph");
+            let c = db.get_graph_collection("c").expect("test: c");
+            c.upsert_node_payload(1, &json!({})).expect("test: node");
+        }),
+        ("metadata", |db| {
+            db.create_metadata_collection("c").expect("test: metadata");
+        }),
+    ];
+    for (kind, create) in kinds {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let db = Database::open(dir.path()).expect("test: database");
+        let found = Rc::new(RefCell::new(None));
+        for (at, act) in [
+            (At::Built, Box::new(|| create(&db)) as Box<dyn Fn()>),
+            (
+                At::Moving,
+                Box::new(|| db.delete_collection("c").expect("the delete")),
+            ),
+        ] {
+            let (data, into) = (dir.path().to_path_buf(), Rc::clone(&found));
+            let _armed = run_once_at(at, move || {
+                let used: Vec<String> = in_use(&data)
+                    .into_iter()
+                    .filter(|file| !file.ends_with("velesdb.lock"))
+                    .collect();
+                *into.borrow_mut() = Some(used);
+            });
+            act();
+            let used = found.borrow_mut().take().expect("test: reached");
+            assert!(used.is_empty(), "{kind} at {at:?}: {used:?}");
+        }
+    }
+}
+
+/// A delete that could not move a collection it closed opens it again: it
+/// is registered, whole and writable, as before.
+#[test]
+fn a_delete_whose_move_fails_opens_the_collection_it_closed() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    drop(graph(&db));
+
+    fail_next(Step::MoveAside);
+    db.delete_collection("g").expect_err("the move is refused");
+
+    assert_eq!(db.list_collections(), ["g"], "registered, not only on disk");
+    let again = db.get_graph_collection("g").expect("test: g");
+    assert_eq!(held(&again), (3, 1));
+    again.add_edge(edge(2, 2)).expect("writable");
+    db.delete_collection("g").expect("the next delete");
+    assert!(db.list_collections().is_empty());
+}

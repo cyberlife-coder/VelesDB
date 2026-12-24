@@ -77,6 +77,8 @@ pub(super) fn move_aside_for_delete(dir: &Path) -> io::Result<Option<PathBuf>> {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     let aside = dir.with_file_name(format!("{DELETING}{}-{name}", token()));
     #[cfg(test)]
+    super::open_hooks::reached(super::open_hooks::At::Moving);
+    #[cfg(test)]
     super::open_hooks::refused(super::open_hooks::Step::MoveAside)?;
     std::fs::rename(dir, &aside)?;
     synced(&aside);

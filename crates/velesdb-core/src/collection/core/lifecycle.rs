@@ -172,6 +172,14 @@ impl Collection {
         self.storage.life.enter()
     }
 
+    /// Whether another handle — a caller's, a query's in progress, the task
+    /// of a stream — keeps the collection's files open once this one is
+    /// dropped.
+    pub(crate) fn is_open_elsewhere(&self) -> bool {
+        std::sync::Arc::strong_count(&self.storage.vector_storage) > 1
+            || std::sync::Arc::strong_count(&self.storage.payload_storage) > 1
+    }
+
     /// Builds the storage/cache half of a `Collection` from its persisted
     /// components; caches always start empty.
     fn build_storage_state(

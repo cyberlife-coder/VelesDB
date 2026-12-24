@@ -3115,6 +3115,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A delete closes the collection's files before it removes them** (core,
+  2026-12-24). Before: a delete removed the files with the database's own
+  handle open on them, which Windows refuses for a mapped file: the delete
+  failed, with part of the files gone. After: the registered handle is
+  closed first, on every platform, and the directory moved aside only then.
+  On Windows the delete still fails while another handle — a variable that
+  keeps the collection, a query in progress, an enabled stream — has it
+  open, and the collection is then whole and usable: drop the handle and
+  delete again. A getter that asks for the name during the delete waits for
+  its end.
+
 - **An edge removal that failed is no longer answered as "no such edge"**
   (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge
   log refused the removal, which leaves the edge in place, both REST edge

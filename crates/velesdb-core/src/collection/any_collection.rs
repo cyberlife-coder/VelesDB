@@ -79,7 +79,7 @@ impl AnyCollection {
     /// accessor instead of a per-variant match — removing the ad-hoc mix of
     /// `c.method()` / `c.inner.method()` forwarding that the audit flagged (P2.6).
     #[inline]
-    fn inner(&self) -> &crate::collection::types::Collection {
+    pub(crate) fn inner(&self) -> &crate::collection::types::Collection {
         match self {
             Self::Vector(c) => &c.inner,
             Self::Graph(c) => &c.inner,

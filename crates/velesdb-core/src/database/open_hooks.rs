@@ -29,8 +29,13 @@ pub(crate) enum At {
     Registering,
     /// A delete is about to move the collection's directory aside.
     Deleting,
-    /// A delete moved the directory aside and is about to unregister the
-    /// name, then remove the moved directory.
+    /// A flush of every collection took its handles, and is about to flush
+    /// them.
+    Flushing,
+    /// A delete is about to rename the collection's directory aside.
+    Moving,
+    /// A delete moved the directory aside and is about to give the name
+    /// back, then remove the moved directory.
     Unregistering,
     /// A getter looked at the directory of its name and is about to claim
     /// it.

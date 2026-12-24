@@ -283,22 +283,28 @@ fn a_write_a_delete_a_flush_and_a_create_do_not_wait_in_a_ring() {
     assert_ends(&created, "the create");
 }
 
-/// A flush of every collection that meets one being deleted — its files
-/// gone, its name still registered — skips it: there is nothing of it to
-/// flush, and no failure to report.
+/// A flush of every collection that meets one deleted after it took its
+/// handles skips it: there is nothing of it to flush, and no failure to
+/// report.
 #[test]
 fn a_flush_skips_a_collection_deleted_meanwhile() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let (db, _acting) = observed(dir.path());
-    let flushing = Arc::clone(&db);
-    let hook = run_once_at(At::Unregistering, move || {
-        assert!(flushing.get_vector_collection("v").is_some());
-        assert_eq!(flushing.flush_all(), 0);
-        run(&flushing, "FLUSH").expect("test: FLUSH");
-        run(&flushing, "FLUSH FULL").expect("test: FLUSH FULL");
-    });
-    db.delete_collection("v").expect("test: deleted");
-    drop(hook);
+    let flushes: [fn(&Database); 3] = [
+        |db| assert_eq!(db.flush_all(), 0),
+        |db| run(db, "FLUSH").expect("test: FLUSH"),
+        |db| run(db, "FLUSH FULL").expect("test: FLUSH FULL"),
+    ];
+    for flush in flushes {
+        let deleting = Arc::clone(&db);
+        let _armed = run_once_at(At::Flushing, move || {
+            deleting.delete_collection("v").expect("test: deleted");
+        });
+        flush(&db);
+        assert!(db.get_vector_collection("v").is_none(), "deleted meanwhile");
+        db.create_vector_collection("v", 2, crate::DistanceMetric::Cosine)
+            .expect("test: for the next flush");
+    }
 }
 
 /// The caller's points are taken before the write starts: walking them may

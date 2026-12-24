@@ -1001,11 +1001,14 @@ on its thread, without waiting.
 
 A delete, under the name's lock, ends the life around the rename of the
 directory aside (`index::wal_appender::forget_dir_after`): it keeps new
-writes out, waits until the writes in have left, renames the directory,
-then marks the life dead and forgets it. A rename that fails leaves the
-life going on: the writes that waited run, and the handle writes on into
-the collection, which is still registered. A write that entered before
-the delete completes;
+writes out and waits until the writes in have left; takes the registered
+handle out of its registry and closes it; renames the directory; then marks
+the life dead and forgets it. The files are closed before the rename because
+Windows renames no directory while a file in it is open or mapped; there,
+the rename fails while a kept handle has the collection open. A rename that
+fails registers the collection again (`Database::register_again`) and leaves
+the life going on: the writes that waited run, and a kept handle writes on
+into the collection. A write that entered before the delete completes;
 every write through the handle after it is refused,
 `Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
 for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
