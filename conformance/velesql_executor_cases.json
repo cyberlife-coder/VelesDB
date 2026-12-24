@@ -354,6 +354,26 @@
         {"id": 1, "vector": [1, 0], "payload": {"id": [1, 0], "b": [0, 1]}},
         {"id": 2, "vector": [1, 0], "payload": {"b": [0, 1]}}
       ]
+    },
+    {
+      "collection": "named_base", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 1, "vector": [1, 0], "payload": {"k": 1, "v": 1, "n": "base n"}},
+        {"id": 2, "vector": [1, 0], "payload": {"k": 2, "v": 2}}
+      ]
+    },
+    {
+      "collection": "named_next", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 7, "vector": [1, 0], "payload": {"k": 1, "v": 5, "b": "next b"}},
+        {"id": 8, "vector": [1, 0], "payload": {"k": 9, "v": 6, "b": "next alone"}}
+      ]
+    },
+    {
+      "collection": "named_last", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 70, "vector": [1, 0], "payload": {"k": 1, "b": "last b", "n": "last n"}}
+      ]
     }
   ],
   "join_cases": [
@@ -2190,6 +2210,47 @@
       "query": "SELECT d.year FROM docs d WHERE d.category = 'tech' UNION SELECT e.year FROM docs e WHERE e.category = 'other' ORDER BY d.year DESC LIMIT 2",
       "expect_rows": [{"d.year": 2023}, {"d.year": 2022}],
       "note": "each operand reads its own qualifier, and the compound's ORDER BY the first operand's columns"
+    },
+    {
+      "id": "P091",
+      "query": "SELECT b.id, b.v, b.n, n.v, n.b FROM named_base b JOIN named_next n ON b.k = n.k",
+      "expect_rows": [{"b.id": 1, "b.v": 1, "b.n": "base n", "n.v": 5, "n.b": "next b"}],
+      "note": "a side's name names that side: the joined side's field `b` and the FROM side's field `n` are read under their own side. The flat copy of `b` took the FROM side's place, and b.id read null"
+    },
+    {
+      "id": "P092",
+      "query": "SELECT b.id, b.k, n.id, n.b FROM named_base b LEFT JOIN named_next n ON b.k = n.k ORDER BY b.id",
+      "expect_rows": [
+        {"b.id": 1, "b.k": 1, "n.id": 7, "n.b": "next b"},
+        {"b.id": 2, "b.k": 2, "n.id": null, "n.b": null}
+      ],
+      "note": "nor does the null copy of `b` in a LEFT row without a match take that place"
+    },
+    {
+      "id": "P093",
+      "query": "SELECT b.id, n.id, n.b FROM named_base b FULL JOIN named_next n ON b.k = n.k ORDER BY n.id",
+      "expect_rows": [
+        {"b.id": 1, "n.id": 7, "n.b": "next b"},
+        {"b.id": null, "n.id": 8, "n.b": "next alone"},
+        {"b.id": 2, "n.id": null, "n.b": null}
+      ],
+      "note": "the row of a joined point no FROM row matched keeps its own `b`, and the FROM side's name keeps its null id"
+    },
+    {
+      "id": "P094",
+      "query": "SELECT b.id, n.id, l.id, l.b, l.n FROM named_base b JOIN named_next n ON b.k = n.k JOIN named_last l ON b.k = l.k",
+      "expect_rows": [{"b.id": 1, "n.id": 7, "l.id": 70, "l.b": "last b", "l.n": "last n"}],
+      "note": "a later join reads its key on the side its ON names, which an earlier side's field `b` had replaced"
+    },
+    {
+      "id": "P095",
+      "query": "SELECT * FROM named_base b JOIN named_next n ON b.k = n.k",
+      "expect_rows": [{
+        "id": 1, "k": 1, "v": 5,
+        "b": {"id": 1, "k": 1, "v": 1, "n": "base n"},
+        "n": {"id": 7, "k": 1, "v": 5, "b": "next b"}
+      }],
+      "note": "SELECT * returns each side under its name, and a field flat unless it bears one"
     }
   ],
   "vector_group_cases": [

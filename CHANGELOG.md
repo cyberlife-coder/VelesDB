@@ -2825,7 +2825,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pushed predicate filtered every join side. WASM projected, ordered and
   windowed nothing (rows were the raw joined object, id 0, unlimited). Now,
   in both engines (`velesql::scope_base` / `merge_side`):
-  - each side reads flat and under its alias, with its `id`;
+  - each side reads flat and under its alias, with its `id`. A side's
+    name names that side alone (core, WASM, 2026-12-24): a field of another
+    side that bears it (`docs.b` beside `JOIN orders b`) reads under its own
+    side, where 8.2.0's flat row held it under `b`;
   - WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and LIMIT
     (10 by default) apply to them, and GROUP BY / aggregates group them; the
     base rows are filtered before the join only by the predicates on the base

@@ -178,6 +178,7 @@ fn a_qualified_key_never_reads_another_sides_field() {
     row.point.payload = Some(merge_side(
         row.point.payload.take(),
         "b",
+        &["o"],
         json!({"x": 7}).as_object().expect("test: object"),
         Some(5),
     ));

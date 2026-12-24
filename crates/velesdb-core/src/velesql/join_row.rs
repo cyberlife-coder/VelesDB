@@ -5,7 +5,8 @@
 //! each side twice:
 //!
 //! - **flat**, every field at the root (a later side overwriting an earlier
-//!   one of the same name), so a bare `amount` reads as before;
+//!   one of the same name), so a bare `amount` reads as before. A side's name
+//!   names that side alone: a field that bears it has no flat copy;
 //! - **under its alias** (the table name when it has none), with the side's
 //!   `id`, so `o.amount`, `c.name` or `c.id` read that side whatever the
 //!   others hold — the form a self-join (`e.name`, `m.name`) needs.
@@ -33,19 +34,23 @@ pub fn scope_base(payload: Option<Value>, alias: &str, id: u64) -> Value {
     Value::Object(row)
 }
 
-/// `row` with one joined side merged in: `fields` flat and, with `id`, under
-/// `alias`. A side without a match passes the columns it nulls (or none) and
-/// no `id`.
+/// `row` with one joined side merged in: `fields` flat, but for those named
+/// like a side in `prior_aliases`, which `row` already carries under that
+/// name, and, with `id`, under `alias`. A side without a match passes the
+/// columns it nulls (or none) and no `id`.
 #[must_use]
 pub fn merge_side(
     row: Option<Value>,
     alias: &str,
+    prior_aliases: &[&str],
     fields: &Map<String, Value>,
     id: Option<u64>,
 ) -> Value {
     let mut row = into_object(row);
     for (key, value) in fields {
-        row.insert(key.clone(), value.clone());
+        if !prior_aliases.contains(&key.as_str()) {
+            row.insert(key.clone(), value.clone());
+        }
     }
     row.insert(alias.to_string(), scoped(fields, id));
     Value::Object(row)

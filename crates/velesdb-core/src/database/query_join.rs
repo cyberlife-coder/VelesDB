@@ -47,6 +47,7 @@ impl Database {
         results: Vec<SearchResult>,
         join: &crate::velesql::JoinClause,
         collection: &crate::collection::Collection,
+        prior_aliases: &[&str],
     ) -> Vec<SearchResult> {
         let unique_ids: Vec<u64> = results
             .iter()
@@ -65,10 +66,11 @@ impl Database {
         for left in results {
             if let Some(right_point) = point_map.get(&left.point.id) {
                 let score = left.score;
-                let merged = Self::merge_payloads_owned(left.point, right_point, alias);
+                let merged =
+                    Self::merge_payloads_owned(left.point, right_point, alias, prior_aliases);
                 output.push(SearchResult::new(merged, score));
             } else if matches!(join.join_type, crate::velesql::JoinType::Left) {
-                output.push(Self::unmatched_left(left, alias));
+                output.push(Self::unmatched_left(left, alias, prior_aliases));
             }
         }
         output
@@ -83,8 +85,9 @@ impl Database {
         left: &crate::Point,
         right: &crate::Point,
         alias: &str,
+        prior_aliases: &[&str],
     ) -> crate::Point {
-        Self::merge_payloads_owned(left.clone(), right, alias)
+        Self::merge_payloads_owned(left.clone(), right, alias, prior_aliases)
     }
 
     /// By-value twin of [`Self::merge_payloads`]: consumes the left point so
@@ -93,6 +96,7 @@ impl Database {
         mut left: crate::Point,
         right: &crate::Point,
         alias: &str,
+        prior_aliases: &[&str],
     ) -> crate::Point {
         let empty = serde_json::Map::new();
         let fields = right
@@ -103,6 +107,7 @@ impl Database {
         left.payload = Some(crate::velesql::merge_side(
             left.payload.take(),
             alias,
+            prior_aliases,
             fields,
             Some(right.id),
         ));
@@ -111,10 +116,15 @@ impl Database {
 
     /// A LEFT JOIN row whose join side found no match: the alias carries a
     /// `null` id (`velesql::merge_side`).
-    pub(super) fn unmatched_left(mut left: SearchResult, alias: &str) -> SearchResult {
+    pub(super) fn unmatched_left(
+        mut left: SearchResult,
+        alias: &str,
+        prior_aliases: &[&str],
+    ) -> SearchResult {
         left.point.payload = Some(crate::velesql::merge_side(
             left.point.payload.take(),
             alias,
+            prior_aliases,
             &serde_json::Map::new(),
             None,
         ));
@@ -146,7 +156,12 @@ impl Database {
             && !step.after_outer_join
             && matches!(join.join_type, JoinType::Inner | JoinType::Left);
         if shortcut && Self::is_lookup_join_eligible(join, step.prior_aliases) {
-            return Ok(Self::execute_lookup_join(results, join, &join_collection));
+            return Ok(Self::execute_lookup_join(
+                results,
+                join,
+                &join_collection,
+                step.prior_aliases,
+            ));
         }
         if shortcut
             && Self::indexed_join_eligible(join, &join_collection)
@@ -156,7 +171,7 @@ impl Database {
                 results,
                 join,
                 &join_collection,
-                step.row_budget,
+                step,
             ));
         }
         let keys = crate::velesql::JoinKeys::of(join)
@@ -262,7 +277,7 @@ impl Database {
         results: Vec<SearchResult>,
         join: &crate::velesql::JoinClause,
         collection: &crate::collection::Collection,
-        row_budget: usize,
+        step: &super::query_engine_join::JoinStep<'_>,
     ) -> Vec<SearchResult> {
         // Eligibility was checked by `indexed_join_eligible`.
         let Some(condition) = crate::collection::search::query::join::resolve_join_condition(join)
@@ -291,7 +306,7 @@ impl Database {
         // Phase 3: emit — one merged row per (left row, match), budget-bounded.
         let mut output = Vec::new();
         for ((left, key), value) in results.into_iter().zip(keys).zip(&values) {
-            if output.len() >= row_budget {
+            if output.len() >= step.row_budget {
                 break;
             }
             let candidates = key.as_ref().and_then(|k| key_matches.get(k));
@@ -299,11 +314,11 @@ impl Database {
                 Self::exact_matches(candidates, &point_map, index_column, value.as_ref());
             if match_ids.is_empty() {
                 if matches!(join.join_type, crate::velesql::JoinType::Left) {
-                    output.push(Self::unmatched_left(left, alias));
+                    output.push(Self::unmatched_left(left, alias, step.prior_aliases));
                 }
                 continue;
             }
-            Self::emit_indexed_rows(left, &match_ids, &point_map, alias, row_budget, &mut output);
+            Self::emit_indexed_rows(left, &match_ids, &point_map, alias, step, &mut output);
         }
         output
     }
@@ -357,7 +372,7 @@ impl Database {
         match_ids: &[u64],
         point_map: &std::collections::HashMap<u64, crate::Point>,
         alias: &str,
-        row_budget: usize,
+        step: &super::query_engine_join::JoinStep<'_>,
         output: &mut Vec<SearchResult>,
     ) {
         let rights: Vec<&crate::Point> = match_ids
@@ -369,17 +384,17 @@ impl Database {
         };
         let score = left.score;
         for right_point in head_rights {
-            if output.len() >= row_budget {
+            if output.len() >= step.row_budget {
                 return;
             }
             output.push(SearchResult::new(
-                Self::merge_payloads(&left.point, right_point, alias),
+                Self::merge_payloads(&left.point, right_point, alias, step.prior_aliases),
                 score,
             ));
         }
-        if output.len() < row_budget {
+        if output.len() < step.row_budget {
             output.push(SearchResult::new(
-                Self::merge_payloads_owned(left.point, last_right, alias),
+                Self::merge_payloads_owned(left.point, last_right, alias, step.prior_aliases),
                 score,
             ));
         }

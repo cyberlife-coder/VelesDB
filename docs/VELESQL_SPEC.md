@@ -373,6 +373,11 @@ payload carries each side twice:
 - **flat**, every field at the root, a later side overwriting an earlier one
   of the same name, so a bare `amount` still reads.
 
+A side's name names that side wherever it is read: a field that bears it — a
+joined side's `d` beside `FROM docs d`, or a field `o` of `docs` beside
+`JOIN orders o` — has no flat copy and reads under its own side (`o.d`,
+`d.o`), in `SELECT *` too.
+
 A LEFT or FULL row without a match carries every column of the joined
 collection as `null`, flat and under the alias, the alias's `id` included. A
 RIGHT or FULL row for a joined point no base row matched is that point's own

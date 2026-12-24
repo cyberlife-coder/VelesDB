@@ -353,3 +353,46 @@ fn a_bare_column_after_the_where_is_the_joined_rows_flat_field() {
         );
     }
 }
+
+/// A side's name names that side though every other side has a field of that
+/// name (`meta`): its columns, its null id and a later join's key are read as
+/// under a name no field bears, over a scan of the joined collection, its
+/// ids and its secondary index alike.
+#[test]
+fn a_side_named_like_a_field_keeps_its_name() {
+    let (_dir, db) = fixture();
+    let ids = |rows: &[SearchResult], base: &str| -> Vec<Vec<Option<u64>>> {
+        let id = |row: &SearchResult, side: &str| {
+            let payload = row.point.payload.as_ref().expect("test: payload");
+            assert!(payload[side].is_object(), "{side}: {payload}");
+            payload[side]["id"].as_u64()
+        };
+        let mut ids: Vec<_> = rows
+            .iter()
+            .map(|row| [base, "o", "t"].map(|side| id(row, side)).to_vec())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let rows = |base: &str, kind: &str, key: &str| {
+        let sql = format!(
+            "SELECT * FROM docs {base} {kind} JOIN other o ON {base}.{key} = o.{key} \
+             LEFT JOIN third t ON {base}.k = t.k LIMIT 100"
+        );
+        ids(&run(&db, &sql), base)
+    };
+    let expected: Vec<_> = TYPES
+        .iter()
+        .flat_map(|kind| ["k", "id"].map(|key| (*kind, key, rows("d", kind, key))))
+        .collect();
+    for indexed in [false, true] {
+        if indexed {
+            let other = db.get_vector_collection("other").expect("test: registered");
+            other.create_index("k").expect("test: index");
+        }
+        for (kind, key, expected) in &expected {
+            let found = rows("meta", kind, key);
+            assert_eq!(&found, expected, "{kind} on {key}, indexed: {indexed}");
+        }
+    }
+}

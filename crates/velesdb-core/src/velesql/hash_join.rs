@@ -95,7 +95,8 @@ pub fn hash_join(
     row_budget: usize,
 ) -> Vec<SearchResult> {
     let index = side_index(side, &keys.side);
-    let mut join_out = JoinOutput::new(side, side_alias(join.alias.as_deref(), &join.table));
+    let alias = side_alias(join.alias.as_deref(), &join.table);
+    let mut join_out = JoinOutput::new(side, alias, prior_aliases);
     let keeps_unmatched_rows = matches!(join.join_type, JoinType::Left | JoinType::Full);
     for row in rows {
         if join_out.rows.len() >= row_budget {
@@ -109,7 +110,7 @@ pub fn hash_join(
         }
     }
     if matches!(join.join_type, JoinType::Right | JoinType::Full) {
-        join_out.emit_unmatched_points(prior_aliases, row_budget);
+        join_out.emit_unmatched_points(row_budget);
     }
     join_out.rows
 }
@@ -118,6 +119,8 @@ pub fn hash_join(
 struct JoinOutput<'a> {
     side: &'a [Point],
     alias: &'a str,
+    /// The sides the rows already carry.
+    prior_aliases: &'a [&'a str],
     matched: Vec<bool>,
     rows: Vec<SearchResult>,
     /// The joined collection's columns, each `null`: what a row without a
@@ -126,10 +129,11 @@ struct JoinOutput<'a> {
 }
 
 impl<'a> JoinOutput<'a> {
-    fn new(side: &'a [Point], alias: &'a str) -> Self {
+    fn new(side: &'a [Point], alias: &'a str, prior_aliases: &'a [&'a str]) -> Self {
         Self {
             side,
             alias,
+            prior_aliases,
             matched: vec![false; side.len()],
             rows: Vec::new(),
             null_fields: None,
@@ -155,6 +159,7 @@ impl<'a> JoinOutput<'a> {
         row.point.payload = Some(merge_side(
             row.point.payload.take(),
             self.alias,
+            self.prior_aliases,
             fields(point),
             Some(point.id),
         ));
@@ -169,6 +174,7 @@ impl<'a> JoinOutput<'a> {
         row.point.payload = Some(merge_side(
             row.point.payload.take(),
             self.alias,
+            self.prior_aliases,
             nulls,
             None,
         ));
@@ -177,8 +183,9 @@ impl<'a> JoinOutput<'a> {
 
     /// RIGHT or FULL: each point no row matched, as a row of its own with
     /// score `0` whose prior sides carry a `null` id.
-    fn emit_unmatched_points(&mut self, prior_aliases: &[&str], row_budget: usize) {
-        let absent: Map<String, Value> = prior_aliases
+    fn emit_unmatched_points(&mut self, row_budget: usize) {
+        let absent: Map<String, Value> = self
+            .prior_aliases
             .iter()
             .map(|alias| ((*alias).to_string(), serde_json::json!({ "id": null })))
             .collect();
@@ -189,6 +196,7 @@ impl<'a> JoinOutput<'a> {
             let payload = merge_side(
                 Some(Value::Object(absent.clone())),
                 self.alias,
+                self.prior_aliases,
                 fields(point),
                 Some(point.id),
             );
