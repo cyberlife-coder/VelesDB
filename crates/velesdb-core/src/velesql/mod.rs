@@ -144,7 +144,7 @@ pub use compound_projection::{compound_rank_inputs, project_query_rows};
 #[cfg(feature = "persistence")]
 pub(crate) use edge_query::literal_id;
 pub use edge_query::EdgeQuery;
-pub use hash_join::{hash_join, JoinKeys};
+pub use hash_join::{hash_join, JoinKeys, JoinSide};
 pub use join_row::{merge_side, scope_base, side_alias};
 pub use pattern_match::{element_property, has_every_label, inline_properties_hold};
 #[cfg(feature = "persistence")]

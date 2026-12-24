@@ -30,7 +30,9 @@ fn customer(id: u64, payload: serde_json::Value) -> Point {
 fn run(sql: &str, rows: Vec<SearchResult>, side: &[Point]) -> Vec<SearchResult> {
     let join = join_of(sql);
     let keys = JoinKeys::of(&join).expect("test: join keys");
-    hash_join(rows, side, &join, &keys, &["o"], usize::MAX)
+    let side = JoinSide::new(side.to_vec());
+    let nulls = || side.null_columns();
+    hash_join(rows, &side, &nulls, &join, &keys, &["o"], usize::MAX)
 }
 
 /// `(row id, joined id)` of each output row.
@@ -159,7 +161,9 @@ fn a_self_join_reads_its_alias_as_the_joined_side() {
 fn the_row_budget_bounds_the_output() {
     let join = join_of(&ON_HANDLE.replace("JOIN", "FULL JOIN"));
     let keys = JoinKeys::of(&join).expect("test: keys");
-    let rows = hash_join(orders(), &customers(), &join, &keys, &["o"], 1);
+    let side = JoinSide::new(customers());
+    let nulls = || side.null_columns();
+    let rows = hash_join(orders(), &side, &nulls, &join, &keys, &["o"], 1);
     assert_eq!(pairs(&rows), [(1, Some(10))]);
 }
 
@@ -223,4 +227,19 @@ fn nested_keys_keep_unequal_numbers_apart() {
     let side = [customer(10, json!({"v": {"a": [1.5]}}))];
     let sql = "SELECT * FROM o JOIN c ON o.v = c.v";
     assert_eq!(pairs(&run(sql, rows, &side)), []);
+}
+
+/// Each row's matches, then the unmatched points, come by ascending point id,
+/// whatever order the joined points were read in.
+#[test]
+fn joined_points_come_by_ascending_id() {
+    let mut side = customers();
+    side.push(customer(4, json!({"handle": "bea"})));
+    side.reverse();
+    side.swap(0, 2);
+    let sql = ON_HANDLE.replace("JOIN", "RIGHT JOIN");
+    assert_eq!(
+        pairs(&run(&sql, orders(), &side)),
+        [(1, Some(10)), (1, Some(11)), (4, Some(4)), (12, Some(12))]
+    );
 }

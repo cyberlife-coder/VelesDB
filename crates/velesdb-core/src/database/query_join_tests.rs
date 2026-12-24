@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::point::Point;
+use crate::velesql::JoinSide;
 use crate::DistanceMetric;
 use tempfile::tempdir;
 
@@ -29,13 +30,13 @@ fn upsert_order(db: &Database, id: u64, sku: &str) {
     .unwrap();
 }
 
-fn cached_store(db: &Database) -> std::sync::Arc<Vec<Point>> {
+fn cached_store(db: &Database) -> std::sync::Arc<JoinSide> {
     let coll = db.resolve_collection("orders").unwrap();
     db.cached_join_points("orders", &coll)
 }
 
-fn ids(points: &[Point]) -> Vec<u64> {
-    points.iter().map(|p| p.id).collect()
+fn ids(side: &JoinSide) -> Vec<u64> {
+    side.points().iter().map(|p| p.id).collect()
 }
 
 #[test]
@@ -384,11 +385,11 @@ fn indexed_left_join_keeps_unmatched_left_rows() {
         "SELECT * FROM products LEFT JOIN inventory ON inventory.sku = products.sku LIMIT 10",
     )
     .unwrap();
-    // Two matches for "a" plus the bare unmatched "zz" row.
+    // Two matches for "a", then "zz" without one: every inventory column null.
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|r| {
         let p = r.point.payload.as_ref().unwrap();
-        p.get("sku").and_then(|v| v.as_str()) == Some("zz") && p.get("wh").is_none()
+        p["products"]["sku"] == "zz" && ["sku", "wh"].iter().all(|c| p[c].is_null())
     }));
 }
 

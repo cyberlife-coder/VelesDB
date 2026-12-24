@@ -8,16 +8,18 @@
 //! nothing. Each match is one row ([`merge_side`]); INNER keeps the matches,
 //! LEFT adds each row without one — every column the joined collection has
 //! (`id` included) `null`, flat and under its alias — RIGHT adds each point
-//! without one, FULL adds both. Rows come out in base order, each row's matches in the joined
-//! collection's order, then the unmatched points in that order.
+//! without one, FULL adds both. Rows come out in base order, each row's matches
+//! by ascending point id, then the unmatched points by ascending id, whatever
+//! way the points were read ([`JoinSide`]).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::sync::OnceLock;
 
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde_json::{Map, Value};
 
 use super::ast::{ColumnRef, JoinClause, JoinCondition, JoinType};
-use super::group_key::normalise;
+use super::group_key::{normalise, NumberKey};
 use super::join_row::{merge_side, side_alias};
 use super::json_path::payload_path;
 use crate::point::{Point, SearchResult};
@@ -60,6 +62,57 @@ impl JoinKeys {
             _ => None,
         }
     }
+
+    /// `row`'s value of the base key: `alias.column` read under that side when
+    /// the row carries the side (absent there, no value: another side's field
+    /// of that name never stands in), else the row's own column (`id` is its
+    /// point id).
+    pub(crate) fn base_value<'r>(&self, row: &'r SearchResult) -> Option<Cow<'r, Value>> {
+        let payload = row.point.payload.as_ref();
+        let side = self
+            .base
+            .table
+            .as_deref()
+            .and_then(|table| payload.and_then(|p| p.get(table)))
+            .filter(|side| side.is_object());
+        if side.is_none() && self.base.column == "id" {
+            return Some(Cow::Owned(Value::from(row.point.id)));
+        }
+        payload_path(side.or(payload)?, &self.base.column).map(Cow::Borrowed)
+    }
+}
+
+/// The joined collection's points as a JOIN reads them: by ascending id, the
+/// order [`hash_join`] emits them in.
+#[derive(Debug)]
+pub struct JoinSide {
+    points: Vec<Point>,
+    null_columns: OnceLock<Map<String, Value>>,
+}
+
+impl JoinSide {
+    /// `points`, read in any order; those already ascending are not moved.
+    #[must_use]
+    pub fn new(mut points: Vec<Point>) -> Self {
+        points.sort_by_key(|point| point.id);
+        Self {
+            points,
+            null_columns: OnceLock::new(),
+        }
+    }
+
+    /// The points, by ascending id.
+    #[must_use]
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Every column a point has, and `id`, each `null`, in name order: what a
+    /// LEFT or FULL row without a match carries. Listed on the first use.
+    #[must_use]
+    pub fn null_columns(&self) -> &Map<String, Value> {
+        self.null_columns.get_or_init(|| null_fields(&self.points))
+    }
 }
 
 /// `(joined side, base side)` of an `ON` equality.
@@ -81,31 +134,36 @@ fn orient<'c>(condition: &'c JoinCondition, join: &JoinClause) -> (&'c ColumnRef
     (&condition.right, &condition.left)
 }
 
-/// `rows` joined with the joined collection's `side` points by `keys`, as
-/// `join`'s type keeps them, at most `row_budget` rows. `prior_aliases`
-/// names the sides `rows` already carry: a RIGHT or FULL row without a base
-/// match carries each with a `null` id, so `WHERE o.id IS NULL` finds it.
+/// `rows` joined with the joined collection's points by `keys`, as `join`'s
+/// type keeps them, at most `row_budget` rows. `side` holds at least the
+/// points that match a row, and every point for a RIGHT or FULL join;
+/// `null_columns` gives the whole collection's
+/// ([`JoinSide::null_columns`]), asked for only when a row kept without a
+/// match needs them. `prior_aliases` names the sides `rows` already carry: a
+/// RIGHT or FULL row without a base match carries each with a `null` id, so
+/// `WHERE o.id IS NULL` finds it.
 #[must_use]
-pub fn hash_join(
+pub fn hash_join<'s>(
     rows: Vec<SearchResult>,
-    side: &[Point],
+    side: &JoinSide,
+    null_columns: &dyn Fn() -> &'s Map<String, Value>,
     join: &JoinClause,
     keys: &JoinKeys,
     prior_aliases: &[&str],
     row_budget: usize,
 ) -> Vec<SearchResult> {
-    let index = side_index(side, &keys.side);
+    let index = SideIndex::new(&side.points, &keys.side);
     let alias = side_alias(join.alias.as_deref(), &join.table);
-    let mut join_out = JoinOutput::new(side, alias, prior_aliases);
+    let mut join_out = JoinOutput::new(&side.points, alias, prior_aliases);
     let keeps_unmatched_rows = matches!(join.join_type, JoinType::Left | JoinType::Full);
     for row in rows {
         if join_out.rows.len() >= row_budget {
             return join_out.rows;
         }
-        let hits = base_key(&row, &keys.base).and_then(|key| index.get(&key));
-        match hits {
-            Some(hits) => join_out.emit_matches(row, hits, row_budget),
-            None if keeps_unmatched_rows => join_out.emit_unmatched_row(row),
+        let first = keys.base_value(&row).and_then(|value| index.first(&value));
+        match first {
+            Some(first) => join_out.emit_matches(row, first, &index, row_budget),
+            None if keeps_unmatched_rows => join_out.emit_unmatched_row(row, null_columns()),
             None => {}
         }
     }
@@ -123,9 +181,6 @@ struct JoinOutput<'a> {
     prior_aliases: &'a [&'a str],
     matched: Vec<bool>,
     rows: Vec<SearchResult>,
-    /// The joined collection's columns, each `null`: what a row without a
-    /// match carries for that side, built on its first use.
-    null_fields: Option<Map<String, Value>>,
 }
 
 impl<'a> JoinOutput<'a> {
@@ -136,21 +191,24 @@ impl<'a> JoinOutput<'a> {
             prior_aliases,
             matched: vec![false; side.len()],
             rows: Vec::new(),
-            null_fields: None,
         }
     }
 
-    /// One row per match of `row`, the last match taking `row` itself.
-    fn emit_matches(&mut self, row: SearchResult, hits: &[usize], row_budget: usize) {
-        let room = row_budget.saturating_sub(self.rows.len());
-        let hits = &hits[..hits.len().min(room)];
-        let Some((&last, rest)) = hits.split_last() else {
-            return;
-        };
-        for &at in rest {
+    /// One row per match of `row`, from the `first`, the last taking `row`
+    /// itself. There is room for one at least.
+    fn emit_matches(
+        &mut self,
+        row: SearchResult,
+        first: usize,
+        index: &SideIndex<'_>,
+        row_budget: usize,
+    ) {
+        let mut at = first;
+        while let Some(next) = index.next[at].filter(|_| self.rows.len() + 1 < row_budget) {
             self.emit_match(row.clone(), at);
+            at = next;
         }
-        self.emit_match(row, last);
+        self.emit_match(row, at);
     }
 
     fn emit_match(&mut self, mut row: SearchResult, at: usize) {
@@ -168,9 +226,7 @@ impl<'a> JoinOutput<'a> {
 
     /// A LEFT or FULL row without a match: every column of the joined
     /// collection, its `id` included, is `null`.
-    fn emit_unmatched_row(&mut self, mut row: SearchResult) {
-        let side = self.side;
-        let nulls = self.null_fields.get_or_insert_with(|| null_fields(side));
+    fn emit_unmatched_row(&mut self, mut row: SearchResult, nulls: &Map<String, Value>) {
         row.point.payload = Some(merge_side(
             row.point.payload.take(),
             self.alias,
@@ -208,51 +264,61 @@ impl<'a> JoinOutput<'a> {
     }
 }
 
-/// The joined points by join key, each key's points in collection order.
-fn side_index(side: &[Point], column: &str) -> HashMap<String, Vec<usize>> {
-    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
-    for (at, point) in side.iter().enumerate() {
-        let value = if column == "id" {
-            Some(Cow::Owned(Value::from(point.id)))
-        } else {
-            point
-                .payload
-                .as_ref()
-                .and_then(|payload| payload_path(payload, column))
-                .map(Cow::Borrowed)
-        };
-        if let Some(key) = value.and_then(|v| join_key(&v)) {
-            index.entry(key).or_default().push(at);
+/// The joined points by join key, as positions in the side.
+struct SideIndex<'a> {
+    /// The first point of each key.
+    first: FxHashMap<JoinKey<'a>, usize>,
+    /// For each point, the next one of its key.
+    next: Vec<Option<usize>>,
+}
+
+impl<'a> SideIndex<'a> {
+    /// Read from the last point, so that each key's chain is in side order.
+    fn new(side: &'a [Point], column: &str) -> Self {
+        let mut first = FxHashMap::with_capacity_and_hasher(side.len(), FxBuildHasher);
+        let mut next = vec![None; side.len()];
+        for (at, point) in side.iter().enumerate().rev() {
+            if let Some(key) = JoinKey::of_point(point, column) {
+                next[at] = first.insert(key, at);
+            }
+        }
+        Self { first, next }
+    }
+
+    /// The first point `value` matches.
+    fn first(&self, value: &Value) -> Option<usize> {
+        self.first.get(&JoinKey::of(value)?).copied()
+    }
+}
+
+/// A join value as the index keys it: one key for the values a WHERE `=`
+/// finds equal.
+#[derive(PartialEq, Eq, Hash)]
+enum JoinKey<'a> {
+    Number(NumberKey),
+    Text(&'a str),
+    /// A boolean, an array or an object, spelled by [`canonical`].
+    Spelled(String),
+}
+
+impl<'a> JoinKey<'a> {
+    /// None for `NULL`, which matches nothing.
+    fn of(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::Null => None,
+            Value::Number(number) => Some(Self::Number(NumberKey::of(number))),
+            Value::String(text) => Some(Self::Text(text)),
+            other => Some(Self::Spelled(canonical(other.clone()).to_string())),
         }
     }
-    index
-}
 
-/// A row's base-side join key: `alias.column` read under that side when the
-/// row carries the side (absent there, no key: another side's field of that
-/// name never stands in), else the row's own column (`id` is its point id).
-fn base_key(row: &SearchResult, column: &ColumnRef) -> Option<String> {
-    let payload = row.point.payload.as_ref();
-    let side = column
-        .table
-        .as_deref()
-        .and_then(|table| payload.and_then(|p| p.get(table)))
-        .filter(|side| side.is_object());
-    if let Some(side) = side {
-        return payload_path(side, &column.column).and_then(join_key);
+    /// The key of `column` of a joined point; `id` is its point id.
+    fn of_point(point: &'a Point, column: &str) -> Option<Self> {
+        if column == "id" {
+            return Some(Self::Number(NumberKey::of(&point.id.into())));
+        }
+        Self::of(payload_path(point.payload.as_ref()?, column)?)
     }
-    if column.column == "id" {
-        return join_key(&Value::from(row.point.id));
-    }
-    payload
-        .and_then(|p| payload_path(p, &column.column))
-        .and_then(join_key)
-}
-
-/// The hash key of a join value: one key for values a WHERE `=` finds
-/// equal; none for `NULL`, which matches nothing.
-fn join_key(value: &Value) -> Option<String> {
-    (!value.is_null()).then(|| canonical(value.clone()).to_string())
 }
 
 /// `value` spelled one way for every value WHERE `=` finds equal to it: every
@@ -272,7 +338,7 @@ fn canonical(value: Value) -> Value {
     }
 }
 
-/// Every column a joined point has, and `id`, each `null`, in name order.
+/// The columns of [`JoinSide::null_columns`].
 fn null_fields(side: &[Point]) -> Map<String, Value> {
     let mut columns: std::collections::BTreeSet<&str> = std::collections::BTreeSet::from(["id"]);
     for point in side {

@@ -12,7 +12,7 @@
 
 use velesdb_core::point::{Point, SearchResult};
 use velesdb_core::velesql::{
-    base_side, hash_join, scope_base, side_alias, JoinKeys, SelectStatement,
+    base_side, hash_join, scope_base, side_alias, JoinKeys, JoinSide, SelectStatement,
 };
 
 use crate::database::DatabaseInner;
@@ -42,11 +42,12 @@ pub(crate) fn joined_rows(
     for join in &stmt.joins {
         let keys =
             JoinKeys::of(join).ok_or_else(|| velesdb_core::Error::join_without_key(&join.table))?;
-        let side: Vec<Point> = scan_all(db, &join.table, None, params)?
+        let points = scan_all(db, &join.table, None, params)?
             .into_iter()
-            .map(|row| Point::metadata_only(row.id, row.payload.unwrap_or_default()))
-            .collect();
-        rows = hash_join(rows, &side, join, &keys, &prior_aliases, usize::MAX);
+            .map(|row| Point::metadata_only(row.id, row.payload.unwrap_or_default()));
+        let side = JoinSide::new(points.collect());
+        let nulls = || side.null_columns();
+        rows = hash_join(rows, &side, &nulls, join, &keys, &prior_aliases, usize::MAX);
         prior_aliases.push(side_alias(join.alias.as_deref(), &join.table));
     }
     held_rows(rows, stmt, params)

@@ -399,8 +399,8 @@ pub(super) struct JoinStep<'a> {
     pub(super) row_budget: usize,
     /// The sides the rows already carry, the FROM side first.
     pub(super) prior_aliases: &'a [&'a str],
-    /// Whether an earlier join of the chain was RIGHT or FULL: its rows for
-    /// unmatched points carry the joined point's id, not a base id.
+    /// Whether an earlier join of the chain was RIGHT or FULL, and so gave a
+    /// row for each point of its side.
     pub(super) after_outer_join: bool,
 }
 

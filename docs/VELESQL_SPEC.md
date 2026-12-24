@@ -352,8 +352,8 @@ FROM <table1> [[AS] <alias1>]
 > them equal (`1` and `1.0` are one number, `"1"` is not); `NULL` or an
 > absent value matches nothing. Every engine runs one algorithm,
 > `velesql::hash_join`, core and WASM alike. An INNER or LEFT join on `id`
-> or on a column with a secondary index takes a shortcut (see *JOIN
-> Optimizations*) that returns the same rows.
+> or on a column with a secondary index only reads fewer points for it (see
+> *JOIN Optimizations*).
 >
 > A JOIN's `ON` is oriented by which side names the joined collection: its
 > alias first, then its table name, so a self-join written
@@ -406,6 +406,11 @@ once for the whole statement (`velesql::resolve_names`, core and WASM):
   it spells — `meta.lang` reads a nested field, and `zz.cat` a `cat` nested
   under `zz`, `null` in a row without one — except in a JOIN's text `MATCH`,
   where it is refused (`VELES-010`).
+
+Without an ORDER BY, joined rows come in the order of the FROM rows, a row's
+matches by ascending point id, then a RIGHT or FULL join's points without a
+match by ascending id: the same rows under a LIMIT on every engine, with or
+without an index.
 
 As in SQL, WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and
 LIMIT (10 by default) apply to them, and an aggregate groups them. A search of
@@ -508,7 +513,7 @@ field under another name.
 
 ### JOIN Optimizations (v1.12+)
 
-The query engine automatically applies two optimizations to cross-collection JOINs:
+The query engine automatically chooses which points of a joined collection a JOIN reads:
 
 **Filter Pushdown**: WHERE conditions that reference only one INNER-joined table (using qualified column names like `inventory.price > 100`) are also pushed down and evaluated before the joined collection's points are read into the join. This reduces memory usage and I/O for large joined collections; the condition is still evaluated on the joined row.
 
@@ -521,7 +526,7 @@ WHERE inventory.stock > 0
 
 **Lookup Join**: When an INNER or LEFT JOIN condition references the primary key (`id`) on both sides, the base side's `id` being the FROM row's own, and no pushdown filters apply, the engine uses direct `collection.get()` lookups instead of reading the whole joined collection, achieving O(K) instead of O(N) retrieval.
 
-**Indexed Join**: When the join-side column carries a secondary index (and the join is INNER or LEFT, with no pushdown filters), the engine resolves matches through the index — `secondary_index_lookup` per distinct key — instead of reading the whole joined collection, and emits one merged row per indexed match. Every other join reads the joined collection's points (cached while the collection is unchanged) into `velesql::hash_join`.
+**Indexed Join**: When the join-side column carries a secondary index (and the join is INNER or LEFT, with no pushdown filters), the engine reads only the points the index holds for the rows' keys — one lookup per distinct key — instead of the whole joined collection. Every other join reads the joined collection's points, cached while the collection is unchanged. So does a LEFT JOIN by lookup or index that has a row without a match, for the columns that row carries as `NULL`.
 
 ```sql
 -- Uses optimized lookup path (both sides reference id)
@@ -529,7 +534,7 @@ SELECT * FROM products
 JOIN inventory ON products.id = inventory.id
 ```
 
-Both optimizations are transparent and produce identical results to the non-optimized path.
+Whichever points are read, `velesql::hash_join` matches, merges and orders them, so the rows are those of a join that reads every point.
 
 ---
 

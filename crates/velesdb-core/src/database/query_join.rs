@@ -1,8 +1,16 @@
-//! JOIN execution strategies: the lookup and index shortcuts, the generic
-//! hash join.
+//! Which points of a joined collection a JOIN reads — those its rows' keys
+//! name, or all of them, cached — for `velesql::hash_join`, which joins them.
 
+use std::cell::LazyCell;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::collection::Collection;
+use crate::index::JsonValue;
+use crate::velesql::{JoinClause, JoinKeys, JoinSide};
 use crate::{Error, Result, SearchResult};
 
+use super::query_engine_join::JoinStep;
 use super::Database;
 
 /// One cached joined collection's points, with the counters they were read
@@ -13,173 +21,33 @@ pub(super) struct JoinStoreEntry {
     /// `(schema_version, write_generation)` read *before* the points were
     /// read, so a mutation racing the read can only make the entry look stale.
     stamp: (u64, u64),
-    /// The shared points, cloned out cheaply per query.
-    points: std::sync::Arc<Vec<crate::Point>>,
+    /// The shared points, with the null columns they give an unmatched row,
+    /// cloned out cheaply per query.
+    side: Arc<JoinSide>,
 }
 
 impl Database {
-    /// Whether the join is `ON base.id = side.id` with the base id read on
-    /// the FROM side (the row's own point id), so the lookup path can fetch
-    /// the side's points by the rows' ids directly.
-    pub(super) fn is_lookup_join_eligible(
-        join: &crate::velesql::JoinClause,
-        prior_aliases: &[&str],
-    ) -> bool {
-        if join.condition.is_none() {
-            return false;
-        }
-        let Some(keys) = crate::velesql::JoinKeys::of(join) else {
-            return false;
-        };
-        let base_on_from = keys
-            .base
-            .table
-            .as_deref()
-            .is_none_or(|t| prior_aliases.first() == Some(&t));
-        keys.side == "id" && keys.base.column == "id" && base_on_from
-    }
-
-    /// Performs a lookup join by extracting keys from left-side results
-    /// and retrieving matching points directly from the collection.
-    ///
-    /// This avoids building a full `ColumnStore` when the join key is the primary key.
-    pub(super) fn execute_lookup_join(
-        results: Vec<SearchResult>,
-        join: &crate::velesql::JoinClause,
-        collection: &crate::collection::Collection,
-        prior_aliases: &[&str],
-    ) -> Vec<SearchResult> {
-        let unique_ids: Vec<u64> = results
-            .iter()
-            .map(|r| r.point.id)
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        // The side's rows, as a SELECT of it reads them (a graph's
-        // payload-only nodes included).
-        let fetched = collection.get(&unique_ids);
-        let point_map: std::collections::HashMap<u64, crate::Point> =
-            fetched.into_iter().flatten().map(|p| (p.id, p)).collect();
-
-        let alias = crate::velesql::side_alias(join.alias.as_deref(), &join.table);
-        let mut output = Vec::with_capacity(results.len());
-        for left in results {
-            if let Some(right_point) = point_map.get(&left.point.id) {
-                let score = left.score;
-                let merged =
-                    Self::merge_payloads_owned(left.point, right_point, alias, prior_aliases);
-                output.push(SearchResult::new(merged, score));
-            } else if matches!(join.join_type, crate::velesql::JoinType::Left) {
-                output.push(Self::unmatched_left(left, alias, prior_aliases));
-            }
-        }
-        output
-    }
-
-    /// Merges payloads from left and right points into a single point.
-    ///
-    /// Borrowing variant for callers that emit several rows from one left
-    /// point (the indexed 1:N path); the by-value twin below moves the left
-    /// point — vector included — instead of cloning it.
-    pub(super) fn merge_payloads(
-        left: &crate::Point,
-        right: &crate::Point,
-        alias: &str,
-        prior_aliases: &[&str],
-    ) -> crate::Point {
-        Self::merge_payloads_owned(left.clone(), right, alias, prior_aliases)
-    }
-
-    /// By-value twin of [`Self::merge_payloads`]: consumes the left point so
-    /// its vector is moved, not copied.
-    pub(super) fn merge_payloads_owned(
-        mut left: crate::Point,
-        right: &crate::Point,
-        alias: &str,
-        prior_aliases: &[&str],
-    ) -> crate::Point {
-        let empty = serde_json::Map::new();
-        let fields = right
-            .payload
-            .as_ref()
-            .and_then(|p| p.as_object())
-            .unwrap_or(&empty);
-        left.payload = Some(crate::velesql::merge_side(
-            left.payload.take(),
-            alias,
-            prior_aliases,
-            fields,
-            Some(right.id),
-        ));
-        left
-    }
-
-    /// A LEFT JOIN row whose join side found no match: the alias carries a
-    /// `null` id (`velesql::merge_side`).
-    pub(super) fn unmatched_left(
-        mut left: SearchResult,
-        alias: &str,
-        prior_aliases: &[&str],
-    ) -> SearchResult {
-        left.point.payload = Some(crate::velesql::merge_side(
-            left.point.payload.take(),
-            alias,
-            prior_aliases,
-            &serde_json::Map::new(),
-            None,
-        ));
-        left
-    }
-
-    /// Executes a single JOIN using the optimal strategy: lookup, filtered, or full.
-    ///
-    /// `row_budget` bounds how many joined rows are materialized (the query's
-    /// effective `LIMIT + OFFSET`), preventing OOM on RIGHT/FULL joins over large
-    /// stores. It never drops rows within the requested window.
-    /// `results` joined with `join`'s collection, on any column and for
-    /// every join type, through [`crate::velesql::hash_join`]. An INNER or
-    /// LEFT join on `id` or on an indexed column, with nothing pushed to its
-    /// side, takes the lookup or index shortcut instead, which answers it
-    /// without reading the whole side. RIGHT and FULL need every point of the
-    /// side, so they never do; nor does a join after one, whose rows for
-    /// unmatched points carry no base id, nor an index join whose base keys
-    /// include an array or object, which the index does not key.
+    /// `results` joined with `join`'s collection, on any column and for every
+    /// join type, by [`hash_join`](crate::velesql::hash_join), at most
+    /// `step.row_budget` rows. The joined points are the whole side, or, where
+    /// the rows' keys alone name them ([`Self::matching_ids`]), those: the
+    /// rows are the same, as the whole side is then read only for the null
+    /// columns of a LEFT row without a match.
     pub(super) fn execute_single_join(
         &self,
         results: Vec<SearchResult>,
-        join: &crate::velesql::JoinClause,
-        step: &super::query_engine_join::JoinStep<'_>,
+        join: &JoinClause,
+        step: &JoinStep<'_>,
     ) -> Result<Vec<SearchResult>> {
-        use crate::velesql::JoinType;
-        let join_collection = self.resolve_collection(&join.table)?;
-        let shortcut = step.pushed.is_empty()
-            && !step.after_outer_join
-            && matches!(join.join_type, JoinType::Inner | JoinType::Left);
-        if shortcut && Self::is_lookup_join_eligible(join, step.prior_aliases) {
-            return Ok(Self::execute_lookup_join(
-                results,
-                join,
-                &join_collection,
-                step.prior_aliases,
-            ));
-        }
-        if shortcut
-            && Self::indexed_join_eligible(join, &join_collection)
-            && Self::base_keys_are_scalar(&results, join)
-        {
-            return Ok(Self::execute_indexed_join(
-                results,
-                join,
-                &join_collection,
-                step,
-            ));
-        }
-        let keys = crate::velesql::JoinKeys::of(join)
-            .ok_or_else(|| Error::join_without_key(&join.table))?;
-        let side = self.join_side_points(&join.table, &join_collection, step.pushed);
+        let collection = self.resolve_collection(&join.table)?;
+        let keys = JoinKeys::of(join).ok_or_else(|| Error::join_without_key(&join.table))?;
+        let whole = LazyCell::new(|| self.join_side_points(&join.table, &collection, step.pushed));
+        let matching = Self::matching_ids(&results, join, &keys, step, &collection)
+            .map(|ids| JoinSide::new(collection.get(&ids).into_iter().flatten().collect()));
         Ok(crate::velesql::hash_join(
             results,
-            &side,
+            matching.as_ref().unwrap_or_else(|| &whole),
+            &|| whole.null_columns(),
             join,
             &keys,
             step.prior_aliases,
@@ -187,232 +55,80 @@ impl Database {
         ))
     }
 
-    /// Whether every row's base value for the indexed join is a scalar (or
-    /// absent): the secondary index keys strings, numbers and booleans only.
-    fn base_keys_are_scalar(results: &[SearchResult], join: &crate::velesql::JoinClause) -> bool {
-        let Some(condition) = crate::collection::search::query::join::resolve_join_condition(join)
-        else {
-            return false;
+    /// The ids of the joined points that can match a row of `rows`, ascending,
+    /// when the rows' keys tell them without reading the side: the keys
+    /// themselves for the FROM row's `id` joined on `id`, else a lookup per
+    /// distinct key in the joined column's secondary index. `None` reads the
+    /// whole side: for a RIGHT or FULL join, which keeps the points without a
+    /// match, for a join after one, which has a row for each point of that
+    /// side, and for a side a pushed predicate filters.
+    fn matching_ids(
+        rows: &[SearchResult],
+        join: &JoinClause,
+        keys: &JoinKeys,
+        step: &JoinStep<'_>,
+        collection: &Collection,
+    ) -> Option<Vec<u64>> {
+        if !step.pushed.is_empty() || step.after_outer_join || join.keeps_unmatched_side_rows() {
+            return None;
+        }
+        let mut ids = if keys.side == "id" {
+            Self::ids_named(rows, keys, step.prior_aliases)?
+        } else {
+            Self::ids_indexed(rows, keys, collection)?
         };
-        results.iter().all(|row| {
-            Self::left_join_value(row, &condition.right.column)
-                .is_none_or(|value| !value.is_array() && !value.is_object())
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+
+    /// The ids `rows`' keys are, when the base key is the FROM row's `id`.
+    fn ids_named(
+        rows: &[SearchResult],
+        keys: &JoinKeys,
+        prior_aliases: &[&str],
+    ) -> Option<Vec<u64>> {
+        let side = keys.base.table.as_deref();
+        let of_from = side.is_none_or(|side| prior_aliases.first() == Some(&side));
+        (of_from && keys.base.column == "id").then(|| {
+            rows.iter()
+                .filter_map(|row| keys.base_value(row)?.as_u64())
+                .collect()
         })
     }
 
-    /// Answers an Inner/Left JOIN from a secondary index on the join-side
-    /// column, avoiding the per-query `ColumnStore` materialization.
-    ///
-    /// Eligibility mirrors the pre-grouped shape: Right/Full joins need the
-    /// unmatched join-side rows only a full enumeration can produce, `id` is
-    /// already served by the lookup fast path, and a column that is neither
-    /// `id` nor indexed falls through to the `ColumnStore` path.
-    fn indexed_join_eligible(
-        join: &crate::velesql::JoinClause,
-        collection: &crate::collection::Collection,
-    ) -> bool {
-        use crate::velesql::JoinType;
-        if !matches!(join.join_type, JoinType::Inner | JoinType::Left) {
-            return false;
+    /// The ids the joined column's secondary index holds for `rows`' keys: at
+    /// least those that match, as the index keys a number by its `f64`, which
+    /// two integers past 2^53 may share, and still names an expired point.
+    /// `None` when no index answers for the column — it keys a field by its
+    /// literal name, never a dotted path — or for a key, as it keys no array
+    /// or object.
+    fn ids_indexed(
+        rows: &[SearchResult],
+        keys: &JoinKeys,
+        collection: &Collection,
+    ) -> Option<Vec<u64>> {
+        if keys.side.contains('.') || !collection.indexed_field_names().contains(&keys.side) {
+            return None;
         }
-        let Some(condition) = crate::collection::search::query::join::resolve_join_condition(join)
-        else {
-            return false;
-        };
-        let index_column = &condition.left.column;
-        index_column != "id" && collection.indexed_field_names().contains(index_column)
-    }
-
-    /// Build side of the indexed join: one `secondary_index_lookup` per
-    /// DISTINCT key, then one batched hydration over the deduplicated match
-    /// ids — the hash-join build the per-left-row shape never had.
-    #[allow(clippy::type_complexity)] // Reason: internal pair of build-side maps, named at the single call site
-    fn indexed_join_build_side(
-        collection: &crate::collection::Collection,
-        keys: &[Option<crate::index::JsonValue>],
-        index_column: &str,
-    ) -> (
-        std::collections::BTreeMap<crate::index::JsonValue, Vec<u64>>,
-        std::collections::HashMap<u64, crate::Point>,
-    ) {
-        let mut key_matches: std::collections::BTreeMap<crate::index::JsonValue, Vec<u64>> =
-            std::collections::BTreeMap::new();
-        for key in keys.iter().flatten() {
-            if !key_matches.contains_key(key) {
-                let ids = collection
-                    .secondary_index_lookup(index_column, key)
-                    .unwrap_or_default();
-                key_matches.insert(key.clone(), ids);
-            }
-        }
-        let all_ids: Vec<u64> = {
-            let mut seen = std::collections::HashSet::new();
-            key_matches
-                .values()
-                .flatten()
-                .copied()
-                .filter(|id| seen.insert(*id))
-                .collect()
-        };
-        let point_map: std::collections::HashMap<u64, crate::Point> = collection
-            .get(&all_ids)
-            .into_iter()
-            .flatten()
-            .map(|p| (p.id, p))
-            .collect();
-        (key_matches, point_map)
-    }
-
-    /// Executes the indexed non-PK join in three grouped phases.
-    ///
-    /// The per-left-row shape issued one `secondary_index_lookup` and one
-    /// storage `get` PER LEFT ROW, re-hydrating the same join-side points
-    /// once per left row sharing a key (10k left rows on one hot key = 10k
-    /// identical fetches). Phases: (1) resolve each left row's join key
-    /// once; (2) one index lookup per DISTINCT key and one batched
-    /// hydration over the deduplicated match ids — a proper hash-join build
-    /// side; (3) emit, moving each left row into its final match and
-    /// cloning only for the extra rows of a 1:N key.
-    fn execute_indexed_join(
-        results: Vec<SearchResult>,
-        join: &crate::velesql::JoinClause,
-        collection: &crate::collection::Collection,
-        step: &super::query_engine_join::JoinStep<'_>,
-    ) -> Vec<SearchResult> {
-        // Eligibility was checked by `indexed_join_eligible`.
-        let Some(condition) = crate::collection::search::query::join::resolve_join_condition(join)
-        else {
-            return Vec::new();
-        };
-        let index_column = &condition.left.column;
-        let source_column = &condition.right.column;
-        let alias = crate::velesql::side_alias(join.alias.as_deref(), &join.table);
-
-        // Phase 1: one key per left row (same payload->key conversion as
-        // index maintenance); `id` is the point id, as in every clause.
-        let values: Vec<Option<serde_json::Value>> = results
+        let distinct = rows
             .iter()
-            .map(|left| Self::left_join_value(left, source_column))
-            .collect();
-        let keys: Vec<Option<crate::index::JsonValue>> = values
-            .iter()
-            .map(|value| value.as_ref().and_then(crate::index::JsonValue::from_json))
-            .collect();
-
-        // Phase 2: build side — one lookup per distinct key, one batched get.
-        let (key_matches, point_map) =
-            Self::indexed_join_build_side(collection, &keys, index_column);
-
-        // Phase 3: emit — one merged row per (left row, match), budget-bounded.
-        let mut output = Vec::new();
-        for ((left, key), value) in results.into_iter().zip(keys).zip(&values) {
-            if output.len() >= step.row_budget {
-                break;
-            }
-            let candidates = key.as_ref().and_then(|k| key_matches.get(k));
-            let match_ids =
-                Self::exact_matches(candidates, &point_map, index_column, value.as_ref());
-            if match_ids.is_empty() {
-                if matches!(join.join_type, crate::velesql::JoinType::Left) {
-                    output.push(Self::unmatched_left(left, alias, step.prior_aliases));
-                }
-                continue;
-            }
-            Self::emit_indexed_rows(left, &match_ids, &point_map, alias, step, &mut output);
-        }
-        output
+            .filter_map(|row| keys.base_value(row).filter(|value| !value.is_null()))
+            .map(|value| JsonValue::from_json(&value))
+            .collect::<Option<HashSet<_>>>()?;
+        let held = |key: &JsonValue| collection.secondary_index_lookup(&keys.side, key);
+        Some(distinct.iter().filter_map(held).flatten().collect())
     }
 
-    /// A left row's join value: its point id for `id`, as in every clause,
-    /// else its payload field.
-    fn left_join_value(left: &SearchResult, column: &str) -> Option<serde_json::Value> {
-        if column == "id" {
-            return Some(serde_json::Value::from(left.point.id));
-        }
-        left.point.payload.as_ref()?.get(column).cloned()
-    }
-
-    /// The index's candidates for a left `value`, kept only where the join
-    /// side holds exactly that value. The index keys numbers by `f64`, so for
-    /// an integer at or past 2^53 its bucket also holds a neighbour's rows,
-    /// which the join must not pair; any other value's bucket is exact.
-    fn exact_matches<'a>(
-        candidates: Option<&'a Vec<u64>>,
-        point_map: &std::collections::HashMap<u64, crate::Point>,
-        index_column: &str,
-        value: Option<&serde_json::Value>,
-    ) -> std::borrow::Cow<'a, [u64]> {
-        let (Some(candidates), Some(value)) = (candidates, value) else {
-            return std::borrow::Cow::Borrowed(&[]);
-        };
-        if crate::filter::exact_as_f64(value) {
-            return std::borrow::Cow::Borrowed(candidates);
-        }
-        candidates
-            .iter()
-            .copied()
-            .filter(|id| {
-                point_map
-                    .get(id)
-                    .and_then(|right| right.payload.as_ref()?.get(index_column))
-                    .is_some_and(|held| same_number(held, value))
-            })
-            .collect::<Vec<u64>>()
-            .into()
-    }
-
-    /// Emits the merged rows of one left row's match list, budget-bounded.
-    ///
-    /// The final row of a key takes the left point by move — the 1:1 common
-    /// case therefore never clones the vector. A match list whose ids all
-    /// failed to hydrate emits nothing, exactly as the per-row `get` loop
-    /// behaved.
-    fn emit_indexed_rows(
-        left: SearchResult,
-        match_ids: &[u64],
-        point_map: &std::collections::HashMap<u64, crate::Point>,
-        alias: &str,
-        step: &super::query_engine_join::JoinStep<'_>,
-        output: &mut Vec<SearchResult>,
-    ) {
-        let rights: Vec<&crate::Point> = match_ids
-            .iter()
-            .filter_map(|id| point_map.get(id))
-            .collect();
-        let Some((last_right, head_rights)) = rights.split_last() else {
-            return;
-        };
-        let score = left.score;
-        for right_point in head_rights {
-            if output.len() >= step.row_budget {
-                return;
-            }
-            output.push(SearchResult::new(
-                Self::merge_payloads(&left.point, right_point, alias, step.prior_aliases),
-                score,
-            ));
-        }
-        if output.len() < step.row_budget {
-            output.push(SearchResult::new(
-                Self::merge_payloads_owned(left.point, last_right, alias, step.prior_aliases),
-                score,
-            ));
-        }
-    }
-
-    /// Returns the JOIN-side `ColumnStore` for `collection`, rebuilding only
-    /// when the collection changed since the cached copy was built.
+    /// Every live point of `collection`, read again only when the collection
+    /// changed since the cached copy was read.
     ///
     /// The `(schema_version, write_generation)` stamp is read *before* the
-    /// build: a mutation racing the build can only make the cached entry look
-    /// older than it is, forcing a rebuild on the next query — never a stale
+    /// points: a mutation racing the read can only make the cached entry look
+    /// older than it is, forcing a new read on the next query — never a stale
     /// hit. Collections carrying TTL points are never cached, because expiry
     /// is evaluated lazily at read time and does not bump `write_generation`.
-    pub(super) fn cached_join_points(
-        &self,
-        name: &str,
-        collection: &crate::collection::Collection,
-    ) -> std::sync::Arc<Vec<crate::Point>> {
+    pub(super) fn cached_join_points(&self, name: &str, collection: &Collection) -> Arc<JoinSide> {
         let stamp = (
             self.schema_version
                 .load(std::sync::atomic::Ordering::Acquire),
@@ -420,21 +136,21 @@ impl Database {
         );
         if let Some(entry) = self.join_store_cache.read().get(name) {
             if entry.stamp == stamp {
-                return std::sync::Arc::clone(&entry.points);
+                return Arc::clone(&entry.side);
             }
         }
 
-        let points = std::sync::Arc::new(Self::fetch_join_points(collection));
-        if !Self::points_carry_ttl(&points) {
+        let side = Arc::new(JoinSide::new(Self::fetch_join_points(collection)));
+        if !Self::points_carry_ttl(side.points()) {
             self.join_store_cache.write().insert(
                 name.to_string(),
                 JoinStoreEntry {
                     stamp,
-                    points: std::sync::Arc::clone(&points),
+                    side: Arc::clone(&side),
                 },
             );
         }
-        points
+        side
     }
 
     /// The joined collection's points a join reads: every live point,
@@ -443,13 +159,15 @@ impl Database {
     fn join_side_points(
         &self,
         name: &str,
-        collection: &crate::collection::Collection,
+        collection: &Collection,
         pushed: &[crate::velesql::Condition],
-    ) -> std::sync::Arc<Vec<crate::Point>> {
+    ) -> Arc<JoinSide> {
         if pushed.is_empty() {
             self.cached_join_points(name, collection)
         } else {
-            std::sync::Arc::new(Self::filtered_join_points(collection, pushed))
+            Arc::new(JoinSide::new(Self::filtered_join_points(
+                collection, pushed,
+            )))
         }
     }
 
@@ -461,15 +179,5 @@ impl Database {
                 .and_then(serde_json::Value::as_object)
                 .is_some_and(|map| map.contains_key(crate::collection::expiry::EXPIRES_AT_KEY))
         })
-    }
-}
-
-/// Whether two JSON values are the same, numbers by exact value.
-fn same_number(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    match (a, b) {
-        (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
-            crate::velesql::compare_numbers(x, y).is_eq()
-        }
-        _ => a == b,
     }
 }

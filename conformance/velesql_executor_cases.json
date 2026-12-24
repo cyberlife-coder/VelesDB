@@ -374,6 +374,22 @@
       "points": [
         {"id": 70, "vector": [1, 0], "payload": {"k": 1, "b": "last b", "n": "last n"}}
       ]
+    },
+    {
+      "collection": "shuffled_base", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 1, "vector": [1, 0], "payload": {"k": 1}}
+      ]
+    },
+    {
+      "collection": "shuffled_side", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 50, "vector": [1, 0], "payload": {"k": 2}},
+        {"id": 30, "vector": [1, 0], "payload": {"k": 1}},
+        {"id": 10, "vector": [1, 0], "payload": {"k": 1}},
+        {"id": 5, "vector": [1, 0], "payload": {"k": 2}},
+        {"id": 20, "vector": [1, 0], "payload": {"k": 1}}
+      ]
     }
   ],
   "join_cases": [
@@ -2251,6 +2267,27 @@
         "n": {"id": 7, "k": 1, "v": 5, "b": "next b"}
       }],
       "note": "SELECT * returns each side under its name, and a field flat unless it bears one"
+    },
+    {
+      "id": "P096",
+      "query": "SELECT s.id FROM shuffled_base b JOIN shuffled_side s ON b.k = s.k",
+      "expect_rows": [{"s.id": 10}, {"s.id": 20}, {"s.id": 30}],
+      "note": "a row's matches come by ascending point id, whatever order the joined points were written or are stored in"
+    },
+    {
+      "id": "P097",
+      "query": "SELECT s.id FROM shuffled_base b LEFT JOIN shuffled_side s ON b.k = s.k LIMIT 2",
+      "expect_rows": [{"s.id": 10}, {"s.id": 20}],
+      "note": "so a LIMIT keeps the first ids"
+    },
+    {
+      "id": "P098",
+      "query": "SELECT b.id, s.id FROM shuffled_base b FULL JOIN shuffled_side s ON b.k = s.k",
+      "expect_rows": [
+        {"b.id": 1, "s.id": 10}, {"b.id": 1, "s.id": 20}, {"b.id": 1, "s.id": 30},
+        {"b.id": null, "s.id": 5}, {"b.id": null, "s.id": 50}
+      ],
+      "note": "then the joined points no row matched, by ascending id too"
     }
   ],
   "vector_group_cases": [

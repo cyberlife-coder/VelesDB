@@ -255,6 +255,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: drop the `GROUP BY` for one row per point; run a windowed
   `SELECT` through `execute_query`.
 
+- **BREAKING (core, every surface): a JOIN answers the same rows whether or
+  not an index, or the ids, let it read fewer points** (core, 2026-12-24). An
+  INNER or LEFT join on `id`, or on a column with a secondary index, was
+  matched and merged by code of its own. In 8.2.0:
+  - a later join of a chain read its key on the wrong side:
+    `docs d JOIN other o ON d.j = o.j JOIN third t ON d.k = t.k`, with an
+    index on `third.k`, paired `third` by `other`'s `k` when it has one;
+  - a LEFT join dropped the row whose only match by the index had expired;
+  - a LEFT row without a match had no joined column, so a bare name both
+    sides have kept the FROM side's value, where a join on another column
+    returned every joined column as `NULL`;
+  - an index named like a path (`meta.k`) answered no row for a join on that
+    nested field.
+
+  After: the ids and the index only choose which points are read, and
+  `velesql::hash_join` joins them, so the pairs are those the `ON` names, the
+  row is kept, and its joined columns are `NULL`, flat and under the alias.
+  Migration: read a FROM column of a LEFT JOIN by its qualified name
+  (`d.x`) where the joined side has one of that name.
+
+- **BREAKING (WASM): a row's matches in a JOIN come by ascending point id**
+  (core, WASM, 2026-12-24). In 8.2.0 the browser returned them in the order
+  the joined points were inserted; core returned them by ascending id, and
+  still does, as well as the points a RIGHT or FULL JOIN adds without a match.
+  After: one order on both engines, decided where they are joined
+  (`velesql::JoinSide`), so a `LIMIT` without an ORDER BY keeps the same
+  matches. Migration: add an ORDER BY where another order is wanted.
+
 - **BREAKING (core, REST, CLI, Rust): `LIMIT` and `OFFSET` bound the one row
   of an aggregate without a `GROUP BY`** (core, 2026-12-24). In 8.2.0
   `SELECT COUNT(*) FROM docs LIMIT 0`, and the same with `OFFSET 1`, still
