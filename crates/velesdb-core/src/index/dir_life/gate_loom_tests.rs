@@ -3,7 +3,7 @@
 //! and a delete that loom's preemption bound allows.
 //!
 //! ```bash
-//! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence dir_life::gate_loom_tests -- --test-threads=1
+//! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence dir_life::gate_loom -- --test-threads=1
 //! ```
 //!
 //! loom fails a run in which every thread waits, so a model that ends says
