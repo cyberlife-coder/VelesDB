@@ -156,7 +156,7 @@ impl Collection {
         let Some(cond) = stmt.where_clause.as_ref() else {
             return Ok(None);
         };
-        self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)
+        self.compute_required_anchor_ids(cond, params, graph_cache)
     }
 
     /// Executes either a sparse-only or hybrid dense+sparse search.
@@ -198,13 +198,7 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         match stmt.where_clause.as_ref() {
             Some(cond) => self
-                .apply_where_condition_to_results_with_cache(
-                    results,
-                    cond,
-                    params,
-                    &stmt.from_alias,
-                    cache,
-                )
+                .apply_where_condition_to_results_with_cache(results, cond, params, cache)
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e)),
             None => Ok(results),
         }

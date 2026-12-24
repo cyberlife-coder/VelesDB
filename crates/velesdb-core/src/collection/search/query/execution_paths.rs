@@ -9,10 +9,9 @@ impl Collection {
         &self,
         predicate: &crate::velesql::GraphMatchPredicate,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         guards: Option<&super::match_exec::MatchStorageGuards<'_>>,
     ) -> Result<HashSet<u64>> {
-        let anchor_alias = Self::resolve_anchor_alias(predicate, from_aliases)?;
+        let anchor_alias = Self::anchor_alias(predicate)?;
 
         // Anchor evaluation needs the full unordered match set (it collects bound
         // ids into a set), so use the raw primitive rather than the ORDER BY/LIMIT
@@ -31,96 +30,29 @@ impl Collection {
         };
         let mut ids = HashSet::with_capacity(matches.len());
         for m in matches {
-            if let Some(id) = m.bindings.get(&anchor_alias) {
+            if let Some(id) = m.bindings.get(anchor_alias) {
                 ids.insert(*id);
             }
         }
         Ok(ids)
     }
 
-    /// Extracts and validates the anchor alias from the first node in a MATCH predicate.
+    /// The name `predicate` binds its anchor, its first node, to: the ids of
+    /// that node are the ids of the FROM rows it holds for.
     ///
-    /// Mirrors the V011 anchor rule (`validation_anchor.rs`): the FROM side's
-    /// name binds explicitly; otherwise the leftmost node
-    /// binds implicitly to the FROM rows, guarded by G1 (a declared alias in
-    /// a non-anchor position) and G3 (no `@collection` override on the
-    /// anchor). G2 (implicit anchor shared across MATCH predicates) and the
-    /// refusal of an anchor on a joined side are validation-only: they need the
-    /// whole statement, and every execution path runs
-    /// `QueryValidator::validate` before reaching this point.
-    fn resolve_anchor_alias(
-        predicate: &crate::velesql::GraphMatchPredicate,
-        from_aliases: &[String],
-    ) -> Result<String> {
-        let first_node = predicate.pattern.nodes.first().ok_or_else(|| {
-            crate::error::Error::Query("MATCH predicate requires at least one node".to_string())
-        })?;
-
-        let anchor_alias = first_node.alias.clone().ok_or_else(|| {
-            crate::error::Error::Query(
-                "MATCH predicate in SELECT WHERE requires an alias on the first node, \
-                 e.g. MATCH (d:Doc)-[:REL]->(x)"
-                    .to_string(),
-            )
-        })?;
-
-        // BUG-8: explicit anchor — or a bare FROM, where any anchor is accepted.
-        // Otherwise the leftmost node binds implicitly to the FROM rows.
-        if !from_aliases.is_empty() && from_aliases.iter().all(|a| a != &anchor_alias) {
-            Self::check_implicit_anchor_guards(predicate, &anchor_alias, from_aliases)?;
-        }
-        // A predicate tests the FROM collection's own graph: it does not read
-        // an annotated collection, so an annotation is refused, not ignored.
-        if let Some(collection) = predicate
-            .pattern
-            .nodes
-            .iter()
-            .find_map(|node| node.collection.as_deref())
-        {
-            return Err(crate::error::Error::Query(format!(
-                "a MATCH predicate in SELECT WHERE cannot read @{collection}; use a \
-                 standalone MATCH statement to read an annotated collection's properties"
-            )));
-        }
-        Ok(anchor_alias)
-    }
-
-    /// Runtime G1/G3 guards for an anchor alias not declared in FROM/JOIN
-    /// (implicit binding candidate).
-    fn check_implicit_anchor_guards(
-        predicate: &crate::velesql::GraphMatchPredicate,
-        anchor_alias: &str,
-        from_aliases: &[String],
-    ) -> Result<()> {
-        // G1: a declared alias elsewhere in the pattern means the anchor must
-        // be that alias (the pattern direction is likely inverted).
-        let declared = predicate
-            .pattern
-            .nodes
-            .iter()
-            .skip(1)
-            .filter_map(|node| node.alias.as_deref())
-            .find(|alias| from_aliases.iter().any(|f| f == alias));
-        if let Some(declared) = declared {
-            return Err(crate::error::Error::Query(format!(
-                "MATCH predicate anchor alias '{anchor_alias}' must be the declared \
-                 FROM/JOIN alias '{declared}' used elsewhere in the pattern"
-            )));
-        }
-        // G3: a @collection anchor resolves outside the FROM collection and
-        // cannot bind implicitly to its rows.
-        if predicate
-            .pattern
-            .nodes
-            .first()
-            .is_some_and(|node| node.collection.is_some())
-        {
-            return Err(crate::error::Error::Query(format!(
-                "MATCH predicate anchor alias '{anchor_alias}' has a @collection \
-                 override; anchor on one of the FROM/JOIN aliases: {from_aliases:?}"
-            )));
-        }
-        Ok(())
+    /// Which names may stand there is the statement's to say, and its V011
+    /// check (`velesql/validation_anchor.rs`) said it before any row was read.
+    fn anchor_alias(predicate: &crate::velesql::GraphMatchPredicate) -> Result<&str> {
+        let anchor = predicate.pattern.nodes.first();
+        anchor
+            .and_then(|node| node.alias.as_deref())
+            .ok_or_else(|| {
+                crate::error::Error::Query(
+                    "MATCH predicate in SELECT WHERE requires an alias on the first node, \
+                     e.g. MATCH (d:Doc)-[:REL]->(x)"
+                        .to_string(),
+                )
+            })
     }
 
     /// Builds a `MatchClause` that returns all bindings for anchor evaluation.

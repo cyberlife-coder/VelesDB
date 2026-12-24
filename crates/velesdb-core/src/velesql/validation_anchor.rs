@@ -21,9 +21,8 @@
 //! annotated properties a standalone `MATCH` reads are not read there, so the
 //! annotation is refused rather than ignored.
 //!
-//! The runtime mirror (`resolve_anchor_alias` in `execution_paths.rs`)
-//! enforces G1/G3 only; G2 and the refusal of a joined side's name need the
-//! whole statement and are validation-only.
+//! This check is the only one: every entry point runs it before a row is
+//! read, and the run binds the first node without asking again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -118,10 +117,13 @@ fn check_graph_match_anchor(
              e.g. MATCH (d:Doc)-[:REL]->(x)",
         ));
     };
-    check_anchor_side(predicate, anchor, stmt)?;
-    // Explicit anchor — or a bare FROM, where any anchor is accepted.
-    if !stmt.from_alias.is_empty() && stmt.from_alias.iter().all(|a| a != anchor) {
-        check_implicit_anchor(predicate, anchor, stmt, shared_aliases)?;
+    // The FROM side's name, its alias or its table, binds explicitly.
+    if anchor != base_side(stmt) {
+        check_anchor_side(predicate, anchor, stmt)?;
+        // Where no alias is declared, any other name is accepted.
+        if !stmt.from_alias.is_empty() {
+            check_implicit_anchor(predicate, anchor, stmt, shared_aliases)?;
+        }
     }
     check_no_annotation(predicate)
 }

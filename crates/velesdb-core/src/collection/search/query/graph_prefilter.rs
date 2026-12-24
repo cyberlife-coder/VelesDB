@@ -103,7 +103,6 @@ impl Collection {
         &self,
         cond: &Condition,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         cache: &mut GraphMatchEvalCache,
     ) -> Result<Option<HashSet<u64>>> {
         let predicates = collect_required_graph_predicates(cond);
@@ -112,14 +111,12 @@ impl Collection {
         };
         // No storage guard is held at this dispatch level — the nested MATCH
         // traversal acquires its own guards (`guards: None`).
-        let mut anchors = cache
-            .get_or_compute(self, first, params, from_aliases, None)?
-            .clone();
+        let mut anchors = cache.get_or_compute(self, first, params, None)?.clone();
         for predicate in rest {
             if anchors.is_empty() {
                 break;
             }
-            let ids = cache.get_or_compute(self, predicate, params, from_aliases, None)?;
+            let ids = cache.get_or_compute(self, predicate, params, None)?;
             anchors.retain(|id| ids.contains(id));
         }
         Ok(Some(anchors))
@@ -342,7 +339,6 @@ impl Collection {
         anchor_ids: &HashSet<u64>,
         cond: &Condition,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         cache: &mut GraphMatchEvalCache,
         limit: usize,
     ) -> Result<Vec<SearchResult>> {
@@ -361,7 +357,6 @@ impl Collection {
                     point.payload.as_ref(),
                     Some(&point.vector),
                     params,
-                    from_aliases,
                     cache,
                     None,
                 )?;

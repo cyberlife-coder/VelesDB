@@ -179,3 +179,36 @@ fn a_set_predicate_on_a_joined_row_is_true_or_false() {
         "the JOINs leave sides out: {missing_sides}"
     );
 }
+
+/// Without an alias the FROM side is named by its table, whatever alias a
+/// joined side carries: a pattern anchored on that name reads as it does once
+/// the name is written as the alias.
+#[test]
+fn the_from_table_anchors_a_pattern_beside_an_aliased_side() {
+    let (_dir, db) = fixture();
+    let mut answered = 0;
+    for condition in [
+        "MATCH (c)-[:R]->(o)",
+        "NOT MATCH (c)-[:R]->(o)",
+        "MATCH (c)-[:R]->(x) AND MATCH (c)-[:R]->(y)",
+        "MATCH (c)-[:R]->(o) OR o.body MATCH 'fig'",
+        "vector NEAR [1.0, 0.0] AND MATCH (c)-[:R]->(o)",
+    ] {
+        for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
+            let read = |from: &str, on: &str| {
+                let sql = format!(
+                    "SELECT * FROM {from} {kind} JOIN d AS o ON {on} WHERE {condition} LIMIT 100"
+                );
+                sorted(&rows(&db, &sql))
+            };
+            // A NEAR under a JOIN that keeps unmatched joined rows is refused.
+            if condition.contains("NEAR") && matches!(kind, "RIGHT" | "FULL") {
+                continue;
+            }
+            let bare = read("c", "c.k = o.k");
+            assert_eq!(bare, read("c AS c", "c.k = o.k"), "{kind} {condition}");
+            answered += bare.len();
+        }
+    }
+    assert!(answered > 10, "the patterns hold for rows: {answered}");
+}

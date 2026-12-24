@@ -44,15 +44,13 @@ impl GraphMatchEvalCache {
         collection: &Collection,
         predicate: &GraphMatchPredicate,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         guards: Option<&MatchStorageGuards<'_>>,
     ) -> Result<&HashSet<u64>> {
         if let Some(idx) = self.entries.iter().position(|(p, _)| p == predicate) {
             return Ok(&self.entries[idx].1);
         }
 
-        let ids =
-            collection.evaluate_graph_match_anchor_ids(predicate, params, from_aliases, guards)?;
+        let ids = collection.evaluate_graph_match_anchor_ids(predicate, params, guards)?;
         self.entries.push((predicate.clone(), ids));
         let entry_idx = self.entries.len() - 1;
         Ok(&self.entries[entry_idx].1)
@@ -122,7 +120,6 @@ struct WhereEvalCtx<'a> {
     payload: Option<&'a serde_json::Value>,
     vector: Option<&'a [f32]>,
     params: &'a std::collections::HashMap<String, serde_json::Value>,
-    from_aliases: &'a [String],
     /// Storage guards already held by the caller (decree order), forwarded to
     /// nested MATCH-in-WHERE traversals so they never re-acquire the locks.
     guards: Option<&'a MatchStorageGuards<'a>>,
@@ -177,16 +174,9 @@ impl Collection {
         results: Vec<SearchResult>,
         condition: &Condition,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
     ) -> Result<Vec<SearchResult>> {
         let mut cache = GraphMatchEvalCache::default();
-        self.apply_where_condition_to_results_with_cache(
-            results,
-            condition,
-            params,
-            from_aliases,
-            &mut cache,
-        )
+        self.apply_where_condition_to_results_with_cache(results, condition, params, &mut cache)
     }
 
     /// Like [`Self::apply_where_condition_to_results`], reusing a caller's
@@ -197,7 +187,6 @@ impl Collection {
         results: Vec<SearchResult>,
         condition: &Condition,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         cache: &mut GraphMatchEvalCache,
     ) -> Result<Vec<SearchResult>> {
         let requires_vector = Self::condition_requires_vector_eval(condition);
@@ -215,7 +204,6 @@ impl Collection {
                 result.point.payload.as_ref(),
                 vector,
                 params,
-                from_aliases,
                 cache,
                 None,
             )? {
@@ -240,7 +228,6 @@ impl Collection {
         payload: Option<&serde_json::Value>,
         vector: Option<&[f32]>,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
         graph_cache: &mut GraphMatchEvalCache,
         guards: Option<&MatchStorageGuards<'_>>,
     ) -> Result<bool> {
@@ -249,7 +236,6 @@ impl Collection {
             payload,
             vector,
             params,
-            from_aliases,
             guards,
         };
         // UNKNOWN excludes the row, exactly as SQL's `WHERE` does: only a
@@ -275,13 +261,7 @@ impl Collection {
     ) -> Result<Option<bool>> {
         match condition {
             Condition::GraphMatch(predicate) => {
-                let ids = graph_cache.get_or_compute(
-                    self,
-                    predicate,
-                    ctx.params,
-                    ctx.from_aliases,
-                    ctx.guards,
-                )?;
+                let ids = graph_cache.get_or_compute(self, predicate, ctx.params, ctx.guards)?;
                 Ok(Some(ids.contains(&ctx.id)))
             }
             Condition::And(left, right) => {

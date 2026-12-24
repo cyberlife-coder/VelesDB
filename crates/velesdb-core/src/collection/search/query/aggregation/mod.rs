@@ -331,7 +331,6 @@ impl Collection {
                 payload,
                 vector.as_deref(),
                 ctx.params,
-                &ctx.stmt.from_alias,
                 ctx.graph_cache,
                 Some(ctx.match_guards),
             ),

@@ -3737,13 +3737,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when no row the WHERE holds for is left out, so
   `NOT (k = 3 OR MATCH …)` still reads the rows of `NOT (k = 3)`.
 
-- **A `NEAR` or a `SPARSE_NEAR` within a graph pattern returns its `LIMIT`
+- **A `NEAR` or a `SPARSE_NEAR` within a graph pattern looks past its `LIMIT`
   when another pattern stands under `NOT` or `OR`** (core, every surface,
   2026-12-24). `vector NEAR $v AND MATCH (d)-[:S]->(x) AND NOT MATCH
   (d)-[:R]->(y) LIMIT 2` read the two nearest rows of the first pattern, then
   dropped those the second one excludes: a short page, or an empty one, while
-  rows matched. After: it reads the over-fetch window the other shapes with a
-  pattern under `NOT` or `OR` read (`docs/VELESQL_SPEC.md`, over-fetch window).
+  rows matched. After: it reads more candidates before the second pattern
+  drops any. A `NEAR` reads the over-fetch window of `docs/VELESQL_SPEC.md`,
+  so its page is short only where the rows the second pattern keeps rank
+  beyond that window; a `SPARSE_NEAR` reads up to 100 000 candidates.
+
+- **The FROM side of a JOIN anchors a pattern by its table's name when only
+  the joined side has an alias** (core, WASM, 2026-12-24). `FROM c JOIN d AS o
+  ON c.k = o.id WHERE MATCH (c)-[:R]->(o)` was refused with `V011`, as was
+  `MATCH (c)-[:R]->(x) AND MATCH (c)-[:S]->(y)`: `c` was taken for a name no
+  side declares, though it names the FROM side everywhere else in the
+  statement. After: it is the explicit anchor `FROM c AS c` makes it.
 
 - **An index on a dotted field answers for the nested value** (core, every
   surface, 2026-12-24). `CREATE INDEX ON docs (`meta.x`)` indexed a payload

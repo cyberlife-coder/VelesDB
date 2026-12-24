@@ -92,9 +92,8 @@ impl Collection {
         pattern: &GraphMatchPredicate,
         column: String,
         params: &HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
     ) -> Result<Condition> {
-        let nodes = self.evaluate_graph_match_anchor_ids(pattern, params, from_aliases, None)?;
+        let nodes = self.evaluate_graph_match_anchor_ids(pattern, params, None)?;
         Ok(id_membership(
             column,
             nodes.into_iter().map(Value::from).collect(),

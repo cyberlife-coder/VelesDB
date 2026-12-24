@@ -61,8 +61,6 @@ pub(super) struct ScanCtx<'a> {
     pub(super) metric: crate::distance::DistanceMetric,
     pub(super) now_secs: u64,
     pub(super) score: RowScore<'a>,
-    /// The FROM side's names a graph predicate's anchor resolves against.
-    pub(super) from_aliases: &'a [String],
 }
 
 /// The rows a scan keeps: the `limit` best scored ones, and up to `limit`
@@ -214,7 +212,6 @@ impl Collection {
             metric,
             now_secs,
             score: ranking.as_ref().map_or(RowScore::Unscored, RowScore::Leaf),
-            from_aliases: &[],
         };
         let mut rows = ScanRows::new(limit, metric.higher_is_better());
         for id in all_ids {
@@ -259,7 +256,6 @@ impl Collection {
                 payload.as_ref(),
                 vector.as_deref(),
                 params,
-                scan.from_aliases,
                 graph_cache,
                 Some(guards),
             )?,

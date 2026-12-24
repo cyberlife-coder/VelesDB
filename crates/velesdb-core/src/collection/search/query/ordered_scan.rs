@@ -400,7 +400,7 @@ impl Collection {
             return Ok(None);
         };
         if !extracted.graph_match_predicates.is_empty() {
-            return self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache);
+            return self.compute_required_anchor_ids(cond, params, graph_cache);
         }
         let metadata_only =
             extracted.vector_search.is_none() && extracted.similarity_conditions.is_empty();
@@ -480,7 +480,6 @@ impl Collection {
             metric,
             now_secs,
             score: plan.score(),
-            from_aliases: &context.stmt.from_alias,
         };
         let mut rows = Vec::new();
         for &id in chunk {

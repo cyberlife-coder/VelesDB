@@ -52,10 +52,11 @@ impl Database {
                     let side = sides.side_of(text)?;
                     collections[side].text_match_membership(text, id_of(side), &mut hits[side])
                 }
-                Condition::GraphMatch(pattern) => {
-                    let (id, names) = (id_of(JoinSides::BASE), &select.from_alias);
-                    base_collection.graph_match_membership(pattern, id, params, names)?
-                }
+                Condition::GraphMatch(pattern) => base_collection.graph_match_membership(
+                    pattern,
+                    id_of(JoinSides::BASE),
+                    params,
+                )?,
                 other => other.clone(),
             })
         };
@@ -73,15 +74,9 @@ impl Database {
         mut results: Vec<SearchResult>,
         post_join_filters: &[crate::velesql::Condition],
         params: &std::collections::HashMap<String, serde_json::Value>,
-        from_aliases: &[String],
     ) -> Result<Vec<SearchResult>> {
         for filter in post_join_filters {
-            results = base_collection.apply_where_condition_to_results(
-                results,
-                filter,
-                params,
-                from_aliases,
-            )?;
+            results = base_collection.apply_where_condition_to_results(results, filter, params)?;
         }
         Ok(results)
     }

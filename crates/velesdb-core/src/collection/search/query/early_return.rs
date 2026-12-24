@@ -90,12 +90,7 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
         let anchors = if early.has_graph_predicates {
-            self.compute_required_anchor_ids(
-                early.cond,
-                early.params,
-                &early.query.select.from_alias,
-                &mut graph_cache,
-            )?
+            self.compute_required_anchor_ids(early.cond, early.params, &mut graph_cache)?
         } else {
             None
         };
@@ -137,7 +132,6 @@ impl Collection {
                     results,
                     early.cond,
                     early.params,
-                    &early.query.select.from_alias,
                     graph_cache,
                 )
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;

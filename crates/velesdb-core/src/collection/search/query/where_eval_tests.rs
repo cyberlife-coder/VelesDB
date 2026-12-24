@@ -141,7 +141,6 @@ mod similarity_length_mismatch {
                 results,
                 &condition,
                 &std::collections::HashMap::new(),
-                &[],
             )
             .expect("test: where evaluation");
 
@@ -195,7 +194,6 @@ mod similarity_length_mismatch {
                 row(),
                 condition,
                 &std::collections::HashMap::new(),
-                &[],
             )
             .expect("test: where evaluation")
             .is_empty()

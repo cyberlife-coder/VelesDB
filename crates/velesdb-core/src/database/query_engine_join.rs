@@ -285,7 +285,6 @@ impl Database {
                 results,
                 plan.post_join_filters,
                 plan.params,
-                &select.from_alias,
             )?;
         }
         Ok(results)

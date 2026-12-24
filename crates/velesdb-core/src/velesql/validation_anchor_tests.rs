@@ -135,6 +135,40 @@ fn test_an_anchor_on_a_joined_side_is_rejected() {
     }
 }
 
+/// The FROM side's name binds explicitly whether it is an alias or a table:
+/// no guard of an implicit anchor applies to it, and a joined table that goes
+/// by an alias takes no name from it.
+#[test]
+fn test_the_from_side_named_by_its_table_is_an_explicit_anchor() {
+    for sql in [
+        "SELECT * FROM c JOIN d AS o ON c.k = o.id WHERE MATCH (c)-[:R]->(o)",
+        "SELECT * FROM c JOIN d AS o ON c.k = o.id \
+         WHERE MATCH (c)-[:R]->(x) AND MATCH (c)-[:S]->(y)",
+        "SELECT * FROM c JOIN c AS m ON c.k = m.id WHERE MATCH (c)-[:R]->(x)",
+    ] {
+        validate(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
+
+/// Two sides under one name: the refusal says to alias one, not to anchor the
+/// pattern on the name it is anchored on.
+#[test]
+fn test_two_sides_under_the_anchor_s_name_are_refused_for_their_name() {
+    for sql in [
+        "SELECT * FROM c JOIN c ON c.k = c.id WHERE MATCH (c)-[:R]->(x)",
+        "SELECT * FROM c AS d JOIN d ON d.k = d.id WHERE MATCH (d)-[:R]->(x)",
+    ] {
+        let query = Parser::parse(sql).expect("test: parses");
+        let msg = crate::velesql::ensure_runnable(&query)
+            .expect_err(sql)
+            .to_string();
+        assert!(
+            msg.contains("two sides of a JOIN are named"),
+            "{sql}: {msg}"
+        );
+    }
+}
+
 /// A joined alias elsewhere in the pattern: accepted after the FROM alias,
 /// where it names a node of the pattern, and refused by G1 otherwise, without
 /// the advice to anchor on it.

@@ -355,14 +355,8 @@ impl Collection {
         let Some(cond) = stmt.where_clause.as_ref() else {
             return Ok(results);
         };
-        self.apply_where_condition_to_results_with_cache(
-            results,
-            cond,
-            params,
-            &stmt.from_alias,
-            graph_cache,
-        )
-        .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
+        self.apply_where_condition_to_results_with_cache(results, cond, params, graph_cache)
+            .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
     }
 
     /// Attempts the GraphFirst anchored fetch for the main SELECT path.
@@ -388,9 +382,7 @@ impl Collection {
         if !anchored_fetch_applies(extracted, cond) {
             return Ok(None);
         }
-        let Some(anchor_ids) =
-            self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)?
-        else {
+        let Some(anchor_ids) = self.compute_required_anchor_ids(cond, params, graph_cache)? else {
             return Ok(None);
         };
         let results = match extracted.vector_search.as_ref() {
@@ -405,14 +397,7 @@ impl Collection {
                 },
                 search_opts,
             )?,
-            None => self.fetch_anchor_candidates(
-                &anchor_ids,
-                cond,
-                params,
-                &stmt.from_alias,
-                graph_cache,
-                limit,
-            )?,
+            None => self.fetch_anchor_candidates(&anchor_ids, cond, params, graph_cache, limit)?,
         };
         Ok(Some(results))
     }
@@ -452,9 +437,7 @@ impl Collection {
         if !Self::graph_predicates_are_and_required(cond) {
             return Ok(None);
         }
-        let Some(anchor_ids) =
-            self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)?
-        else {
+        let Some(anchor_ids) = self.compute_required_anchor_ids(cond, params, graph_cache)? else {
             return Ok(None);
         };
 
