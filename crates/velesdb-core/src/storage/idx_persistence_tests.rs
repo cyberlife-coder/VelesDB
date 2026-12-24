@@ -6,8 +6,8 @@
 //! via `File::create` right after compaction durably truncated the WAL left
 //! a crash window where the index ends up 0-byte/torn with an empty WAL —
 //! the database became permanently unopenable and the vectors unrecoverable.
-//! These tests pin the atomic staged-rename persistence (`vectors.idx.new`)
-//! and the 0-byte-index open hardening.
+//! These tests pin the atomic staged-rename persistence and the 0-byte-index
+//! open hardening.
 
 use super::traits::VectorStorage;
 use super::MmapStorage;
@@ -83,30 +83,37 @@ fn test_open_after_compaction_with_torn_idx_does_not_brick() {
     drop(storage);
 }
 
+/// A persist that fails before the rename, or at it, leaves the previous
+/// index whole and nothing of its own beside it.
 #[test]
-fn test_flush_index_writes_through_dedicated_staging_file() {
-    // GIVEN a stale vectors.idx.new left behind by a crash between the
-    // staged write and the rename of a previous index persist.
+fn test_flush_index_that_fails_keeps_the_previous_index() {
+    use super::atomic_write::{AtomicWriteBoundary, FaultGuard};
+
     let dir = tempdir().expect("tempdir");
-    let dim = 4;
-    let mut storage = storage_with_vectors(dir.path(), dim, &[1, 2]);
-    let staging = dir.path().join("vectors.idx.new");
-    std::fs::write(&staging, b"stale-partial-write").expect("plant staging file");
-
-    // WHEN the index is persisted.
+    let mut storage = storage_with_vectors(dir.path(), 4, &[1, 2]);
     storage.flush_full().expect("flush_full");
+    let index = dir.path().join("vectors.idx");
+    let before = std::fs::read(&index).expect("vectors.idx");
+    storage.store(3, &[1.0; 4]).expect("store vector");
 
-    // THEN the staging file was consumed by the atomic rename — proving the
-    // persist goes through vectors.idx.new instead of truncating
-    // vectors.idx in place — and the persisted index is valid on reopen.
-    assert!(
-        !staging.exists(),
-        "vectors.idx must be replaced by renaming the staged vectors.idx.new, \
-         not rewritten in place"
-    );
+    for boundary in [
+        AtomicWriteBoundary::TemporaryFileSync,
+        AtomicWriteBoundary::Replacement,
+    ] {
+        let fault = FaultGuard::inject(boundary);
+        storage.flush_index().expect_err("an injected fault");
+        drop(fault);
+        assert_eq!(std::fs::read(&index).expect("vectors.idx"), before);
+        let staged = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("vectors.idx."))
+            .count();
+        assert_eq!(staged, 0, "{boundary:?}: a staged file is left");
+    }
     drop(storage);
-    let storage = MmapStorage::new(dir.path(), dim).expect("reopen");
-    assert_eq!(storage.len(), 2);
+    let storage = MmapStorage::new(dir.path(), 4).expect("reopen");
+    assert_eq!(storage.len(), 3, "the WAL holds what the index does not");
 }
 
 #[test]
@@ -118,9 +125,9 @@ fn test_kill_between_staged_idx_write_and_rename_keeps_old_idx() {
         let mut storage = storage_with_vectors(dir.path(), dim, &[1, 2, 3]);
         storage.flush_full().expect("flush_full");
     }
-    // AND a kill between the staged write and the rename: vectors.idx.new
-    // exists (possibly torn), vectors.idx untouched by the interrupted
-    // persist.
+    // AND a kill between the staged write and the rename, by an 8.2.0 build:
+    // vectors.idx.new exists (possibly torn), vectors.idx untouched by the
+    // interrupted persist.
     std::fs::write(dir.path().join("vectors.idx.new"), [0xAB, 0xCD])
         .expect("plant torn staging file");
 

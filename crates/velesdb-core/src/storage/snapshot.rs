@@ -15,8 +15,7 @@
 //! ```
 
 use rustc_hash::FxHashMap;
-use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 /// Snapshot file magic bytes.
@@ -221,34 +220,7 @@ pub(crate) fn create_snapshot_file(
     let crc = crc32_hash(&buf);
     buf.extend_from_slice(&crc.to_le_bytes());
 
-    // Write atomically via temp file + fsync + rename
-    let temp_path = dir.join("payloads.snapshot.tmp");
-    {
-        let file = File::create(&temp_path)?;
-        let mut writer = io::BufWriter::new(file);
-        writer.write_all(&buf)?;
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-    }
-    std::fs::rename(&temp_path, &snapshot_path)?;
-
-    // #898: fsync the parent directory so the rename itself is durable. Without
-    // this, a power loss after rename can leave the directory entry pointing at
-    // the old (or no) snapshot even though the file contents were fsynced.
-    sync_parent_dir(dir);
-
-    Ok(())
-}
-
-/// Best-effort fsync of a directory so a preceding rename/create is durable.
-///
-/// Errors are intentionally ignored: not all platforms permit opening or
-/// syncing a directory handle, and the snapshot is still recoverable via WAL
-/// replay if the directory entry is lost.
-fn sync_parent_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
+    super::atomic_write::atomic_write(&snapshot_path, &buf)
 }
 
 /// Returns whether a new snapshot should be created based on WAL growth.

@@ -18,6 +18,9 @@ mod bm25_durability_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod bm25_flush_race_tests;
 mod bulk_import;
+mod config_file;
+#[cfg(all(test, feature = "persistence"))]
+mod config_file_tests;
 mod crud;
 mod crud_bulk;
 #[cfg(all(test, feature = "persistence"))]
@@ -121,6 +124,7 @@ mod wal_zero_tail_tests;
 pub(crate) mod write_hooks;
 
 pub use crate::validation::{MAX_DIMENSION, MIN_DIMENSION};
+pub(crate) use config_file::ConfigFile;
 pub use index_management::IndexInfo;
 pub use scroll::ScrollBatch;
 pub(crate) use size::NodeLocks;

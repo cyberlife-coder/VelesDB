@@ -447,6 +447,7 @@ taken with no other collection lock held).
 | Position | Lock | Notes |
 |----------|------|-------|
 | 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
+| 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |

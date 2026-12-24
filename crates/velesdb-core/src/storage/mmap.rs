@@ -505,11 +505,11 @@ impl MmapStorage {
 
     /// Serializes the sharded index to `index_path`, atomically.
     ///
-    /// Shared by [`Self::flush_index`] and WAL replay recovery. Goes through
-    /// a staged `vectors.idx.new` + rename so an interrupted persist can
-    /// never leave a torn `vectors.idx` behind (audit 2026-06, finding 3).
+    /// Shared by [`Self::flush_index`] and WAL replay recovery: neither an
+    /// interrupted persist nor a second one beside it leaves a torn
+    /// `vectors.idx` behind.
     fn persist_index_file(index_path: &Path, index: &ShardedIndex) -> io::Result<()> {
-        compaction::persist_flat_index_atomic(index_path, &index.to_hashmap())
+        compaction::replace_flat_index(index_path, &index.to_hashmap())
     }
 
     // ensure_capacity, reserve_capacity, compact, fragmentation_ratio are in mmap_capacity.rs

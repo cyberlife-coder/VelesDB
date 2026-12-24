@@ -527,7 +527,7 @@ impl Collection {
 impl Collection {
     /// Saves the collection configuration to disk.
     ///
-    /// Uses atomic write-tmp-fsync-rename to prevent torn writes on crash.
+    /// Replaced whole, one save at a time ([`ConfigFile`](super::config_file)).
     ///
     /// Under the `test-fault-injection` cargo feature, checks a
     /// process-wide flag first and returns a synthetic `Error::Io`
@@ -550,13 +550,8 @@ impl Collection {
         }
 
         // `config()` carries the live size as `point_count`, and releases the
-        // config lock before the disk I/O below, which ends in two fsyncs.
-        let config = self.config();
-        let config_path = self.storage.path.join("config.json");
-        let tmp_path = self.storage.path.join("config.json.tmp");
-        let config_data = serde_json::to_string_pretty(&config)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
-        write_config_file(&tmp_path, &config_path, &config_data)
+        // config lock before the disk I/O, which ends in two fsyncs.
+        self.storage.config_file.save(|| self.config())
     }
 
     /// Vacuums the HNSW index of this collection, rebuilding the
@@ -644,29 +639,3 @@ impl Drop for SnapshotClaim<'_> {
 #[cfg(test)]
 #[path = "flush_hooks.rs"]
 pub(crate) mod flush_hooks;
-
-/// Writes `data` to `tmp_path`, fsyncs it and renames it over `config_path`,
-/// then fsyncs the directory entry.
-///
-/// The file contents are fsynced before the rename, but the *rename* is only
-/// durable once the directory entry is fsynced. `config.json` is
-/// authoritative and not reconstructible (HNSW params, storage mode, advanced
-/// config), so a power loss right after a create/reconfigure could otherwise
-/// leave a data directory whose collection has no loadable config. This
-/// mirrors the barrier `storage::atomic_write` applies everywhere else.
-fn write_config_file(
-    tmp_path: &std::path::Path,
-    config_path: &std::path::Path,
-    data: &str,
-) -> Result<()> {
-    use std::io::Write;
-
-    let file = std::fs::File::create(tmp_path)?;
-    let mut writer = std::io::BufWriter::new(file);
-    writer.write_all(data.as_bytes())?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    std::fs::rename(tmp_path, config_path)?;
-    crate::storage::atomic_write::sync_parent_directory(config_path)?;
-    Ok(())
-}

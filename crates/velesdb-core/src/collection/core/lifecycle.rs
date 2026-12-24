@@ -187,6 +187,7 @@ impl Collection {
         let held_payload_ids = payload_storage.read().held_ids();
         crate::collection::types::StorageState {
             life: crate::index::dir_life::life_for(&path),
+            config_file: Arc::new(super::config_file::ConfigFile::new(&path)),
             path,
             held_vector_ids,
             held_payload_ids,

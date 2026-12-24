@@ -165,6 +165,11 @@ pub(crate) struct StorageState {
     /// every unit test.
     pub(super) config: Arc<crate::lock_audit::ConfigLock<CollectionConfig>>,
 
+    /// `config.json`, where `config` is saved.
+    ///
+    /// Lock order position: **0a** — its save reads `config` and the size.
+    pub(super) config_file: Arc<crate::collection::core::ConfigFile>,
+
     /// Vector storage (on-disk, memory-mapped).
     ///
     /// Lock order position: **2**.

@@ -3114,6 +3114,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two writes of a collection at once no longer fail on its `config.json`
+  or `vectors.idx`, or leave one empty** (core, 2026-12-24). Before: an
+  index created beside a flush, or two flushes at once, staged the file
+  under one shared name (`config.json.tmp`, `vectors.idx.new`): one could
+  fail with "No such file or directory", put the other's half-written file
+  in place — an empty `config.json` after a crash, a collection that does
+  not open — or leave the older configuration on disk. After: each write
+  stages its own file, and the saves of one collection's configuration
+  follow each other, each writing the state as it is then: the last file is
+  the newest state.
+
 - **A text a crash kept out of the BM25 index is found again after the next
   open, in every kind of collection** (core, 2026-12-23). Before: a payload
   stored right before a crash, its text not yet in `bm25.wal`, was in the

@@ -206,9 +206,11 @@ Maps vector IDs to file offsets in the data file.
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-The file is always replaced atomically: a persist writes a fsynced
-`vectors.idx.new` staging file, renames it over `vectors.idx` and fsyncs the
-directory (POSIX), so a crash mid-persist leaves the previous index intact.
+The file is always replaced atomically: a persist writes a staging file of
+its own name (`vectors.idx.tmp.<random>`), fsyncs it, renames it over
+`vectors.idx` and fsyncs the directory (POSIX), so a crash mid-persist, or
+two persists at once, leave a complete index. `config.json` and
+`payloads.snapshot` are replaced the same way.
 A 0-byte `vectors.idx` (torn in-place rewrite by older versions) is treated
 as absent and the index is rebuilt from WAL replay; any other unreadable
 index fails `open()` as corrupt.
@@ -663,13 +665,14 @@ WAL truncation:
 The promoted `vectors.idx` is the final on-disk index of the compaction:
 no rewrite of it follows the commit. Outside compaction, every
 `vectors.idx` persist (flush, WAL-replay recovery) is itself atomic — staged
-as a fsynced `vectors.idx.new`, renamed over `vectors.idx`, directory
+as a fsynced file of its own name, renamed over `vectors.idx`, directory
 fsynced — so no crash can leave a torn index next to the truncated WAL.
 
 Crash recovery of a partial compaction: a leftover `vectors.dat.tmp` means the
 commit never happened, so both staged files are discarded (the old state is
 authoritative); a leftover `vectors.idx.tmp` alone means the swap committed,
-so the sidecar is promoted. A leftover `vectors.idx.new` is never promoted
+so the sidecar is promoted. A leftover staging file of a persist
+(`vectors.idx.tmp.<random>`; `vectors.idx.new` from 8.2.0) is never promoted
 (it may be torn; the current `vectors.idx`, or WAL replay, is authoritative).
 A non-truncated WAL replayed over the compacted
 file converges, because every STORE record carries the full vector value and

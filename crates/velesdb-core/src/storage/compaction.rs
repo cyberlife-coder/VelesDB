@@ -206,48 +206,29 @@ fn punch_hole_fallback(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     Ok(false) // No disk space reclaimed, only zeroed
 }
 
-/// Serializes a flat `id -> offset` index to `path` with fsync.
-///
-/// The write is in-place (`File::create` truncates first), so this must only
-/// target staging paths that are never load-bearing on their own: the
-/// `vectors.idx.tmp` sidecar staged BEFORE the data-file swap (covered by
-/// [`recover_compaction_artifacts`]) and the `vectors.idx.new` staging file
-/// of [`persist_flat_index_atomic`]. Live `vectors.idx` writes must go
-/// through [`persist_flat_index_atomic`] — a torn in-place rewrite of
-/// `vectors.idx` right after compaction truncated the WAL is unrecoverable.
-pub(super) fn persist_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
+/// Replaces the live `vectors.idx` at `path` with a freshly serialized flat
+/// index, whole and durably (`storage::atomic_write`): a crash at any point,
+/// or a second writer, leaves a complete index there. A torn one right after
+/// a compaction emptied the WAL would be unrecoverable. The staged file has
+/// another name than the `vectors.idx.tmp` sidecar of a compaction, so
+/// startup recovery never promotes it.
+pub(super) fn replace_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
     let bytes = postcard::to_allocvec(index).map_err(io::Error::other)?;
-    let mut writer = io::BufWriter::new(File::create(path)?);
-    writer.write_all(&bytes)?;
-    writer.flush()?;
-    writer
-        .into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?
-        .sync_all()
+    super::atomic_write::atomic_write(path, &bytes)
 }
 
-/// Atomically replaces `path` with a freshly serialized flat index.
+/// Stages the flat index of a compaction in its sidecar, the
+/// `vectors.idx.tmp` at `path`, with an fsync.
 ///
-/// Writes to a dedicated `<path>.new` staging file (distinct from the
-/// `vectors.idx.tmp` compaction sidecar, so startup recovery never promotes
-/// it), fsyncs it, renames it over `path`, then fsyncs the directory so the
-/// rename is durable (POSIX). A crash at any point leaves the previous
-/// `path` content intact and readable — unlike the former in-place
-/// `File::create` rewrite, whose truncate-then-write left a 0-byte/torn
-/// `vectors.idx` that bricked `open()` (fatal right after compaction
-/// emptied the WAL).
-pub(super) fn persist_flat_index_atomic(
-    path: &Path,
-    index: &FxHashMap<u64, usize>,
-) -> io::Result<()> {
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(".new");
-    let staging = std::path::PathBuf::from(staging);
-
-    persist_flat_index(&staging, index)?;
-    promote_index_sidecar(&staging, path)?;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
-    durable_rename_barrier(dir, &[path])
+/// Written in place, under the fixed name startup recovery knows
+/// ([`recover_compaction_artifacts`]): the caller holds the storage
+/// exclusively, and the sidecar counts only once the data file is swapped,
+/// which comes after this returned.
+fn stage_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
+    let bytes = postcard::to_allocvec(index).map_err(io::Error::other)?;
+    let mut file = File::create(path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
 }
 
 /// Renames a fully written index file over `idx_path`.
@@ -566,7 +547,7 @@ impl CompactionContext<'_> {
         // 5. Stage the new index sidecar (vectors.idx.tmp, fsynced) BEFORE the
         // swap, so a crash between the swap and the promotion in step 6 is
         // repaired by `recover_compaction_artifacts` at the next startup.
-        persist_flat_index(&idx_tmp_path, &new_index)?;
+        stage_flat_index(&idx_tmp_path, &new_index)?;
 
         // A failed swap keeps the original file, mapping and offsets together.
         // On Windows atomic_replace moves each source to a vacant name. Both
