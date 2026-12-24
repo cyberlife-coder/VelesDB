@@ -1,10 +1,10 @@
 //! Tests for the JOIN-side points cache (CACHE-03).
 //!
 //! The cache contract: cached points are reused only while the collection's
-//! `(schema_version, write_generation)` stamp is unchanged; any mutation, a
-//! drop/recreate under the same name, or the presence of TTL points must
-//! force a rebuild (TTL points are never cached at all, because lazy expiry
-//! does not bump `write_generation`).
+//! `(schema_version, write_generation)` stamp is unchanged and none of them
+//! has expired; any mutation, a drop/recreate under the same name, or a
+//! reached expiry must force a rebuild (lazy expiry does not bump
+//! `write_generation`).
 
 use super::*;
 use crate::point::Point;
@@ -32,7 +32,7 @@ fn upsert_order(db: &Database, id: u64, sku: &str) {
 
 fn cached_store(db: &Database) -> std::sync::Arc<JoinSide> {
     let coll = db.resolve_collection("orders").unwrap();
-    db.cached_join_points("orders", &coll)
+    db.cached_join_points("orders", &coll, crate::collection::expiry::now_unix_secs())
 }
 
 fn ids(side: &JoinSide) -> Vec<u64> {
@@ -90,33 +90,68 @@ fn delete_and_recreate_never_serves_the_old_store() {
     assert_eq!(ids(&second), [9]);
 }
 
+/// GIVEN points that expire at two instants, and one that never does
+/// WHEN a join reads them again before, at and after the first instant
+/// THEN one copy serves until it, and none from it on: the expiry of the
+/// point itself decides, `<=` included.
 #[test]
-fn ttl_points_disable_caching() {
+fn expiring_points_are_cached_until_the_first_one_expires() {
     let dir = tempdir().unwrap();
     let db = open_db_with_collection(dir.path());
-
     let coll = db.resolve_collection("orders").unwrap();
-    let far_future = 4_000_000_000_u64;
-    coll.upsert([Point::new(
-        2,
-        vec![1.0, 0.0, 0.0, 0.0],
-        Some(serde_json::json!({
-            "sku": "ttl",
-            crate::collection::expiry::EXPIRES_AT_KEY: far_future,
-        })),
-    )])
-    .unwrap();
+    let first_expiry = 4_000_000_000_u64;
+    let expiring = [(2, first_expiry + 60), (3, first_expiry)].map(|(id, at)| {
+        let payload = serde_json::json!({ crate::collection::expiry::EXPIRES_AT_KEY: at });
+        Point::new(id, vec![1.0, 0.0, 0.0, 0.0], Some(payload))
+    });
+    coll.upsert(expiring.clone()).unwrap();
 
-    let first = cached_store(&db);
-    let second = cached_store(&db);
-    assert!(
-        !std::sync::Arc::ptr_eq(&first, &second),
-        "a collection carrying TTL points must never be served from cache"
-    );
-    assert!(
-        !db.join_store_cache.read().contains_key("orders"),
-        "TTL-carrying builds must not populate the cache"
-    );
+    let read_at = |now| db.cached_join_points("orders", &coll, now);
+    let cached = cached_store(&db);
+    assert_eq!(ids(&cached), [1, 2, 3]);
+    for (now, serves) in [
+        (0, true),
+        (first_expiry - 1, true),
+        (first_expiry, false),
+        (first_expiry + 1, false),
+    ] {
+        let read = read_at(now);
+        let reused = std::sync::Arc::ptr_eq(&read, &cached);
+        assert_eq!(reused, serves, "read at {now}");
+        let expired =
+            crate::collection::expiry::is_payload_expired(expiring[1].payload.as_ref(), now);
+        assert_eq!(expired, !serves, "the point itself at {now}");
+    }
+}
+
+/// GIVEN a joined point that expires while its side is cached
+/// WHEN the JOIN runs before and after
+/// THEN the second run does not return it.
+#[test]
+fn a_join_stops_returning_a_point_that_expired_in_the_cache() {
+    let dir = tempdir().unwrap();
+    let db = open_db_with_collection(dir.path());
+    let coll = db.resolve_collection("orders").unwrap();
+    let soon = crate::collection::expiry::now_unix_secs() + 3;
+    let payload = serde_json::json!({
+        "sku": "a", crate::collection::expiry::EXPIRES_AT_KEY: soon,
+    });
+    coll.upsert([Point::new(2, vec![1.0, 0.0, 0.0, 0.0], Some(payload))])
+        .unwrap();
+    let joined = || {
+        let sql = "SELECT * FROM orders o JOIN orders p ON o.sku = p.sku WHERE o.id = 1";
+        let rows = run_sql(&db, sql).unwrap();
+        rows.len()
+    };
+    let before = joined();
+    if crate::collection::expiry::now_unix_secs() < soon {
+        assert_eq!(before, 2);
+        assert!(db.join_store_cache.read().contains_key("orders"));
+    }
+    while crate::collection::expiry::now_unix_secs() < soon {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(joined(), 1);
 }
 
 // =========================================================================

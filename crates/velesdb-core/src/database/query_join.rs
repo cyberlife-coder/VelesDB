@@ -5,7 +5,7 @@ use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::collection::Collection;
+use crate::collection::{expiry, Collection};
 use crate::index::JsonValue;
 use crate::velesql::{JoinClause, JoinKeys, JoinSide};
 use crate::{Error, Result, SearchResult};
@@ -21,6 +21,9 @@ pub(super) struct JoinStoreEntry {
     /// `(schema_version, write_generation)` read *before* the points were
     /// read, so a mutation racing the read can only make the entry look stale.
     stamp: (u64, u64),
+    /// When the first of the points expires, which moves neither counter;
+    /// `None` when none does.
+    expiry: Option<u64>,
     /// The shared points, with the null columns they give an unmatched row,
     /// cloned out cheaply per query.
     side: Arc<JoinSide>,
@@ -121,41 +124,49 @@ impl Database {
     }
 
     /// Every live point of `collection`, read again only when the collection
-    /// changed since the cached copy was read.
+    /// changed since the cached copy was read, or one of its points expired.
     ///
     /// The `(schema_version, write_generation)` stamp is read *before* the
     /// points: a mutation racing the read can only make the cached entry look
     /// older than it is, forcing a new read on the next query — never a stale
-    /// hit. Collections carrying TTL points are never cached, because expiry
-    /// is evaluated lazily at read time and does not bump `write_generation`.
-    pub(super) fn cached_join_points(&self, name: &str, collection: &Collection) -> Arc<JoinSide> {
+    /// hit. Expiry is evaluated at read time and bumps no counter: a copy
+    /// serves until `now_secs`, the clock of the read, reaches the earliest
+    /// expiry of its points (`collection::expiry`).
+    pub(super) fn cached_join_points(
+        &self,
+        name: &str,
+        collection: &Collection,
+        now_secs: u64,
+    ) -> Arc<JoinSide> {
         let stamp = (
             self.schema_version
                 .load(std::sync::atomic::Ordering::Acquire),
             collection.write_generation(),
         );
         if let Some(entry) = self.join_store_cache.read().get(name) {
-            if entry.stamp == stamp {
+            if entry.stamp == stamp && !expiry::is_reached(entry.expiry, now_secs) {
                 return Arc::clone(&entry.side);
             }
         }
 
         let side = Arc::new(JoinSide::new(Self::fetch_join_points(collection)));
-        if !Self::points_carry_ttl(side.points()) {
-            self.join_store_cache.write().insert(
-                name.to_string(),
-                JoinStoreEntry {
-                    stamp,
-                    side: Arc::clone(&side),
-                },
-            );
-        }
+        let points = side.points().iter();
+        let entry = JoinStoreEntry {
+            stamp,
+            expiry: points
+                .filter_map(|point| expiry::expiry_of(point.payload.as_ref()))
+                .min(),
+            side: Arc::clone(&side),
+        };
+        self.join_store_cache
+            .write()
+            .insert(name.to_string(), entry);
         side
     }
 
-    /// The joined collection's points a join reads: every live point,
-    /// cached while the collection is unchanged, or those the predicates
-    /// pushed to that side keep.
+    /// The joined collection's points a join reads: every live point, cached
+    /// ([`Self::cached_join_points`]), or those the predicates pushed to that
+    /// side keep.
     fn join_side_points(
         &self,
         name: &str,
@@ -163,21 +174,11 @@ impl Database {
         pushed: &[crate::velesql::Condition],
     ) -> Arc<JoinSide> {
         if pushed.is_empty() {
-            self.cached_join_points(name, collection)
+            self.cached_join_points(name, collection, expiry::now_unix_secs())
         } else {
             Arc::new(JoinSide::new(Self::filtered_join_points(
                 collection, pushed,
             )))
         }
-    }
-
-    /// Returns `true` if any point carries the reserved durable-TTL payload key.
-    fn points_carry_ttl(points: &[crate::Point]) -> bool {
-        points.iter().any(|p| {
-            p.payload
-                .as_ref()
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|map| map.contains_key(crate::collection::expiry::EXPIRES_AT_KEY))
-        })
     }
 }

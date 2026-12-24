@@ -148,8 +148,8 @@ pub struct Database {
     /// An entry is valid only while its `(schema_version, write_generation)`
     /// stamp matches the live counters, so any mutation — or a drop/recreate
     /// under the same name — forces a rebuild. Entries are also purged
-    /// eagerly on `delete_collection`. Collections carrying TTL points are
-    /// never cached (expiry does not bump `write_generation`).
+    /// eagerly on `delete_collection`. An entry holding expiring points is
+    /// valid until the first of them expires, which no counter tells.
     join_store_cache:
         parking_lot::RwLock<std::collections::HashMap<String, query_join::JoinStoreEntry>>,
     /// The live query guard-rails (EPIC-048): the single source every

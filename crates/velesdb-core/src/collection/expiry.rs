@@ -26,10 +26,16 @@ pub(crate) fn now_unix_secs() -> u64 {
 /// Returns `true` when the payload carries a [`EXPIRES_AT_KEY`] epoch-seconds
 /// field whose value is `<= now_secs` (a TTL of 0 expires immediately).
 pub(crate) fn is_payload_expired(payload: Option<&serde_json::Value>, now_secs: u64) -> bool {
-    let Some(serde_json::Value::Object(map)) = payload else {
-        return false;
-    };
-    map.get(EXPIRES_AT_KEY)
-        .and_then(serde_json::Value::as_u64)
-        .is_some_and(|exp| exp <= now_secs)
+    is_reached(expiry_of(payload), now_secs)
+}
+
+/// The instant `payload` expires at, in epoch seconds; `None` when it never
+/// does.
+pub(crate) fn expiry_of(payload: Option<&serde_json::Value>) -> Option<u64> {
+    payload?.get(EXPIRES_AT_KEY)?.as_u64()
+}
+
+/// Whether `expiry` ([`expiry_of`]) is reached at `now_secs`.
+pub(crate) fn is_reached(expiry: Option<u64>, now_secs: u64) -> bool {
+    expiry.is_some_and(|at| at <= now_secs)
 }

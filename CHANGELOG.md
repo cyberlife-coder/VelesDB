@@ -7904,6 +7904,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **Core: a joined collection with expiring points is cached** (core, REST,
+  Python, CLI, 2026-12-24). A JOIN keeps the points of the collection it joins
+  until that collection changes; one point with a TTL disabled it, so every
+  JOIN read them all again. They are now kept until the first of them expires.
+  Answers do not change.
+
 - **Core: `LruCache` is O(1)** (core, 2026-11-19). It kept recency order in
   an `IndexMap`, so `get`, `remove` and eviction shifted every later entry:
   O(n), about 60 µs per eviction at 10,000 entries. `LockFreeLruCache`, and
