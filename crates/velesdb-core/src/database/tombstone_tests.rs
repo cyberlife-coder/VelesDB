@@ -221,3 +221,34 @@ fn a_collection_behind_a_link_is_deleted_in_place() {
     assert!(!target.exists(), "what the link led to is removed");
     fail_no_more();
 }
+
+/// The files of a collection deleted in place are not touched before its
+/// tombstone is on disk: a power cut after a removal, and before the rename
+/// that says it is deleted, would find a collection without its files.
+#[cfg(unix)]
+#[test]
+fn nothing_is_removed_before_the_tombstone_is_synced() {
+    use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    drop(collection(&db));
+    keep_in_place(1);
+    {
+        // The delete's own sync fails: it leaves the files where they are.
+        let _unsynced = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);
+        db.delete_collection("v").expect("committed in place");
+    }
+    let left = entries(&dir.path().join("v"));
+    assert!(left.len() > 1, "the files are there: {left:?}");
+
+    let _unsynced = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);
+    let refused = create(&db).expect_err("the tombstone is not on disk");
+
+    assert_eq!(refused.code(), "VELES-039", "{refused}");
+    assert!(
+        refused.to_string().contains("ParentDirectorySync"),
+        "{refused}"
+    );
+    assert_eq!(entries(&dir.path().join("v")), left, "nothing removed");
+    create(&db).expect("the next create syncs it, and removes the files");
+}
