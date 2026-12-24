@@ -12,6 +12,7 @@ use super::replay::{frame_at, truncate_torn_tail};
 use super::wal_write;
 use crate::error::Result;
 use crate::index::wal_appender::WalAppender;
+#[cfg(unix)]
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 
 const CTX: &str = "test WAL";
@@ -171,6 +172,7 @@ fn an_append_that_succeeded_can_be_taken_back() {
 
 /// The append that creates the file syncs its directory; when that fails
 /// the file is removed and nothing is acknowledged.
+#[cfg(unix)] // only there is a directory synced
 #[test]
 fn a_file_created_in_a_directory_that_cannot_be_synced_is_removed() {
     let dir = tempfile::tempdir().unwrap();
@@ -189,6 +191,7 @@ fn a_file_created_in_a_directory_that_cannot_be_synced_is_removed() {
 /// When the file cannot be removed either, it is there with a name its
 /// directory may not hold: it takes no append until the directory could
 /// be synced, and every append tries.
+#[cfg(unix)] // only there is a directory synced
 #[test]
 fn a_file_left_in_an_unsynced_directory_refuses_appends_until_it_is_synced() {
     let dir = tempfile::tempdir().unwrap();
@@ -325,6 +328,7 @@ fn a_file_read_to_its_end_is_not_touched() {
 
 /// Bytes that could not be kept durably are not cut; a cut that fails
 /// fails the open with the bytes kept and still in the file.
+#[cfg(unix)] // only there is a directory synced
 #[test]
 fn a_tail_that_cannot_be_kept_or_cut_fails_the_open_and_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();

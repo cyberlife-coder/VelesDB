@@ -14,6 +14,7 @@ use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::types::Collection;
 use crate::index::sparse::SparseVector;
 use crate::point::Point;
+#[cfg(unix)]
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 use crate::DistanceMetric;
 
@@ -121,6 +122,7 @@ fn a_refused_edge_is_not_replayed_onto_a_later_snapshot() {
 /// the directory entry of the new file cannot be made durable, a power cut
 /// loses the file and the edge with it: the edge is refused, and nothing
 /// of it is left to replay.
+#[cfg(unix)] // only there is a directory synced
 #[test]
 fn an_edge_wal_created_in_a_directory_that_cannot_be_synced_acknowledges_nothing() {
     let dir = tempfile::tempdir().expect("test: tempdir");
