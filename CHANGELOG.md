@@ -92,12 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   torn tail, cut off as any; a frame that fails it with a frame behind it
   is corruption, and the open fails as for any whole frame that is no
   entry. A WAL an earlier version wrote, frames without a CRC, opens, and
-  takes frames with one behind its own. Downgrade: an earlier
-  build reads the first frame with a CRC as a torn tail, and cuts it and
-  every frame behind it off the WAL into `<wal file>.unreadable-<unix
-  milliseconds>` — what the caller changes: do not open a collection this
-  build wrote to with an earlier build. See STORAGE_FORMAT.md, "Torn tail
-  vs mid-stream corruption".
+  takes frames with one behind its own. Migration: copy the data directory
+  before the upgrade, and go back to 8.2.0 on that copy. 8.2.0 opens a
+  directory this version wrote to, without an error: it does not see the
+  edges, texts and sparse vectors still in those logs, nor a sparse index
+  this version flushed, and its own flush then replaces the logs: edges and
+  sparse vectors it did not see are lost for good. See STORAGE_FORMAT.md,
+  "Going back to 8.2.0".
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   open cuts the torn tail of a graph, BM25 or sparse WAL, reads the entries
@@ -3347,9 +3348,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WAL behind the snapshot, keeping the entries appended meanwhile. Format:
   the snapshot manifest (`sparse[-name].snapshot`) is now version 2, which
   records the point of the WAL the snapshot holds the entries up to; this
-  build reads version 1, and a build that reads only version 1 refuses a
-  collection whose manifest is version 2 (its open fails, no file is
-  changed).
+  build reads version 1, and 8.2.0 opens a collection whose manifest is
+  version 2 without that sparse index (STORAGE_FORMAT.md, "Going back to
+  8.2.0").
 
 - **A bulk write that fails after it stored its points indexes them as
   stored** (core, 2026-12-14). On a collection with the asynchronous index

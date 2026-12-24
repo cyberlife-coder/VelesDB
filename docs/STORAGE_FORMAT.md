@@ -373,9 +373,9 @@ acknowledged entries ended at — so until the rewrite is durable, a WAL still
 of that generation is replayed from that offset: the entries before it are
 in the snapshot, the ones after it were appended while the snapshot was
 written. A writer appending to such a WAL leaves it as it is. A version-1
-manifest records no point and is read as before; a build that reads only
-version 1 does not read a version-2 manifest, and fails the collection's
-open with no file changed (the table below).
+manifest records no point and is read as before; what 8.2.0, which reads
+only version 1, does with a version-2 manifest is in "Going back to 8.2.0",
+below.
 
 A write whose points carry vectors for several sparse indexes appends to
 each index's WAL in turn, each append synced. When one refuses, what the
@@ -597,11 +597,7 @@ frame without it is one an earlier version wrote — its length, its body,
 and no CRC — so a WAL of an earlier version opens, and takes frames with a
 CRC behind its own (written 2026-12-18). Without a CRC a frame torn after its first bytes reached the
 disk can read as another entry: `remove(261)` whose high id bytes are
-zeros is `remove(5)`. With one, it fails its CRC and is a torn tail. An
-earlier build reads the first frame with a CRC as one declaring more bytes
-than the file holds — a torn tail — and cuts it and every frame behind it
-off the WAL, into `<wal>.unreadable-<ms>`: a collection this build wrote
-to is not one to open with an earlier build.
+zeros is `remove(5)`. With one, it fails its CRC and is a torn tail. What 8.2.0 makes of such a frame is in "Going back to 8.2.0", below.
 
 They share one replay rule for the frames that carry a CRC. This version cuts
 a torn tail before it appends, so nothing but whole frames follows a frame of
@@ -690,7 +686,23 @@ Explicit via `schema_version` in `config.json` (current: v2). See [schema_versio
 |----------|----------|
 | Same version | Full support |
 | Newer reader, older file | Read with migration if needed |
-| Older reader, newer file | Error with upgrade message |
+| Older reader, newer file | A `schema_version` it does not know is refused with an upgrade message. What changed under the same `schema_version` is not: see below |
+
+### Going back to 8.2.0
+
+Copy the data directory before the upgrade, and go back on that copy: 8.2.0
+opens a directory a later version wrote to, with no error and no warning to
+the caller, and does not see all of it. What it does, as run against
+directories this version wrote (2026-12-24):
+
+| Written by this version | What 8.2.0 shows | What it then does |
+|-------------------------|------------------|-------------------|
+| Vectors and payloads | All of them, from the snapshots and the logs | Reads and writes them as its own |
+| Edges, texts and sparse vectors not flushed yet, in frames with a CRC in `edges.wal`, `bm25.wal` and `sparse[-name].wal` | None: the first such frame reads as one longer than the file, where its replay stops. What it appends behind it is not read back at its next open either | It keeps the bytes until it flushes. Its flush, once it holds an entry of that kind, replaces the log by what it holds: the edges and the sparse vectors it did not see are lost for good, in this version too. The texts come back in this version, from the payloads |
+| A sparse index with a version-2 manifest: any this version flushed | The collection opens without that index | A write with a sparse vector for it stores the row and returns `VELES-030`. The index's files stay, and this version reads them again |
+
+A directory 8.2.0 only read, and did not flush, opens in this version with
+everything.
 
 ## Migration Strategy
 
