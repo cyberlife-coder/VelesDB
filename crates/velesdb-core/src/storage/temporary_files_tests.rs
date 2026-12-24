@@ -95,3 +95,87 @@ fn a_file_that_cannot_be_looked_at_is_not_a_new_one() {
 
     assert_eq!(entries(dir.path()), ["loop"]);
 }
+
+#[cfg(unix)]
+mod rights {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    use super::super::{create, mode};
+
+    /// A file of `dir` with the mode `mode`.
+    fn file(dir: &Path, mode: u32) -> PathBuf {
+        let path = dir.join("file.bin");
+        std::fs::write(&path, b"old").expect("test: file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("test: mode");
+        path
+    }
+
+    fn mode_of(found: &std::fs::Metadata) -> u32 {
+        found.permissions().mode() & 0o777
+    }
+
+    /// The temporary file is created with no right the file it replaces
+    /// does not give, before any mode is set on it.
+    #[test]
+    fn a_temporary_file_is_created_with_no_right_more_than_the_file() {
+        let modes = [
+            (0o600, 0o600),
+            (0o640, 0o600),
+            (0o660, 0o600),
+            (0o644, 0o644),
+        ];
+        for (kept, at_most) in modes {
+            let dir = tempfile::tempdir().expect("test: tempdir");
+            let path = file(dir.path(), kept);
+            let mut builder = tempfile::Builder::new();
+            mode::before(&mut builder, &path).expect("test: looked at");
+
+            let created = builder.tempfile_in(dir.path()).expect("test: created");
+
+            let found = mode_of(&created.as_file().metadata().expect("test: metadata"));
+            assert_eq!(found & !at_most, 0, "{kept:o} is created {found:o}");
+        }
+    }
+
+    #[test]
+    fn a_group_the_process_may_not_give_to_is_cut_to_the_rights_of_others() {
+        for (kept, left) in [
+            (0o640, 0o600),
+            (0o664, 0o644),
+            (0o666, 0o666),
+            (0o600, 0o600),
+        ] {
+            let dir = tempfile::tempdir().expect("test: tempdir");
+            let path = file(dir.path(), kept);
+            let mut builder = tempfile::Builder::new();
+            let replaced = mode::before(&mut builder, &path).expect("test: looked at");
+            let created = builder.tempfile_in(dir.path()).expect("test: created");
+            // Of another group than the file it replaces.
+            if chown(created.path(), None, Some(54321)).is_err() {
+                eprintln!("not run: this process may not give a file to a group");
+                return;
+            }
+
+            let refuse = |_: &std::fs::File, _| Err(std::io::ErrorKind::PermissionDenied.into());
+            mode::keep(created.as_file(), replaced, refuse).expect("the mode");
+
+            let found = created.as_file().metadata().expect("test: metadata");
+            assert_eq!(mode_of(&found), left, "{kept:o}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_has_the_group_of_the_file_it_replaces() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let path = file(dir.path(), 0o640);
+        if chown(&path, None, Some(54321)).is_err() {
+            eprintln!("not run: this process may not give a file to a group");
+            return;
+        }
+        let (written, _temporary) = create(dir.path(), &path).expect("test: create");
+
+        let found = written.metadata().expect("test: metadata");
+        assert_eq!((found.gid(), mode_of(&found)), (54321, 0o640));
+    }
+}

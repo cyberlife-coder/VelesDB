@@ -92,8 +92,10 @@ directory by hand.
 `range_index.bin`, `bm25.snapshot`, `bm25.coverage` and the sparse
 snapshots are never written in place, nor is a WAL that is cut down:
 the new content goes to `<file>.tmp.<6 letters or digits>` beside the file,
-is synced, and is renamed over it. A file has the mode of the one it
-replaces, and `0666` less the umask when it replaces none; a link is
+is synced, and is renamed over it. A file has the mode and the group
+of the one it replaces — where the process may not give it that group, the
+group it has gets no right that others have not — and `0666` less the umask
+when it replaces none; an access control list is not kept. A link is
 replaced by a file, and what it led to is left. A temporary file a crash
 left is never read, and the next open of the collection removes it: one
 whose name is that of a file above, no other.

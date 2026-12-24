@@ -3248,8 +3248,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexes was `0600` after every flush, whatever its mode was, and
   `config.json`, `vectors.idx` and `payloads.snapshot` went back to `0666`
   less the umask: a collection opened to a group, or closed to it, did not
-  stay so. After: the replacement has the mode of the file it replaces, and
-  a new file, of any kind, `0666` less the umask. The snapshots of an
+  stay so. After: the replacement has the mode and the group of the file it
+  replaces, and a new file, of any kind, `0666` less the umask. Where the
+  process may not give the file to that group, being no member of it, the
+  group the file has instead gets no right that others have not. An access
+  control list (ACL) set on a file is not kept, as in 8.2.0: set a default
+  one on the directory, which every new file takes. The snapshots of an
   existing collection therefore stay `0600` until their mode is changed. A
   process stopped while it wrote one left `<file>.tmp.<6 characters>`
   beside it for ever; the next open of the collection removes those of its

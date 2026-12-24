@@ -10,8 +10,15 @@
 //!
 //! The replacement takes the place of the file, so it has its mode: a
 //! collection an administrator opened to a group, or closed to all but the
-//! owner, stays so. A file that replaces none gets what the process gives a
-//! file it creates, `0666` less the umask.
+//! owner, stays so. It has its group too, which the mode speaks of. Where
+//! the system does not let the process give the file to that group — it is
+//! not a member — the group the file has instead gets no right that others
+//! have not: no group gains one. The owner is the process's, as of any file
+//! it creates. An access control list is not kept: the replacement has the
+//! one its directory gives a new file.
+//!
+//! A file that replaces none gets what the process gives a file it creates,
+//! `0666` less the umask.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -86,17 +93,17 @@ pub(super) fn create(dir: &Path, final_path: &Path) -> io::Result<(std::fs::File
         _live: Live(name),
     };
     #[cfg(unix)]
-    mode::keep(&file, replaced)?;
+    mode::keep(&file, replaced, mode::give_to_group)?;
     Ok((file, temporary))
 }
 
-/// The mode of a replacement (module documentation). Windows has none: a
-/// file has what its directory gives it.
+/// The mode and the group of a replacement (module documentation). Windows
+/// has neither: a file has what its directory gives it.
 #[cfg(unix)]
 mod mode {
     use std::fs::{File, Permissions};
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Path;
 
     use crate::storage::presence::present;
@@ -104,27 +111,62 @@ mod mode {
     /// What of a mode is a file's permissions.
     const PERMISSIONS: u32 = 0o777;
 
-    /// The mode of the file `final_path` leads to, `None` when there is
-    /// none, once `builder` creates with it: a file closed to others is at
-    /// no time open to them in its temporary one.
+    /// The rights of a file to be replaced.
+    #[derive(Clone, Copy)]
+    pub(super) struct Rights {
+        mode: u32,
+        group: u32,
+    }
+
+    /// `mode`, its group given no right that others have not.
+    pub(super) fn without_group(mode: u32) -> u32 {
+        mode & (!0o070 | mode << 3)
+    }
+
+    /// The rights of the file `final_path` leads to, `None` when there is
+    /// none, once `builder` creates with them: a file closed to others, or
+    /// to all groups but its own, is at no time open to them in its
+    /// temporary one.
     pub(super) fn before(
         builder: &mut tempfile::Builder<'_, '_>,
         final_path: &Path,
-    ) -> io::Result<Option<u32>> {
-        let replaced = present(std::fs::metadata(final_path))?
-            .map(|found| found.permissions().mode() & PERMISSIONS);
-        builder.permissions(Permissions::from_mode(replaced.unwrap_or(0o666)));
+    ) -> io::Result<Option<Rights>> {
+        let replaced = present(std::fs::metadata(final_path))?.map(|found| Rights {
+            mode: found.permissions().mode() & PERMISSIONS,
+            group: found.gid(),
+        });
+        let created = replaced.map_or(0o666, |rights| without_group(rights.mode));
+        builder.permissions(Permissions::from_mode(created));
         Ok(replaced)
     }
 
-    /// Gives `file` the mode of the file it replaces, where the umask took
-    /// from it.
-    pub(super) fn keep(file: &File, replaced: Option<u32>) -> io::Result<()> {
-        let created = file.metadata()?.permissions().mode() & PERMISSIONS;
-        match replaced {
-            Some(mode) if mode != created => file.set_permissions(Permissions::from_mode(mode)),
-            _ => Ok(()),
+    /// Gives `file` the rights of the file it replaces, by `give_to_group`
+    /// (`fchown(2)`) where the groups differ.
+    pub(super) fn keep(
+        file: &File,
+        replaced: Option<Rights>,
+        give_to_group: impl FnOnce(&File, u32) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(Rights { mode, group }) = replaced else {
+            return Ok(());
+        };
+        let created = file.metadata()?;
+        let same_group = created.gid() == group || give_to_group(file, group).is_ok();
+        let mode = if same_group {
+            mode
+        } else {
+            without_group(mode)
+        };
+        if created.permissions().mode() & PERMISSIONS == mode {
+            return Ok(());
         }
+        file.set_permissions(Permissions::from_mode(mode))
+    }
+
+    /// `fchown(2)` to `group`, the owner left. The system lets a process
+    /// give its file to a group it is a member of; root, to any.
+    pub(super) fn give_to_group(file: &File, group: u32) -> io::Result<()> {
+        std::os::unix::fs::fchown(file, None, Some(group))
     }
 }
 
