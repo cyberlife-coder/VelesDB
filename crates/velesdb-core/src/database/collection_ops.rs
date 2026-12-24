@@ -50,7 +50,7 @@ impl Database {
         }
 
         let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() {
+        if crate::storage::presence::is_there(&collection_path)? {
             return Err(self.create_refusal(name, &collection_path));
         }
 

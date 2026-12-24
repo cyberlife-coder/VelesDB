@@ -82,11 +82,9 @@ impl Database {
         }
 
         let stats_path = self.collection_dir(name)?.join("collection.stats.json");
-        if !stats_path.exists() {
+        let Some(bytes) = crate::storage::presence::present(std::fs::read(stats_path))? else {
             return Ok(None);
-        }
-
-        let bytes = std::fs::read(stats_path)?;
+        };
         let stats: crate::collection::stats::CollectionStats = serde_json::from_slice(&bytes)
             .map_err(|e| Error::Serialization(format!("failed to parse stats: {e}")))?;
         self.collection_stats

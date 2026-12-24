@@ -9,6 +9,7 @@ use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
 use crate::index::HnswIndex;
 use crate::lock_audit::RwLock;
+use crate::storage::presence::{is_system_failure, is_there};
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -42,7 +43,7 @@ impl Collection {
         // collection that crashed would carry its orphan forever, and gain a
         // new one on every subsequent crash.
         crate::index::hnsw::sweep_stale_arenas(path);
-        if let Some(idx) = Self::try_load_hnsw(path, config) {
+        if let Some(idx) = Self::try_load_hnsw(path, config)? {
             return Ok(Arc::new(idx));
         }
         Ok(Arc::new(Self::build_hnsw_index(
@@ -60,18 +61,28 @@ impl Collection {
     /// dimension/metric disagree with the collection config. The caller then
     /// falls back to an empty index rebuilt by gap recovery, which is the
     /// pre-existing slow-but-safe behaviour.
-    fn try_load_hnsw(path: &std::path::Path, config: &CollectionConfig) -> Option<HnswIndex> {
-        if !path.join("native_meta.bin").exists() {
-            return None;
+    ///
+    /// # Errors
+    ///
+    /// The system's error on a file of the index
+    /// ([`is_system_failure`]): what could not be read may be whole, and is
+    /// not built again.
+    fn try_load_hnsw(
+        path: &std::path::Path,
+        config: &CollectionConfig,
+    ) -> Result<Option<HnswIndex>> {
+        if !is_there(&path.join("native_meta.bin"))? {
+            return Ok(None);
         }
         let idx = match HnswIndex::load_with_storage_mode(path, config.storage_mode) {
             Ok(idx) => idx,
+            Err(e) if is_system_failure(&e) => return Err(e.into()),
             Err(e) => {
                 tracing::warn!(
                     "failed to load persisted HNSW index from {path:?}: {e}; \
                      falling back to full rebuild from vector storage"
                 );
-                return None;
+                return Ok(None);
             }
         };
         if idx.dimension() != config.dimension || idx.metric() != config.metric {
@@ -83,9 +94,9 @@ impl Collection {
                 "persisted HNSW index does not match the collection config; \
                  falling back to full rebuild from vector storage"
             );
-            return None;
+            return Ok(None);
         }
-        Some(idx)
+        Ok(Some(idx))
     }
 
     /// Loads default, legacy named, and manifested named sparse indexes.
@@ -99,32 +110,41 @@ impl Collection {
         super::sparse_lifecycle::load_named_sparse_indexes(path)
     }
 
-    /// Loads a persisted index from disk, falling back to a default on missing
-    /// file or deserialization error.
+    /// Loads a persisted index from disk, or a default when there is no
+    /// file or its bytes do not decode.
     ///
     /// This is the single implementation for the load-or-default pattern shared
     /// by the indexes a collection can rebuild as empty (`PropertyIndex`,
     /// `RangeIndex`); the edge snapshot has its own loader, `load_edge_store`,
     /// which refuses an unreadable file.
+    ///
+    /// # Errors
+    ///
+    /// The system's error on the file: the next flush would write the
+    /// default over an index that may be whole.
     fn load_or_default<T>(
         path: &std::path::Path,
         file_name: &str,
         load_fn: impl FnOnce(&std::path::Path) -> std::io::Result<T>,
         default: impl FnOnce() -> T,
-    ) -> T {
+    ) -> Result<T> {
         let full_path = path.join(file_name);
-        if full_path.exists() {
-            match load_fn(&full_path) {
-                Ok(val) => return val,
-                Err(e) => tracing::warn!(
+        if !is_there(&full_path)? {
+            return Ok(default());
+        }
+        match load_fn(&full_path) {
+            Ok(val) => Ok(val),
+            Err(e) if is_system_failure(&e) => Err(e.into()),
+            Err(e) => {
+                tracing::warn!(
                     "Failed to load {} from {:?}: {}. Starting with empty default.",
                     file_name,
                     full_path,
                     e
-                ),
+                );
+                Ok(default())
             }
         }
-        default()
     }
 
     /// Opens the vector and payload stores of the collection at `path`.
@@ -143,17 +163,18 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns the error of [`Self::load_edge_store`].
+    /// Returns the error of [`Self::load_edge_store`], or of a property or
+    /// range index the system cannot read ([`Self::load_or_default`]).
     pub(super) fn load_graph_parts(
         path: &std::path::Path,
         payload_storage: &Arc<RwLock<LogPayloadStorage>>,
     ) -> Result<GraphParts> {
         let (label_index, graph_range_indexes) = Self::rebuild_payload_indexes(payload_storage);
         Ok(GraphParts {
-            property_index: Self::load_property_index(path),
+            property_index: Self::load_property_index(path)?,
             label_index,
             graph_range_indexes,
-            range_index: Self::load_range_index(path),
+            range_index: Self::load_range_index(path)?,
             edge_store: Self::load_edge_store(path)?,
         })
     }
@@ -206,7 +227,7 @@ impl Collection {
         }
     }
 
-    fn load_property_index(path: &std::path::Path) -> PropertyIndex {
+    fn load_property_index(path: &std::path::Path) -> Result<PropertyIndex> {
         Self::load_or_default(
             path,
             "property_index.bin",
@@ -254,7 +275,7 @@ impl Collection {
         (index, range_indexes)
     }
 
-    fn load_range_index(path: &std::path::Path) -> RangeIndex {
+    fn load_range_index(path: &std::path::Path) -> Result<RangeIndex> {
         Self::load_or_default(
             path,
             "range_index.bin",

@@ -393,7 +393,7 @@ impl MmapStorage {
         dimension: usize,
         data_len: u64,
     ) -> io::Result<(ShardedIndex, usize)> {
-        if !index_path.exists() {
+        if !super::presence::is_there(index_path)? {
             return Ok((ShardedIndex::new(), 0));
         }
 

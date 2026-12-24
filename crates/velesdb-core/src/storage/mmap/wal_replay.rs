@@ -47,6 +47,7 @@
 //! entries written by those versions are still recovered.
 
 use crate::storage::log_payload::crc32_hash;
+use crate::storage::presence::len_of;
 use crate::storage::quarantine::keep_parts_beside;
 use crate::storage::sharded_index::ShardedIndex;
 
@@ -207,10 +208,7 @@ pub(crate) fn keep_unreadable(wal_path: &Path, parts: &[Range<u64>]) -> io::Resu
 /// legacy delete and a delete torn before its CRC), so no prefix can be kept
 /// safely.
 fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
-    if !wal_path.exists() {
-        return Ok(());
-    }
-    let len = std::fs::metadata(wal_path)?.len();
+    let len = len_of(wal_path)?.unwrap_or(0);
     if len == 0 {
         return Ok(());
     }
@@ -222,12 +220,7 @@ fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
 ///
 /// Returns `None` if the file is missing, empty, or uses the legacy format.
 fn open_crc_wal(wal_path: &Path) -> io::Result<Option<(BufReader<File>, u64)>> {
-    if !wal_path.exists() {
-        return Ok(None);
-    }
-
-    let file = File::open(wal_path)?;
-    let file_len = file.metadata()?.len();
+    let file_len = len_of(wal_path)?.unwrap_or(0);
     if file_len == 0 {
         return Ok(None);
     }

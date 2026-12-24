@@ -31,6 +31,9 @@ mod mmap;
 mod mmap_capacity;
 #[cfg(all(test, unix))]
 pub(crate) mod power_cut_hooks;
+pub(crate) mod presence;
+#[cfg(test)]
+mod presence_tests;
 pub(crate) mod quarantine;
 mod sharded_index;
 #[cfg(test)]

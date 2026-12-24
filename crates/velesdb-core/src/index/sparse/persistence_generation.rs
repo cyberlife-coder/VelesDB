@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::load_fault::LoadFault;
 use crate::error::{Error, Result};
 use crate::storage::atomic_write::atomic_write;
+use crate::storage::presence::is_there;
 
 /// The manifest this build writes; it reads version 1 too, which records
 /// no [`WalBase`].
@@ -126,7 +127,9 @@ pub(super) fn active_snapshot(
         }));
     }
     let paths = legacy_paths(dir, prefix);
-    Ok(paths.meta.exists().then_some(ActiveSnapshot {
+    let published =
+        is_there(&paths.meta).map_err(|e| LoadFault::io("snapshot metadata", &paths.meta, &e))?;
+    Ok(published.then_some(ActiveSnapshot {
         paths,
         wal_generation: None,
         base: None,

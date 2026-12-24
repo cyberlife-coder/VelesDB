@@ -1,5 +1,6 @@
 //! Collection loading from disk at database startup.
 
+use crate::storage::presence::{is_there, present};
 use crate::Result;
 
 use super::registration::OnDisk;
@@ -74,13 +75,14 @@ impl Database {
     /// and left as it is.
     fn loadable_collection_name(entry: &std::fs::DirEntry) -> Option<String> {
         let path = entry.path();
-        if !path.is_dir()
+        if !leads_to_a_directory(&path)
             || crate::storage::quarantine::is_quarantine_name(&entry.file_name())
             || super::dir_moves::is_leftover(&entry.file_name())
         {
             return None;
         }
-        if !path.join("config.json").exists() {
+        // One that cannot be looked at is there: the open says what is wrong.
+        if !is_there(&path.join("config.json")).unwrap_or(true) {
             return None;
         }
         Self::validated_collection_name(&path)
@@ -167,5 +169,17 @@ impl Database {
             }
         }
         failures
+    }
+}
+
+/// Whether the entry at `path` leads to a directory. One that cannot be
+/// looked at is logged and not loaded; a create of its name is refused.
+fn leads_to_a_directory(path: &std::path::Path) -> bool {
+    match present(std::fs::metadata(path)) {
+        Ok(found) => found.is_some_and(|found| found.is_dir()),
+        Err(error) => {
+            tracing::error!(path = %path.display(), %error, "Not loaded: it cannot be looked at");
+            false
+        }
     }
 }

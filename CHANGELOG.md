@@ -3114,6 +3114,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A file that cannot be looked at fails the open instead of passing for
+  one that is not there** (core, 2026-12-24). Before: an I/O error or a
+  missing permission on `vectors.wal`, `vectors.idx`, the HNSW, property or
+  range index, or a compaction's leftovers was read as "no such file". The
+  collection opened without its rows or its index, and the next flush wrote
+  that down; a backup left by a compaction could be put over the live data.
+  After: only a file that is not there is absent. Any other error of the
+  system fails that collection's open, or the flush that met it, with the
+  file as it was, and the next open that can read it has every row. An
+  index whose bytes do not decode is still built again.
+
 - **Two writes of a collection at once no longer fail on its `config.json`
   or `vectors.idx`, or leave one empty** (core, 2026-12-24). Before: an
   index created beside a flush, or two flushes at once, staged the file

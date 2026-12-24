@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::index::wal_appender::{appender_for, WalAppender, WalKind, WalTail};
 use crate::index::wal_framing;
 use crate::storage::atomic_write::{atomic_write, sync_parent_directory};
+use crate::storage::presence::len_of;
 
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
@@ -553,8 +554,10 @@ pub(super) fn reset_wal(tail: &mut WalTail<'_>, wal_path: &Path, generation: u64
 /// compaction leaves in it. A file that cannot be read is taken to hold
 /// one — the compaction it asks for reads it properly.
 pub(super) fn holds_an_entry(wal_path: &Path) -> bool {
-    let Ok(len) = std::fs::metadata(wal_path).map(|m| m.len()) else {
-        return false;
+    let len = match len_of(wal_path) {
+        Ok(Some(len)) => len,
+        Ok(None) => return false,
+        Err(_) => return true,
     };
     match read_wal_generation(wal_path) {
         Ok(Some(_)) => len > WAL_HEADER_LEN as u64,

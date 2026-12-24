@@ -73,10 +73,9 @@ fn postcard_load<T: for<'de> Deserialize<'de>>(
     label: &str,
 ) -> Result<Option<T>, Error> {
     let path = dir.join(filename);
-    if !path.exists() {
+    let Some(file_len) = crate::storage::presence::len_of(&path)? else {
         return Ok(None);
-    }
-    let file_len = std::fs::metadata(&path)?.len();
+    };
     if file_len > MAX_PQ_ARTIFACT_BYTES {
         return Err(Error::IndexCorrupted(format!(
             "{label} file is {file_len} bytes, exceeds cap {MAX_PQ_ARTIFACT_BYTES}"

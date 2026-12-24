@@ -24,6 +24,7 @@
 use super::log_payload_io::{
     CRC_DELETE_MARKER, CRC_STORE_MARKER, LEGACY_DELETE_MARKER, LEGACY_STORE_MARKER,
 };
+use super::presence::len_of;
 use super::wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -65,8 +66,12 @@ impl LogWalCursor {
     }
 
     /// The current durable WAL length in bytes (0 if the file is absent).
-    fn durable_len(&self) -> u64 {
-        std::fs::metadata(&self.log_path).map_or(0, |m| m.len())
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a file that cannot be looked at.
+    fn durable_len(&self) -> std::io::Result<u64> {
+        Ok(len_of(&self.log_path)?.unwrap_or(0))
     }
 
     /// The minimum retained low-watermark across all registered consumers, or
@@ -82,7 +87,7 @@ impl WalCursor for LogWalCursor {
         if max == 0 {
             return Ok(Vec::new());
         }
-        let durable_len = self.durable_len();
+        let durable_len = self.durable_len()?;
         let mut pos = from.offset();
         if pos >= durable_len {
             return Ok(Vec::new());
@@ -101,7 +106,9 @@ impl WalCursor for LogWalCursor {
     }
 
     fn tail_position(&self) -> WalPosition {
-        WalPosition::new(self.durable_len())
+        // Infallible by its trait: a consumer that starts at 0 reads more, not
+        // less, and its first read returns the error.
+        WalPosition::new(self.durable_len().unwrap_or(0))
     }
 
     fn register_consumer(&self) -> WalConsumerId {

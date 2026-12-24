@@ -34,6 +34,7 @@ use crate::error::{Error, Result};
 use crate::storage::atomic_write::sync_parent_directory;
 #[cfg(all(test, unix))]
 use crate::storage::power_cut_hooks as power_cut;
+use crate::storage::presence::present;
 use crate::storage::snapshot::crc32_hash;
 
 #[path = "wal_replay.rs"]
@@ -602,13 +603,11 @@ fn cut_wal_to(wal_path: &Path, len: u64, context: &str) -> std::io::Result<()> {
 /// Returns [`Error::Index`] if the file exists but cannot be truncated
 /// or synced.
 pub(crate) fn wal_truncate(wal_path: &Path, context: &str) -> Result<()> {
-    if !wal_path.exists() {
-        return Ok(());
-    }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(wal_path)
+    let opened = present(std::fs::OpenOptions::new().write(true).open(wal_path))
         .map_err(|e| Error::Index(format!("{context} truncate open: {e}")))?;
+    let Some(file) = opened else {
+        return Ok(());
+    };
     file.set_len(0)
         .map_err(|e| Error::Index(format!("{context} truncate: {e}")))?;
     #[cfg(all(test, unix))]

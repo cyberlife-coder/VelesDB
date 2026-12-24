@@ -600,9 +600,7 @@ impl Collection {
     #[cfg(all(test, feature = "persistence"))]
     pub(crate) fn break_edge_wal_for_test(&self) -> std::io::Result<()> {
         let path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
-        if path.is_file() {
-            std::fs::remove_file(&path)?;
-        }
+        crate::storage::presence::present(std::fs::remove_file(&path))?;
         std::fs::create_dir_all(&path)
     }
 

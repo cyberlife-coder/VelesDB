@@ -9,6 +9,7 @@
 use super::run_to_end::RunToEnd;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
+use crate::storage::presence::{is_there, len_of};
 use crate::storage::{PayloadStorage, VectorStorage};
 
 /// The operation a flush's steps are logged under ([`RunToEnd`]): each
@@ -431,13 +432,13 @@ impl Collection {
     ///
     /// LOCK ORDER: edge_wal_lock(3b) → the edge store's own locks.
     fn capture_edge_snapshot(&self) -> Result<Option<(crate::collection::graph::EdgeStore, u64)>> {
-        let snapshot_exists = self.storage.path.join("edge_store.bin").exists();
+        let snapshot_exists = is_there(&self.storage.path.join("edge_store.bin"))?;
         let wal_path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
         let edge_changes = self.graph.edge_wal_lock.lock();
         if self.graph.edge_store.is_empty() && !snapshot_exists {
             return Ok(None);
         }
-        let wal_holds_bytes = std::fs::metadata(&wal_path).is_ok_and(|m| m.len() > 0);
+        let wal_holds_bytes = len_of(&wal_path)?.is_some_and(|len| len > 0);
         if snapshot_exists && !wal_holds_bytes {
             return Ok(None);
         }

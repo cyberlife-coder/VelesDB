@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use crate::collection::{
     Collection, CollectionConfig, GraphCollection, MetadataCollection, VectorCollection,
 };
+use crate::storage::presence::present;
 use crate::{CollectionType, Error, Result};
 
 use super::name_locks::NameLock;
@@ -602,15 +603,4 @@ fn is_foreign(dir: &Path) -> std::io::Result<bool> {
     let leads_to_a_directory = present(std::fs::metadata(dir))?.is_some_and(|m| m.is_dir());
     Ok(!leads_to_a_directory
         || present(std::fs::symlink_metadata(dir.join("config.json")))?.is_none())
-}
-
-/// What was found at a path, `None` when nothing is there.
-fn present(
-    found: std::io::Result<std::fs::Metadata>,
-) -> std::io::Result<Option<std::fs::Metadata>> {
-    match found {
-        Ok(found) => Ok(Some(found)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }

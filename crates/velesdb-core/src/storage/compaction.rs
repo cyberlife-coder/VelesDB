@@ -17,6 +17,7 @@
 // Each cast site carries an inline #[allow] with a per-site justification.
 
 use super::append_log::{AppendLog, Barrier};
+use super::presence::is_there;
 use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
@@ -240,7 +241,7 @@ fn stage_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()
 /// treats the absent `vectors.idx` as empty and rebuilds it from WAL replay.
 fn promote_index_sidecar(sidecar: &Path, idx_path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
-    if idx_path.exists() {
+    if is_there(idx_path)? {
         std::fs::remove_file(idx_path)?;
     }
     std::fs::rename(sidecar, idx_path)
@@ -304,8 +305,8 @@ pub fn recover_compaction_artifacts(data_path: &Path) -> io::Result<()> {
     let bak_path = data_path.with_extension("dat.bak");
 
     // Handle .bak file
-    if bak_path.exists() {
-        if data_path.exists() {
+    if is_there(&bak_path)? {
+        if is_there(data_path)? {
             // Both exist: previous compaction completed, clean up backup
             std::fs::remove_file(&bak_path)?;
         } else {
@@ -322,10 +323,10 @@ fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
     let new_path = data_path.with_extension("dat.tmp");
     let idx_tmp_path = data_path.with_file_name("vectors.idx.tmp");
 
-    if new_path.try_exists()? {
+    if is_there(&new_path)? {
         return discard_uncommitted_stage(&new_path, &idx_tmp_path);
     }
-    if idx_tmp_path.try_exists()? {
+    if is_there(&idx_tmp_path)? {
         // The data swap consumed its stage but the index was not promoted.
         // Leave the WAL for normal replay: stores carry their full values and
         // deletes replay in order.
@@ -336,7 +337,7 @@ fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
 
 /// Keep the uncommitted marker until the staged offsets are durably gone.
 fn discard_uncommitted_stage(data_stage: &Path, index_stage: &Path) -> io::Result<()> {
-    if index_stage.try_exists()? {
+    if is_there(index_stage)? {
         std::fs::remove_file(index_stage)?;
     }
     // Repeat the barrier even if the previous recovery removed the index and
@@ -353,13 +354,13 @@ fn settle_index_before_staging(
     index_stage: &Path,
 ) -> io::Result<()> {
     let index = dir.join("vectors.idx");
-    if !data_stage.try_exists()? && index_stage.try_exists()? {
+    if !is_there(data_stage)? && is_there(index_stage)? {
         promote_index_sidecar(index_stage, &index)?;
     }
     // A previous promotion may have renamed the sidecar and then failed its
     // durability barrier. This is indistinguishable after reopening from an
     // ordinary index. Keep the WAL: writes since that swap still need it.
-    if index.try_exists()? {
+    if is_there(&index)? {
         return durable_rename_barrier(Some(dir), &[&index]);
     }
     Ok(())
@@ -383,7 +384,7 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
 
         // A failed rollback can leave the backup as the only old copy. On
         // retry it remains recoverable until the new data is in place.
-        if dst.exists() {
+        if is_there(dst)? {
             let _ = std::fs::remove_file(&backup);
             std::fs::rename(dst, &backup)?;
         }
@@ -397,7 +398,7 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
             }
             Err(e) => {
                 // Failed: try to restore backup
-                if backup.exists() {
+                if is_there(&backup).unwrap_or(true) {
                     if let Err(restore_err) = std::fs::rename(&backup, dst) {
                         // `dst` is now missing; the backup is the only copy, so
                         // name where it is rather than dropping the failure.

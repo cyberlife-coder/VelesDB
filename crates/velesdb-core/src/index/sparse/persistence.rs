@@ -37,6 +37,7 @@ use super::types::PostingEntry;
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
 use crate::storage::atomic_write::{atomic_write, atomic_write_with, sync_parent_directory};
+use crate::storage::presence::is_there;
 
 // Re-export WAL operations for backward compatibility.
 pub(crate) use super::persistence_wal::BatchAppends;
@@ -129,12 +130,13 @@ fn sparse_file_prefix(name: &str) -> String {
 /// Every mutation WAL-appends before applying and compaction truncates the
 /// WAL only after publishing a snapshot, so an EMPTY WAL alongside a
 /// published snapshot manifest proves index == snapshot. A missing manifest
-/// (never compacted) always compacts.
+/// (never compacted) always compacts, and so does a file that cannot be
+/// looked at: the compaction returns what is wrong with it.
 #[must_use]
 pub fn needs_compaction(dir: &Path, name: &str) -> bool {
     let prefix = sparse_file_prefix(name);
     holds_an_entry(&dir.join(format!("{prefix}.wal")))
-        || !dir.join(format!("{prefix}.snapshot")).exists()
+        || !matches!(is_there(&dir.join(format!("{prefix}.snapshot"))), Ok(true))
 }
 
 /// Compacts a named sparse index to disk using name-prefixed files.
@@ -644,7 +646,7 @@ fn load_wal_only(
     prefix: &str,
 ) -> std::result::Result<Option<SparseInvertedIndex>, LoadFault> {
     let wal_path = dir.join(format!("{prefix}.wal"));
-    if !wal_path.exists() {
+    if !is_there(&wal_path).map_err(|e| LoadFault::io("WAL", &wal_path, &e))? {
         return Ok(None);
     }
     let index = SparseInvertedIndex::new();

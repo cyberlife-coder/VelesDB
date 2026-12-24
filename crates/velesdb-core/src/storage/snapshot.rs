@@ -144,7 +144,7 @@ pub(crate) fn load_snapshot(snapshot_path: &Path) -> io::Result<(FxHashMap<u64, 
     // and the full replay paid on every boot until someone noticed (#2325).
     // Here the reachability error propagates, and `load_or_replay` warns
     // before falling back, as it already does for a corrupt one.
-    if !snapshot_path.try_exists()? {
+    if !super::presence::is_there(snapshot_path)? {
         return Err(io::Error::new(io::ErrorKind::NotFound, "No snapshot"));
     }
 
