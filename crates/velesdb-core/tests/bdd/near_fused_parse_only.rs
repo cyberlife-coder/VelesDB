@@ -376,24 +376,25 @@ fn near_fused_under_not_is_rejected() {
     );
 }
 
-/// LET bindings + NEAR_FUSED is rejected: LET routes execution away from the
-/// fused early-return path, so without the guard the fused vectors would be
-/// silently dropped to a non-fused scan (the same silent-drop class as the
-/// SPARSE_NEAR guard). It must error instead.
+/// A `LET` beside a `NEAR_FUSED` leaves the fused ranking as it is and reads
+/// it: it must never route the statement to a non-fused scan.
 #[test]
-fn let_binding_with_near_fused_is_rejected() {
+fn a_let_binding_reads_the_fused_ranking() {
     let (_dir, db) = create_test_db();
-    setup_nf(&db, "nf_let");
-    let err = execute_sql(
-        &db,
-        "LET score = similarity() SELECT * FROM nf_let \
-         WHERE vector NEAR_FUSED [[0.8,0.6],[0.6,0.8]] LIMIT 3",
-    )
-    .expect_err("test: LET + NEAR_FUSED must be rejected");
-    assert!(
-        err.to_string().contains("NEAR_FUSED"),
-        "expected LET+NEAR_FUSED reject, got: {err}"
-    );
+    setup_nf_asym(&db, "nf_let");
+    let fused = "SELECT * FROM nf_let WHERE vector NEAR_FUSED [[0.8,0.6],[0.6,0.8]] LIMIT 3";
+    let plain = execute_sql(&db, fused).expect("test: fused");
+    let sql = format!("LET sc = similarity() {fused}").replace("SELECT *", "SELECT nf_let.*, sc");
+    let bound = execute_sql(&db, &sql).expect("test: LET beside NEAR_FUSED");
+    let ranking = |rows: &[velesdb_core::SearchResult]| -> Vec<(u64, f32)> {
+        rows.iter().map(|r| (r.point.id, r.score)).collect()
+    };
+    assert_eq!(ranking(&bound), ranking(&plain));
+    for row in &bound {
+        let payload = row.point.payload.as_ref().expect("test: payload");
+        let bound = payload["sc"].as_f64().expect("test: a bound score");
+        assert!((bound - f64::from(row.score)).abs() < 1e-6, "{payload}");
+    }
 }
 
 // ============================================================================

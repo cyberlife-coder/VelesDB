@@ -142,22 +142,21 @@ fn the_database_read_compiles_the_plan_a_handle_read_reuses() {
     assert_eq!(plan.cache_hit, Some(true), "one read, one cached plan");
 }
 
-/// The alias is dropped from the key only because the plan never reads it:
-/// a qualified column the handle's statement writes is the statement's own
-/// text, and a different text is a different plan.
+/// A column the FROM side's name qualifies is the row's own column, so the two
+/// spellings are one read and one plan. A qualifier naming nothing is a
+/// payload path: another column, another plan.
 #[test]
-fn a_qualified_column_is_still_part_of_the_plan() {
-    let (_dir, db) = fixture();
-    db.execute_handle_read(
-        "docs",
-        &parse("SELECT * FROM vectors WHERE vectors.x > 2 LIMIT 3"),
-        &Params::new(),
-    )
-    .expect("test: handle read");
-    let plan = db
-        .explain_query(&parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"))
-        .expect("test: plan");
-    assert_eq!(plan.cache_hit, Some(false));
+fn a_qualified_column_is_the_plan_of_the_column_it_names() {
+    for (written, hit) in [("vectors.x", true), ("zz.x", false)] {
+        let (_dir, db) = fixture();
+        let sql = format!("SELECT * FROM vectors WHERE {written} > 2 LIMIT 3");
+        db.execute_handle_read("docs", &parse(&sql), &Params::new())
+            .expect("test: handle read");
+        let plan = db
+            .explain_query(&parse("SELECT * FROM docs WHERE x > 2 LIMIT 3"))
+            .expect("test: plan");
+        assert_eq!(plan.cache_hit, Some(hit), "{written}");
+    }
 }
 
 /// What `docs/guides/CORE_QUERY_PLAN_CACHE.md` states: a SELECT run fills
