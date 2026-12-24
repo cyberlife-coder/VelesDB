@@ -121,6 +121,51 @@ fn the_guarded_pool_lets_its_caller_hold_a_guard() {
     assert_eq!(sums.iter().sum::<u64>(), 499_500);
 }
 
+/// The helpers of `crate::pools`, called by a thread others wait for: on
+/// the guarded pool from a thread of no pool, on the calling thread alone
+/// from a rayon worker, and on the caller's pool again once it is awaited
+/// no more.
+#[test]
+fn an_awaited_thread_waits_on_no_pool_of_the_application() {
+    use crate::pools::{self, Awaited};
+    let items: Vec<u32> = (0..10_000).collect();
+    let ran_on = |_: &u32| {
+        let thread = std::thread::current();
+        (thread.name().unwrap_or_default().to_owned(), thread.id())
+    };
+
+    let awaited = Awaited::new();
+    let threads = pools::map(&items, ran_on);
+    assert!(
+        threads
+            .iter()
+            .all(|(name, _)| name.starts_with("veles-guarded-")),
+        "a pool whose jobs wait for nobody: {threads:?}"
+    );
+    drop(awaited);
+
+    pools::application_pool(4).install(|| {
+        let me = std::thread::current().id();
+        let awaited = Awaited::new();
+        let helpers: [Vec<_>; 8] = [
+            pools::map(&items, ran_on),
+            pools::map_enumerated(&items, |_, x| ran_on(x)),
+            pools::map_owned(items.clone(), |x| ran_on(&x)),
+            pools::map_range(items.len(), |_| ran_on(&0)),
+            pools::filter_map_enumerated(&items, |_, x| Some(ran_on(x))),
+            pools::map_chunks(&items, 10, |chunk| ran_on(&chunk[0])),
+            pools::filter_map_chunks_enumerated(&items, 10, |_, chunk| Some(ran_on(&chunk[0]))),
+            pools::flat_map(&items, |x| vec![ran_on(x)]),
+        ];
+        assert!(helpers.iter().flatten().all(|(_, thread)| *thread == me));
+        drop(awaited);
+        let threads = pools::map(&items, ran_on);
+        assert!(threads
+            .iter()
+            .all(|(name, _)| name.starts_with("test-application-")));
+    });
+}
+
 // ---------------------------------------------------------------------------
 // No module but `pools` reaches a rayon pool
 // ---------------------------------------------------------------------------

@@ -123,3 +123,64 @@ fn a_merge_from_an_application_rayon_job_finishes() {
     merge_from_an_application_job(256)
         .expect("the merge waited on a pool from a rayon worker, holding the storage guard");
 }
+
+/// A training writes in the directory gate, on several workers. A delete
+/// that is a job of the same pool waits for the training to leave: the
+/// worker that trains must not run it while it waits for the others.
+///
+/// Which worker finds the delete is the pool's choice, hence the rounds.
+#[test]
+fn a_training_and_a_delete_from_one_application_pool_finish() {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    let db = Arc::new(crate::Database::open(dir.path()).expect("test: open"));
+    let (done_tx, done_rx) = mpsc::channel();
+    let rounds = std::thread::spawn(move || {
+        let pool = crate::pools::application_pool(2);
+        for _ in 0..24 {
+            train_beside_a_delete(&pool, &db);
+            let _ = done_tx.send(());
+        }
+    });
+    for round in 0..24 {
+        done_rx
+            .recv_timeout(DEADLINE)
+            .unwrap_or_else(|_| panic!("round {round}: the training waits for itself"));
+    }
+    rounds.join().expect("test: the rounds");
+}
+
+/// Trains a new collection `docs` on `pool`, and deletes it from a job
+/// spawned on `pool` while the training is in the gate.
+fn train_beside_a_delete(pool: &rayon::ThreadPool, db: &Arc<crate::Database>) {
+    db.create_collection("docs", DIM, DistanceMetric::Cosine)
+        .expect("test: create");
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    docs.upsert((0..200).map(|id| Point::without_payload(id, vector(id))))
+        .expect("test: load");
+    let life = crate::index::dir_life::registered(&crate::index::dir_life::canonical(
+        docs.inner.data_path(),
+    ))
+    .expect("test: the life of an open collection");
+    let (deleted_tx, deleted_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let train = "TRAIN QUANTIZER ON docs WITH (m = 8, k = 64)";
+            let query = crate::velesql::Parser::parse(train).expect("test: statement");
+            let params = std::collections::HashMap::new();
+            let trained = pool.install(|| db.execute_query(&query, &params));
+            trained.expect("test: a training in the gate is whole");
+        });
+        while life.writers() == 0 {
+            std::thread::yield_now();
+        }
+        // Once every worker trains, the first one done finds the delete: a
+        // wait for likelihood, which no assertion depends on.
+        std::thread::sleep(Duration::from_millis(20));
+        let db = Arc::clone(db);
+        pool.spawn(move || {
+            let _ = deleted_tx.send(db.delete_collection("docs"));
+        });
+    });
+    let deleted = deleted_rx.recv().expect("test: the job ran");
+    deleted.expect("test: deleted");
+}

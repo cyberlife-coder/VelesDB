@@ -25,6 +25,16 @@
 //!    that cannot be built: the work still makes progress, on the calling
 //!    thread, never refused.
 //!
+//! 3. **No thread others wait for waits on a pool whose jobs may wait for
+//!    it.** A thread in a collection's directory gate (`index/dir_life.rs`)
+//!    keeps a delete of the collection waiting, and every write behind it,
+//!    and those may be jobs of its pool: an application deletes a collection
+//!    from one job while another job trains it. Run by the waiting thread
+//!    itself, such a job waits for ever; run by every other worker, it
+//!    leaves none for the work waited for. While a thread is [`Awaited`],
+//!    the parallel helpers therefore run on the guarded pool of rule 2, and
+//!    on a rayon worker in sequence.
+//!
 //! No other module of the crate names rayon, a thread pool or a parallel
 //! iterator: `lock_audit_tests::no_module_but_pools_names_rayon` refuses one
 //! that does.
@@ -103,23 +113,71 @@ pub(crate) fn on_guarded_pool<R: Send>(
     parallel: impl FnOnce() -> R + Send,
     sequential: impl FnOnce() -> R,
 ) -> R {
+    run_on(guarded_pool(), parallel, sequential)
+}
+
+/// The pool of [`on_guarded_pool`].
+fn guarded_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    run_on(
-        POOL.get_or_init(|| dedicated("veles-guarded")).as_ref(),
-        parallel,
-        sequential,
-    )
+    POOL.get_or_init(|| dedicated("veles-guarded")).as_ref()
+}
+
+// ---------------------------------------------------------------------------
+// A thread others wait for
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// How many [`Awaited`] this thread holds.
+    static AWAITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Held by a thread as long as threads of the application may wait for it
+/// to leave a directory's gate (rule 3 of the module documentation).
+#[derive(Debug)]
+pub(crate) struct Awaited(std::marker::PhantomData<*const ()>);
+
+impl Awaited {
+    pub(crate) fn new() -> Self {
+        AWAITED.with(|held| held.set(held.get() + 1));
+        Self(std::marker::PhantomData)
+    }
+
+    /// How many this thread holds.
+    pub(crate) fn held() -> usize {
+        AWAITED.with(std::cell::Cell::get)
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        AWAITED.with(|held| held.set(held.get() - 1));
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Parallel helpers: the calling thread's pool, the global one by default
 // ---------------------------------------------------------------------------
 
+/// Runs `work`, given the fewest items a job of it takes: on the calling
+/// thread's pool; from a thread others wait for ([`Awaited`]), on the
+/// guarded pool, or, on a rayon worker, as one job, which is the calling
+/// thread's and waits for none.
+#[track_caller]
+fn parallel<R: Send>(work: impl FnOnce(usize) -> R + Send) -> R {
+    crate::lock_audit::assert_no_guard_held();
+    if Awaited::held() == 0 {
+        return work(1);
+    }
+    match guarded_pool() {
+        Some(pool) if !on_a_rayon_worker() => pool.install(|| work(1)),
+        _ => work(usize::MAX),
+    }
+}
+
 /// `f` over `items`, in parallel, results in order.
 #[track_caller]
 pub(crate) fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items.par_iter().map(f).collect()
+    parallel(|least| items.par_iter().with_min_len(least).map(f).collect())
 }
 
 /// `f` over `items` and their positions, in parallel, results in order.
@@ -128,8 +186,10 @@ pub(crate) fn map_enumerated<T: Sync, R: Send>(
     items: &[T],
     f: impl Fn(usize, &T) -> R + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items.par_iter().enumerate().map(|(i, t)| f(i, t)).collect()
+    parallel(|least| {
+        let items = items.par_iter().with_min_len(least).enumerate();
+        items.map(|(i, t)| f(i, t)).collect()
+    })
 }
 
 /// `f` over `items` taken by value, in parallel, results in order.
@@ -138,15 +198,16 @@ pub(crate) fn map_owned<T: Send, R: Send>(
     items: Vec<T>,
     f: impl Fn(T) -> R + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items.into_par_iter().map(f).collect()
+    parallel(|least| items.into_par_iter().with_min_len(least).map(f).collect())
 }
 
 /// `f` over `0..count`, in parallel, results in order.
 #[track_caller]
 pub(crate) fn map_range<R: Send>(count: usize, f: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    (0..count).into_par_iter().map(f).collect()
+    parallel(|least| {
+        let range = (0..count).into_par_iter().with_min_len(least);
+        range.map(f).collect()
+    })
 }
 
 /// The `Some` results of `f` over `items` and their positions, in parallel,
@@ -156,12 +217,10 @@ pub(crate) fn filter_map_enumerated<T: Sync, R: Send>(
     items: &[T],
     f: impl Fn(usize, &T) -> Option<R> + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items
-        .par_iter()
-        .enumerate()
-        .filter_map(|(i, t)| f(i, t))
-        .collect()
+    parallel(|least| {
+        let items = items.par_iter().with_min_len(least).enumerate();
+        items.filter_map(|(i, t)| f(i, t)).collect()
+    })
 }
 
 /// `f` over the `size`-long chunks of `items`, in parallel, results in order.
@@ -171,8 +230,10 @@ pub(crate) fn map_chunks<T: Sync, R: Send>(
     size: usize,
     f: impl Fn(&[T]) -> R + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items.par_chunks(size).map(f).collect()
+    parallel(|least| {
+        let chunks = items.par_chunks(size).with_min_len(least);
+        chunks.map(f).collect()
+    })
 }
 
 /// The `Some` results of `f` over the `size`-long chunks of `items` and
@@ -183,12 +244,10 @@ pub(crate) fn filter_map_chunks_enumerated<T: Sync, R: Send>(
     size: usize,
     f: impl Fn(usize, &[T]) -> Option<R> + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items
-        .par_chunks(size)
-        .enumerate()
-        .filter_map(|(i, chunk)| f(i, chunk))
-        .collect()
+    parallel(|least| {
+        let chunks = items.par_chunks(size).with_min_len(least).enumerate();
+        chunks.filter_map(|(i, chunk)| f(i, chunk)).collect()
+    })
 }
 
 /// The results of `f` over `items`, flattened, in parallel, in order.
@@ -197,8 +256,10 @@ pub(crate) fn flat_map<T: Sync, R: Send>(
     items: &[T],
     f: impl Fn(&T) -> Vec<R> + Sync + Send,
 ) -> Vec<R> {
-    crate::lock_audit::assert_no_guard_held();
-    items.par_iter().flat_map_iter(f).collect()
+    parallel(|least| {
+        let items = items.par_iter().with_min_len(least);
+        items.flat_map_iter(f).collect()
+    })
 }
 
 // ---------------------------------------------------------------------------

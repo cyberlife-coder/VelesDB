@@ -14,8 +14,9 @@ use std::sync::Arc;
 use loom::sync::atomic::{AtomicBool, Ordering};
 use loom::thread::{spawn, JoinHandle};
 
-use gate::{gates_entered, DirLife};
+use gate::DirLife;
 
+use crate::pools::Awaited;
 use crate::Error;
 
 #[path = "gate.rs"]
@@ -138,7 +139,7 @@ fn model(removed: bool, write: fn(&Dir)) {
         for thread in threads {
             thread.join().expect("test: a thread of the model");
         }
-        assert_eq!(gates_entered(), 0, "every write left");
+        assert_eq!(Awaited::held(), 0, "every write left");
     });
 }
 

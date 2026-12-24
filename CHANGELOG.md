@@ -3140,6 +3140,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their number. When the last handle is dropped without a delete, the task
   writes the points it holds, then ends.
 
+- **`TRAIN QUANTIZER` from a rayon job no longer waits for a delete it runs
+  itself** (core, 2026-12-24). A training, or a bulk load with the async
+  index builder, shared its work with the rayon pool of its caller while a
+  delete of the collection had to wait for it. An application doing both
+  from jobs of one pool could hang: the waiting worker picked the delete
+  up. Such a write now runs on its worker alone; from any other thread it
+  runs in parallel as before, on a pool of the engine's own.
+
 - **An open whose disk fails a read keeps the logs it was reading** (core,
   2026-12-24). Before, as in 8.2.0: a read of `payloads.log` or
   `vectors.wal` that failed was taken for the end of a log torn by a crash.

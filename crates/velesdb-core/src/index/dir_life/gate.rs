@@ -7,10 +7,9 @@
 //! source under every interleaving loom finds: it mounts the file a second
 //! time, next to a `sync` of loom's.
 
-use std::marker::PhantomData;
-
 use super::sync::{current, Condvar, Mutex, ThreadId};
 use crate::error::{Error, Result};
+use crate::pools::Awaited;
 
 /// Whether a collection directory is still the collection's, and the
 /// writes in it. See [`dir_life`](crate::index::dir_life).
@@ -145,19 +144,6 @@ impl DirLife {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times this thread is in a directory.
-    static ENTERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// How many times this thread is in a directory, whichever: zero where
-/// foreign code runs (`collection/write_telemetry.rs`).
-#[cfg(test)]
-pub(crate) fn gates_entered() -> usize {
-    ENTERED.with(std::cell::Cell::get)
-}
-
 /// A write in a collection directory, entered ([`DirLife::enter`]): the
 /// directory is the collection's until this is dropped. Held by the thread
 /// that entered.
@@ -166,25 +152,21 @@ pub(crate) fn gates_entered() -> usize {
 pub(crate) struct Alive<'a> {
     life: &'a DirLife,
     /// Left on the thread that entered: the life counts its writers by
-    /// thread.
-    _thread_bound: PhantomData<*const ()>,
+    /// thread. A delete waits for it.
+    _awaited: Awaited,
 }
 
 impl<'a> Alive<'a> {
     fn of(life: &'a DirLife) -> Self {
-        #[cfg(test)]
-        ENTERED.with(|entered| entered.set(entered.get() + 1));
         Self {
             life,
-            _thread_bound: PhantomData,
+            _awaited: Awaited::new(),
         }
     }
 }
 
 impl Drop for Alive<'_> {
     fn drop(&mut self) {
-        #[cfg(test)]
-        ENTERED.with(|entered| entered.set(entered.get() - 1));
         self.life.leave();
     }
 }

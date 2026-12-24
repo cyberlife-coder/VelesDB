@@ -1065,9 +1065,11 @@ registry guard, no name's lock, and in no directory's life:
 
 - a write that is reported gives its whole body to `Collection::run_write`,
   which enters the life, runs it, leaves, and only then tells the observer
-  what the body returned that it did. It is the only caller of `on_upsert`
-  and `on_delete`; the unit-test build asserts there that the thread
-  holds no lock of a collection and is in no life, and
+  what the body returned that it did. No other write calls `on_upsert` or
+  `on_delete` — the deprecated `Database::notify_upsert`, which writes
+  nothing, calls `on_upsert` with what its caller says; the unit-test build
+  asserts in `run_write` that the thread holds no lock of a collection and
+  is in no life, and
   `collection/write_gate_tests.rs` fails on a method that makes a reported
   write from inside the life;
 - the points a caller hands over as an iterator are collected before the
@@ -1144,6 +1146,14 @@ shapes reach that wait:
   that merges, flushes or bulk-loads from its own rayon job would park its
   worker under the merge's guard.
 
+The directory gate closes the same cycle with no lock at all: a delete
+waits at it until the writes in have left, so a thread in the gate that
+waits on the application's pool can be handed the delete, and waits for
+itself. `Alive` therefore holds a `pools::Awaited`, and a parallel helper
+called while the thread has one runs on `pools::on_guarded_pool`'s pool,
+or, on a rayon worker, in sequence on that worker (`rayon_caller_tests`
+trains a collection on one pool with its delete).
+
 `crates/velesdb-core/src/pools.rs` is the only module that names rayon, and
 every submission in core goes through it:
 
@@ -1186,8 +1196,11 @@ requires the merge to finish.
 
 Outside `cfg(test)` the wrappers are the `parking_lot` types with nothing
 added, and an application calling a collection from its own rayon jobs is
-served: from a worker, the merge, the flush and the bulk load run without
-waiting on a pool. What the audit cannot see: a path no unit test reaches,
+served: from a worker, every write, the merge and the flush run without
+waiting on a pool. A job that waits at the gate, or for a lock, keeps its
+worker meanwhile, as any blocking call does: a pool whose every worker
+waits so runs nothing else, and still ends, since what they wait for needs
+none of them. What the audit cannot see: a path no unit test reaches,
 and integration tests, which link the library built without `cfg(test)`.
 Locks nested inside a field's value — `Bm25Index`'s, `PayloadMirror`'s,
 `SecondaryIndex::BTree`'s, `QueryCache`'s and the edge store's shards — are

@@ -42,8 +42,6 @@ mod gate;
 #[cfg(all(test, loom))]
 mod gate_loom_tests;
 
-#[cfg(test)]
-pub(crate) use gate::gates_entered;
 pub(crate) use gate::{Alive, DirLife};
 
 /// What the gate waits with, and tells its threads apart by.

@@ -105,7 +105,7 @@ impl Collection {
         assert_eq!(
             (
                 crate::lock_audit::guards_held(),
-                crate::index::dir_life::gates_entered()
+                crate::pools::Awaited::held()
             ),
             (0, 0),
             "the observer runs with no lock and no directory gate held"
