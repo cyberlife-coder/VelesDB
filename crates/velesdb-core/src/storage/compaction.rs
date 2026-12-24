@@ -80,14 +80,57 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// Linux implementation using fallocate with FALLOC_FL_PUNCH_HOLE.
 #[cfg(target_os = "linux")]
 fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
+    let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+    match fallocate(file, mode, offset, len) {
+        Ok(()) => Ok(true), // Disk space reclaimed
+        // EOPNOTSUPP means filesystem doesn't support hole punching: fall
+        // back to zeroing.
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+            punch_hole_fallback(file, offset, len)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Has the disk give `file` the blocks of the `len` bytes from `offset`, which
+/// the caller is about to write through a mapping: a page that gets no block
+/// there cannot refuse the write, it kills the process (`SIGBUS`).
+///
+/// Linux only: Windows gives a file its blocks with its length. A file
+/// system that cannot be asked answers `Ok`.
+///
+/// # Errors
+///
+/// The refusal of a disk, or a quota, that is full.
+#[cfg(target_os = "linux")]
+pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    let full = |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
+    match fallocate(file, libc::FALLOC_FL_KEEP_SIZE, offset, len) {
+        Err(e) if full(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Makes the new `file` `len` bytes long, on blocks the disk gave it for the
+/// first `written` ones. Refused, it is empty: the disk is full.
+fn make_room(file: &File, len: u64, written: u64) -> io::Result<()> {
+    file.set_len(len)?;
+    #[cfg(target_os = "linux")]
+    if let Err(full) = reserve_blocks(file, 0, written) {
+        file.set_len(0)?;
+        return Err(full);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = written;
+    Ok(())
+}
+
+/// `fallocate(2)` on the `len` bytes of `file` from `offset`.
+#[cfg(target_os = "linux")]
+fn fallocate(file: &File, mode: i32, offset: u64, len: u64) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
 
-    // FALLOC_FL_PUNCH_HOLE = 0x02, FALLOC_FL_KEEP_SIZE = 0x01
-    const FALLOC_FL_KEEP_SIZE: i32 = 0x01;
-    const FALLOC_FL_PUNCH_HOLE: i32 = 0x02;
-
     let fd = file.as_raw_fd();
-    let mode = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
     let offset_off_t = libc::off_t::try_from(offset).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -104,20 +147,13 @@ fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     // SAFETY: `libc::fallocate` requires a valid fd and offsets.
     // - Condition 1: `fd` comes from `file.as_raw_fd()` on an open file handle.
     // - Condition 2: `offset`/`len` are caller-provided ranges for the same file.
-    // SAFETY: Hole punching is only exposed through this syscall on Linux.
+    // SAFETY: Hole punching and block reservation are only exposed through this syscall on Linux.
     let ret = unsafe { libc::fallocate(fd, mode, offset_off_t, len_off_t) };
 
     if ret == 0 {
-        Ok(true) // Disk space reclaimed
+        Ok(())
     } else {
-        let err = io::Error::last_os_error();
-        // EOPNOTSUPP means filesystem doesn't support hole punching
-        if err.raw_os_error() == Some(libc::EOPNOTSUPP) {
-            // Fall back to zeroing
-            punch_hole_fallback(file, offset, len)
-        } else {
-            Err(err)
-        }
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -500,7 +536,7 @@ impl CompactionContext<'_> {
         // available memory (usize), so usize -> u64 widens and never truncates.
         #[allow(clippy::cast_possible_truncation)]
         let new_size = (active_size as u64).max(self.initial_size);
-        temp_file.set_len(new_size)?;
+        make_room(&temp_file, new_size, active_size as u64)?;
 
         // SAFETY: `MmapMut::map_mut` requires a writable file sized for mapping.
         // - Condition 1: `temp_file` was opened read/write and resized via `set_len`.

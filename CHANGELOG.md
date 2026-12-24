@@ -3439,6 +3439,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   queued for the builder, which places them itself, the sparse batch is
   applied, the write generation moves, and the write returns its count.
 
+- **An insert on a full disk returns an error instead of stopping the
+  process** (core, Linux, 2026-12-24). Before: the data file of the vectors
+  grew without asking the disk for the space, and is written through a
+  mapping: the insert that met a page the disk had no block for ended the
+  process with `SIGBUS`, 8.2.0 included, and so did a compaction. After: the
+  space of the new vectors is taken first, and a disk that has none refuses
+  the write, or the compaction, with the I/O error, nothing changed.
+
 - **An upsert is stored whole, or not at all** (core, every surface,
   2026-12-24). Before: a write that one log refused after another had
   accepted it returned the error with its rows stored, readable and

@@ -400,3 +400,27 @@ fn a_log_a_consumer_reads_is_not_cut() {
         assert_eq!(vectors_of(&reopened), after, "{consumer}");
     }
 }
+
+/// A store into a mapping cannot be refused: on a full disk it kills the
+/// process. So the disk is asked for the blocks of new vectors before any
+/// is written, their log entries included.
+#[cfg(target_os = "linux")]
+#[test]
+fn new_vectors_have_their_blocks_before_anything_is_written() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = TempDir::new().expect("test: temp dir");
+    let mut store = MmapStorage::new(dir.path(), 1024).expect("test: open");
+    let data = dir.path().join("vectors.dat");
+    let held = || std::fs::metadata(&data).expect("test: stat").blocks() * 512;
+    let before = held();
+    let rows = vec![vec![1.0; 1024]; 256];
+    let batch: Vec<(u64, &[f32])> = (0..).zip(rows.iter().map(Vec::as_slice)).collect();
+
+    let armed = fault::fail_next_write(VECTOR_LOG);
+    store.store_rows(&batch).expect_err("test: refused");
+    drop(armed);
+
+    let bytes = 256 * 1024 * 4;
+    assert!(held() - before >= bytes, "{} of {bytes}", held() - before);
+}
