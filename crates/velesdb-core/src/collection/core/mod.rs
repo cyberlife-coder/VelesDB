@@ -54,7 +54,6 @@ mod graph_api_tests;
 mod graph_edge_endpoint_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_edge_wal_recovery_tests;
-mod graph_nodes;
 mod graph_property_index_wiring;
 #[cfg(test)]
 mod graph_traversal_source_tests;
@@ -86,6 +85,7 @@ mod refused_write_tests;
 pub(crate) mod replaced_files;
 #[cfg(all(test, feature = "persistence"))]
 mod replaced_files_tests;
+pub(crate) mod row_reads;
 #[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;
 mod row_undo;
@@ -113,6 +113,8 @@ mod streaming_ops;
 mod torn_id_frame_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod ttl_read_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod unread_payload_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod vector_rows_tests;
 #[cfg(all(test, feature = "persistence"))]

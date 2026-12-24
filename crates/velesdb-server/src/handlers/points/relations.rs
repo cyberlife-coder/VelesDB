@@ -359,9 +359,12 @@ fn set_point_ttl_sync(
     ttl_seconds: u64,
     name: &str,
 ) -> axum::response::Response {
-    let point = match coll.get(&[id]).into_iter().flatten().next() {
-        Some(p) => p,
-        None => {
+    // Written back below: a payload that cannot be read is no empty one.
+    let read = coll.try_get(&[id]);
+    let point = match read.map(|rows| rows.into_iter().flatten().next()) {
+        Ok(Some(p)) => p,
+        Err(e) => return auto_core_error_response(&e),
+        Ok(None) => {
             let err = velesdb_core::Error::PointNotFound(id);
             return (
                 StatusCode::NOT_FOUND,

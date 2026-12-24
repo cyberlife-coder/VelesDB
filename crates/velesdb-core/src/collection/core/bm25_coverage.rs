@@ -41,7 +41,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::lifecycle_load::payload_to_index;
+use super::row_reads::payload_to_index;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::bm25_persistence::{

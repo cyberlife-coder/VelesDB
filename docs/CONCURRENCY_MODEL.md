@@ -708,9 +708,9 @@ read the payload store's revision under its read guard finds every write
 that revision counts in the secondary indexes — what a ranked walk's
 prefilter bitmap relies on
 (`the_secondary_indexes_follow_a_write_before_it_releases_its_guards`). A
-`CREATE INDEX` fills the new index holding `payload_storage` (3) read and
-`secondary_indexes` (6) write, so no write lands while it fills and no reader
-sees it before it holds every row
+`CREATE INDEX` builds the index holding `payload_storage` (3) read, and puts
+it in place under `secondary_indexes` (6) write while it still holds it, so no
+write lands meanwhile and no reader sees the index before it holds every row
 (`a_secondary_index_is_seen_only_once_it_holds_every_row`).
 BM25 and the histograms are still updated after that guard is released.
 

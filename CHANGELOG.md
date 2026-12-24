@@ -3116,6 +3116,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A payload the disk fails to read is not taken for an absent one** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before, as in
+  8.2.0: `CREATE INDEX` answered success with the rows it could not read
+  left out of the index, so an equality search or a sort on the field missed
+  them until the next open, and an open that built a recorded index did the
+  same. A write over a row whose payload could not be read, and a delete of
+  it, left its labels, its indexed properties and its text in the indexes:
+  `MATCH` went on answering it under a label it no longer had. The
+  statistics of `ANALYZE` and the columns a filter is answered from were
+  built without such rows. The agent memories' `set_ttl_durable`,
+  `update_metadata` and `reinforce`, and the REST route that sets a point's
+  TTL, wrote the point back without its content. After: each of them fails
+  with the I/O error and leaves everything as it was: no index is created,
+  an index that exists keeps what it holds, the row is as it was. A
+  `CREATE INDEX` whose `config.json` cannot be written leaves no index
+  either. A payload whose bytes are damaged, which no retry reads, can still
+  be written over and deleted. `Collection::try_get` and
+  `AnyCollection::try_get` are new, for a caller that writes back what it
+  read: `get`, which returns no error, still returns such a row without a
+  payload.
+
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
   in 8.2.0, on a collection with the async index builder: a flush that

@@ -43,7 +43,7 @@ impl Collection {
     /// `writes` is each write's `(id, payload stored)` in batch order, `None`
     /// for a write that deleted the payload; `old_payloads` is positional, the
     /// pre-batch payload of each id's first occurrence and `None` for a
-    /// repeat (what `collect_old_payloads` returns). A repeated id resolves to
+    /// repeat (what `row_reads::old_payloads` returns). A repeated id resolves to
     /// its previous occurrence, so the batch indexes what storage ends with.
     ///
     /// Callers hold `payload_storage` (3) for writing across the write and
@@ -143,7 +143,7 @@ impl Collection {
     /// `writes` is each write's `(id, payload stored)` in batch order, `None`
     /// for a write that deleted the payload; `old_payloads` is positional, the
     /// pre-batch payload of each id's first occurrence and `None` for a repeat
-    /// (what `collect_old_payloads` returns). The caller has stored and synced
+    /// (what `row_reads::old_payloads` returns). The caller has stored and synced
     /// the payloads, so the BM25 WAL never leads payload durability.
     ///
     /// The histograms count only each id's last write (Bug #47) in one

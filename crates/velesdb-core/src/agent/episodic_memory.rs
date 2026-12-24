@@ -77,7 +77,7 @@ impl EpisodicMemory {
 
         if temporal_index.is_empty() {
             if let Some(collection) = db.get_vector_collection(&collection_name) {
-                Self::rebuild_temporal_index(&collection.inner, &temporal_index);
+                Self::rebuild_temporal_index(&collection.inner, &temporal_index)?;
             }
         }
         memory_helpers::rebuild_ttl_from_payloads(
@@ -98,16 +98,16 @@ impl EpisodicMemory {
     fn rebuild_temporal_index(
         collection: &crate::collection::Collection,
         temporal_index: &TemporalIndex,
-    ) {
+    ) -> Result<(), AgentMemoryError> {
         let all_ids = collection.all_ids();
-        let points = collection.get(&all_ids);
+        let points = collection.live_rows_to_index(&all_ids)?;
         for point in points.into_iter().flatten() {
-            if let Some(payload) = &point.payload {
-                if let Some(ts) = payload.get("timestamp").and_then(serde_json::Value::as_i64) {
-                    temporal_index.insert(point.id, ts);
-                }
+            let timestamp = point.payload.as_ref().and_then(|p| p.get("timestamp"));
+            if let Some(ts) = timestamp.and_then(serde_json::Value::as_i64) {
+                temporal_index.insert(point.id, ts);
             }
         }
+        Ok(())
     }
 
     /// Returns the name of the underlying `VelesDB` collection.

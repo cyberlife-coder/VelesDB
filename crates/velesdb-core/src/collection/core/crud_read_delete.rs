@@ -1,18 +1,16 @@
 //! Read and delete operations for Collection.
 //!
 //! Extracted from `crud.rs` to keep each file under 500 NLOC.
-//! - `get()` — point retrieval by ID
 //! - `delete()` — point deletion (vector + metadata paths)
 //! - `len()`, `is_empty()`, `all_ids()` — collection-level accessors
 
 use super::crud_indexing::TextWalShared;
+use super::row_reads::held_payloads;
 use super::run_to_end::RunToEnd;
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
-use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
 
 /// What a delete's guarded part did: how many of its ids were rows, and
@@ -21,86 +19,6 @@ use crate::storage::{PayloadStorage, VectorStorage};
 type Deleted = (usize, Result<()>);
 
 impl Collection {
-    /// Retrieves points by their IDs: the rows of `ids`, read as every SELECT
-    /// reads them. A graph's are its stored nodes — an embedding, a payload or
-    /// both, a node without an embedding read with an empty `vector`
-    /// ([`get_stored_nodes`](Self::get_stored_nodes)); a vector collection's
-    /// are its vectors; a metadata collection's its payloads. An id that is no
-    /// row reads `None`.
-    ///
-    /// TTL-expired points (payload `_veles_expires_at <= now`) are returned
-    /// as `None`, like deleted points: expired-but-not-yet-swept entries are
-    /// invisible on every read surface. Internal maintenance paths that must
-    /// see them (TTL rebuild, snapshots, PQ training) use
-    /// [`get_raw`](Self::get_raw).
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        if self.row_universe() == RowUniverse::StoredNodes {
-            return self.get_stored_nodes(ids);
-        }
-        let now_secs = now_unix_secs();
-        self.get_raw(ids)
-            .into_iter()
-            .map(|point| point.filter(|p| !is_payload_expired(p.payload.as_ref(), now_secs)))
-            .collect()
-    }
-
-    /// Retrieves points by their IDs **without** the TTL-expiry filter.
-    ///
-    /// Expired-but-not-yet-swept points are returned as-is. This must stay
-    /// the backing read for `rebuild_ttl_from_payloads` (agent TTL cache) and
-    /// memory snapshots: filtering them out would hide unswept expired points
-    /// after a restart, so `auto_expire` could never reclaim their storage.
-    ///
-    /// # Lock order (Issue: ABBA deadlock, repro `tests/tokio_blocking_lock_contention_repro.rs`)
-    ///
-    /// Acquires `vector_storage` (rank 2) before `payload_storage` (rank 3),
-    /// matching [`Collection::search`]. This
-    /// used to be reversed (payload then vector), which formed a classic
-    /// ABBA deadlock with `search`'s vector-then-payload order: under
-    /// `parking_lot`'s writer-preferring `RwLock`, two readers acquiring the
-    /// same pair of locks in opposite order — with a writer from
-    /// `batch_store_all` queued on either lock — can cycle forever. Confirmed
-    /// live via a sustained hung run (186s, flat CPU, identical stuck frames
-    /// 33s apart). Any future read/write path touching both locks must
-    /// acquire vector before payload.
-    #[must_use]
-    pub(crate) fn get_raw(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        if self.row_universe() == RowUniverse::Payloads {
-            // Metadata-only collections never touch vector_storage, so the
-            // canonical order is trivially satisfied here.
-            let payload_storage = self.storage.payload_storage.read();
-            ids.iter()
-                .map(|&id| {
-                    let payload = payload_storage.retrieve(id).ok().flatten()?;
-                    Some(Point {
-                        id,
-                        vector: Vec::new(),
-                        payload: Some(payload),
-                        sparse_vectors: None,
-                    })
-                })
-                .collect()
-        } else {
-            // For vector collections, retrieve both vector and payload —
-            // vector_storage acquired first, see the lock-order note above.
-            let vector_storage = self.storage.vector_storage.read();
-            let payload_storage = self.storage.payload_storage.read();
-            ids.iter()
-                .map(|&id| {
-                    let vector = vector_storage.retrieve(id).ok().flatten()?;
-                    let payload = payload_storage.retrieve(id).ok().flatten();
-                    Some(Point {
-                        id,
-                        vector,
-                        payload,
-                        sparse_vectors: None,
-                    })
-                })
-                .collect()
-        }
-    }
-
     /// Deletes points by their IDs.
     ///
     /// # Errors
@@ -136,7 +54,7 @@ impl Collection {
     /// follow the rows removed.
     pub(crate) fn delete_rows(&self, ids: &[u64]) -> Result<(Report, Result<usize>)> {
         // Collect old payloads for incremental histogram maintenance.
-        let old_payloads = self.collect_payloads_for_histogram(ids);
+        let old_payloads = held_payloads(ids, &self.storage.payload_storage.read())?;
 
         let rows = self.row_universe();
         // Taken before any node lock or storage guard: a delete waiting for
@@ -261,14 +179,6 @@ impl Collection {
             .collect()
     }
 
-    /// Collects current payloads for the given IDs (for histogram decrements on delete).
-    fn collect_payloads_for_histogram(&self, ids: &[u64]) -> Vec<Option<serde_json::Value>> {
-        let storage = self.storage.payload_storage.read();
-        ids.iter()
-            .map(|&id| storage.retrieve(id).ok().flatten())
-            .collect()
-    }
-
     /// Deletes metadata-only points.
     ///
     /// Durability discipline and crash contract are identical to
@@ -295,10 +205,7 @@ impl Collection {
         self.write_both_stores(rows, ids, |_, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads: Vec<Option<serde_json::Value>> = ids
-                .iter()
-                .map(|&id| payload_storage.retrieve(id).ok().flatten())
-                .collect();
+            let old_payloads = held_payloads(ids, payload_storage)?;
             let removed = count_rows(RowUniverse::Payloads, ids, &old_payloads, |_| false);
 
             // The first store, with the edges around it
@@ -389,10 +296,7 @@ impl Collection {
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads: Vec<Option<serde_json::Value>> = ids
-                .iter()
-                .map(|&id| payload_storage.retrieve(id).ok().flatten())
-                .collect();
+            let old_payloads = held_payloads(ids, payload_storage)?;
             let removed = count_rows(rows, ids, &old_payloads, |id| vector_storage.contains(id));
             let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 

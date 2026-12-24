@@ -148,9 +148,10 @@ pub(super) fn serialize_points(
     collection: &Collection,
     ids: &[u64],
 ) -> Result<Vec<u8>, AgentMemoryError> {
-    // get_raw: snapshots must include expired-but-not-yet-swept points so a
-    // restore + auto_expire can still reclaim them (no storage leak).
-    let points: Vec<_> = collection.get_raw(ids).into_iter().flatten().collect();
+    // Expired-but-not-yet-swept points too, so a restore + auto_expire can
+    // still reclaim them; whole, since a restore writes them back.
+    let points = collection_result(collection.try_get_raw(ids))?;
+    let points: Vec<_> = points.into_iter().flatten().collect();
     let id_set: HashSet<u64> = points.iter().map(|p| p.id).collect();
     // Only edges whose BOTH endpoints are part of the snapshot are
     // meaningful after a restore.
@@ -561,17 +562,15 @@ pub(super) fn verify_relation_endpoints(
     )))
 }
 
-/// Retrieves a point by id, surfacing `NotFound` when it does not exist.
-///
-/// The `collection.get(&[id]) … next()` idiom shared by the agent
-/// read-modify-write flows (`set_ttl_durable`, metadata updates).
+/// Retrieves a point by id, surfacing `NotFound` when it does not exist:
+/// the read of the agent read-modify-write flows (`set_ttl_durable`,
+/// metadata updates), which fails when the point cannot be read whole.
 pub(super) fn get_point_or_not_found(
     collection: &Collection,
     collection_name: &str,
     id: u64,
 ) -> Result<Point, AgentMemoryError> {
-    collection
-        .get(&[id])
+    collection_result(collection.try_get(&[id]))?
         .into_iter()
         .flatten()
         .next()
@@ -645,7 +644,8 @@ pub(super) fn set_ttl_durable(
 ///
 /// # Errors
 ///
-/// Returns an error when the collection cannot be resolved.
+/// Returns an error when the collection cannot be resolved, or a payload
+/// cannot be read: its point's TTL would be lost.
 pub(super) fn rebuild_ttl_from_payloads(
     db: &Database,
     collection_name: &str,
@@ -654,10 +654,8 @@ pub(super) fn rebuild_ttl_from_payloads(
 ) -> Result<(), AgentMemoryError> {
     let collection = get_collection(db, collection_name)?;
     let all_ids = collection.all_ids();
-    // get_raw: the filtered `get` hides expired-but-not-yet-swept points, so
-    // using it here would drop their TTLs from the rebuilt map after a
-    // restart and `auto_expire` would never reclaim them (storage leak).
-    for point in collection.get_raw(&all_ids).into_iter().flatten() {
+    let points = collection_result(collection.rows_to_index(&all_ids))?;
+    for point in points.into_iter().flatten() {
         let expiry = point
             .payload
             .as_ref()

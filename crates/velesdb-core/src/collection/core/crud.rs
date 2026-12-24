@@ -7,6 +7,7 @@
 
 use super::crud_helpers::DedupMap;
 use super::graph_api_node_payload::NodePayloads;
+use super::row_reads::old_payloads;
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
@@ -15,7 +16,7 @@ use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 use crate::point::Point;
 use crate::quantization::StorageMode;
-use crate::storage::{LogPayloadStorage, PayloadStorage};
+use crate::storage::LogPayloadStorage;
 use crate::velesql::QueryVectorTarget;
 
 use std::collections::HashMap;
@@ -430,7 +431,7 @@ impl Collection {
             StoreEffect::StoresOrRemoves
         };
         stores.payloads(&ids, effect, |payload_storage| {
-            let old_payloads = Self::collect_old_payloads(points, payload_storage);
+            let old_payloads = old_payloads(points.iter().map(|p| p.id), payload_storage)?;
             Self::write_deduped_payloads(points, payload_storage, dedup_map)?;
             self.index_payload_writes(
                 points.iter().map(|p| (p.id, p.payload.as_ref())),
@@ -438,34 +439,6 @@ impl Collection {
             );
             Ok(old_payloads)
         })
-    }
-
-    /// Retrieves pre-batch payloads, querying storage only once per unique ID.
-    ///
-    /// For intra-batch duplicates, only the first occurrence needs the pre-batch
-    /// value; subsequent occurrences are handled by `seen_payloads` in Phase 2.
-    pub(crate) fn collect_old_payloads(
-        points: &[Point],
-        storage: &LogPayloadStorage,
-    ) -> Vec<Option<serde_json::Value>> {
-        Self::collect_old_payloads_by_id(points.iter().map(|p| p.id), storage)
-    }
-
-    /// [`Self::collect_old_payloads`] over the ids of a batch, in order.
-    pub(super) fn collect_old_payloads_by_id(
-        ids: impl ExactSizeIterator<Item = u64>,
-        storage: &LogPayloadStorage,
-    ) -> Vec<Option<serde_json::Value>> {
-        let mut seen = std::collections::HashSet::with_capacity(ids.len());
-        ids.map(|id| {
-            if seen.insert(id) {
-                // First occurrence — retrieve pre-batch payload from storage
-                storage.retrieve(id).ok().flatten()
-            } else {
-                None // Duplicate — Phase 2 uses seen_payloads instead
-            }
-        })
-        .collect()
     }
 
     /// Builds a last-writer-wins dedup map: `point_id -> index_of_last_occurrence`.
@@ -634,7 +607,7 @@ impl Collection {
 
     /// Stores the payloads of a batch of the rows of the vector collection
     /// `name` and brings the secondary, label and range indexes in line with
-    /// them; returns each point's pre-batch payload (`collect_old_payloads`),
+    /// them; returns each point's pre-batch payload ([`old_payloads`]),
     /// for the histograms. A point without a payload deletes the stored one.
     /// The whole batch is refused, before anything is written, when one id
     /// stores no vector ([`Self::write_payloads_of_vector_rows`]). A refused
@@ -654,7 +627,7 @@ impl Collection {
             // payload; a repeat gets `None`, so the histograms decrement it
             // once and the indexes resolve it to the batch's own previous
             // occurrence (`payload_changes`).
-            let old_payloads = Self::collect_old_payloads(points, payload_storage);
+            let old_payloads = old_payloads(points.iter().map(|p| p.id), payload_storage)?;
             // Last-writer-wins deduped, under one barrier.
             let dedup_map = Self::build_dedup_map(points);
             Self::write_deduped_payloads(points, payload_storage, &dedup_map)?;

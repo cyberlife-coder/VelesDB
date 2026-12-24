@@ -11,6 +11,7 @@
 //! the point among the builder's pending ids, scored on what storage holds
 //! for it (`collection/search/pending.rs`).
 
+use super::row_reads::old_payloads;
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
@@ -327,7 +328,7 @@ impl Collection {
     /// Stores bulk payload entries through `stores` and updates the label
     /// and range indexes, returning each one's pre-batch payload (the first
     /// occurrence of an id gets it, a repeat gets `None`, as
-    /// `collect_old_payloads` does).
+    /// [`old_payloads`] does).
     ///
     /// Shared by `upsert_bulk` and `upsert_bulk_from_raw`. `entries` holds only
     /// the points that carry a payload: one without a payload stores nothing,
@@ -370,8 +371,7 @@ impl Collection {
         storage: &mut crate::storage::LogPayloadStorage,
         entries: &[(u64, &serde_json::Value)],
     ) -> Result<Vec<Option<serde_json::Value>>> {
-        let old_payloads =
-            Self::collect_old_payloads_by_id(entries.iter().map(|&(id, _)| id), storage);
+        let old_payloads = old_payloads(entries.iter().map(|&(id, _)| id), storage)?;
         // Refused, nothing of the batch is stored: the indexes stay.
         storage.store_batch(entries)?;
         self.index_payload_writes(

@@ -16,28 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::lifecycle::{GraphParts, Storages};
-
-/// The payload of `id`, for an index an open builds from the payloads.
-/// `None` for one whose bytes do not decode, logged: no index can hold it.
-///
-/// # Errors
-///
-/// The I/O error of a payload the system cannot read. It may be whole, and
-/// an index built without it would be saved without it.
-pub(super) fn payload_to_index(
-    payloads: &LogPayloadStorage,
-    id: u64,
-) -> std::io::Result<Option<serde_json::Value>> {
-    #[cfg(test)]
-    crate::storage::presence::fault::refused(std::path::Path::new("a payload to index"))?;
-    match payloads.retrieve(id) {
-        Err(error) if !crate::storage::presence::is_system_failure(&error) => {
-            tracing::warn!(id, %error, "a payload that cannot be read is in no index");
-            Ok(None)
-        }
-        read => read,
-    }
-}
+use super::row_reads::payload_to_index;
 
 impl Collection {
     /// Loads the persisted HNSW index or creates an empty one.

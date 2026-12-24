@@ -22,6 +22,7 @@
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
+use super::row_reads::old_payloads;
 use super::size::{RowStores, StoreEffect};
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
@@ -189,7 +190,7 @@ impl Collection {
         batch: Vec<(u64, &'v Value)>,
     ) -> Result<NodeBatchWrite<'v>> {
         let ids = batch.iter().map(|&(node_id, _)| node_id);
-        let old_payloads = Self::collect_old_payloads_by_id(ids, storage);
+        let old_payloads = old_payloads(ids, storage)?;
         // The one barrier. `store_batch` applies the configured durability
         // mode once for the group, where N calls to `store` applied it N times.
         storage.store_batch(&batch)?;

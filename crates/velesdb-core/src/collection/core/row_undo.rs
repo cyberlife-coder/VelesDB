@@ -19,12 +19,13 @@
 //! that too, is taken back there before the log accepts anything more
 //! (`storage::append_log`): a stop before that can leave a part of it.
 
+use super::row_reads::payload_to_index;
 use super::rows::{carries_sparse, AbsentFields};
 use super::size::{distinct, RowStores, StoreEffect};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::point::Point;
-use crate::storage::{LogPlace, VectorStorage};
+use crate::storage::{LogPayloadStorage, LogPlace, VectorStorage};
 
 /// What the stores held of a write's ids before it.
 struct RowsBefore {
@@ -61,9 +62,9 @@ impl Collection {
                 if let Err(error) = self.take_back(stores, &before) {
                     tracing::error!(
                         %error,
-                        "a refused row write is not off every log yet: until its log \
+                        "a refused row write is not taken back whole yet: until its log \
                          accepts a write, a flush or its close, an open may show a \
-                         part of it"
+                         part of it; until the next open, an index may"
                     );
                 }
             })
@@ -120,7 +121,9 @@ impl Collection {
 
     /// The payload half of [`Self::take_back`]: the store, then the
     /// secondary, label and range indexes, under its guard, as a write of
-    /// payloads updates them.
+    /// payloads updates them. The store is put back even where a payload
+    /// cannot be read: that id's entries stay as the write made them until
+    /// the next open, which builds these indexes again, and the error says so.
     fn take_payloads_back(
         &self,
         stores: &RowStores<'_>,
@@ -129,12 +132,22 @@ impl Collection {
     ) -> Result<()> {
         let ids: Vec<u64> = before.payloads.iter().map(|&(id, _)| id).collect();
         stores.payloads(&ids, StoreEffect::StoresOrRemoves, |store| {
-            let written = Self::collect_old_payloads_by_id(ids.iter().copied(), store);
+            let mut unread = Ok(());
+            let mut read = |store: &LogPayloadStorage| {
+                let payload = |&id: &u64| {
+                    payload_to_index(store, id).unwrap_or_else(|error| {
+                        unread = Err(error);
+                        None
+                    })
+                };
+                ids.iter().map(payload).collect::<Vec<_>>()
+            };
+            let written = read(store);
             let put_back = store.put_back(&before.payloads, appended);
-            let held = Self::collect_old_payloads_by_id(ids.iter().copied(), store);
+            let held = read(store);
             let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
             self.index_payload_writes(writes, &written);
-            Ok(put_back?)
+            Ok(put_back.and(unread)?)
         })
     }
 }

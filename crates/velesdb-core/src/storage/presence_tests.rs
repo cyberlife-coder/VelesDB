@@ -172,7 +172,7 @@ fn an_open_that_cannot_read_a_payload_does_not_index_without_it() {
     let data = tempfile::tempdir().expect("test: tempdir");
     docs(data.path());
 
-    let refused = fault::at_the_next_look("a payload to index");
+    let refused = fault::at_the_next_look("a payload");
     let db = Database::open(data.path()).expect("test: the database opens without it");
     assert!(db.list_collections().is_empty());
     drop(refused);

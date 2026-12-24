@@ -427,7 +427,7 @@ impl Collection {
     /// its configuration records, then runs the post-open hooks.
     fn restored_from_config(self) -> Result<Self> {
         self.restore_auto_reindex_from_config();
-        self.restore_secondary_indexes_from_config();
+        self.restore_secondary_indexes_from_config()?;
 
         #[cfg(feature = "persistence")]
         self.run_post_open_hooks()?;
@@ -446,15 +446,14 @@ impl Collection {
     /// `EXPLAIN` `IndexLookup`, and the index advisor would all silently change
     /// behaviour (results stay correct via the exhaustive fallback).
     ///
-    /// No-op when the set is empty (collections created before this field, or
-    /// with no index). Does not rewrite `config.json` (the set is already the
-    /// authority), so the restore cannot churn the file. Runs after payload WAL
-    /// replay (in [`LogPayloadStorage::new`]) and `reconcile_point_count`, so
-    /// the coverage denominator (`config.point_count`) matches what the live
-    /// `ordered_ids_if_covered` fast path uses.
+    /// A payload that cannot be read refuses the open, as for the label index.
+    /// Does not rewrite `config.json` (the set is already the authority). Runs
+    /// after payload WAL replay (in [`LogPayloadStorage::new`]) and
+    /// `reconcile_point_count`, so the coverage denominator
+    /// (`config.point_count`) matches the live `ordered_ids_if_covered`'s.
     ///
     /// [`CollectionConfig::indexed_fields`]: crate::collection::types::CollectionConfig::indexed_fields
-    fn restore_secondary_indexes_from_config(&self) {
+    fn restore_secondary_indexes_from_config(&self) -> Result<()> {
         let fields: Vec<String> = self
             .storage
             .config
@@ -464,8 +463,9 @@ impl Collection {
             .cloned()
             .collect();
         for field in fields {
-            self.build_and_backfill_secondary_index(&field);
+            self.build_and_backfill_secondary_index(&field)?;
         }
+        Ok(())
     }
 
     /// Restores the [`AutoReindexManager`](crate::collection::auto_reindex::AutoReindexManager)

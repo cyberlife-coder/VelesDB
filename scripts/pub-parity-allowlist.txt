@@ -81,3 +81,6 @@ crates/tauri-plugin-velesdb/src/types.rs struct SemanticStoreWithTtlRequest
 # constructor was called only by its own tests; `ParseErrorKind::MissingParameter`
 # (E005) went with it.
 crates/velesdb-core/src/velesql/error.rs fn missing_parameter
+# `Collection::get` moved, unchanged, beside the other reads of a collection's
+# rows (velesdb-core/src/collection/core/row_reads.rs).
+crates/velesdb-core/src/collection/core/crud_read_delete.rs fn get
