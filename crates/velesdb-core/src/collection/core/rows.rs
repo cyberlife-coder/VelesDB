@@ -50,10 +50,9 @@ impl Collection {
         rows.ids(&vector_storage, &payload_storage)
     }
 
-    /// The rows a metadata `filter` keeps — every row without one — in id
-    /// order where the candidates come from storage: the rows an `UPDATE`
-    /// writes, a non-id `DELETE` removes and a JOIN side reads, the same rows
-    /// a SELECT with that filter sees.
+    /// The rows a metadata `filter` keeps — every row without one — by
+    /// ascending id: the rows an `UPDATE` writes, a non-id `DELETE` removes
+    /// and a JOIN side reads, the same rows a SELECT with that filter sees.
     ///
     /// The candidates are the ids the filter names (`id = n`, `id IN (...)`),
     /// else the secondary-index bitmap it resolves to — a superset of its
@@ -63,7 +62,7 @@ impl Collection {
     pub(crate) fn rows_where(&self, filter: Option<&Filter>) -> Vec<Point> {
         let ids = filter
             .and_then(|f| self.filter_candidate_ids(f))
-            .unwrap_or_else(|| self.row_ids());
+            .unwrap_or_else(|| self.all_point_ids());
         self.get(&ids)
             .into_iter()
             .flatten()

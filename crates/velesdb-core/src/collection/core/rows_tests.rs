@@ -189,6 +189,28 @@ fn rows_where_reads_every_kind_of_node() {
     assert_eq!(ids(Some(&name_is("x"))), vec![1, 2]);
 }
 
+/// Rows come by ascending id, whatever order they were written or are stored
+/// in: all of them, and those a filter keeps with no index to name them.
+#[test]
+fn rows_where_reads_by_ascending_id() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let vectors = Collection::create(dir.path().join("v"), 2, DistanceMetric::Cosine);
+    let payloads = Collection::create_metadata_only(dir.path().join("m"), "m");
+    let named = Some(json!({"name": "x"}));
+    let written = [40, 3, 17, 33, 1, 20, 16, 2];
+    for (collection, vector) in [(vectors, vec![1.0, 0.0]), (payloads, vec![])] {
+        let collection = collection.expect("test: collection");
+        collection
+            .upsert(written.map(|id| Point::new(id, vector.clone(), named.clone())))
+            .expect("test: upsert");
+        for filter in [None, Some(name_is("x"))] {
+            let rows = collection.rows_where(filter.as_ref());
+            let read: Vec<u64> = rows.iter().map(|row| row.id).collect();
+            assert_eq!(read, [1, 2, 3, 16, 17, 20, 33, 40]);
+        }
+    }
+}
+
 /// The metadata-first `NEAR` scan reads only the nodes that store an
 /// embedding: it used to score a payload-only node's empty vector, and the
 /// cosine kernel's length assertion panicked.
