@@ -53,7 +53,7 @@ use crate::storage::sharded_index::ShardedIndex;
 
 use memmap2::MmapMut;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Seek};
+use std::io::{self, BufReader};
 use std::ops::Range;
 use std::path::Path;
 
@@ -61,6 +61,53 @@ use std::path::Path;
 const MIN_STORE_ENTRY: u64 = 17;
 /// Delete entry size: op(1) + id(8) + crc(4) = 13.
 const DELETE_ENTRY_SIZE: u64 = 13;
+
+/// A WAL read from its start to its end. It counts what it reads: asking the
+/// system where the file is takes a call for every record.
+struct WalReader {
+    reader: BufReader<File>,
+    /// Where the next read starts. Behind a read that found the end of the
+    /// file, which ends every replay, it is not moved.
+    at: u64,
+    len: u64,
+}
+
+impl WalReader {
+    fn open(path: &Path, len: u64) -> io::Result<Self> {
+        let reader = BufReader::new(File::open(path)?);
+        Ok(Self { reader, at: 0, len })
+    }
+
+    /// Fills `buf`; `false` when the file ends before it is full.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<bool> {
+        let whole = read_or_end(&mut self.reader, buf)?;
+        if whole {
+            self.at += buf.len() as u64;
+        }
+        Ok(whole)
+    }
+
+    /// The next `N` bytes, `None` when the file ends before them.
+    fn read_array<const N: usize>(&mut self) -> io::Result<Option<[u8; N]>> {
+        let mut bytes = [0u8; N];
+        Ok(self.read(&mut bytes)?.then_some(bytes))
+    }
+
+    /// How many bytes are left to read.
+    fn left(&self) -> u64 {
+        self.len.saturating_sub(self.at)
+    }
+
+    /// Whether the record just read was the last one in the file.
+    ///
+    /// Used to tell a normal post-crash torn tail (CRC-failing record at EOF,
+    /// no bytes after it) apart from genuine mid-stream corruption (a CRC
+    /// failure followed by validly framed records) so torn tails do not raise
+    /// bit-rot alerts (#898 follow-up).
+    fn is_at_tail(&self) -> bool {
+        self.left() == 0
+    }
+}
 
 /// Outcome of attempting to replay a single WAL entry.
 enum EntryOutcome {
@@ -139,7 +186,7 @@ pub(crate) fn replay_wal_to_index(
     next_offset: &mut usize,
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<Replayed> {
-    let Some((mut reader, file_len)) = open_crc_wal(wal_path)? else {
+    let Some(mut log) = open_crc_wal(wal_path)? else {
         // Not CRC-framed: the format scan, which starts at offset 0 and
         // stops at the first byte that begins no record, reached no record
         // that validates, so replay reads nothing from the file. Empty it,
@@ -152,8 +199,7 @@ pub(crate) fn replay_wal_to_index(
     let vector_size = dimension * std::mem::size_of::<f32>();
     let mut target = ReplayTarget { mmap, data_file };
     drain_wal_entries(
-        &mut reader,
-        file_len,
+        &mut log,
         index,
         &mut target,
         next_offset,
@@ -219,7 +265,7 @@ fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
 /// Opens the WAL file and validates it uses CRC32-framed format.
 ///
 /// Returns `None` if the file is missing, empty, or uses the legacy format.
-fn open_crc_wal(wal_path: &Path) -> io::Result<Option<(BufReader<File>, u64)>> {
+fn open_crc_wal(wal_path: &Path) -> io::Result<Option<WalReader>> {
     let file_len = len_of(wal_path)?.unwrap_or(0);
     if file_len == 0 {
         return Ok(None);
@@ -229,18 +275,15 @@ fn open_crc_wal(wal_path: &Path) -> io::Result<Option<(BufReader<File>, u64)>> {
         return Ok(None);
     }
 
-    let reader = BufReader::new(File::open(wal_path)?);
-    Ok(Some((reader, file_len)))
+    WalReader::open(wal_path, file_len).map(Some)
 }
 
 /// Replays all valid entries from the WAL, returning what it read.
 ///
 /// Returns an error only for unrecoverable I/O failures; torn tail records (a
 /// crash mid-append) stop replay cleanly with the entries seen so far.
-#[allow(clippy::too_many_arguments)] // Mirrors the WAL entry frame: every field is required.
 fn drain_wal_entries(
-    reader: &mut BufReader<File>,
-    file_len: u64,
+    log: &mut WalReader,
     index: &ShardedIndex,
     target: &mut ReplayTarget<'_>,
     next_offset: &mut usize,
@@ -249,19 +292,11 @@ fn drain_wal_entries(
 ) -> io::Result<Replayed> {
     let mut replayed = Replayed::default();
     loop {
-        let start = reader.stream_position()?;
-        let outcome = replay_one_entry(
-            reader,
-            file_len,
-            index,
-            target,
-            next_offset,
-            vector_size,
-            touched_ids,
-        )?;
+        let start = log.at;
+        let outcome = replay_one_entry(log, index, target, next_offset, vector_size, touched_ids)?;
         let end = match outcome {
-            EntryOutcome::Applied | EntryOutcome::Skipped => reader.stream_position()?,
-            EntryOutcome::Stop => file_len,
+            EntryOutcome::Applied | EntryOutcome::Skipped => log.at,
+            EntryOutcome::Stop => log.len,
         };
         if !matches!(outcome, EntryOutcome::Applied) && end > start {
             replayed.unreadable.push(start..end);
@@ -299,9 +334,9 @@ fn is_crc_framed_wal(wal_path: &Path, file_len: u64) -> io::Result<bool> {
         return Ok(false);
     }
 
-    let mut reader = BufReader::new(File::open(wal_path)?);
-    while let Some(op) = read_op(&mut reader, file_len)? {
-        match is_whole_frame(&mut reader, file_len, op)? {
+    let mut log = WalReader::open(wal_path, file_len)?;
+    while let Some(op) = read_op(&mut log)? {
+        match is_whole_frame(&mut log, op)? {
             // A CRC-valid frame proves the file is CRC-framed.
             Some(true) => return Ok(true),
             // Framed but CRC-failing: possible mid-stream corruption inside a
@@ -317,10 +352,10 @@ fn is_crc_framed_wal(wal_path: &Path, file_len: u64) -> io::Result<bool> {
 
 /// Whether the record `op` begins is whole and matches its CRC, `None` when
 /// it is torn, or `op` begins none.
-fn is_whole_frame(reader: &mut BufReader<File>, file_len: u64, op: u8) -> io::Result<Option<bool>> {
+fn is_whole_frame(log: &mut WalReader, op: u8) -> io::Result<Option<bool>> {
     Ok(match op {
-        1 => read_store_entry(reader, file_len)?.map(|(_, _, crc_ok)| crc_ok),
-        2 => read_delete_entry(reader, file_len)?.map(|(_, crc_ok)| crc_ok),
+        1 => read_store_entry(log)?.map(|(_, _, crc_ok)| crc_ok),
+        2 => read_delete_entry(log)?.map(|(_, crc_ok)| crc_ok),
         // Bare legacy compaction marker (no payload): skip and keep scanning
         // so a WAL whose first real record sits behind a marker is detected.
         4 => Some(false),
@@ -329,17 +364,11 @@ fn is_whole_frame(reader: &mut BufReader<File>, file_len: u64, op: u8) -> io::Re
 }
 
 /// The opcode of the next record, `None` at the end of the file.
-fn read_op(reader: &mut BufReader<File>, file_len: u64) -> io::Result<Option<u8>> {
-    if is_at_tail(reader, file_len)? {
+fn read_op(log: &mut WalReader) -> io::Result<Option<u8>> {
+    if log.is_at_tail() {
         return Ok(None);
     }
-    Ok(read_array(reader)?.map(|[op]: [u8; 1]| op))
-}
-
-/// The next `N` bytes, `None` when the file ends before them.
-fn read_array<const N: usize>(reader: &mut BufReader<File>) -> io::Result<Option<[u8; N]>> {
-    let mut bytes = [0u8; N];
-    Ok(read_or_end(reader, &mut bytes)?.then_some(bytes))
+    Ok(log.read_array()?.map(|[op]: [u8; 1]| op))
 }
 
 // ---------------------------------------------------------------------------
@@ -347,31 +376,21 @@ fn read_array<const N: usize>(reader: &mut BufReader<File>) -> io::Result<Option
 // ---------------------------------------------------------------------------
 
 /// Replays one WAL entry.
-#[allow(clippy::too_many_arguments)] // Mirrors the WAL entry frame: every field is required.
 fn replay_one_entry(
-    reader: &mut BufReader<File>,
-    file_len: u64,
+    log: &mut WalReader,
     index: &ShardedIndex,
     target: &mut ReplayTarget<'_>,
     next_offset: &mut usize,
     vector_size: usize,
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<EntryOutcome> {
-    let Some(op) = read_op(reader, file_len)? else {
+    let Some(op) = read_op(log)? else {
         return Ok(EntryOutcome::Stop);
     };
 
     match op {
-        1 => replay_store(
-            reader,
-            file_len,
-            index,
-            target,
-            next_offset,
-            vector_size,
-            touched_ids,
-        ),
-        2 => replay_delete(reader, file_len, index, touched_ids),
+        1 => replay_store(log, index, target, next_offset, vector_size, touched_ids),
+        2 => replay_delete(log, index, touched_ids),
         // Legacy compaction marker (no payload): written by pre-WAL-truncation
         // versions after a successful compaction. Skip it and keep replaying so
         // post-compaction entries are recovered; replaying the entries BEFORE
@@ -383,7 +402,7 @@ fn replay_one_entry(
         // it for visibility, mirroring the CRC path; a trailing partial byte is
         // just a torn tail and stays silent.
         _ => {
-            if !is_at_tail(reader, file_len)? {
+            if !log.is_at_tail() {
                 crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
             }
             Ok(EntryOutcome::Stop)
@@ -393,23 +412,20 @@ fn replay_one_entry(
 
 /// Reads a store entry, returning `None` for a torn tail (short/truncated)
 /// record and `Some((id, data, crc_ok))` for a fully-framed record.
-fn read_store_entry(
-    reader: &mut BufReader<File>,
-    file_len: u64,
-) -> io::Result<Option<(u64, Vec<u8>, bool)>> {
-    let (Some(id_bytes), Some(len_bytes)) = (read_array(reader)?, read_array(reader)?) else {
+fn read_store_entry(log: &mut WalReader) -> io::Result<Option<(u64, Vec<u8>, bool)>> {
+    let (Some(id_bytes), Some(len_bytes)) = (log.read_array()?, log.read_array()?) else {
         return Ok(None);
     };
 
     // OOM guard (#897/#898): reject a declared length larger than the remaining
     // file before allocating `data`.
-    let Some(data_len) = checked_store_data_len(len_bytes, reader, file_len)? else {
+    let Some(data_len) = checked_store_data_len(len_bytes, log)? else {
         return Ok(None);
     };
 
     let mut data = vec![0u8; data_len];
-    let whole = read_or_end(reader, &mut data)?;
-    let stored_crc = read_array(reader)?.filter(|_| whole);
+    let whole = log.read(&mut data)?;
+    let stored_crc = log.read_array()?.filter(|_| whole);
     Ok(stored_crc.map(|stored_crc| {
         let crc_ok = store_crc_matches(id_bytes, len_bytes, &data, stored_crc);
         (u64::from_le_bytes(id_bytes), data, crc_ok)
@@ -420,16 +436,12 @@ fn read_store_entry(
 /// tail (fewer than `id(8) + crc(4)` bytes remain) and `Some((id, crc_ok))` for
 /// a fully-framed record. Mirrors [`read_store_entry`] so both the format
 /// detection scan and [`replay_delete`] share one framing path.
-fn read_delete_entry(
-    reader: &mut BufReader<File>,
-    file_len: u64,
-) -> io::Result<Option<(u64, bool)>> {
-    let pos = reader.stream_position()?;
-    if file_len.saturating_sub(pos) < 8 + 4 {
+fn read_delete_entry(log: &mut WalReader) -> io::Result<Option<(u64, bool)>> {
+    if log.left() < 8 + 4 {
         return Ok(None);
     }
 
-    let (Some(id_bytes), Some(stored_crc)) = (read_array(reader)?, read_array(reader)?) else {
+    let (Some(id_bytes), Some(stored_crc)) = (log.read_array()?, log.read_array()?) else {
         return Ok(None);
     };
 
@@ -443,33 +455,16 @@ fn read_delete_entry(
 /// Returns `Ok(None)` when the record is a torn tail (declared length plus the
 /// trailing CRC would run past EOF), so the caller can stop replay cleanly
 /// instead of allocating an oversized buffer.
-fn checked_store_data_len(
-    len_bytes: [u8; 4],
-    reader: &mut BufReader<File>,
-    file_len: u64,
-) -> io::Result<Option<usize>> {
+fn checked_store_data_len(len_bytes: [u8; 4], log: &WalReader) -> io::Result<Option<usize>> {
     let data_len = u64::from(u32::from_le_bytes(len_bytes));
-    let pos = reader.stream_position()?;
-    // Remaining bytes after the length field; the record needs `data_len + 4`
-    // (payload + CRC). If it would overrun the file it is a torn/corrupt tail.
-    let remaining = file_len.saturating_sub(pos);
-    if data_len.saturating_add(4) > remaining {
+    // The record needs `data_len + 4` more bytes (payload + CRC). If it would
+    // overrun the file it is a torn/corrupt tail.
+    if data_len.saturating_add(4) > log.left() {
         return Ok(None);
     }
     let data_len = usize::try_from(data_len)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "data_len overflow"))?;
     Ok(Some(data_len))
-}
-
-/// Returns `true` when the reader sits at (or past) EOF, i.e. the record just
-/// consumed was the last one in the file.
-///
-/// Used to tell a normal post-crash torn tail (CRC-failing record at EOF, no
-/// bytes after it) apart from genuine mid-stream corruption (a CRC failure
-/// followed by validly framed records) so torn tails do not raise bit-rot
-/// alerts (#898 follow-up).
-fn is_at_tail(reader: &mut BufReader<File>, file_len: u64) -> io::Result<bool> {
-    Ok(reader.stream_position()? >= file_len)
 }
 
 /// Computes the CRC32 of a delete frame `[op=2, id...]` using a stack buffer —
@@ -498,17 +493,15 @@ fn store_crc_matches(
 }
 
 /// Replays a store entry: validates CRC, writes data to mmap, updates index.
-#[allow(clippy::too_many_arguments)] // Mirrors the WAL entry frame: every field is required.
 fn replay_store(
-    reader: &mut BufReader<File>,
-    file_len: u64,
+    log: &mut WalReader,
     index: &ShardedIndex,
     target: &mut ReplayTarget<'_>,
     next_offset: &mut usize,
     vector_size: usize,
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<EntryOutcome> {
-    let Some((id, data, crc_ok)) = read_store_entry(reader, file_len)? else {
+    let Some((id, data, crc_ok)) = read_store_entry(log)? else {
         // Torn tail: stop cleanly, keeping prior entries.
         return Ok(EntryOutcome::Stop);
     };
@@ -519,7 +512,7 @@ fn replay_store(
         // record (no bytes remain after it) is the normal post-crash torn tail
         // and must NOT raise a bit-rot alert: stop cleanly, no metric. Only a
         // CRC failure with valid framing AFTER it is true mid-stream corruption.
-        if is_at_tail(reader, file_len)? {
+        if log.is_at_tail() {
             return Ok(EntryOutcome::Stop);
         }
         crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
@@ -582,13 +575,12 @@ fn apply_store_to_mmap(
 
 /// Replays a delete entry: validates CRC, removes id from index.
 fn replay_delete(
-    reader: &mut BufReader<File>,
-    file_len: u64,
+    log: &mut WalReader,
     index: &ShardedIndex,
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<EntryOutcome> {
     // op(1) already consumed; a delete needs id(8) + crc(4) to follow.
-    let Some((id, crc_ok)) = read_delete_entry(reader, file_len)? else {
+    let Some((id, crc_ok)) = read_delete_entry(log)? else {
         // Torn tail: stop cleanly, keeping prior entries.
         return Ok(EntryOutcome::Stop);
     };
@@ -602,7 +594,7 @@ fn replay_delete(
     // #898 follow-up: a CRC-failing delete that is the LAST record is a torn
     // tail (stop cleanly, no metric); only a CRC failure with valid framing
     // after it is genuine mid-stream corruption.
-    if is_at_tail(reader, file_len)? {
+    if log.is_at_tail() {
         return Ok(EntryOutcome::Stop);
     }
     crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
