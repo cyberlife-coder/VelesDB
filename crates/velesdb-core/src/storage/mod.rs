@@ -26,6 +26,7 @@ mod histogram;
 mod kept_tail_tests;
 mod log_payload;
 mod log_payload_io;
+mod log_readers;
 pub mod metrics;
 mod mmap;
 mod mmap_capacity;

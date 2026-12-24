@@ -226,7 +226,7 @@ impl MmapStorage {
     ///
     /// Cut, the write leaves the data file alone to say what the ids of
     /// `held` hold, and the refused vectors were written there in place: so
-    /// it is synced first. A consumer of the log may have read the records.
+    /// it is synced first.
     fn take_off_the_log(
         &self,
         held: &[(u64, &[f32])],
@@ -236,8 +236,7 @@ impl MmapStorage {
         if self.durability == DurabilityMode::None {
             return Ok(());
         }
-        let read_by_none = self.watermarks().min_watermark().is_none();
-        let may_cut = read_by_none && self.sync_vectors(held).is_ok();
+        let may_cut = self.sync_vectors(held).is_ok();
         let mut wal = self.wal.write();
         if may_cut && wal.cut_last(written)? {
             return Ok(());

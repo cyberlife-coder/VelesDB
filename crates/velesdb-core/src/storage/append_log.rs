@@ -19,7 +19,8 @@
 //!
 //! A write that several logs take part in can be refused by another one
 //! after this one accepted it. [`AppendLog::cut_last`] takes its records off
-//! again, which a full disk allows; where something else counts on them,
+//! again, which a full disk allows; where something else counts on them, or
+//! a consumer of the log may have read them (`storage::log_readers`),
 //! [`AppendLog::append_or_owe`] writes behind them what undoes them, and
 //! where the disk refuses that, the log owes it: it writes it before it
 //! takes anything more, at the next barrier, and when it is closed.
@@ -35,6 +36,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::log_payload::DurabilityMode;
+use super::log_readers::{readers_of, LogReaders};
 #[cfg(all(test, unix))]
 use super::power_cut_hooks as power_cut;
 #[cfg(test)]
@@ -83,6 +85,8 @@ pub(super) struct AppendLog {
     /// Where the accepted records end: in the file, or in what the writer
     /// holds behind it.
     end: u64,
+    /// Who reads the log, told of [`Self::end`].
+    readers: Arc<LogReaders>,
     /// See [`LogPlace`].
     emptied: u64,
     /// Nothing before this is cut off: something on the disk counts on it.
@@ -116,10 +120,13 @@ impl AppendLog {
         let end = file.metadata()?.len();
         // Nothing says that whoever wrote the file synced it.
         let on_disk = end == 0 || file.sync_all().is_ok();
+        let readers = readers_of(path);
+        readers.accept(end);
         Ok(Self {
             name,
             writer: BufWriter::new(Arc::new(file)),
             end,
+            readers,
             emptied: 0,
             kept: 0,
             owed: Vec::new(),
@@ -133,6 +140,17 @@ impl AppendLog {
     /// Where the accepted records end, and the next one starts.
     pub(super) fn end(&self) -> u64 {
         self.end
+    }
+
+    /// Who reads the log from outside its store.
+    pub(super) fn readers(&self) -> Arc<LogReaders> {
+        Arc::clone(&self.readers)
+    }
+
+    /// Moves [`Self::end`], and what a cursor reads up to with it.
+    fn accept(&mut self, end: u64) {
+        self.end = end;
+        self.readers.accept(end);
     }
 
     /// [`Self::end`], as [`Self::cut_last`] takes it.
@@ -151,7 +169,8 @@ impl AppendLog {
 
     /// Cuts `written`, the appends of one write in their order, off the end
     /// of the log, and answers whether it could: `false`, with nothing cut,
-    /// when another record is behind one of them or something counts on them.
+    /// when another record is behind one of them, something counts on them, or
+    /// a consumer of the log may have read them.
     ///
     /// # Errors
     ///
@@ -167,8 +186,10 @@ impl AppendLog {
         if start.at < self.kept {
             return Ok(false);
         }
-        self.shorten(start.at)?;
-        Ok(true)
+        match self.readers().unless_read(|| self.shorten(start.at)) {
+            Some(cut) => cut.map(|()| true),
+            None => Ok(false),
+        }
     }
 
     /// Appends `records`, which undo accepted ones, or owes them.
@@ -209,7 +230,7 @@ impl AppendLog {
             }
             return Err(refused);
         }
-        self.end = end;
+        self.accept(end);
         Ok(start)
     }
 
@@ -251,7 +272,7 @@ impl AppendLog {
     fn shorten(&mut self, len: u64) -> io::Result<()> {
         // What the writer holds is dropped by the cut below, not left to
         // land behind it.
-        self.end = self.end.min(len);
+        self.accept(self.end.min(len));
         self.uncut = true;
         self.settle()
     }
@@ -402,6 +423,7 @@ impl Drop for AppendLog {
         if let Err(error) = self.settle() {
             tracing::error!(%error, "the next open may replay a refused write");
         }
+        self.readers.closed();
     }
 }
 

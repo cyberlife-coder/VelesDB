@@ -3116,6 +3116,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A consumer of the payload log keeps its place over a write that is
+  refused** (core, 2026-12-24). A write that a later log refuses leaves the
+  payload log again. Before: its records were cut off the end of the log,
+  while a `LogWalCursor` may have read them: the consumer's place then
+  named the middle of a later record, and every read from it answered no
+  record, with no error. After: the consumers of every cursor over a log,
+  in the process, are registered with the log itself, and while there is
+  one, what undoes a refused write is written behind its records, never cut
+  off. A cursor reads up to the records the store accepted, not into those
+  of a write it may still refuse, and its `min_watermark` counts the
+  consumers of every cursor over the same log. Consumers are registered in
+  memory, as in 8.2.0, and leave with their cursor; one of another process
+  is not known. In 8.2.0 a refused write stayed in the log and came back at
+  the next open.
+
 - **The text of a row follows its payload when its payload alone is written**
   (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before,
   as in 8.2.0: `upsert_metadata` on a vector collection stored the payloads,

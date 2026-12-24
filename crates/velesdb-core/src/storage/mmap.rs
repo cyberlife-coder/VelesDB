@@ -88,14 +88,11 @@ pub struct MmapStorage {
     /// HNSW index may not reflect; `Collection::open` drains them via
     /// [`MmapStorage::take_wal_replayed_ids`] for stale-entry reconciliation.
     wal_replayed_ids: Vec<u64>,
-    /// In-memory replication-consumer low-watermark registration state.
-    ///
-    /// Holds retention over the vector WAL: compaction consults its minimum
-    /// watermark before reclaiming the WAL so a registered consumer never
-    /// loses a position it still needs (Requirement 6.3). Empty by default,
-    /// so with no registered consumer truncation is unchanged from before this
-    /// seam existed.
-    watermarks: super::wal_cursor::WalWatermarkRegistry,
+    /// Who reads the vector log (`storage::log_readers`): compaction consults
+    /// the minimum watermark before reclaiming the log, so a registered
+    /// consumer never loses a position it still needs (Requirement 6.3). With
+    /// none, truncation is unchanged from before this seam existed.
+    readers: Arc<super::log_readers::LogReaders>,
     /// The ids its writes changed, by revision ([`MmapStorage::changes`]).
     changes: super::ChangeLog,
 }
@@ -201,6 +198,7 @@ impl MmapStorage {
             path,
             dimension,
             index: Arc::new(index),
+            readers: wal.readers(),
             wal: RwLock::new(wal),
             data_file,
             mmap: RwLock::new(mmap),
@@ -209,7 +207,6 @@ impl MmapStorage {
             remap_epoch: AtomicU64::new(0),
             durability,
             wal_replayed_ids,
-            watermarks: super::wal_cursor::WalWatermarkRegistry::new(),
             changes: super::ChangeLog::default(),
         })
     }
@@ -239,12 +236,12 @@ impl MmapStorage {
     /// watermarks (Requirement 6.3). A freshly registered consumer starts at
     /// [`WalPosition::START`](super::wal_cursor::WalPosition::START).
     pub fn register_consumer(&self) -> super::wal_cursor::WalConsumerId {
-        self.watermarks.register()
+        self.watermarks().register()
     }
 
     /// Drops a previously registered consumer, releasing any retention it held.
     pub fn deregister_consumer(&self, consumer: super::wal_cursor::WalConsumerId) {
-        self.watermarks.deregister(consumer);
+        self.watermarks().deregister(consumer);
     }
 
     /// Advances a consumer's low-watermark to `up_to` — the oldest position it
@@ -255,7 +252,7 @@ impl MmapStorage {
         consumer: super::wal_cursor::WalConsumerId,
         up_to: super::wal_cursor::WalPosition,
     ) {
-        self.watermarks.advance(consumer, up_to);
+        self.watermarks().advance(consumer, up_to);
     }
 
     /// Returns the current durability mode.
@@ -335,7 +332,7 @@ impl MmapStorage {
     /// Replication-consumer low-watermark registry.
     #[inline]
     pub(super) fn watermarks(&self) -> &super::wal_cursor::WalWatermarkRegistry {
-        &self.watermarks
+        self.readers.consumers()
     }
 
     /// Opens or creates the data file, ensuring it has at least `INITIAL_SIZE` bytes.

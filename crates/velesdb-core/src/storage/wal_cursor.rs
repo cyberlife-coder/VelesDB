@@ -134,9 +134,11 @@ pub trait WalCursor {
 
     /// Advances a consumer's low-watermark to `up_to`: the oldest position it
     /// still needs. Recovery/compaction MUST NOT discard any position
-    /// `>= min(all registered low-watermarks)` (Requirement 6.3). With no
-    /// registered consumer, retention behaves exactly as before this API
-    /// existed.
+    /// `>= min(all registered low-watermarks)` (Requirement 6.3), and while a
+    /// consumer is registered a write that is refused after it reached the log
+    /// is undone by a record behind it, never by taking its records off: a
+    /// position a registered consumer read up to stays the start of a record.
+    /// With no registered consumer, neither holds.
     fn advance_low_watermark(&self, consumer: WalConsumerId, up_to: WalPosition);
 }
 
@@ -204,6 +206,15 @@ impl WalWatermarkRegistry {
                 *current = up_to;
             }
         }
+    }
+
+    /// Runs `step` unless a consumer is registered, and lets none register
+    /// until it returns.
+    pub(crate) fn while_none<T>(&self, step: impl FnOnce() -> T) -> Option<T> {
+        let consumers = self.watermarks.lock();
+        let done = consumers.is_empty().then(step);
+        drop(consumers);
+        done
     }
 
     /// The minimum retained low-watermark across all registered consumers.

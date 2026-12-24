@@ -18,17 +18,20 @@
 //! # Boundary
 //!
 //! Core exposes this; premium consumes it. Core never depends on premium
-//! (Requirement 6.5). Consumer low-watermark retention is delegated to an
-//! embedded [`WalWatermarkRegistry`].
+//! (Requirement 6.5). The consumers of every cursor over one log are
+//! registered with the log itself (`storage::log_readers`), so the store that
+//! writes it knows of them.
 
 use super::log_payload_io::{
     CRC_DELETE_MARKER, CRC_STORE_MARKER, LEGACY_DELETE_MARKER, LEGACY_STORE_MARKER,
 };
+use super::log_readers::{readers_of, LogReaders};
 use super::presence::{len_of, read_or_end};
-use super::wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
+use super::wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Framed body length (excluding the 1-byte marker) of a legacy delete record:
 /// `id(8)`.
@@ -40,15 +43,35 @@ const DELETE_CRC_BODY: u64 = 8 + 4;
 /// A concrete, file-backed [`WalCursor`] over a collection's `payloads.log`.
 ///
 /// Reads the existing marker/CRC framing forward from a stable
-/// [`WalPosition`]. The cursor holds only the path to the log and in-memory
-/// consumer-watermark state; it opens the file per read so it always observes
-/// the current durable tail.
+/// [`WalPosition`]. It opens the file per read, so it always observes the
+/// current tail: while a store has the log open in this process, the end of
+/// the records the store accepted, not the bytes of a write it may refuse.
+///
+/// Its consumers are registered with the log, and leave it with the cursor.
+/// While one is, a record this returned stays where it is. Make the cursor
+/// once the directory is there: before, the log is known by the path as
+/// given. A store in another process knows nothing of the consumers here.
 #[derive(Debug)]
 pub struct LogWalCursor {
     /// Path to the append-only `payloads.log` WAL file.
     log_path: PathBuf,
-    /// In-memory low-watermark registration state (Requirement 6.3).
-    registry: WalWatermarkRegistry,
+    /// The log's readers, low-watermarks included (Requirement 6.3).
+    readers: Arc<LogReaders>,
+    /// The consumers registered through this cursor.
+    registered: parking_lot::Mutex<Vec<WalConsumerId>>,
+}
+
+// The readers are shared through `Arc`; their `parking_lot` lock never
+// poisons, and no call leaves them half changed. The cursor stays
+// `UnwindSafe`, as it was when it owned them.
+impl std::panic::UnwindSafe for LogWalCursor {}
+
+impl Drop for LogWalCursor {
+    fn drop(&mut self) {
+        for consumer in self.registered.get_mut().drain(..) {
+            self.readers.consumers().deregister(consumer);
+        }
+    }
 }
 
 impl LogWalCursor {
@@ -59,26 +82,30 @@ impl LogWalCursor {
     /// reads the `payloads.log` file within it.
     #[must_use]
     pub fn new(dir: impl AsRef<Path>) -> Self {
+        let log_path = dir.as_ref().join("payloads.log");
         Self {
-            log_path: dir.as_ref().join("payloads.log"),
-            registry: WalWatermarkRegistry::new(),
+            readers: readers_of(&log_path),
+            log_path,
+            registered: parking_lot::Mutex::default(),
         }
     }
 
-    /// The current durable WAL length in bytes (0 if the file is absent).
+    /// How much of the log is to be read, in bytes (0 if the file is absent).
     ///
     /// # Errors
     ///
     /// The I/O error of a file that cannot be looked at.
     fn durable_len(&self) -> std::io::Result<u64> {
-        Ok(len_of(&self.log_path)?.unwrap_or(0))
+        let accepted = self.readers.accepted();
+        Ok(len_of(&self.log_path)?.unwrap_or(0).min(accepted))
     }
 
-    /// The minimum retained low-watermark across all registered consumers, or
-    /// `None` when no consumer is registered (no retention hold).
+    /// The minimum retained low-watermark across the consumers of every
+    /// cursor over the log, or `None` when none is registered (no retention
+    /// hold).
     #[must_use]
     pub fn min_watermark(&self) -> Option<WalPosition> {
-        self.registry.min_watermark()
+        self.readers.consumers().min_watermark()
     }
 }
 
@@ -101,15 +128,18 @@ impl WalCursor for LogWalCursor {
     }
 
     fn register_consumer(&self) -> WalConsumerId {
-        self.registry.register()
+        let consumer = self.readers.consumers().register();
+        self.registered.lock().push(consumer);
+        consumer
     }
 
     fn deregister_consumer(&self, consumer: WalConsumerId) {
-        self.registry.deregister(consumer);
+        self.readers.consumers().deregister(consumer);
+        self.registered.lock().retain(|&held| held != consumer);
     }
 
     fn advance_low_watermark(&self, consumer: WalConsumerId, up_to: WalPosition) {
-        self.registry.advance(consumer, up_to);
+        self.readers.consumers().advance(consumer, up_to);
     }
 }
 
