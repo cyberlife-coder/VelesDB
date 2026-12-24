@@ -206,11 +206,12 @@ fn read_without_crc<'a, W: WalEntries>(
     search: &mut Search<'a, W>,
 ) -> Read<W::Entry<'a>> {
     let end = declared_at::<W>(data, pos).map_or(data.len(), |declared| declared.end);
-    let told = search.first_in(pos + 1..end, Run::Told);
-    let to_a_tear = search.first_in(pos + 1..told.unwrap_or(end), Run::ToATear);
-    let within = match to_a_tear {
-        Some(at) if !search.is_whole(pos) => Some(at),
-        _ => told,
+    let first = search.first_in(pos + 1..end, Run::ToATear);
+    let told = first.and_then(|at| search.first_in(at..end, Run::Told));
+    let within = if first == told || search.is_whole(pos) {
+        told
+    } else {
+        first
     };
     if let Some(resumes) = within {
         return up_to::<W>(data, pos, resumes);

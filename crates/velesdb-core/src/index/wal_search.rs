@@ -114,18 +114,28 @@ impl<'a, W: WalEntries> Search<'a, W> {
         }
     }
 
-    /// The first offset of `within` whose run comes to `run`, or to more.
+    /// The first offset of `within` whose run comes to `run`, or to more;
+    /// `run` is more than [`Run::Nowhere`].
     pub(super) fn first_in(
         &mut self,
         mut within: std::ops::Range<usize>,
         run: Run,
     ) -> Option<usize> {
-        within.find(|&at| self.run_from(at) >= run)
+        within.find(|&at| self.may_start(at) && self.run_from(at) >= run)
+    }
+
+    /// Whether a run may start at `pos`, from the cheap facts alone: nearly
+    /// every offset of an entry ends here, with nothing looked up of it.
+    fn may_start(&self, pos: usize) -> bool {
+        declared_at::<W>(self.data, pos).is_some()
+            || W::opens_overstated(self.data.get(pos..).unwrap_or_default())
     }
 
     /// What the run of entries from `at` on comes to. An entry with a CRC is
     /// told, and one whose own bytes tell it ([`WalEntries::stands_out`]).
     fn run_from(&mut self, at: usize) -> Run {
+        #[cfg(test)]
+        work::add(0);
         let mut pos = at;
         let mut walked = Vec::new();
         let answer = loop {

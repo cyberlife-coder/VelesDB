@@ -14,7 +14,7 @@ use crate::index::wal_appender::WalAppender;
 
 /// How many times its length a log's replay may cost: read to be judged,
 /// read again to be applied, a search of twice the length, and one byte
-/// counted for each entry walked.
+/// counted for each entry walked and each run of entries asked for.
 const TIMES: usize = 6;
 
 /// How long the logs are, about.
@@ -146,6 +146,26 @@ fn open_edges(wal: &Path) {
 fn open_texts(wal: &Path) {
     let _ =
         bm25_persistence_wal::wal_replay(&mut WalAppender::new().lock(), wal).expect("test: opens");
+}
+
+/// Fails when the replay by `open` of a log of `entries`, none torn, costs
+/// more than its reading and a quarter.
+fn assert_read_once(what: &str, entries: &[Vec<u8>], open: impl Fn(&Path)) {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let wal = dir.path().join("a.wal");
+    let log = entries.concat();
+    std::fs::write(&wal, &log).expect("test: the log");
+    let (done, len) = (work::of(|| open(&wal)), log.len());
+    assert!(done <= len + len / 4, "{what}: {done} for {len} bytes");
+}
+
+/// A log that is not torn is read once, and what 8.2.0 stored is seldom
+/// walked for another entry: the cheap facts end the search at nearly every
+/// offset, before anything is looked up of it.
+#[test]
+fn a_whole_log_costs_little_more_than_its_reading() {
+    assert_read_once("rows", &many(a_hundred_terms), open_sparse);
+    assert_read_once("chinese", &many(chinese), open_edges);
 }
 
 #[test]
