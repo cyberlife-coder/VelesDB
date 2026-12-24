@@ -1761,6 +1761,25 @@
           ]
         },
         {
+          "vector": "9.0.0 ships without the code of execute_join but with the guide that cites it",
+          "files": {
+            "Cargo.toml": "[workspace.package]\nversion = \"9.0.0\"\n",
+            "docs/guides/CORE_VELESQL_REFERENCE.md": "The join path (`crates/velesdb-core/src/collection/search/query/join.rs`).\n",
+            "registry.json": "[{\"what\": \"execute_join\", \"remove_at_major\": 9, \"issue\": null, \"sites\": [[\"crates/velesdb-core/src/collection/search/query/join.rs\", \"pub fn execute_join(\"], [\"docs/guides/CORE_VELESQL_REFERENCE.md\", \"search/query/join.rs\"]]}]\n"
+          },
+          "accepts": {
+            "Cargo.toml": "[workspace.package]\nversion = \"9.0.0\"\n",
+            "docs/guides/CORE_VELESQL_REFERENCE.md": "The join path.\n",
+            "registry.json": "[{\"what\": \"execute_join\", \"remove_at_major\": 9, \"issue\": null, \"sites\": [[\"crates/velesdb-core/src/collection/search/query/join.rs\", \"pub fn execute_join(\"], [\"docs/guides/CORE_VELESQL_REFERENCE.md\", \"search/query/join.rs\"]]}]\n"
+          },
+          "argv": [
+            "--root",
+            "{root}",
+            "--registry",
+            "{root}/registry.json"
+          ]
+        },
+        {
           "vector": "a field-level site survived the major — the shape of the [storage] promise of #2087",
           "files": {
             "Cargo.toml": "[workspace.package]\nversion = \"7.0.0\"\n",

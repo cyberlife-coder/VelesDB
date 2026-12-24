@@ -54,9 +54,26 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: the Rust sites, and says nothing about a guide that keeps documenting a key
 #: users can no longer set.
 #:
-#: Empty since #2174 and #2087 landed. Add an entry together with a refusal
-#: vector for it in `scripts/guards.json`.
-DEFERRED_REMOVALS: "list[dict]" = []
+#: Add an entry together with a refusal vector for it in `scripts/guards.json`.
+DEFERRED_REMOVALS: "list[dict]" = [
+    {
+        # A second JOIN beside `velesql::hash_join`, called by its tests alone;
+        # public in 8.2.0, so it leaves with a major. No issue tracks it yet.
+        "what": "collection::search::query::execute_join and what only it uses",
+        "remove_at_major": 9,
+        "issue": None,
+        "sites": [
+            ("crates/velesdb-core/src/collection/search/query/join.rs", "pub fn execute_join("),
+            ("crates/velesdb-core/src/collection/search/query/join.rs", "pub struct JoinedResult"),
+            (
+                "crates/velesdb-core/src/collection/search/query/mod.rs",
+                "pub use join::{execute_join, JoinedResult, JOIN_ROW_CEILING};",
+            ),
+            ("docs/reference/VELESQL_CONFORMANCE_MATRIX.md", "search/query/join.rs"),
+            ("docs/guides/CORE_VELESQL_REFERENCE.md", "search/query/join.rs"),
+        ],
+    },
+]
 
 # The one manifest reader: the `version` key of `[workspace.package]`, read
 # as TOML. A text search for the header and the first `version =` line after

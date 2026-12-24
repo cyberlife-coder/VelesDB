@@ -3658,6 +3658,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config and the daemon unchecked, so a `file://` value was read as a local
   file. Anything else is now a usage error (exit 2).
 
+### Deprecated
+
+- **Core: `collection::search::query::execute_join`, `JoinedResult` and
+  `JOIN_ROW_CEILING` leave in 9.0.0** (core library, 2026-12-24). No JOIN of
+  the engine runs them. Migration: run the JOIN as a statement
+  (`Database::execute_query`).
+
 ### Removed
 
 - **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
