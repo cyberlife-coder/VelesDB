@@ -28,7 +28,8 @@ pub enum QueryOperationKind {
     TextSearch,
     /// Hybrid (dense + sparse/text) fused search.
     HybridSearch,
-    /// Graph traversal (`VelesQL` MATCH).
+    /// Graph traversal: a `VelesQL` `MATCH`, as a statement or as a predicate
+    /// of a `WHERE`, which is asked about beside the read of its rows.
     GraphTraversal,
     /// Relational-style `VelesQL` SELECT (incl. JOIN / aggregation).
     Select,

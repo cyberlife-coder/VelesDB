@@ -31,8 +31,9 @@ pub enum ReadAccess {
     TextSearch,
     /// A read whose `WHERE` runs both a vector and a full-text search.
     HybridSearch,
-    /// A graph read: a `MATCH` traversal, a node's `@collection`, `SELECT
-    /// EDGES`, the edge a `DELETE EDGE` selects.
+    /// A graph read: a `MATCH` traversal, a `MATCH` predicate of a `WHERE`,
+    /// a node's `@collection`, `SELECT EDGES`, the edge a `DELETE EDGE`
+    /// selects.
     GraphTraversal,
 }
 
@@ -106,9 +107,10 @@ impl ReadSite<'_> {
             Self::Operand(select) => ReadAccess::of_select(select),
             Self::Subquery { subquery, .. } => ReadAccess::of_select(&subquery.select),
             Self::Join(_) | Self::Describe(_) | Self::WrittenRows(_) => ReadAccess::Select,
-            Self::MatchNode(_) | Self::SelectEdges(_) | Self::RemovedEdge(_) => {
-                ReadAccess::GraphTraversal
-            }
+            Self::MatchNode(_)
+            | Self::GraphPredicate(_)
+            | Self::SelectEdges(_)
+            | Self::RemovedEdge(_) => ReadAccess::GraphTraversal,
         }
     }
 }
@@ -119,7 +121,8 @@ impl Query {
     /// its `_collection` parameter names it ([`fn@super::collection_target`]),
     /// then every site `Query::read_sites` lists — the `FROM` of the
     /// statement and of each set-operation operand, each `JOIN`'s table,
-    /// every scalar subquery's `FROM`, every `@collection`, `SELECT EDGES`,
+    /// every scalar subquery's `FROM`, every `@collection`, the graph a
+    /// `MATCH` predicate of a `WHERE` walks, `SELECT EDGES`,
     /// `DESCRIBE`, the target of an `UPDATE`, a `DELETE` or a `DELETE EDGE`,
     /// which selects what it writes, and what an `EXPLAIN` carries. `SHOW
     /// COLLECTIONS` reads none, and neither does a write that selects

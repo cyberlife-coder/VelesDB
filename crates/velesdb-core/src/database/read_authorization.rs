@@ -3,12 +3,13 @@
 //! A statement can read more than the collection its `FROM` names: each
 //! operand of a set operation, a JOIN's secondary collection, the collection a
 //! `MATCH` or an aggregate reaches through the `_collection` parameter, the
-//! `@collection` a `MATCH` node is enriched from, the graph `SELECT EDGES`
-//! lists. [`Database::authorize_statement`] asks the observer about each of
-//! them and folds what it answers into the statement. The executors that read
-//! on a statement's behalf take the [`AuthorizedQuery`] it returns, and that
-//! method is the type's only constructor, so a read that skips the gate does
-//! not compile.
+//! `@collection` a `MATCH` node is enriched from, the graph a `MATCH`
+//! predicate of a `WHERE` walks, the graph `SELECT EDGES` lists.
+//! [`Database::authorize_statement`] asks the observer about each of them and
+//! folds what it answers into the statement. The executors that read on a
+//! statement's behalf take the [`AuthorizedQuery`] it returns, and that method
+//! is the type's only constructor, so a read that skips the gate does not
+//! compile.
 //!
 //! Each decision is enforced where it can be:
 //!
@@ -21,10 +22,11 @@
 //!   ([`AuthorizedQuery::scope_of`]). The answer is the one the statement
 //!   gives over a copy of the collection holding only the rows in scope;
 //! * a scope filter on a read that has no row filter to compose into (a graph
-//!   traversal, a JOIN's secondary collection, `@collection` enrichment,
-//!   `SELECT EDGES`) refuses the statement with [`Error::Config`] rather than
-//!   run it unscoped — what the server's graph endpoints and the Python
-//!   binding already answer.
+//!   traversal, by a `MATCH` statement or a `MATCH` predicate of a `WHERE`,
+//!   whose nodes and edges are no row of the statement, a JOIN's secondary
+//!   collection, `@collection` enrichment, `SELECT EDGES`) refuses the
+//!   statement with [`Error::Config`] rather than run it unscoped — what the
+//!   server's graph endpoints and the Python binding already answer.
 //!
 //! A write that selects the rows it writes reads them, so the same gate
 //! decides it before anything is written: a denial refuses an `UPDATE` or a
@@ -353,7 +355,7 @@ impl Database {
     ) -> Result<()> {
         if let Some(name) = target {
             let graph = QueryOperationKind::GraphTraversal;
-            self.require_unscoped(name, graph, "MATCH queries", decisions)?;
+            self.require_unscoped(name, graph, MATCH_TRAVERSAL, decisions)?;
         }
         Ok(())
     }
@@ -377,12 +379,13 @@ impl Database {
     /// Decides every read `query` makes that has no scope channel, each
     /// site of the one walk that lists what a statement reads
     /// ([`Query::read_sites`], also behind [`Query::read_collections`]):
-    /// a JOIN's secondary collection, a MATCH `@collection`, `SELECT EDGES`,
-    /// a `DESCRIBE` — and, `plan_only`, each set-operation operand and each
-    /// scalar subquery, whose statistics a plan reads and never row-narrows.
-    /// An executing statement's own target and operands take their scope
-    /// in [`Self::authorize_select`], and each scalar subquery is decided as
-    /// it is resolved, before the statement runs.
+    /// a JOIN's secondary collection, a MATCH `@collection`, the graph a
+    /// `MATCH` predicate walks, `SELECT EDGES`, a `DESCRIBE` — and,
+    /// `plan_only`, each set-operation operand and each scalar subquery, whose
+    /// statistics a plan reads and never row-narrows. An executing statement's
+    /// own target and operands take their scope in [`Self::authorize_select`],
+    /// and each scalar subquery is decided as it is resolved, before the
+    /// statement runs.
     ///
     /// A `DESCRIBE COLLECTION` reads a collection's metadata — its
     /// `point_count` and type — and a scope, with no row to narrow, refuses
@@ -667,12 +670,17 @@ fn unscoped_read(
         .map(|what| (site_operation_kind(site), what))
 }
 
+/// What a refusal calls the walk of a graph by a `MATCH`, a statement or a
+/// predicate of a `WHERE`.
+const MATCH_TRAVERSAL: &str = "MATCH queries";
+
 /// What a refusal calls a site read with no scope; `None` for one a scope
 /// always narrows.
 const fn unscoped_name(site: &ReadSite<'_>) -> Option<&'static str> {
     Some(match site {
         ReadSite::Join(_) => "a JOIN's secondary collection",
         ReadSite::MatchNode(_) => "MATCH @collection enrichment",
+        ReadSite::GraphPredicate(_) => MATCH_TRAVERSAL,
         ReadSite::SelectEdges(_) => "SELECT EDGES",
         ReadSite::RemovedEdge(_) => "DELETE EDGE",
         ReadSite::Describe(_) => "DESCRIBE COLLECTION",

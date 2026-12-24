@@ -3521,6 +3521,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING (core, every surface): a graph predicate of a `WHERE` asks the
+  read gate about the graph it walks** (core, REST, Python, CLI, 2026-12-24).
+  Under an observer that scopes a collection's rows, 8.2.0 refuses a `MATCH`
+  statement on it, since no row filter narrows a traversal, but ran
+  `SELECT … FROM c WHERE MATCH (c)-[:R]->(x {salary: 100})`: a caller learned,
+  a guess at a time, the properties and the relationships of nodes out of the
+  scope, through a row in scope that reaches them. A policy that denies graph
+  reads was not asked. After: the observer receives one more question for such
+  a statement, `GraphTraversal` on the collection whose graph the predicate
+  walks, once per statement, beside the question about its rows. A denial
+  denies the statement, and a scope with a filter refuses it with
+  `VELES-009`, the error a `MATCH` gives, before the graph is walked: in
+  a SELECT, an aggregate, an operand of a `UNION`, `INTERSECT` or `EXCEPT`, a
+  JOIN, a scalar subquery of any statement, `EXPLAIN` and `EXPLAIN ANALYZE`.
+  Without an observer nothing changes. Migration: an observer that scopes
+  `Select` reads and may let a caller walk the whole graph answers `Allow` to
+  `GraphTraversal`; the scope then still narrows the rows returned.
+
 - **WASM: every read asks the gate first, through core's one walk of the
   statement** (WASM, 2026-12-18). The gate was asked in each executor
   branch, so the branches drifted: a scalar subquery's collection was

@@ -62,9 +62,10 @@ A VelesQL statement can read several collections, and each is decided on its
 own: the collection it targets (its `FROM`, or the `_collection` parameter a
 `MATCH` or an aggregate can be sent with), every `UNION` / `INTERSECT` /
 `EXCEPT` operand, every JOIN's secondary collection, every `@collection` a
-`MATCH` node is enriched from, every scalar subquery's collection, and the
-target of an `UPDATE`, a `DELETE` or a `DELETE EDGE`, which selects what it
-writes. What an `INSERT` or an `UPSERT` returns of the rows it wrote, and what
+`MATCH` node is enriched from, every scalar subquery's collection, the graph a
+`MATCH (...)` predicate of a `WHERE` walks (its `FROM` collection, asked about
+as a `GraphTraversal` beside the read of its rows), and the target of an
+`UPDATE`, a `DELETE` or a `DELETE EDGE`, which selects what it writes. What an `INSERT` or an `UPSERT` returns of the rows it wrote, and what
 a `TRUNCATE` counts, is a read too: a denial there does not refuse the
 statement, it withholds that answer
 ([VELESQL_SPEC.md](../VELESQL_SPEC.md#which-rows-dml-reads-and-writes)). Each
@@ -77,8 +78,9 @@ logical query. A scope on the target or on an operand joins that select's
 `WHERE`, so `COUNT`, `SUM`, `GROUP BY` and `HAVING` see only the scoped rows;
 on an `UPDATE` or a `DELETE` it joins the statement's `WHERE`, so a row outside
 it is neither written nor counted.
-A traversal, a JOIN's secondary side, `@collection` enrichment,
-`SELECT EDGES` and `DELETE EDGE` have no row filter to compose a scope into: a scope with a
+A traversal (a `MATCH` statement, or a `MATCH (...)` predicate of a `WHERE`), a
+JOIN's secondary side, `@collection` enrichment, `SELECT EDGES` and
+`DELETE EDGE` have no row filter to compose a scope into: a scope with a
 filter on one of them refuses the statement with `Error::Config` (`VELES-009`)
 rather than run it unscoped.
 

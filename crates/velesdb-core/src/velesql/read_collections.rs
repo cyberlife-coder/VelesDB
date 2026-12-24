@@ -14,12 +14,14 @@
 //! the `FROM` of every scalar subquery in any clause (`WHERE`, `HAVING`, a
 //! DML statement's values and `WHERE`, a `MATCH`'s `WHERE` and node
 //! properties), recursively, every `@collection` a `MATCH` node names (in a
-//! `MATCH` statement or a graph `MATCH` predicate of a `WHERE`), the
-//! collection of `SELECT EDGES`, the collection a `DESCRIBE` reads, and what
-//! an `EXPLAIN` carries. A `MATCH` statement's own target is listed when the
-//! statement names it (a handle's scoping writes it); otherwise its
-//! `_collection` parameter names it, which no walk of the statement can
-//! see. `SHOW COLLECTIONS` reads no collection.
+//! `MATCH` statement or a graph `MATCH` predicate of a `WHERE`), the graph
+//! such a predicate walks — the `FROM`'s of its SELECT, its target's in a
+//! write: nodes and edges no row of the statement carries —, the collection of
+//! `SELECT EDGES`, the collection a `DESCRIBE` reads, and what an `EXPLAIN`
+//! carries. A `MATCH` statement's own target is listed when the statement names
+//! it (a handle's scoping writes it); otherwise its `_collection` parameter
+//! names it, which no walk of the statement can see. `SHOW COLLECTIONS` reads
+//! no collection.
 //!
 //! A write that selects what it writes reads its own target: the rows an
 //! `UPDATE` or a `DELETE` finds, the edge a `DELETE EDGE` removes. A write
@@ -51,6 +53,8 @@ pub(crate) enum ReadSite<'a> {
     },
     /// The `@collection` a `MATCH` node is read from.
     MatchNode(&'a str),
+    /// The collection whose graph a `MATCH` predicate of a `WHERE` walks.
+    GraphPredicate(&'a str),
     /// The collection `SELECT EDGES` lists.
     SelectEdges(&'a str),
     /// The collection a `DESCRIBE` reads.
@@ -75,6 +79,19 @@ pub(crate) enum Outer<'a> {
     Graph,
 }
 
+impl<'a> Outer<'a> {
+    /// The collection whose graph a `MATCH` predicate of this clause walks;
+    /// `None` in a graph clause, whose own read lists its graph, and which
+    /// runs no such predicate.
+    fn walked_graph(self) -> Option<&'a str> {
+        match self {
+            Self::Select(select) => Some(&select.from),
+            Self::Table(table) => Some(table),
+            Self::Values | Self::Graph => None,
+        }
+    }
+}
+
 impl<'a> ReadSite<'a> {
     /// The collection this site reads, borrowed from the statement.
     pub(crate) fn collection(&self) -> &'a str {
@@ -82,6 +99,7 @@ impl<'a> ReadSite<'a> {
             Self::Target(statement) => &statement.select.from,
             Self::Join(name)
             | Self::MatchNode(name)
+            | Self::GraphPredicate(name)
             | Self::SelectEdges(name)
             | Self::Describe(name)
             | Self::WrittenRows(name)
@@ -320,7 +338,11 @@ impl<'a> Walk<'a> {
             }
             Condition::In(leaf) => leaf.values.iter().for_each(|v| self.value(v, outer)),
             Condition::Contains(leaf) => leaf.values.iter().for_each(|v| self.value(v, outer)),
-            Condition::GraphMatch(predicate) => self.pattern(&predicate.pattern),
+            Condition::GraphMatch(predicate) => {
+                self.sites
+                    .extend(outer.walked_graph().map(ReadSite::GraphPredicate));
+                self.pattern(&predicate.pattern);
+            }
             Condition::VectorSearch(_)
             | Condition::VectorFusedSearch(_)
             | Condition::SparseVectorSearch(_)

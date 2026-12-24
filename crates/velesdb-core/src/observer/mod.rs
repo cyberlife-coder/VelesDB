@@ -128,7 +128,10 @@ pub trait DatabaseObserver: Send + Sync {
     ///
     /// A `VelesQL` statement asks once per collection it reads: its target,
     /// each set-operation operand, each JOIN's secondary collection, each
-    /// `MATCH` `@collection`, and each scalar subquery's collection. An
+    /// `MATCH` `@collection`, each scalar subquery's collection, and the
+    /// graph a `MATCH` predicate of a `WHERE` walks, asked about as a
+    /// [`GraphTraversal`](QueryOperationKind::GraphTraversal) beside the
+    /// read of its rows. An
     /// `INSERT` or an `UPSERT` asks whether it may return the rows it wrote,
     /// a `TRUNCATE` whether it may return its count: a denial withholds that
     /// answer, the statement runs. The
@@ -145,7 +148,8 @@ pub trait DatabaseObserver: Send + Sync {
     /// what it answers over a copy of the collection holding only those rows.
     /// So it does for the rows an `UPDATE` or a `DELETE` selects, which then
     /// neither writes nor counts a row outside it. On a read with no row
-    /// filter to compose it into (a traversal, a JOIN's secondary side,
+    /// filter to compose it into (a traversal, by a `MATCH` statement or by
+    /// a `MATCH` predicate of a `WHERE`, a JOIN's secondary side,
     /// `@collection` enrichment, `SELECT EDGES`, `DELETE EDGE`) a scope filter
     /// refuses the statement with
     /// [`Error::Config`](crate::Error::Config) instead of running it unscoped.
