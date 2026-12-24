@@ -47,11 +47,13 @@
 //! entries written by those versions are still recovered.
 
 use crate::storage::log_payload::crc32_hash;
+use crate::storage::quarantine::keep_parts_beside;
 use crate::storage::sharded_index::ShardedIndex;
 
 use memmap2::MmapMut;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek};
+use std::ops::Range;
 use std::path::Path;
 
 /// Minimum store entry size: op(1) + id(8) + len(4) + crc(4) = 17.
@@ -61,17 +63,22 @@ const DELETE_ENTRY_SIZE: u64 = 13;
 
 /// Outcome of attempting to replay a single WAL entry.
 enum EntryOutcome {
-    /// Entry applied (or intentionally skipped on mid-stream corruption); keep going.
+    /// Entry applied; keep going.
     Applied,
+    /// Entry skipped, on mid-stream corruption; keep going.
+    Skipped,
     /// Clean stop: EOF or a torn tail record left by a crash.
     Stop,
 }
 
-impl EntryOutcome {
-    /// Returns `true` while replay should continue.
-    const fn should_continue(&self) -> bool {
-        matches!(self, Self::Applied)
-    }
+/// What a replay read of a WAL.
+#[derive(Default)]
+pub(crate) struct Replayed {
+    /// The entries gone through, the skipped ones included.
+    pub(crate) entries: usize,
+    /// The parts of the file it could not read, in order: the entries it
+    /// skipped, then what is behind the point it stopped at.
+    pub(crate) unreadable: Vec<Range<u64>>,
 }
 
 /// Grows the mmap during replay (mirroring the live `ensure_capacity` path) so
@@ -119,7 +126,8 @@ impl ReplayTarget<'_> {
 ///
 /// # Returns
 ///
-/// Number of WAL entries successfully replayed.
+/// What was read of it, and the parts that could not be: they are the
+/// caller's to keep ([`keep_unreadable`]) before it truncates the WAL.
 #[allow(clippy::module_name_repetitions)]
 pub(crate) fn replay_wal_to_index(
     wal_path: &Path,
@@ -129,7 +137,7 @@ pub(crate) fn replay_wal_to_index(
     data_file: &File,
     next_offset: &mut usize,
     touched_ids: &mut Vec<u64>,
-) -> io::Result<usize> {
+) -> io::Result<Replayed> {
     let Some((mut reader, file_len)) = open_crc_wal(wal_path)? else {
         // Not CRC-framed: the format scan, which starts at offset 0 and
         // stops at the first byte that begins no record, reached no record
@@ -137,7 +145,7 @@ pub(crate) fn replay_wal_to_index(
         // so later appends start at a frame boundary instead of landing
         // behind bytes the next open cannot read past (#2754).
         discard_unreplayable_wal(wal_path)?;
-        return Ok(0);
+        return Ok(Replayed::default());
     };
 
     let vector_size = dimension * std::mem::size_of::<f32>();
@@ -156,14 +164,37 @@ pub(crate) fn replay_wal_to_index(
 /// Truncates the WAL after the recovered state has been made durable.
 ///
 /// Must only be called once the mmap has been flushed and the index persisted,
-/// otherwise a crash between truncation and flush loses the replayed writes.
+/// otherwise a crash between truncation and flush loses the replayed writes;
+/// nor before what replay could not read is kept ([`keep_unreadable`]).
 pub(crate) fn truncate_wal(wal_path: &Path) -> io::Result<()> {
     let file = OpenOptions::new().write(true).open(wal_path)?;
     file.set_len(0)?;
     file.sync_all()
 }
 
-/// Empties a WAL in which the format scan reaches no CRC-valid record.
+/// Keeps the `parts` of the WAL its replay could not read beside it, durably:
+/// they are the only copy of whatever they were, and the WAL is truncated
+/// next. A WAL read whole keeps nothing.
+///
+/// # Errors
+///
+/// The I/O error of the copy: the open then truncates nothing, and fails.
+pub(crate) fn keep_unreadable(wal_path: &Path, parts: &[Range<u64>]) -> io::Result<()> {
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let kept = keep_parts_beside(wal_path, parts)?;
+    tracing::warn!(
+        wal = %wal_path.display(),
+        kept = %kept.display(),
+        parts = parts.len(),
+        "vector WAL: what replay could not read was moved beside it"
+    );
+    Ok(())
+}
+
+/// Empties a WAL in which the format scan reaches no CRC-valid record, its
+/// bytes kept beside it.
 ///
 /// Replay reads nothing from such a file — a pre-#317 legacy WAL, or the
 /// remains of a record torn by a crash — and the persisted index is the
@@ -179,16 +210,12 @@ fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
     if !wal_path.exists() {
         return Ok(());
     }
-    let discarded_bytes = std::fs::metadata(wal_path)?.len();
-    if discarded_bytes == 0 {
+    let len = std::fs::metadata(wal_path)?.len();
+    if len == 0 {
         return Ok(());
     }
-    truncate_wal(wal_path)?;
-    tracing::warn!(
-        discarded_bytes,
-        "vector WAL: the format scan from offset 0 reached no CRC-valid record; emptied at open"
-    );
-    Ok(())
+    keep_unreadable(wal_path, std::slice::from_ref(&(0..len)))?;
+    truncate_wal(wal_path)
 }
 
 /// Opens the WAL file and validates it uses CRC32-framed format.
@@ -213,7 +240,7 @@ fn open_crc_wal(wal_path: &Path) -> io::Result<Option<(BufReader<File>, u64)>> {
     Ok(Some((reader, file_len)))
 }
 
-/// Replays all valid entries from the WAL, returning the count.
+/// Replays all valid entries from the WAL, returning what it read.
 ///
 /// Returns an error only for unrecoverable I/O failures; torn tail records (a
 /// crash mid-append) stop replay cleanly with the entries seen so far.
@@ -226,22 +253,31 @@ fn drain_wal_entries(
     next_offset: &mut usize,
     vector_size: usize,
     touched_ids: &mut Vec<u64>,
-) -> io::Result<usize> {
-    let mut replayed = 0usize;
-    while replay_one_entry(
-        reader,
-        file_len,
-        index,
-        target,
-        next_offset,
-        vector_size,
-        touched_ids,
-    )?
-    .should_continue()
-    {
-        replayed += 1;
+) -> io::Result<Replayed> {
+    let mut replayed = Replayed::default();
+    loop {
+        let start = reader.stream_position()?;
+        let outcome = replay_one_entry(
+            reader,
+            file_len,
+            index,
+            target,
+            next_offset,
+            vector_size,
+            touched_ids,
+        )?;
+        let end = match outcome {
+            EntryOutcome::Applied | EntryOutcome::Skipped => reader.stream_position()?,
+            EntryOutcome::Stop => file_len,
+        };
+        if !matches!(outcome, EntryOutcome::Applied) && end > start {
+            replayed.unreadable.push(start..end);
+        }
+        if matches!(outcome, EntryOutcome::Stop) {
+            return Ok(replayed);
+        }
+        replayed.entries += 1;
     }
-    Ok(replayed)
 }
 
 // ---------------------------------------------------------------------------
@@ -506,17 +542,21 @@ fn replay_store(
         }
         crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
         tracing::warn!(id, "WAL replay: skipping mid-stream corrupt store entry");
-        return Ok(EntryOutcome::Applied);
+        return Ok(EntryOutcome::Skipped);
     }
 
+    // Push the id even when the payload is unusable: the caller truncates the
+    // WAL after replay, so touched_ids is the only remaining witness that this
+    // id was touched — the HNSW open-time reconciliation must still see it.
+    touched_ids.push(id);
     if data.len() == vector_size {
         apply_store_to_mmap(id, &data, index, target, next_offset, vector_size)?;
+        Ok(EntryOutcome::Applied)
     } else {
         // BUG4: a CRC-valid record whose payload length differs from the
         // collection's vector size is corruption (or a foreign-dimension
-        // write). The payload is unusable so it is not applied, but per the
-        // module corruption policy it must be OBSERVABLE — warn + the same
-        // corrupt-entry metric as the CRC path above — never a silent drop.
+        // write). It is not applied, but per the module corruption policy it
+        // must be OBSERVABLE, as on the CRC path above — never a silent drop.
         crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
         tracing::warn!(
             id,
@@ -524,13 +564,8 @@ fn replay_store(
             actual_len = data.len(),
             "WAL replay: skipping CRC-valid store entry with payload length mismatch"
         );
+        Ok(EntryOutcome::Skipped)
     }
-    // Push the id even when the payload was unusable: the caller truncates the
-    // WAL after replay, so touched_ids is the only remaining witness that this
-    // id was touched — the HNSW open-time reconciliation must still see it.
-    touched_ids.push(id);
-
-    Ok(EntryOutcome::Applied)
 }
 
 /// Writes vector data into the mmap region and updates the index.
@@ -590,5 +625,5 @@ fn replay_delete(
     }
     crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
     tracing::warn!("WAL replay: skipping mid-stream corrupt delete entry");
-    Ok(EntryOutcome::Applied)
+    Ok(EntryOutcome::Skipped)
 }

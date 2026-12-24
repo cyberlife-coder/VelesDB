@@ -22,6 +22,8 @@ mod change_log;
 mod compaction;
 mod guard;
 mod histogram;
+#[cfg(test)]
+mod kept_tail_tests;
 mod log_payload;
 mod log_payload_io;
 pub mod metrics;

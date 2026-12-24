@@ -3170,6 +3170,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DurabilityMode::FlushOnly` a single `store` of the vector store now
   reaches the file before it returns, as documented.
 
+- **No open destroys bytes of the vector or payload log it could not read**
+  (core, 2026-12-24). Before: an open cut the part of `payloads.log` behind
+  the first record it could not read off the file, and emptied a
+  `vectors.wal` once it had replayed it, the records it had skipped or not
+  reached included. After: those bytes are first written, and synced, to
+  `<log>.unreadable-<unix ms>` beside the log, as an open already did for
+  the edge, text and sparse logs; an open that cannot write them fails, and
+  leaves the log as it was.
+
 - **A delete of a collection is whole: a failure or a crash leaves the
   whole collection, or nothing** (core, REST server, CLI, Python, Node,
   mobile, Tauri, 2026-12-18). Before: a delete removed the collection's

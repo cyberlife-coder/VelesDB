@@ -474,7 +474,7 @@ impl MmapStorage {
             &mut next_offset,
             &mut touched_ids,
         )?;
-        if replayed > 0 {
+        if replayed.entries > 0 {
             // 1. Make the recovered vector bytes durable (msync of dirty pages).
             mmap.flush()?;
             // 1b. fsync the data file so any file GROWTH performed during replay
@@ -492,7 +492,10 @@ impl MmapStorage {
             // 2. Persist the rebuilt index so the recovered state survives even
             //    after the WAL is cleared.
             Self::persist_index_file(index_path, index)?;
-            // 3. Safe to clear the WAL now that mmap + index are durable.
+            // 3. What replay could not read is kept beside the WAL: the clear
+            //    below would remove the only copy.
+            wal_replay::keep_unreadable(wal_path, &replayed.unreadable)?;
+            // 4. Safe to clear the WAL now that mmap + index are durable.
             wal_replay::truncate_wal(wal_path)?;
         }
         touched_ids.sort_unstable();

@@ -24,6 +24,7 @@
 
 use super::append_log::{AppendLog, Barrier, PAYLOAD_LOG};
 use super::log_payload_io::{push_store_record, push_tombstones};
+use super::quarantine::keep_parts_beside;
 use super::snapshot;
 use super::traits::PayloadStorage;
 
@@ -133,7 +134,7 @@ impl LogPayloadStorage {
         let (reader, wal_len) = Self::open_wal_reader(&log_path)?;
         let (index, last_snapshot_wal_pos, good_len) =
             Self::load_or_replay_index(&path, &log_path, wal_len)?;
-        Self::truncate_torn_tail(&mut wal, good_len, wal_len)?;
+        Self::cut_torn_tail(&mut wal, &log_path, good_len..wal_len)?;
         let write_offset = wal.end();
 
         Ok(Self {
@@ -169,23 +170,30 @@ impl LogPayloadStorage {
         Ok((reader, wal_len))
     }
 
-    /// Truncates a torn/corrupt WAL tail left by a crash mid-append.
+    /// Cuts `tail`, what the replay of the log could not read, off its end.
     ///
-    /// Replay stops at the first unreadable record, so every byte beyond
-    /// `good_len` is unreachable by replay; leaving it in place would make
-    /// later appends land behind the garbage, and the next open would stop at
-    /// the garbage again and never reach them (#2754). The prefix below
-    /// `good_len` was already fsynced when written, so truncating to `good_len`
-    /// and fsyncing makes the truncation itself durable before any new write.
-    fn truncate_torn_tail(wal: &mut AppendLog, good_len: u64, wal_len: u64) -> io::Result<()> {
-        if good_len >= wal_len {
+    /// Replay stops at the first unreadable record, so every byte from there
+    /// on is unreachable by it; leaving them in place would make later
+    /// appends land behind the garbage, and the next open would stop at the
+    /// garbage again and never reach them (#2754). They are the only copy of
+    /// whatever they were: they are kept beside the log, durably, first
+    /// ([`keep_parts_beside`]). The cut is durable before any new write.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of keeping them, with nothing cut; or that of the cut.
+    fn cut_torn_tail(wal: &mut AppendLog, log_path: &Path, tail: Range<u64>) -> io::Result<()> {
+        if tail.is_empty() {
             return Ok(());
         }
-        wal.cut_to(good_len)?;
+        let kept = keep_parts_beside(log_path, std::slice::from_ref(&tail))?;
+        wal.cut_to(tail.start)?;
         tracing::warn!(
-            kept_bytes = good_len,
-            discarded_bytes = wal_len - good_len,
-            "payload WAL torn tail truncated at open"
+            log = %log_path.display(),
+            kept = %kept.display(),
+            readable_bytes = tail.start,
+            unreadable_bytes = tail.end - tail.start,
+            "payload WAL: what replay could not read was moved beside it"
         );
         Ok(())
     }

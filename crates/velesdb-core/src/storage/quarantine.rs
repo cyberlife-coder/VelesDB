@@ -15,7 +15,8 @@
 //!
 //! Nothing here is ever removed by the database.
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::atomic_write::{replace_file, sync_parent_directory};
@@ -92,8 +93,36 @@ pub(crate) fn move_aside_at(file: &Path, millis: u128) -> std::io::Result<PathBu
 /// directory sync. The caller then cuts nothing: bytes that are not kept
 /// durably are not removed from where they are.
 pub(crate) fn keep_bytes_beside(file: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    keep_beside(file, |kept| kept.write_all(bytes))
+}
+
+/// [`keep_bytes_beside`] for the `parts` of `file` itself, copied one after
+/// the other.
+///
+/// # Errors
+///
+/// As [`keep_bytes_beside`], or the I/O error of reading `file`.
+pub(crate) fn keep_parts_beside(file: &Path, parts: &[Range<u64>]) -> std::io::Result<PathBuf> {
+    let mut source = std::fs::File::open(file)?;
+    keep_beside(file, |kept| {
+        for part in parts {
+            source.seek(SeekFrom::Start(part.start))?;
+            let len = part.end - part.start;
+            if std::io::copy(&mut (&source).take(len), kept)? < len {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Reserves a name beside `file`, and has `write` fill it, durably.
+fn keep_beside(
+    file: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     let (mut kept, target) = reserve_beside(file, unix_millis())?;
-    kept.write_all(bytes)?;
+    write(&mut kept)?;
     kept.sync_all()?;
     #[cfg(test)]
     hooks::written();
