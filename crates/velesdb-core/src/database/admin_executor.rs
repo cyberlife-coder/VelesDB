@@ -81,24 +81,14 @@ impl Database {
         Err(Error::CollectionNotFound(name.to_string()))
     }
 
-    /// Flushes all collections across all registries.
-    ///
-    /// Iterates vector, graph, and metadata registries. Uses fast or full
-    /// mode based on the `full` flag. Fails on the first error encountered.
+    /// Flushes all collections across all registries, fast or in full, every
+    /// one of them whatever another answers; one deleted meanwhile is
+    /// skipped ([`Self::flush_each`]).
     ///
     /// # Errors
     ///
     /// Returns the first flush error encountered.
     fn flush_all_collections(&self, full: bool) -> Result<()> {
-        for vc in self.vector_colls.read().values() {
-            flush_dispatch!(vc, full)?;
-        }
-        for gc in self.graph_colls.read().values() {
-            flush_dispatch!(gc, full)?;
-        }
-        for mc in self.metadata_colls.read().values() {
-            flush_dispatch!(mc, full)?;
-        }
-        Ok(())
+        self.flush_each(full).into_iter().next().map_or(Ok(()), Err)
     }
 }

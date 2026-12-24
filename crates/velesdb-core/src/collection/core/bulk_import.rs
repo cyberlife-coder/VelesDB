@@ -7,6 +7,7 @@
 use super::rows::NodeRows;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
 use crate::validation::{validate_dimension_match, validate_vector_is_finite};
 
@@ -46,13 +47,23 @@ impl Collection {
         dimension: usize,
         payloads: Option<&[Option<serde_json::Value>]>,
     ) -> Result<usize> {
-        let _alive = self.alive()?;
+        self.run_write(|| self.upsert_raw_rows(vectors, ids, dimension, payloads))
+    }
+
+    /// The write of [`Self::upsert_bulk_from_raw`].
+    fn upsert_raw_rows(
+        &self,
+        vectors: &[f32],
+        ids: &[u64],
+        dimension: usize,
+        payloads: Option<&[Option<serde_json::Value>]>,
+    ) -> Result<(Report, usize)> {
         // LOCK ORDER: config(1, read) → store_vectors_and_payloads (see its
         //   doc: the storage locks, then the indexes derived from payloads) →
         //   HNSW index (internal).
         let n = ids.len();
         if n == 0 {
-            return Ok(0);
+            return Ok((Report::Upserted(0), 0));
         }
 
         validate_raw_shape(vectors, ids, dimension, payloads)?;
@@ -75,8 +86,7 @@ impl Collection {
 
         let inserted = self.bulk_index_or_defer(&vector_refs);
         self.invalidate_caches_and_bump_generation();
-        self.report_upsert(inserted);
-        Ok(inserted)
+        Ok((Report::Upserted(inserted), inserted))
     }
 
     /// The rows of the flat buffer written by a collection that does not
@@ -88,7 +98,7 @@ impl Collection {
         ids: &[u64],
         dimension: usize,
         payloads: Option<&[Option<serde_json::Value>]>,
-    ) -> Option<Result<usize>> {
+    ) -> Option<Result<(Report, usize)>> {
         match self.row_universe() {
             RowUniverse::StoredNodes => {
                 Some(self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads)))

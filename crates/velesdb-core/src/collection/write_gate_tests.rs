@@ -248,6 +248,55 @@ fn every_pub_collection_method_is_gated_or_declared_read_only() {
     );
 }
 
+/// A reported write is in no other: the observer it tells once it left the
+/// gate would run in the gate of the one around it.
+#[test]
+fn no_reported_write_is_made_inside_the_gate() {
+    let methods = scan_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/collection"));
+    assert_eq!(reported_inside(&methods), BTreeSet::new());
+
+    let nested = scan_source(
+        "\nimpl Collection {
+    fn run_write(&self) { let _alive = self.alive()?; }
+    pub fn told(&self) { self.run_write(|| self.rows()) }
+    fn rows(&self) {}
+    pub fn gated(&self) { let _alive = self.alive()?; self.through(); }
+    fn through(&self) { self.told(); }
+    pub fn twice(&self) { self.run_write(|| self.through()) }
+}
+",
+    );
+    let told = ("Collection".to_string(), "told".to_string());
+    assert_eq!(reported_inside(&nested), BTreeSet::from([told]));
+}
+
+/// The methods that report a write and are called, however far down, by
+/// one that is in the gate: what a method that enters it calls, and what
+/// one that reports calls in its write.
+fn reported_inside(methods: &[Method]) -> BTreeSet<Key> {
+    const REPORTS: &str = ".run_write(";
+    let inside = |m: &Method| match m.body.split_once(REPORTS) {
+        Some((_, write)) => delegations(&m.key.0, write),
+        None if m.body.contains(".alive()") => delegations(&m.key.0, &m.body),
+        None => Vec::new(),
+    };
+    let mut pending: Vec<Key> = methods.iter().flat_map(inside).collect();
+    let mut reached = BTreeSet::new();
+    let mut reporting = BTreeSet::new();
+    while let Some(key) = pending.pop() {
+        if !reached.insert(key.clone()) {
+            continue;
+        }
+        for method in methods.iter().filter(|m| m.key == key) {
+            if method.body.contains(REPORTS) {
+                reporting.insert(key.clone());
+            }
+            pending.extend(delegations(&key.0, &method.body));
+        }
+    }
+    reporting
+}
+
 #[test]
 fn the_scan_reads_gates_and_delegations_and_skips_literals() {
     let src = r##"

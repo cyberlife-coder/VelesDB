@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::size::{RowStores, StoreEffect};
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 
 use super::graph_property_index_wiring::extract_labels;
@@ -40,7 +41,6 @@ impl Collection {
     ///
     /// Returns an error if storage fails.
     pub fn store_node_payload(&self, node_id: u64, payload: &Value) -> Result<()> {
-        let _alive = self.alive()?;
         self.store_node_payloads(&[(node_id, payload)])
     }
 
@@ -66,23 +66,25 @@ impl Collection {
     /// batch commits nothing — the prefix before the offending entry is not
     /// left behind, which is what the per-node loop did.
     pub fn store_node_payloads(&self, entries: &[(u64, &Value)]) -> Result<()> {
-        let _alive = self.alive()?;
+        self.run_write(|| self.write_node_payloads(entries))
+    }
+
+    /// The write of [`Self::store_node_payloads`].
+    fn write_node_payloads(&self, entries: &[(u64, &Value)]) -> Result<(Report, ())> {
         if entries.is_empty() {
-            return Ok(());
+            return Ok((Report::Upserted(0), ()));
         }
 
         let deduped = dedup_last_wins(entries);
         self.validate_node_payload_batch(&deduped)?;
-        let written = self.write_node_payloads_as_rows(&deduped);
+        self.write_node_payloads_as_rows(&deduped)?;
         // Node payload writes bypass the upsert mirror hooks — drop the
         // payload mirror so it can never serve stale columnar data — and
         // bump the write generation so any cached plan for this collection
         // is invalidated on the next query (CACHE-01). Once for the batch,
-        // not once per node.
+        // not once per node. A refused write did both as it was taken back.
         self.invalidate_caches_and_bump_generation();
-        written?;
-        self.report_upsert(entries.len());
-        Ok(())
+        Ok((Report::Upserted(entries.len()), ()))
     }
 
     /// The write half of [`Self::store_node_payloads`], for a batch its

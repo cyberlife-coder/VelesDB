@@ -11,6 +11,7 @@ use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 use crate::point::Point;
 use crate::quantization::StorageMode;
@@ -41,8 +42,8 @@ impl Collection {
     /// one into a metadata-only collection, or if a log refuses the batch.
     /// Nothing of it is stored then.
     pub fn upsert(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
-        let _alive = self.alive()?;
-        self.upsert_rows(points.into_iter().collect(), AbsentFields::Replace)
+        let points = points.into_iter().collect();
+        self.run_write(|| self.upsert_rows(points, AbsentFields::Replace))
     }
 
     /// Writes back rows read from this collection ([`Self::get`], a query)
@@ -59,14 +60,14 @@ impl Collection {
     ///
     /// The errors of [`Self::upsert`].
     pub fn write_back(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
-        let _alive = self.alive()?;
-        self.upsert_rows(points.into_iter().collect(), AbsentFields::KeepSparse)
+        let points = points.into_iter().collect();
+        self.run_write(|| self.upsert_rows(points, AbsentFields::KeepSparse))
     }
 
     /// [`Self::upsert`] and [`Self::write_back`]: the checks of the
     /// collection's kind, then its rows written by its rule, what they do
     /// not carry treated as `absent` says.
-    fn upsert_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<()> {
+    fn upsert_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<(Report, ())> {
         // Parity item E + dimension validation at the cold boundary, before any
         // storage lock or WAL write — a violation rejects the whole batch.
         self.validate_points_for_upsert(&points)?;
@@ -81,8 +82,7 @@ impl Collection {
             RowUniverse::StoredNodes => self.upsert_graph_rows(points, storage_mode, absent),
             RowUniverse::Vectors => {
                 self.write_vector_rows(&points, &[], storage_mode, absent)?;
-                self.report_upsert(points.len());
-                Ok(())
+                Ok((Report::Upserted(points.len()), ()))
             }
         }
     }
@@ -578,13 +578,12 @@ impl Collection {
     /// collection; a storage failure; or the refusal of [`Self::upsert`] on
     /// a graph.
     pub fn upsert_metadata(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
-        let _alive = self.alive()?;
         let points: Vec<Point> = points.into_iter().collect();
-        match self.row_universe() {
-            RowUniverse::StoredNodes => self.upsert(points),
+        self.run_write(|| match self.row_universe() {
+            RowUniverse::StoredNodes => self.upsert_rows(points, AbsentFields::Replace),
             RowUniverse::Payloads => self.upsert_payload_rows(points, AbsentFields::Replace),
             RowUniverse::Vectors => self.upsert_vector_row_payloads(&points),
-        }
+        })
     }
 
     /// [`Self::upsert_metadata`] on a metadata collection — the storage entry
@@ -592,16 +591,19 @@ impl Collection {
     /// vector refused, [`Self::validate_payload_rows`]; their sparse vectors
     /// and the runtime limits), then the rows written by the graph rule
     /// under `absent` — `upsert`'s contract ([`AbsentFields::Replace`]) or
-    /// a write-back's — the observer told once.
-    fn upsert_payload_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<()> {
+    /// a write-back's.
+    fn upsert_payload_rows(
+        &self,
+        points: Vec<Point>,
+        absent: AbsentFields,
+    ) -> Result<(Report, ())> {
         self.validate_payload_rows(&points)?;
         self.validate_payload_row_contents(&points)?;
         let count = points.len();
         let (embedded, rows) = split_graph_rows(points, absent);
         debug_assert!(embedded.is_empty(), "a metadata row stores no vector");
         self.write_payload_rows(&rows, absent)?;
-        self.report_upsert(count);
-        Ok(())
+        Ok((Report::Upserted(count), ()))
     }
 
     /// What a metadata collection's rows pass beyond refusing a vector, on
@@ -618,7 +620,7 @@ impl Collection {
     /// carries one (it writes none) and the runtime limits.
     /// The payload effects (histograms, BM25) follow the stored payloads
     /// once the guards are released, as on the vector upsert path.
-    fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<()> {
+    fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<(Report, ())> {
         let name = self.storage.config.read().name.clone();
         if points.iter().any(|point| !point.vector.is_empty()) {
             return Err(crate::Error::VectorNotAllowed(name));
@@ -627,8 +629,7 @@ impl Collection {
         let old_payloads = self.store_metadata_rows(&name, points)?;
         self.apply_payload_effects(&payload_writes(points), &old_payloads);
         self.bump_generation_with_mirror_upserts(points);
-        self.report_upsert(points.len());
-        Ok(())
+        Ok((Report::Upserted(points.len()), ()))
     }
 
     /// Stores the payloads of a batch of the rows of the vector collection

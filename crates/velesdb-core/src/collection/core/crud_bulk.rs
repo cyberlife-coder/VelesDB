@@ -15,6 +15,7 @@ use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 use crate::index::hnsw::direct_writer::DirectVectorWriter;
 use crate::point::Point;
@@ -65,10 +66,14 @@ impl Collection {
     /// kind: a mismatched dimension, a vector where none is stored, a graph's
     /// checks; or if a log refuses the batch. Nothing of it is stored then.
     pub fn upsert_bulk(&self, points: &[Point]) -> Result<usize> {
-        let _alive = self.alive()?;
         if points.is_empty() {
-            return Ok(0);
+            return self.alive().map(|_| 0);
         }
+        self.run_write(|| self.upsert_bulk_rows(points))
+    }
+
+    /// The write of [`Self::upsert_bulk`].
+    fn upsert_bulk_rows(&self, points: &[Point]) -> Result<(Report, usize)> {
         // Parity item E + the checks of each kind run at the cold boundary,
         // before any storage lock / WAL write (shared with `upsert`).
         match self.row_universe() {
@@ -81,8 +86,7 @@ impl Collection {
             RowUniverse::Vectors => {
                 self.validate_vector_upsert_batch(points)?;
                 let count = self.write_bulk_vector_rows(points, &[])?;
-                self.report_upsert(count);
-                Ok(count)
+                Ok((Report::Upserted(count), count))
             }
         }
     }
@@ -96,14 +100,13 @@ impl Collection {
     /// and its sparse vectors are added to the stored ones. A repeated id is
     /// folded first, as on a graph. Returns how many rows wrote something,
     /// the count the observer hears.
-    pub(super) fn upsert_bulk_payload_rows(&self, points: Vec<Point>) -> Result<usize> {
+    pub(super) fn upsert_bulk_payload_rows(&self, points: Vec<Point>) -> Result<(Report, usize)> {
         self.validate_payload_rows(&points)?;
         self.validate_payload_row_contents(&points)?;
         let (embedded, rows) = split_graph_rows(points, AbsentFields::Keep);
         debug_assert!(embedded.is_empty(), "a metadata row stores no vector");
         let written = self.write_payload_rows(&rows, AbsentFields::Keep)?;
-        self.report_upsert(written);
-        Ok(written)
+        Ok((Report::Upserted(written), written))
     }
 
     /// The write of [`Self::upsert_bulk`] for a checked batch whose points

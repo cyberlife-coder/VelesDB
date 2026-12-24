@@ -6,7 +6,12 @@
 //! - [`metadata_ops`](super::metadata_ops) — metadata-only collection create/get
 
 use crate::collection::AnyCollection;
+use crate::collection::Collection;
 use crate::{CollectionType, DistanceMetric, Error, Result, StorageMode};
+
+use std::collections::HashMap;
+
+use parking_lot::RwLock;
 
 use super::name_locks::NameLock;
 use super::registration::{Dropped, Reservation};
@@ -192,6 +197,32 @@ impl Database {
         }
     }
 
+    /// A handle on every registered collection, with its name: vector,
+    /// graph, then metadata collections.
+    ///
+    /// Whatever is done with a collection is done on a handle, with no
+    /// registry guard held: a flush, a write or a delete can wait at the
+    /// collection's directory gate (`index/dir_life.rs`), and a guard held
+    /// meanwhile would keep out the delete that has to unregister it, or the
+    /// create queued on the registry, and behind that one every getter. A
+    /// collection may be deleted while the caller goes through the handles:
+    /// what writes through one then answers
+    /// [`Error::CollectionDropped`].
+    pub(super) fn handles(&self) -> Vec<(String, Collection)> {
+        let mut handles = handles_of(&self.vector_colls, |c| c.inner.clone());
+        handles.extend(handles_of(&self.graph_colls, |c| c.inner.clone()));
+        handles.extend(handles_of(&self.metadata_colls, |c| c.inner.clone()));
+        handles
+    }
+
+    /// A handle on the registered collection `name`, whatever its kind, as
+    /// [`Self::handles`] gives them.
+    fn handle(&self, name: &str) -> Option<Collection> {
+        handle_of(&self.vector_colls, name, |c| c.inner.clone())
+            .or_else(|| handle_of(&self.graph_colls, name, |c| c.inner.clone()))
+            .or_else(|| handle_of(&self.metadata_colls, name, |c| c.inner.clone()))
+    }
+
     /// Checks whether a collection name exists in any of the typed registries.
     pub(super) fn collection_exists_in_registry(&self, name: &str) -> bool {
         self.vector_colls.read().contains_key(name)
@@ -324,16 +355,7 @@ impl Database {
     /// Returns the write generation for a named collection, if it exists.
     #[must_use]
     pub fn collection_write_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.write_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.write_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.write_generation());
-        }
-        None
+        self.handle(name).map(|c| c.write_generation())
     }
 
     /// Returns the set of payload field names covered by a secondary index
@@ -346,16 +368,9 @@ impl Database {
     /// WHERE clause targets an indexed column.
     #[must_use]
     pub fn indexed_fields_for(&self, name: &str) -> std::collections::HashSet<String> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return vc.inner.indexed_field_names();
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return gc.inner.indexed_field_names();
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return mc.inner.indexed_field_names();
-        }
-        std::collections::HashSet::new()
+        self.handle(name)
+            .map(|c| c.indexed_field_names())
+            .unwrap_or_default()
     }
 
     /// Returns the live graph `CollectionStats` (node/edge counts, average
@@ -367,16 +382,8 @@ impl Database {
         &self,
         name: &str,
     ) -> Option<crate::velesql::match_planner::MatchGraphStats> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.compute_match_collection_stats());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.compute_match_collection_stats());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.compute_match_collection_stats());
-        }
-        None
+        self.handle(name)
+            .map(|c| c.compute_match_collection_stats())
     }
 
     /// Returns the analyze generation for a named collection, if it exists
@@ -388,16 +395,7 @@ impl Database {
     /// cost estimates pre-date the fresh calibrated statistics.
     #[must_use]
     pub fn collection_analyze_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.analyze_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.analyze_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.analyze_generation());
-        }
-        None
+        self.handle(name).map(|c| c.analyze_generation())
     }
 
     /// Renders every graph collection's metrics as a Prometheus exposition.
@@ -408,19 +406,15 @@ impl Database {
     /// string when the database holds no graph collection.
     #[must_use]
     pub fn graph_metrics_prometheus(&self) -> String {
-        let graph_colls = self.graph_colls.read();
-        let mut sorted: Vec<_> = graph_colls
+        let mut graphs = handles_of(&self.graph_colls, Clone::clone);
+        // Stable output: a scrape diff should reflect metric movement, not
+        // HashMap iteration order.
+        graphs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let metrics: Vec<_> = graphs
             .iter()
             .map(|(name, coll)| (name.as_str(), coll.metrics()))
             .collect();
-        // Stable output: a scrape diff should reflect metric movement, not
-        // HashMap iteration order.
-        sorted.sort_by_key(|(name, _)| *name);
-        let rendered = crate::collection::graph::graph_metrics_to_prometheus(&sorted);
-        // `sorted` borrows names out of the guard, so it goes first.
-        drop(sorted);
-        drop(graph_colls);
-        rendered
+        crate::collection::graph::graph_metrics_to_prometheus(&metrics)
     }
 
     /// Sets the two storage gauges of `metrics` from the live registries, so
@@ -444,19 +438,9 @@ impl Database {
     /// a collection create or delete — and every request queued behind that
     /// writer — would then wait on.
     pub fn refresh_storage_gauges(&self, metrics: &crate::metrics::OperationalMetrics) {
-        // One registry guard at a time, each dropped at the end of its
-        // statement.
-        let mut collections: Vec<crate::collection::Collection> = self
-            .vector_colls
-            .read()
-            .values()
-            .map(|c| c.inner.clone())
-            .collect();
-        collections.extend(self.graph_colls.read().values().map(|c| c.inner.clone()));
-        collections.extend(self.metadata_colls.read().values().map(|c| c.inner.clone()));
         let mut points = 0usize;
         let mut index_bytes = 0usize;
-        for coll in &collections {
+        for (_, coll) in self.handles() {
             points += coll.len();
             index_bytes += coll.indexes_memory_usage();
         }
@@ -698,14 +682,8 @@ impl Database {
     /// (`admit_collection`, which reads that lock) either is visited here or
     /// starts from `limits`.
     fn propagate_guardrails(&self, limits: &crate::guardrails::QueryLimits) {
-        for vc in self.vector_colls.read().values() {
-            vc.guard_rails().update_limits(limits);
-        }
-        for gc in self.graph_colls.read().values() {
-            gc.inner.guard_rails().update_limits(limits);
-        }
-        for mc in self.metadata_colls.read().values() {
-            mc.inner.guard_rails().update_limits(limits);
+        for (_, coll) in self.handles() {
+            coll.guard_rails().update_limits(limits);
         }
     }
 
@@ -741,4 +719,24 @@ impl Database {
         }
         Err(Error::CollectionNotFound(name.to_string()))
     }
+}
+
+/// `handle` of every collection of one `registry`, whose guard is released
+/// before this returns.
+fn handles_of<C, H>(
+    registry: &RwLock<HashMap<String, C>>,
+    handle: impl Fn(&C) -> H,
+) -> Vec<(String, H)> {
+    let registry = registry.read();
+    let named = |(name, coll): (&String, &C)| (name.clone(), handle(coll));
+    registry.iter().map(named).collect()
+}
+
+/// `handle` of the collection `name` of one `registry`, as [`handles_of`].
+fn handle_of<C, H>(
+    registry: &RwLock<HashMap<String, C>>,
+    name: &str,
+    handle: impl Fn(&C) -> H,
+) -> Option<H> {
+    registry.read().get(name).map(handle)
 }

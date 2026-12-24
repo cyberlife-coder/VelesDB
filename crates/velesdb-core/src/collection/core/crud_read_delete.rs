@@ -10,6 +10,7 @@ use super::run_to_end::RunToEnd;
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
 use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
@@ -106,7 +107,6 @@ impl Collection {
     ///
     /// Returns an error if storage operations fail.
     pub fn delete(&self, ids: &[u64]) -> Result<()> {
-        let _alive = self.alive()?;
         self.delete_counted(ids).map(|_| ())
     }
 
@@ -128,7 +128,13 @@ impl Collection {
     ///
     /// Returns an error if storage operations fail.
     pub fn delete_counted(&self, ids: &[u64]) -> Result<usize> {
-        let _alive = self.alive()?;
+        self.run_write(|| self.delete_rows(ids))?
+    }
+
+    /// The delete of [`Self::delete_counted`]: what to report of it, with
+    /// how many of `ids` were rows, or the error of an index that did not
+    /// follow the rows removed.
+    pub(crate) fn delete_rows(&self, ids: &[u64]) -> Result<(Report, Result<usize>)> {
         // Collect old payloads for incremental histogram maintenance.
         let old_payloads = self.collect_payloads_for_histogram(ids);
 
@@ -155,8 +161,7 @@ impl Collection {
         self.update_histograms_on_delete(&old_payloads);
 
         self.bump_generation_with_mirror_deletes(ids);
-        self.report_delete(ids.len());
-        unindexed.map(|()| removed)
+        Ok((Report::Deleted(ids.len()), unindexed.map(|()| removed)))
     }
 
     /// Runs `remove_rows` — the removal by the delete's first store — with

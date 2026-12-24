@@ -14,6 +14,7 @@ use crate::collection::graph::{
     EdgeRemoval, GraphEdge, GraphSchema, TraversalConfig, TraversalResult,
 };
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
 use crate::point::{Point, SearchResult};
@@ -435,7 +436,11 @@ impl GraphCollection {
     /// the first edge whose removal failed and how many edges were removed,
     /// the nodes left in place; or the node deletion's own error.
     pub fn truncate(&self) -> Result<(usize, usize)> {
-        let _alive = self.inner.alive()?;
+        self.inner.run_write(|| self.truncate_rows())?
+    }
+
+    /// The write of [`Self::truncate`], with what to report of it.
+    fn truncate_rows(&self) -> Result<(Report, Result<(usize, usize)>)> {
         let edges = self.get_edges(None);
         let (edge_count, failure) =
             remove_edges_reporting_failure(edges.iter().map(GraphEdge::id), |id| {
@@ -449,10 +454,11 @@ impl GraphCollection {
             )));
         }
         let node_ids = self.all_node_ids();
-        if !node_ids.is_empty() {
-            self.delete(&node_ids)?;
+        if node_ids.is_empty() {
+            return Ok((Report::Deleted(0), Ok((edge_count, 0))));
         }
-        Ok((edge_count, node_ids.len()))
+        let (report, removed) = self.inner.delete_rows(&node_ids)?;
+        Ok((report, removed.map(|_| (edge_count, node_ids.len()))))
     }
 
     /// Test-only fault injection — makes the edge write-ahead log unwritable so

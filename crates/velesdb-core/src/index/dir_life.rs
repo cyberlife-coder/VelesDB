@@ -17,11 +17,11 @@
 //! [`Alive`], until it ends: the check and the write are one critical
 //! section. A delete ends the life ([`DirLife::end`]): it waits until no
 //! write is in, keeps new ones out while it removes the directory, and
-//! then marks the life dead ([`Ending::confirm`]) and forgets it
+//! then marks the life dead ([`confirm`](gate::Ending::confirm)) and forgets it
 //! ([`forget`]): every write through a handle that held it is refused
-//! from then on with [`Error::CollectionDropped`], and the next open of
+//! from then on with [`Error::CollectionDropped`](crate::Error::CollectionDropped), and the next open of
 //! the directory gets a new life. A delete that fails gives the life back
-//! alive ([`Ending`] dropped unconfirmed): the collection takes writes as
+//! alive ([`Ending`](gate::Ending) dropped unconfirmed): the collection takes writes as
 //! before.
 //!
 //! # Lock order
@@ -35,12 +35,22 @@
 //! collection: the writes that are in finish, and the delete goes on.
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread::ThreadId;
 
-use crate::error::{Error, Result};
+mod gate;
+#[cfg(all(test, loom))]
+mod gate_loom_tests;
+
+#[cfg(test)]
+pub(crate) use gate::gates_entered;
+pub(crate) use gate::{Alive, DirLife};
+
+/// What the gate waits with, and tells its threads apart by.
+mod sync {
+    pub(super) use parking_lot::{Condvar, Mutex};
+    pub(super) use std::thread::{current, ThreadId};
+}
 
 /// The life of every canonical directory in use. An entry goes once
 /// nothing holds its life but this map ([`life_for`]), or its directory is
@@ -91,188 +101,6 @@ fn name_of(dir: &Path) -> String {
         || dir.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
-}
-
-/// Whether a collection directory is still the collection's, and the
-/// writes in it. See the module documentation.
-#[derive(Debug)]
-pub(crate) struct DirLife {
-    /// The collection's name, for the refusal.
-    name: String,
-    state: parking_lot::Mutex<LifeState>,
-    /// Notified when the last write leaves, and when an end is confirmed
-    /// or given up.
-    changed: parking_lot::Condvar,
-}
-
-#[derive(Debug)]
-struct LifeState {
-    alive: bool,
-    /// A delete waits for the writes in, or holds the life while it
-    /// removes the directory: a thread not in yet waits.
-    ending: bool,
-    /// The threads in, each with how many times it entered.
-    writers: Vec<(ThreadId, usize)>,
-}
-
-impl DirLife {
-    /// A life, alive, of the collection `name`.
-    #[must_use]
-    pub(crate) fn new(name: String) -> Self {
-        Self {
-            name,
-            state: parking_lot::Mutex::new(LifeState {
-                alive: true,
-                ending: false,
-                writers: Vec::new(),
-            }),
-            changed: parking_lot::Condvar::new(),
-        }
-    }
-
-    /// Enters the directory for a write: the write goes on while the
-    /// returned [`Alive`] is held, and no delete removes the directory
-    /// until it is dropped. A thread already in enters again at once; one
-    /// that is not waits while a delete is ending the life.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::CollectionDropped`] once the life ended: the collection
-    /// was deleted since the handle was opened.
-    pub(crate) fn enter(&self) -> Result<Alive<'_>> {
-        let me = std::thread::current().id();
-        let mut state = self.state.lock();
-        loop {
-            if let Some(entry) = state.writers.iter_mut().find(|(id, _)| *id == me) {
-                entry.1 += 1;
-                break;
-            }
-            if !state.alive {
-                drop(state);
-                return Err(Error::CollectionDropped(self.name.clone()));
-            }
-            if !state.ending {
-                state.writers.push((me, 1));
-                break;
-            }
-            self.changed.wait(&mut state);
-        }
-        drop(state);
-        Ok(Alive::of(self))
-    }
-
-    /// Whether the life has not ended.
-    #[cfg(test)]
-    pub(crate) fn is_alive(&self) -> bool {
-        self.state.lock().alive
-    }
-
-    /// How many threads are in.
-    #[cfg(test)]
-    pub(crate) fn writers(&self) -> usize {
-        self.state.lock().writers.len()
-    }
-
-    /// Whether a delete is ending the life.
-    #[cfg(test)]
-    pub(crate) fn is_ending(&self) -> bool {
-        self.state.lock().ending
-    }
-
-    /// Starts ending the life: keeps new writes out, and waits until the
-    /// writes in have left. The life stays alive until the returned
-    /// [`Ending`] is confirmed; dropped unconfirmed, it is given back and
-    /// the writes that waited go on.
-    pub(crate) fn end(&self) -> Ending<'_> {
-        let mut state = self.state.lock();
-        while state.ending {
-            self.changed.wait(&mut state);
-        }
-        state.ending = true;
-        while !state.writers.is_empty() {
-            self.changed.wait(&mut state);
-        }
-        drop(state);
-        Ending {
-            life: self,
-            confirmed: false,
-        }
-    }
-
-    /// One write of this thread left.
-    fn leave(&self) {
-        let me = std::thread::current().id();
-        let mut state = self.state.lock();
-        if let Some(at) = state.writers.iter().position(|(id, _)| *id == me) {
-            state.writers[at].1 -= 1;
-            if state.writers[at].1 == 0 {
-                state.writers.swap_remove(at);
-            }
-        }
-        let last = state.writers.is_empty();
-        drop(state);
-        if last {
-            self.changed.notify_all();
-        }
-    }
-
-    /// Ends or gives back the life a delete held.
-    fn settle(&self, ended: bool) {
-        let mut state = self.state.lock();
-        state.ending = false;
-        state.alive &= !ended;
-        drop(state);
-        self.changed.notify_all();
-    }
-}
-
-/// A write in a collection directory, entered ([`DirLife::enter`]): the
-/// directory is the collection's until this is dropped. Held by the thread
-/// that entered.
-#[must_use = "the write is in the directory only while this is held"]
-#[derive(Debug)]
-pub(crate) struct Alive<'a> {
-    life: &'a DirLife,
-    /// Left on the thread that entered: the life counts its writers by
-    /// thread.
-    _thread_bound: PhantomData<*const ()>,
-}
-
-impl<'a> Alive<'a> {
-    const fn of(life: &'a DirLife) -> Self {
-        Self {
-            life,
-            _thread_bound: PhantomData,
-        }
-    }
-}
-
-impl Drop for Alive<'_> {
-    fn drop(&mut self) {
-        self.life.leave();
-    }
-}
-
-/// A life a delete holds: no write is in, and none enters, until this is
-/// confirmed — the life ends — or dropped — the life goes on.
-#[must_use = "the life is given back, alive, when this is dropped unconfirmed"]
-#[derive(Debug)]
-pub(crate) struct Ending<'a> {
-    life: &'a DirLife,
-    confirmed: bool,
-}
-
-impl Ending<'_> {
-    /// Ends the life: every write through it is refused from now on.
-    pub(crate) fn confirm(mut self) {
-        self.confirmed = true;
-    }
-}
-
-impl Drop for Ending<'_> {
-    fn drop(&mut self) {
-        self.life.settle(self.confirmed);
-    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ use super::graph_api_node_payload::{empty_payload, NodePayloads};
 use super::size::RowStores;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 use crate::filter::Filter;
 use crate::point::Point;
@@ -97,7 +98,7 @@ impl Collection {
         points: Vec<Point>,
         storage_mode: StorageMode,
         absent: AbsentFields,
-    ) -> Result<()> {
+    ) -> Result<(Report, ())> {
         let count = points.len();
         let (embedded, payload_only) = split_graph_rows(points, absent);
         if embedded.is_empty() {
@@ -105,8 +106,7 @@ impl Collection {
         } else {
             self.write_vector_rows(&embedded, &payload_only, storage_mode, absent)?;
         }
-        self.report_upsert(count);
-        Ok(())
+        Ok((Report::Upserted(count), ()))
     }
 
     /// [`Self::upsert_bulk`] on a graph, taking its rows by value: the
@@ -116,7 +116,7 @@ impl Collection {
     /// or without sparse vectors leaves the stored ones. Returns how many
     /// rows it wrote, the count the observer hears: a row that leaves a
     /// stored node as it was is not one.
-    pub(super) fn upsert_bulk_graph_rows(&self, points: Vec<Point>) -> Result<usize> {
+    pub(super) fn upsert_bulk_graph_rows(&self, points: Vec<Point>) -> Result<(Report, usize)> {
         self.validate_graph_rows(&points)?;
         let (embedded, payload_only) = split_graph_rows(points, AbsentFields::Keep);
         let count = if embedded.is_empty() {
@@ -124,8 +124,7 @@ impl Collection {
         } else {
             self.write_bulk_vector_rows(&embedded, &payload_only)?
         };
-        self.report_upsert(count);
-        Ok(count)
+        Ok((Report::Upserted(count), count))
     }
 
     /// Writes rows without a vector, each id once, as one row write

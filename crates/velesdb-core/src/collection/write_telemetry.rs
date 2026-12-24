@@ -12,6 +12,18 @@
 //! another one (metadata-only `upsert`, `store_node_payload`, a graph node
 //! with an embedding) report through the one they delegate to, never twice.
 //!
+//! # The observer is foreign code
+//!
+//! It may read, write, flush or delete the very collection it hears of, or
+//! wait for a thread that does. So it runs with nothing held: neither a lock
+//! of the collection nor its directory gate (`index/dir_life.rs`), which a
+//! delete waits for. That is not each write's to remember. A write that is
+//! reported hands its whole body to [`Collection::run_write`], the only
+//! caller of the observer here: the body runs in the gate and returns what
+//! it did ([`Report`]), and the observer hears of it once the gate is left.
+//! The body is given owned data, so an iterator of the caller is walked
+//! before the gate too.
+//!
 //! A collection opened directly (`Collection::create`/`open`, not through a
 //! `Database`) has no observer and reports nothing.
 
@@ -20,12 +32,23 @@ use std::sync::{Arc, OnceLock};
 use crate::observer::DatabaseObserver;
 
 use super::types::Collection;
+use crate::error::Result;
 
 /// The observer a registered collection reports to, with the name it is
 /// registered under.
 pub(crate) struct UpsertReporter {
     collection: String,
     observer: Arc<dyn DatabaseObserver>,
+}
+
+/// What a write did, for the observer ([`Collection::run_write`]).
+#[derive(Debug, Clone, Copy)]
+#[must_use = "the observer is told by the `run_write` that gets it"]
+pub(crate) enum Report {
+    /// A write of this many points.
+    Upserted(usize),
+    /// A delete of this many ids.
+    Deleted(usize),
 }
 
 /// Shared by every clone of one collection, so the registry's copy and the
@@ -50,33 +73,48 @@ impl Collection {
         });
     }
 
-    /// Reports a completed write of `point_count` points.
+    /// Runs `write`, a write of this collection, in the directory gate, and
+    /// tells the observer what it did once the gate is left. A write that
+    /// fails is not reported; one that did its work and has an error to
+    /// return with it hands that over inside `T`.
     ///
-    /// Call only after the write succeeded, and with no storage lock held:
-    /// the observer is foreign code. A write of zero points stored nothing
-    /// and is not reported.
-    pub(crate) fn report_upsert(&self, point_count: usize) {
-        if point_count == 0 {
-            return;
-        }
-        if let Some(reporter) = self.runtime.upsert_reporter.get() {
-            reporter
-                .observer
-                .on_upsert(&reporter.collection, point_count);
-        }
+    /// Not called inside another write: the observer would run in that one's
+    /// gate. `write_gate_tests.rs` reads the sources for it, and every test
+    /// that observes checks it, with every lock of the collection
+    /// ([`Self::tell`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CollectionDropped`](crate::Error::CollectionDropped) once
+    /// the collection was deleted; else `write`'s error.
+    pub(crate) fn run_write<T>(&self, write: impl FnOnce() -> Result<(Report, T)>) -> Result<T> {
+        let alive = self.alive()?;
+        let (report, written) = write()?;
+        drop(alive);
+        self.tell(report);
+        Ok(written)
     }
 
-    /// Reports a completed delete of `point_count` ids, under the same rules
-    /// as [`Self::report_upsert`]: after success, with no lock held, never
-    /// for an empty delete.
-    pub(crate) fn report_delete(&self, point_count: usize) {
-        if point_count == 0 {
+    /// Calls the observer. A write of zero points stored nothing, a delete
+    /// of none removed nothing: neither is reported.
+    fn tell(&self, report: Report) {
+        let Some(reporter) = self.runtime.upsert_reporter.get() else {
             return;
-        }
-        if let Some(reporter) = self.runtime.upsert_reporter.get() {
-            reporter
-                .observer
-                .on_delete(&reporter.collection, point_count);
+        };
+        #[cfg(test)]
+        assert_eq!(
+            (
+                crate::lock_audit::guards_held(),
+                crate::index::dir_life::gates_entered()
+            ),
+            (0, 0),
+            "the observer runs with no lock and no directory gate held"
+        );
+        let (observer, name) = (&reporter.observer, &reporter.collection);
+        match report {
+            Report::Upserted(0) | Report::Deleted(0) => {}
+            Report::Upserted(count) => observer.on_upsert(name, count),
+            Report::Deleted(count) => observer.on_delete(name, count),
         }
     }
 }

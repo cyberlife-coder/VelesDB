@@ -986,7 +986,7 @@ is not the collection's any more, and a create of the name may put a new
 collection there. The handle must not write to it.
 
 Each collection directory has one **life** for the process
-(`index/dir_life.rs`). Every handle opened on the collection, and every
+(`index/dir_life.rs`, the gate itself in `index/dir_life/gate.rs`). Every handle opened on the collection, and every
 WAL appender of its directory, holds the one that was current when it was
 opened. A write enters the life before it touches the directory — a file
 it opens or creates by path, a store it writes through, a WAL it appends
@@ -1021,6 +1021,52 @@ write enters it before it takes any lock of the collection, so a thread
 that waits at it, while a delete ends the life, holds none, and the
 writes in can finish. A delete waits at it under the name's lock; no
 write takes a lock of the database.
+
+**No registry guard is held at it.** A thread that waits at the life of a
+collection, or on a write in it, holds no guard of the database's
+registries: every one that does something with a registered collection
+takes a handle on it, releases the registry, and then acts
+(`Database::handles`, `Database::handle`) — `flush_all` and `FLUSH` among
+them. A guard held there closed a ring: a flush of every collection waits
+at a life being ended, the delete ending it waits for the writes in, one of
+those reads the registry from its observer behind a create queued for the
+registry's write lock, and the create waits for the flush. A collection
+deleted after its handle was taken has nothing to flush: it is skipped, and
+counts as no failure.
+
+`index/dir_life/gate_loom_tests.rs` runs the gate's own source under loom:
+a write, a flush and a delete at once, in every interleaving within the
+preemption bound, are each whole or refused, and none waits for ever.
+
+### Foreign code runs with nothing held
+
+A `DatabaseObserver` is foreign code: from any callback it may read, write,
+flush or delete the very collection it hears of, create another, or wait
+for a thread that does. It runs with no lock of the collection held, no
+registry guard, no name's lock, and in no directory's life:
+
+- a write that is reported gives its whole body to `Collection::run_write`,
+  which enters the life, runs it, leaves, and only then tells the observer
+  what the body returned that it did. It is the only caller of `on_upsert`
+  and `on_delete`; the unit-test build asserts there that the thread
+  holds no lock of a collection and is in no life, and
+  `collection/write_gate_tests.rs` fails on a method that makes a reported
+  write from inside the life;
+- the points a caller hands over as an iterator are collected before the
+  life is entered, for the iterator is the caller's code too;
+- `on_collection_created` and `on_collection_deleted` are sent once the
+  name's lock is released, and the request callbacks (`on_query_request`,
+  `on_ddl_request`, `on_dml_mutation_request`) and `on_query` before and
+  after the work, never inside it;
+- an auto-reindex event callback runs with no lock of its manager.
+
+The one exception is the closure of `Database::update_guardrails_with`,
+which edits a copy of the limits under their lock and, as its documentation
+says, must not call the database.
+
+`database/foreign_code_tests.rs` runs an observer that deletes, creates,
+reads, writes and flushes in each callback, by every way that reports a
+write, and the ring above, each under a timeout.
 
 ### Locks of two collections: a MATCH reading `@collection`
 

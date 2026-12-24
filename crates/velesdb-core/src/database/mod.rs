@@ -65,6 +65,8 @@ mod ddl_executor_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod failed_open_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod foreign_code_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod gated_search_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_ops_tests;

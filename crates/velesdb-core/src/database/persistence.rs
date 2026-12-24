@@ -1,6 +1,5 @@
 //! Collection loading from disk at database startup.
 
-use crate::collection::{GraphCollection, MetadataCollection, VectorCollection};
 use crate::Result;
 
 use super::registration::OnDisk;
@@ -140,62 +139,33 @@ impl Database {
     /// Best-effort: logs warnings for individual flush failures but continues
     /// flushing remaining collections. Returns the count of failures.
     ///
-    /// The legacy `collections` registry is **not** iterated because it shares
-    /// the same `Arc`'d inner storage as the typed registries. Flushing both
-    /// would double-flush every collection, causing redundant I/O and
-    /// potentially double-counting failures.
+    /// No registry is locked while a collection is flushed; one deleted
+    /// meanwhile is skipped, and is no failure.
     pub fn flush_all(&self) -> usize {
-        let mut failures: usize = 0;
-
-        failures += flush_registry(&self.vector_colls, "vector");
-        failures += flush_registry(&self.graph_colls, "graph");
-        failures += flush_registry(&self.metadata_colls, "metadata");
-
-        failures
+        self.flush_each(true).len()
     }
-}
 
-/// Flushes all collections in a registry, logging failures. Returns failure count.
-fn flush_registry<T: Flushable>(
-    registry: &parking_lot::RwLock<std::collections::HashMap<String, T>>,
-    kind: &str,
-) -> usize {
-    let mut failures = 0;
-    for (name, coll) in registry.read().iter() {
-        if let Err(e) = coll.flush() {
-            tracing::warn!(
-                error = %e,
-                collection = %name,
-                "Failed to flush {kind} collection"
-            );
-            failures += 1;
+    /// Flushes every registered collection, fully or fast, through a handle
+    /// on it ([`Self::handles`]), and returns the failures, each logged.
+    ///
+    /// A collection deleted since the handle was taken has nothing to flush:
+    /// it is skipped, and is no failure.
+    pub(super) fn flush_each(&self, full: bool) -> Vec<crate::Error> {
+        let mut failures = Vec::new();
+        for (name, coll) in self.handles() {
+            let flushed = if full {
+                coll.flush_full()
+            } else {
+                coll.flush()
+            };
+            match flushed {
+                Ok(()) | Err(crate::Error::CollectionDropped(_)) => {}
+                Err(error) => {
+                    tracing::warn!(%error, collection = %name, "Failed to flush collection");
+                    failures.push(error);
+                }
+            }
         }
-    }
-    failures
-}
-
-/// Internal trait for deduplicating `flush_all` iteration across collection types.
-///
-/// Issue #423: Uses `flush_full()` to include `vectors.idx` serialization,
-/// ensuring fast startup after graceful shutdown.
-trait Flushable {
-    fn flush(&self) -> crate::Result<()>;
-}
-
-impl Flushable for VectorCollection {
-    fn flush(&self) -> crate::Result<()> {
-        self.flush_full()
-    }
-}
-
-impl Flushable for GraphCollection {
-    fn flush(&self) -> crate::Result<()> {
-        self.flush_full()
-    }
-}
-
-impl Flushable for MetadataCollection {
-    fn flush(&self) -> crate::Result<()> {
-        self.flush_full()
+        failures
     }
 }

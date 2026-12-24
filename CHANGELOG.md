@@ -27,7 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `stream_insert_batch` fail with the new
   `BackpressureError::CollectionDropped` (REST answers 409, `VELES-040`),
   and `remove_edge` and `drop_secondary_index` return `false`. A delete
-  waits for the writes in progress on the collection to end. Per
+  waits for the writes in progress on the collection to end; an observer
+  hears of a write after that, so it may delete the collection, as before.
+  `flush_all` and `FLUSH` skip a collection deleted meanwhile, and no
+  longer hold up creates and lookups while they write. Per
   surface: REST answers 409; Python raises the new `CollectionDroppedError`,
   a `VelesDBError` subclass; the TypeScript SDK maps the code to the new
   `CollectionDroppedError`; mobile throws `VelesError.Database` with `code`
