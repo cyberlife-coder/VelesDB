@@ -204,19 +204,29 @@ impl WalAppender {
     }
 
     /// Takes the append lock: the only way to append to a file this
-    /// appender covers, to cut it, or to empty it.
+    /// appender covers, to cut it, or to empty it. It enters the directory
+    /// first and leaves it last, whoever the caller is: a delete waits for
+    /// the writes in, and one of them may wait for this lock. A caller of a
+    /// dropped collection gets the lock too, and is refused by
+    /// [`WalTail::alive`].
     #[track_caller]
     pub(crate) fn lock(&self) -> WalTail<'_> {
         let life = self.life.as_deref();
+        let entered = life.and_then(|life| life.enter().ok());
         #[cfg(test)]
         if let Some(tail) = self.tail.try_lock() {
-            return WalTail { tail, life };
+            return WalTail {
+                tail,
+                life,
+                _entered: entered,
+            };
         }
         #[cfg(test)]
         super::wal_framing::fault::contended();
         WalTail {
             tail: self.tail.lock(),
             life,
+            _entered: entered,
         }
     }
 }
@@ -234,6 +244,9 @@ pub(crate) struct WalTail<'a> {
     pub(super) tail: MutexGuard<'a, Tail>,
     /// The appender's [`WalAppender::life`].
     life: Option<&'a DirLife>,
+    /// The directory, entered before `tail` was locked. Fields are dropped
+    /// in this order: it is left after the lock is released.
+    _entered: Option<Alive<'a>>,
 }
 
 impl<'a> WalTail<'a> {

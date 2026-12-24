@@ -632,6 +632,10 @@ There is one appender per directory and kind of WAL for the process
 at runtime, its open, and the sparse persistence functions that take only
 a path all take the same one, so a file a fault left unsettled refuses
 the appends of every writer of it until it is settled.
+Taking the lock enters the directory gate first (`WalAppender::lock`), so a
+function given only a path follows the order of a collection's write, the
+gate at position 0 before the lock: a delete waits for the writes in the
+directory, and one of them may wait for the append lock.
 
 Three rules follow from it:
 
