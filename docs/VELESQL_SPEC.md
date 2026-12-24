@@ -1118,11 +1118,13 @@ routing to the engine's multi-vector fusion (`multi_query_search`): each query
 vector runs its own search and the rankings are fused. `USING FUSION 'rrf'`
 (default, `k=60`), `'average'`, and `'maximum'` are honored; `'weighted'` and
 `'rsf'` are rejected at validation (see the strategy table below). An optional
-`AND <metadata>` predicate is applied as a pre-fusion filter.
+`AND <metadata>` predicate is applied as a pre-fusion filter, and an
+`AND MATCH (...)` graph predicate on the fused rows, before `LIMIT`.
 
 `NEAR_FUSED` must be the **only vector predicate** in the `WHERE`: combining it
 with `OR`/`NOT`, or with another `NEAR` / `similarity()` / `SPARSE_NEAR`, is
-rejected (it can only be `AND`-ed with a metadata filter).
+rejected (it can only be `AND`-ed with metadata filters and graph
+predicates).
 
 ```sql
 -- Two-vector fusion with RRF

@@ -345,7 +345,7 @@ impl Collection {
 
     /// Applies the exact WHERE post-filter when graph predicates are present,
     /// reusing the warmed anchor cache.
-    fn post_filter_graph_where(
+    pub(super) fn post_filter_graph_where(
         &self,
         stmt: &crate::velesql::SelectStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,

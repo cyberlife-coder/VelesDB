@@ -3702,6 +3702,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An `ORDER BY` on an indexed column applies the whole WHERE** (core, every
+  surface, 2026-12-24). The page read in the order of the index tested the
+  metadata conditions of the WHERE and dropped a text `MATCH` or a
+  `NEAR_FUSED` beside them: with an index on `x`,
+  `WHERE body MATCH 'apple' AND k = 1 ORDER BY x` returned rows without the
+  word, and a row found by either came without its score. Under an observer's
+  row scope, which joins the WHERE, a `MATCH` alone lost its word too. After:
+  the index serves an `ORDER BY` whose WHERE a row filter evaluates whole, and
+  any other statement answers as it does without the index.
+
+- **A graph predicate beside a `NEAR_FUSED` filters its rows** (core, every
+  surface, 2026-12-24). `vector NEAR_FUSED [$a, $b] AND MATCH (d)-[:R]->(x)`
+  returned the fused rows whether or not they start the pattern: the fusion
+  applied the metadata conditions alone. After: the predicate is tested on
+  every fused row before `LIMIT`, as beside a `NEAR`.
+
 - **A graph predicate of a JOIN's WHERE tests the FROM side's row, never the
   joined point's id** (core, every surface, 2026-12-24). The unmatched row of
   a `RIGHT` or `FULL JOIN` carries the joined point's id, and

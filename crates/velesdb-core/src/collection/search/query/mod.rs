@@ -365,7 +365,7 @@ impl Collection {
 
         // A covering secondary index can supply the finished ORDER BY page.
         // The scan checks the filter and sort shape before applying OFFSET/LIMIT.
-        if let Some(results) = self.try_ordered_index_scan(query, stmt, &extracted, ctx)? {
+        if let Some(results) = self.try_ordered_index_scan(query, stmt, ctx)? {
             return Ok(ScoredSelect {
                 rows: results,
                 source: WindowScoreSource::Relevance,

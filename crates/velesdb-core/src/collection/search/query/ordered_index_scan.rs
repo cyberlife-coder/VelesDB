@@ -14,11 +14,11 @@
 
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::filter::inexpressible_scope_construct;
 use crate::point::SearchResult;
 use crate::velesql::Condition;
 
 use super::options::MAX_LIMIT;
-use super::ExtractedComponents;
 
 /// Rows hydrated together when checking a skipped prefix for expiry or walking
 /// the ordered index under a WHERE filter.
@@ -39,11 +39,11 @@ impl Collection {
     ///
     /// Fires only when ALL hold (see [`ordered_index_scan_applies`]): no LET
     /// bindings; the ORDER BY is a single plain `Field`; that field has a
-    /// fully-covering secondary index; no JOIN / graph / vector / sparse /
-    /// DISTINCT / GROUP BY / aggregate / window; and the only WHERE permitted is
-    /// a pure-metadata filter. The result is identical to the exhaustive path
-    /// because the route restricts itself to fully-covered fields and applies the
-    /// exhaustive metadata predicate verbatim.
+    /// fully-covering secondary index; no JOIN / DISTINCT / GROUP BY / aggregate
+    /// / window; and the only WHERE permitted is one a row filter evaluates
+    /// whole ([`route_metadata_filter`]). The result is identical to the
+    /// exhaustive path because the route restricts itself to fully-covered
+    /// fields and applies that WHERE verbatim.
     ///
     /// The ordered IDs are snapshotted under the secondary-index read lock, which
     /// is released before `get` re-reads payloads — so hydration tolerates
@@ -52,7 +52,6 @@ impl Collection {
         &self,
         query: &crate::velesql::Query,
         stmt: &crate::velesql::SelectStatement,
-        extracted: &ExtractedComponents,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Option<Vec<SearchResult>>> {
         // LET bindings need the post-processing pipeline, so they keep the
@@ -60,13 +59,13 @@ impl Collection {
         if !query.let_bindings.is_empty() {
             return Ok(None);
         }
-        let Some(plan) = ordered_index_scan_applies(stmt, extracted) else {
+        let Some(plan) = ordered_index_scan_applies(stmt) else {
             return Ok(None);
         };
         let results = match plan {
             ScanPlan::Plain(field) => self.ordered_index_plain_results(stmt, field),
             ScanPlan::Filtered(field, cond) => {
-                self.ordered_index_filtered_results(stmt, field, &cond)
+                self.ordered_index_filtered_results(stmt, field, cond)
             }
             ScanPlan::MultiKey(lead_field) => self.ordered_index_multikey_results(stmt, lead_field),
         };
@@ -264,9 +263,8 @@ fn order_offset(stmt: &crate::velesql::SelectStatement) -> usize {
 enum ScanPlan<'a> {
     /// Single plain `Field` ORDER BY, no WHERE.
     Plain(&'a str),
-    /// Single plain `Field` ORDER BY + pure-metadata WHERE (the predicate is the
-    /// same one the exhaustive path applies).
-    Filtered(&'a str, Condition),
+    /// Single plain `Field` ORDER BY + pure-metadata WHERE, whole.
+    Filtered(&'a str, &'a Condition),
     /// Multi-key ORDER BY — 2+ plain `Field` keys, no WHERE — on the covering
     /// lead field. Carries the lead field; the full key list is read from `stmt`.
     MultiKey(&'a str),
@@ -277,15 +275,12 @@ enum ScanPlan<'a> {
 /// Eligible shape (all required): the ORDER BY keys are all plain `Field`s (the
 /// lead key always; every key for the multi-column route); no JOIN, no DISTINCT,
 /// no GROUP BY / HAVING, and a plain (non-computed) projection — no aggregate,
-/// window function, `similarity()` score, or qualified wildcard; no vector /
-/// similarity / sparse / graph MATCH / union / NOT-similarity fetch. A
-/// pure-metadata WHERE is allowed only for the single-key route; multi-key with
-/// a WHERE declines (handled by the exhaustive path). Coverage and index
+/// window function, `similarity()` score, or qualified wildcard. A WHERE is
+/// allowed only for the single-key route, and only one that is metadata
+/// through and through ([`route_metadata_filter`]); multi-key with a WHERE
+/// declines (handled by the exhaustive path). Coverage and index
 /// existence are verified later via the `*_if_covered` primitives.
-fn ordered_index_scan_applies<'a>(
-    stmt: &'a crate::velesql::SelectStatement,
-    extracted: &ExtractedComponents,
-) -> Option<ScanPlan<'a>> {
+fn ordered_index_scan_applies(stmt: &crate::velesql::SelectStatement) -> Option<ScanPlan<'_>> {
     let keys = stmt.order_by.as_deref()?;
     let lead_field = match keys.first()?.expr {
         crate::velesql::OrderByExpr::Field(ref name) => name.as_str(),
@@ -298,16 +293,16 @@ fn ordered_index_scan_applies<'a>(
     if orders_by_id || !plain_query_shape(stmt) {
         return None;
     }
-    let filter = route_metadata_filter(stmt, extracted);
+    let filter = route_metadata_filter(stmt.where_clause.as_ref());
     if keys.len() == 1 {
-        single_key_plan(lead_field, filter)
+        single_key_plan(lead_field, &filter)
     } else {
         multi_key_plan(lead_field, keys, &filter)
     }
 }
 
 /// Single-key route: plain or pure-metadata-filtered on the lead field.
-fn single_key_plan(lead_field: &str, filter: MetadataRoute) -> Option<ScanPlan<'_>> {
+fn single_key_plan<'a>(lead_field: &'a str, filter: &MetadataRoute<'a>) -> Option<ScanPlan<'a>> {
     match filter {
         MetadataRoute::Decline => None,
         MetadataRoute::Plain => Some(ScanPlan::Plain(lead_field)),
@@ -320,7 +315,7 @@ fn single_key_plan(lead_field: &str, filter: MetadataRoute) -> Option<ScanPlan<'
 fn multi_key_plan<'a>(
     lead_field: &'a str,
     keys: &[crate::velesql::SelectOrderBy],
-    filter: &MetadataRoute,
+    filter: &MetadataRoute<'_>,
 ) -> Option<ScanPlan<'a>> {
     let all_fields = keys
         .iter()
@@ -333,15 +328,13 @@ fn multi_key_plan<'a>(
 }
 
 /// Outcome of classifying a SELECT's WHERE for the ordered-index route.
-enum MetadataRoute {
-    /// A non-metadata fetch (vector / similarity / sparse / graph / union) or a
-    /// WHERE that yields no usable metadata filter → decline the route.
+enum MetadataRoute<'a> {
+    /// A WHERE the walk of the index cannot evaluate whole → decline the route.
     Decline,
     /// No WHERE → the plain (no-filter) route.
     Plain,
-    /// A pure-metadata WHERE → the filtered route with this predicate (the same
-    /// one the exhaustive path applies).
-    Filtered(Condition),
+    /// A pure-metadata WHERE → the filtered route, whose predicate it is.
+    Filtered(&'a Condition),
 }
 
 /// Whether the statement carries no clause — other than a metadata `WHERE`,
@@ -355,37 +348,21 @@ fn plain_query_shape(stmt: &crate::velesql::SelectStatement) -> bool {
         && projection_is_plain(&stmt.columns)
 }
 
-/// Classifies the WHERE clause for the route. The filtered case carries the
-/// **same** metadata predicate the exhaustive path applies
-/// (`extract_metadata_filter`). Any ranked / graph / set-op fetch form — or a
-/// WHERE that yields no usable metadata filter — declines, so the route never
-/// silently drops a non-metadata predicate.
-fn route_metadata_filter(
-    stmt: &crate::velesql::SelectStatement,
-    extracted: &ExtractedComponents,
-) -> MetadataRoute {
-    if has_non_metadata_fetch(extracted) {
-        return MetadataRoute::Decline;
+/// Classifies the bound WHERE for the route: the walk tests a payload and an
+/// id, so it takes a WHERE that holds nothing else, whole. Whether it does is
+/// [`inexpressible_scope_construct`]'s to say, the one exhaustive match over
+/// the leaves a row filter evaluates: a leaf it cannot — a ranking (`NEAR`,
+/// `NEAR_FUSED`, `SPARSE_NEAR`, a text `MATCH`), a `similarity()` threshold, a
+/// graph predicate — declines the route, under `AND` as anywhere else. No part
+/// of a WHERE is ever dropped here (`extract_metadata_filter` drops those).
+fn route_metadata_filter(where_clause: Option<&Condition>) -> MetadataRoute<'_> {
+    match where_clause {
+        None => MetadataRoute::Plain,
+        Some(whole) if inexpressible_scope_construct(whole).is_none() => {
+            MetadataRoute::Filtered(whole)
+        }
+        Some(_) => MetadataRoute::Decline,
     }
-    match &extracted.filter_condition {
-        Some(cond) => match Collection::extract_metadata_filter(cond) {
-            Some(metadata) => MetadataRoute::Filtered(metadata),
-            None => MetadataRoute::Decline,
-        },
-        None if stmt.where_clause.is_none() => MetadataRoute::Plain,
-        None => MetadataRoute::Decline,
-    }
-}
-
-/// Whether the extracted components carry a ranked / graph / set-op fetch
-/// (vector / similarity / sparse / graph MATCH / similarity scan), all of
-/// which need the regular dispatch and disqualify the ordered-index route.
-fn has_non_metadata_fetch(extracted: &ExtractedComponents) -> bool {
-    extracted.vector_search.is_some()
-        || !extracted.similarity_conditions.is_empty()
-        || !extracted.graph_match_predicates.is_empty()
-        || extracted.sparse_vector_search.is_some()
-        || extracted.similarity_scan
 }
 
 /// Returns `true` when the projection is "plain" — `SELECT *` or a bare column
