@@ -17,7 +17,7 @@
 use super::inverted_index::SparseInvertedIndex;
 use super::persistence_wal::{WAL_OP_DELETE, WAL_OP_UPSERT};
 use super::types::SparseVector;
-use crate::index::wal_framing::{id_entry, WalEntries, CRC_FRAME};
+use crate::index::wal_framing::{id_entry, id_entry_len, WalEntries, CRC_FRAME};
 
 /// The length of an upsert without its pairs: its opcode, id and count.
 const UPSERT_LENGTH: usize = 1 + 8 + 4;
@@ -37,6 +37,17 @@ pub(super) struct SparseEntries<'i> {
 
 impl WalEntries for SparseEntries<'_> {
     type Entry<'a> = SparseOp;
+
+    fn may_be(len: usize, bytes: &[u8]) -> bool {
+        match (bytes.first(), Upsert::of(bytes)) {
+            (None, _) => true,
+            (Some(_), Some(upsert)) => len as u64 == upsert.declared_length(),
+            (Some(&WAL_OP_UPSERT), None) => {
+                len >= UPSERT_LENGTH && (len - UPSERT_LENGTH).is_multiple_of(PAIR)
+            }
+            (Some(&op), None) => op == WAL_OP_DELETE && id_entry_len(len),
+        }
+    }
 
     fn decode(body: &[u8]) -> Result<SparseOp, String> {
         let Some((&op, rest)) = body.split_first() else {

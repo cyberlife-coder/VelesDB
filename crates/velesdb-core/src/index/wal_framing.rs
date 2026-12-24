@@ -40,7 +40,7 @@ use crate::storage::snapshot::crc32_hash;
 #[path = "wal_replay.rs"]
 mod replay;
 
-pub(crate) use replay::{id_entry, replay_frames, Replayed, WalEntries};
+pub(crate) use replay::{id_entry, id_entry_len, replay_frames, Replayed, WalEntries};
 
 /// The bit of a frame's length prefix that says the frame carries a CRC:
 /// `[u32 body_len | CRC_FRAME][body][u32 crc32]`, the CRC over the prefix
@@ -670,6 +670,10 @@ mod wal_framing_tests;
 #[cfg(test)]
 #[path = "wal_replay_tests.rs"]
 mod wal_replay_tests;
+
+#[cfg(test)]
+#[path = "wal_work_tests.rs"]
+mod wal_work_tests;
 
 #[cfg(test)]
 #[path = "wal_crc_frame_tests.rs"]

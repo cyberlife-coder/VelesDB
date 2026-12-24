@@ -15,6 +15,10 @@ struct Removes(Vec<u64>);
 impl WalEntries for Removes {
     type Entry<'a> = u64;
 
+    fn may_be(len: usize, bytes: &[u8]) -> bool {
+        bytes.first().is_none_or(|&op| op == 0x02) && super::id_entry_len(len)
+    }
+
     fn decode(body: &[u8]) -> Result<u64, String> {
         match body.split_first() {
             Some((0x02, id)) => super::id_entry(id),

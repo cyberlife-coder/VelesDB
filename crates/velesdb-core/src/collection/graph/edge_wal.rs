@@ -284,6 +284,15 @@ struct EdgeEntries<'s> {
 impl WalEntries for EdgeEntries<'_> {
     type Entry<'a> = ReplayOp;
 
+    /// An edge is a JSON object.
+    fn may_be(len: usize, bytes: &[u8]) -> bool {
+        match bytes {
+            [WAL_OP_REMOVE | WAL_OP_REMOVE_NODE, ..] => wal_framing::id_entry_len(len),
+            [] | [WAL_OP_ADD] | [WAL_OP_ADD, b'{', ..] => true,
+            _ => false,
+        }
+    }
+
     fn decode(body: &[u8]) -> std::result::Result<ReplayOp, String> {
         decode_entry(body)
     }

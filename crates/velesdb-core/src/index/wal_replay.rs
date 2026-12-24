@@ -19,11 +19,11 @@
 //!
 //! # Where the next entry starts
 //!
-//! At the first offset that holds a whole entry ([`starts`]). An entry that
-//! adds something is told from other bytes by its own: its length prefix,
-//! its opcode, and a content of exactly that length that decodes. An entry
-//! that removes an id is told by five bytes only, which another entry can
-//! hold; it counts by what is behind it.
+//! At the first offset that holds a whole entry ([`Search::starts`]). An
+//! entry that adds something is told from other bytes by its own: its
+//! length prefix, its opcode, and a content of exactly that length that
+//! decodes. An entry that removes an id is told by five bytes only, which
+//! another entry can hold; it counts by what is behind it.
 //!
 //! A torn frame can also decode, with the entries behind it as its own
 //! bytes. So an entry without a CRC is read only if no other starts within
@@ -41,10 +41,23 @@ use crate::error::{Error, Result};
 use crate::storage::quarantine::keep_bytes_beside;
 use crate::storage::snapshot::crc32_hash;
 
+#[path = "wal_search.rs"]
+mod search;
+
+#[cfg(test)]
+pub(crate) use search::work;
+use search::{declared_at, whole_at, Search, Whole};
+
 /// The entries of one WAL: how its replay reads and applies them.
 pub(crate) trait WalEntries {
     /// A decoded entry.
     type Entry<'a>;
+
+    /// Whether an entry of `len` bytes can begin as `bytes` do, which may
+    /// be fewer or go on behind it: `false` where its opcode is unknown, or
+    /// its length, or a length or a count it holds, is not that of an entry
+    /// of its opcode. Looks at the first few bytes only.
+    fn may_be(len: usize, bytes: &[u8]) -> bool;
 
     /// The entry `body` is — its opcode, then what the opcode carries — or
     /// why it is none.
@@ -119,26 +132,6 @@ pub(crate) fn frame_at(data: &[u8], pos: usize) -> Option<Frame> {
     })
 }
 
-/// The whole entry at `pos`, with its frame.
-fn entry_at<W: WalEntries>(data: &[u8], pos: usize) -> Option<(W::Entry<'_>, Frame)> {
-    let frame = frame_at(data, pos).filter(|frame| frame.crc != Some(false))?;
-    let entry = W::decode(&data[frame.body.clone()]).ok()?;
-    Some((entry, frame))
-}
-
-/// Whether an entry starts at `pos`: one with a CRC, one whose own bytes
-/// tell it ([`WalEntries::stands_out`]), or one behind which such an entry,
-/// or the end of the data, follows entry by entry.
-fn starts<W: WalEntries>(data: &[u8], mut pos: usize) -> bool {
-    while let Some((entry, frame)) = entry_at::<W>(data, pos) {
-        if frame.crc.is_some() || W::stands_out(&entry) || frame.end == data.len() {
-            return true;
-        }
-        pos = frame.end;
-    }
-    W::opens_overstated(data.get(pos..).unwrap_or_default())
-}
-
 /// What a replay finds at an offset.
 enum Read<E> {
     /// An entry, ending at `end`.
@@ -151,20 +144,24 @@ enum Read<E> {
     Corrupt(String),
 }
 
-fn read_at<'a, W: WalEntries>(data: &'a [u8], pos: usize, context: &str) -> Read<W::Entry<'a>> {
+fn read_at<'a, W: WalEntries>(
+    data: &'a [u8],
+    pos: usize,
+    search: &mut Search<'a, W>,
+    context: &str,
+) -> Read<W::Entry<'a>> {
     let carries_crc = data
         .get(pos + 3)
         .is_some_and(|high| high & (CRC_FRAME >> 24) as u8 != 0);
     if !carries_crc {
-        return read_without_crc::<W>(data, pos);
+        return read_without_crc(data, pos, search);
     }
-    if let Some((entry, frame)) = entry_at::<W>(data, pos) {
-        let end = frame.end;
+    if let Some(Whole { entry, end, .. }) = whole_at::<W>(data, pos) {
         return Read::Entry { entry, end };
     }
     // One to three bytes of a prefix 8.2.0 left, read with the first bytes
     // of the entry behind them.
-    if let Some(resumes) = (pos + 1..pos + 4).find(|&at| starts::<W>(data, at)) {
+    if let Some(resumes) = search.first_in(pos + 1..pos + 4) {
         return Read::Torn { resumes };
     }
     let Some(frame) = frame_at(data, pos) else {
@@ -179,20 +176,36 @@ fn read_at<'a, W: WalEntries>(data: &'a [u8], pos: usize, context: &str) -> Read
     })
 }
 
-/// [`read_at`] for a frame 8.2.0 wrote (module documentation).
-fn read_without_crc<W: WalEntries>(data: &[u8], pos: usize) -> Read<W::Entry<'_>> {
-    let whole = entry_at::<W>(data, pos);
-    let end = whole.as_ref().map_or(data.len(), |(_, frame)| frame.end);
-    match ((pos + 1..end).find(|&at| starts::<W>(data, at)), whole) {
-        (None, None) => Read::Tail,
-        (None, Some((entry, _))) => Read::Entry { entry, end },
-        (Some(resumes), _) => match data.get(pos + 4..resumes).and_then(W::decode_overstated) {
-            Some(entry) => Read::Entry {
-                entry,
-                end: resumes,
-            },
-            None => Read::Torn { resumes },
+/// [`read_at`] for a frame 8.2.0 wrote (module documentation). The search
+/// within it comes before its bytes are read: a frame another entry starts
+/// in costs what is in front of that entry, not all it declares.
+fn read_without_crc<'a, W: WalEntries>(
+    data: &'a [u8],
+    pos: usize,
+    search: &mut Search<'a, W>,
+) -> Read<W::Entry<'a>> {
+    let end = declared_at::<W>(data, pos).map_or(data.len(), |declared| declared.end);
+    if let Some(resumes) = search.first_in(pos + 1..end) {
+        return up_to::<W>(data, pos, resumes);
+    }
+    if let Some(Whole { entry, end, .. }) = whole_at::<W>(data, pos) {
+        return Read::Entry { entry, end };
+    }
+    match search.first_in(end..data.len()) {
+        Some(resumes) => up_to::<W>(data, pos, resumes),
+        None => Read::Tail,
+    }
+}
+
+/// The frame at `pos` when the next entry starts at `resumes`: one that
+/// declares more than it holds, or a torn one.
+fn up_to<W: WalEntries>(data: &[u8], pos: usize, resumes: usize) -> Read<W::Entry<'_>> {
+    match data.get(pos + 4..resumes).and_then(W::decode_overstated) {
+        Some(entry) => Read::Entry {
+            entry,
+            end: resumes,
         },
+        None => Read::Torn { resumes },
     }
 }
 
@@ -286,9 +299,10 @@ pub(crate) fn replay_frames<W: WalEntries>(
         good_len: start.min(data.len()),
         ..Replayed::default()
     };
+    let mut search = Search::<W>::of(data);
     while replayed.good_len < data.len() {
         let pos = replayed.good_len;
-        replayed.good_len = match read_at::<W>(data, pos, context) {
+        replayed.good_len = match read_at(data, pos, &mut search, context) {
             Read::Entry { entry, end } => {
                 wal.apply(entry);
                 replayed.entries += 1;
@@ -310,6 +324,12 @@ pub(crate) fn replay_frames<W: WalEntries>(
         };
     }
     Ok(replayed)
+}
+
+/// Whether `len` is the length of an entry that holds an id behind its
+/// opcode, and nothing else.
+pub(crate) fn id_entry_len(len: usize) -> bool {
+    len == 1 + 8
 }
 
 /// The id an entry body holds after its opcode — `rest`, exactly 8 bytes,

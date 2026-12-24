@@ -316,6 +316,18 @@ struct TextEntries<'i> {
 impl WalEntries for TextEntries<'_> {
     type Entry<'a> = WalOp<'a>;
 
+    fn may_be(len: usize, bytes: &[u8]) -> bool {
+        match (bytes.first(), bytes.first_chunk::<ADD_ENTRY_HEADER>()) {
+            (None, _) => true,
+            (Some(&WAL_OP_ADD), None) => len >= ADD_ENTRY_HEADER,
+            (Some(&WAL_OP_ADD), Some(&[.., t0, t1, t2, t3])) => {
+                let text = u32::from_le_bytes([t0, t1, t2, t3]);
+                len as u64 == ADD_ENTRY_HEADER as u64 + u64::from(text)
+            }
+            (Some(&op), _) => op == WAL_OP_REMOVE && wal_framing::id_entry_len(len),
+        }
+    }
+
     fn decode(body: &[u8]) -> std::result::Result<WalOp<'_>, String> {
         let Some((&op, rest)) = body.split_first() else {
             return Err("an empty body".to_owned());
