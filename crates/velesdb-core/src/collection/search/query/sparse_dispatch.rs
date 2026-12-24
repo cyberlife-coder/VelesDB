@@ -97,8 +97,9 @@ impl Collection {
         )))
     }
 
-    /// Fetches sparse/hybrid results at `limit` within the anchors, or at
-    /// `CEILING` when graph predicates must be checked after the fetch.
+    /// Fetches sparse/hybrid results at `limit`, or at `CEILING` when graph
+    /// predicates must be checked after the fetch: without anchors, or with
+    /// some the WHERE holds beside them under `OR` / `NOT`.
     fn fetch_sparse_results<const CEILING: usize>(
         &self,
         stmt: &crate::velesql::SelectStatement,
@@ -123,7 +124,12 @@ impl Collection {
                 execution_limit,
             );
         };
-        self.execute_sparse_search_in_anchors(svs, params, fetch.filter, limit, Some(anchor_ids))
+        let residual = stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(super::graph_prefilter::has_residual_graph_predicate);
+        let depth = if residual { CEILING } else { limit };
+        self.execute_sparse_search_in_anchors(svs, params, fetch.filter, depth, Some(anchor_ids))
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
     }
 

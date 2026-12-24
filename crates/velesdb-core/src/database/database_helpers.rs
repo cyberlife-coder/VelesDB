@@ -4,21 +4,19 @@ use super::{Database, Error, Result};
 impl Database {
     /// The metadata filter of a DML WHERE that [`crate::velesql::check_dml_where`]
     /// accepted and whose parameters are bound (`velesql::bind_condition`):
-    /// the filter conversion would turn a placeholder into NULL, matching no
-    /// row.
+    /// the WHERE whole, never a bound of it, so a statement writes the rows
+    /// it names.
     ///
     /// # Errors
     ///
-    /// [`Error::Internal`] when the checked WHERE yields no filter.
+    /// [`Error::Internal`] when the checked WHERE holds what a row filter
+    /// cannot evaluate.
     pub(super) fn build_dml_filter(
         statement: &str,
         bound: &crate::velesql::Condition,
     ) -> Result<crate::Filter> {
-        let condition =
-            crate::collection::Collection::extract_metadata_filter(bound).ok_or_else(|| {
-                Error::Internal(format!("{statement} WHERE produced no metadata filter"))
-            })?;
-        Ok(crate::Filter::new(crate::Condition::from(condition)))
+        crate::Filter::try_from_where(bound.clone())
+            .map_err(|refusal| Error::Internal(format!("{statement}: {refusal}")))
     }
 
     /// The joined collection's rows the pushed-down `filters` keep

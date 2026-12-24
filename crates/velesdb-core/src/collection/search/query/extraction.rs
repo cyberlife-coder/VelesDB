@@ -114,73 +114,45 @@ impl Collection {
         }
     }
 
-    /// Extract non-similarity parts of a condition for metadata filtering.
+    /// The metadata prefilter of `condition`: an upper bound of it, which
+    /// every row the condition holds for passes. `None` when no such filter
+    /// is left, so every row is a candidate — never "no WHERE".
     ///
-    /// This removes `SimilarityFilter` conditions from the tree and returns
-    /// only the metadata filter parts (e.g., `category = 'tech'`).
+    /// The leaves a row filter cannot evaluate (vector, sparse, graph and text
+    /// predicates) are dropped: the caller evaluates them, on the candidates
+    /// or, for a ranking, in its search.
     pub(crate) fn extract_metadata_filter(condition: &Condition) -> Option<Condition> {
+        Self::metadata_bound(condition, false)
+    }
+
+    /// `condition` without the leaves a row filter cannot evaluate, bounding
+    /// it from above, or from below when it is `negated` (under an odd number
+    /// of `NOT`s), since a `NOT` turns a bound over. An `AND` without one of
+    /// its sides can only hold for more rows, an `OR` without one only for
+    /// fewer: from above, an `AND` is bounded by either side and an `OR` needs
+    /// both; from below, the reverse. The bounds are those of the three-valued
+    /// order FALSE < UNKNOWN < TRUE, so a `null` field changes nothing.
+    fn metadata_bound(condition: &Condition, negated: bool) -> Option<Condition> {
+        let bound = |side: &Condition| Self::metadata_bound(side, negated).map(Box::new);
         match condition {
-            // Remove vector/sparse/graph/text search conditions — they are
-            // handled separately by the query executor and must not be pushed
-            // down as payload filters. A text `MATCH` is the BM25 ranking the
-            // dispatch routes the query to, this filter its admission
-            // (`text_search_where`); `validate_vector_predicates` refuses every
-            // shape where dropping it here would lose it.
             Condition::Similarity(_)
             | Condition::VectorSearch(_)
             | Condition::VectorFusedSearch(_)
             | Condition::SparseVectorSearch(_)
             | Condition::GraphMatch(_)
             | Condition::Match(_) => None,
-            // For AND: keep both sides if they exist, or just one side
-            Condition::And(left, right) => {
-                let left_filter = Self::extract_metadata_filter(left);
-                let right_filter = Self::extract_metadata_filter(right);
-                match (left_filter, right_filter) {
-                    (Some(l), Some(r)) => Some(Condition::And(Box::new(l), Box::new(r))),
-                    (Some(l), None) => Some(l),
-                    (None, Some(r)) => Some(r),
-                    (None, None) => None,
-                }
-            }
-            // For OR: both sides must exist
-            // FLAG-13: This is intentionally asymmetric with AND.
-            // AND can work with partial conditions (e.g., similarity() AND metadata)
-            // but OR semantically requires both sides to be evaluable.
-            // Without both sides, we cannot properly evaluate the OR condition.
-            Condition::Or(left, right) => {
-                let left_filter = Self::extract_metadata_filter(left);
-                let right_filter = Self::extract_metadata_filter(right);
-                match (left_filter, right_filter) {
-                    (Some(l), Some(r)) => Some(Condition::Or(Box::new(l), Box::new(r))),
-                    _ => None, // OR requires both sides
-                }
-            }
-            // Unwrap groups
-            Condition::Group(inner) => {
-                Self::extract_metadata_filter(inner).map(|c| Condition::Group(Box::new(c)))
-            }
-            // Handle NOT: preserve NOT wrapper if inner condition exists.
-            //
-            // This is only sound when the negation applies to metadata alone.
-            // Re-wrapping what survives the recursion drops any non-metadata
-            // leaf out of the negation first, so `NOT (similarity AND meta)`
-            // reduces to `NOT meta` — the similarity conjunct silently gone,
-            // and the negation distributed over an `AND` it no longer spans.
-            //
-            // A comment here used to justify that with "NOT similarity() is
-            // rejected earlier in validation". It was true until EPIC-044
-            // US-003 enabled the full-scan path, and nothing updated it.
-            // The `NOT similarity()` scan therefore no longer uses this
-            // function to decide anything: it evaluates the whole condition
-            // per candidate through the shared WHERE evaluator, which applies
-            // De Morgan correctly (#2112). Callers that still push the result
-            // down as a payload filter must not hand it a `NOT` spanning a
-            // similarity leaf.
+            Condition::And(left, right) => match (bound(left), bound(right)) {
+                (Some(l), Some(r)) => Some(Condition::And(l, r)),
+                (one, other) => one.or(other).filter(|_| !negated).map(|side| *side),
+            },
+            Condition::Or(left, right) => match (bound(left), bound(right)) {
+                (Some(l), Some(r)) => Some(Condition::Or(l, r)),
+                (one, other) => one.or(other).filter(|_| negated).map(|side| *side),
+            },
+            Condition::Group(inner) => bound(inner).map(Condition::Group),
             Condition::Not(inner) => {
-                Self::extract_metadata_filter(inner).map(|c| Condition::Not(Box::new(c)))
+                Self::metadata_bound(inner, !negated).map(|c| Condition::Not(Box::new(c)))
             }
-            // Keep all other conditions (comparisons, IN, BETWEEN, etc.)
             other => Some(other.clone()),
         }
     }

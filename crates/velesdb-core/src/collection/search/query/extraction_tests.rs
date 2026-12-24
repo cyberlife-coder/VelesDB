@@ -190,6 +190,38 @@ fn test_extract_metadata_filter_not_similarity_returns_none() {
     assert!(result.is_none());
 }
 
+/// What is left bounds the condition from above, so under a `NOT` it bounds
+/// the negated one from below: there an `AND` needs both sides and an `OR`
+/// keeps either, and a second `NOT` turns the rule back.
+#[test]
+fn test_extract_metadata_filter_reads_a_negated_side_the_other_way() {
+    let (k, g) = (|| make_comparison("k", 3), make_graph_match);
+    for engine in [g(), make_match("body", "x"), make_similarity("v", 0.5)] {
+        let e = || engine.clone();
+        for (condition, left) in [
+            (not(and(k(), e())), None),
+            (not(and(e(), k())), None),
+            (not(or(k(), e())), Some(not(k()))),
+            (not(or(e(), k())), Some(not(k()))),
+            (not(and(k(), k())), Some(not(and(k(), k())))),
+            (not(or(k(), k())), Some(not(or(k(), k())))),
+            (not(group(and(k(), e()))), None),
+            (not(not(and(k(), e()))), Some(not(not(k())))),
+            (not(not(or(k(), e()))), None),
+            (not(and(k(), not(or(k(), e())))), None),
+            (not(or(e(), not(and(k(), e())))), Some(not(not(k())))),
+            (and(k(), not(and(k(), e()))), Some(k())),
+            (or(k(), not(and(k(), e()))), None),
+        ] {
+            assert_eq!(
+                Collection::extract_metadata_filter(&condition),
+                left,
+                "{condition:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_extract_metadata_filter_removes_graph_match() {
     let cond = make_graph_match();

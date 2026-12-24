@@ -61,6 +61,15 @@ impl OrderedAnchors {
     }
 }
 
+/// Whether `cond` holds a graph predicate under `OR` or `NOT` beside the
+/// required ones: a row within the anchors may still fail it, so a fetch
+/// within them keeps the over-fetch window until the `WHERE` is evaluated.
+pub(super) fn has_residual_graph_predicate(cond: &Condition) -> bool {
+    let mut all = Vec::new();
+    Collection::collect_graph_match_predicates(cond, &mut all);
+    collect_required_graph_predicates(cond).len() < all.len()
+}
+
 /// Collects graph predicates that are AND-required by `cond`: every result
 /// row must satisfy them. Predicates under `Or`/`Not` are skipped (a row may
 /// match without them).

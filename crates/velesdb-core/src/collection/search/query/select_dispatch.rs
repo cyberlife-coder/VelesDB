@@ -398,7 +398,11 @@ impl Collection {
                 vector,
                 &anchor_ids,
                 extracted.filter_condition.as_ref(),
-                limit,
+                if super::graph_prefilter::has_residual_graph_predicate(cond) {
+                    main_select_execution_limit(extracted, limit)
+                } else {
+                    limit
+                },
                 search_opts,
             )?,
             None => self.fetch_anchor_candidates(

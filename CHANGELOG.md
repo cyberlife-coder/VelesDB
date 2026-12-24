@@ -3715,6 +3715,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the index serves an `ORDER BY` whose WHERE a row filter evaluates whole, and
   any other statement answers as it does without the index.
 
+- **A `NOT` around a graph, vector or text predicate keeps every row it holds
+  for** (core, every surface, 2026-12-24). The metadata conditions of a WHERE
+  narrow the rows a search or a scan reads, and were taken out of a `NOT` as
+  out of an `AND`: `NOT (k = 3 AND MATCH (d)-[:R]->(x))` read the rows of
+  `NOT (k = 3)` alone, and lost those with `k = 3` that start no pattern, from
+  a plain SELECT, a `NEAR`, a `SPARSE_NEAR`, a `NEAR_FUSED` and a JOIN, while
+  `COUNT(*)` counted them. After: a condition under a `NOT` narrows the read
+  only when no row the WHERE holds for is left out, so
+  `NOT (k = 3 OR MATCH …)` still reads the rows of `NOT (k = 3)`.
+
+- **A `NEAR` or a `SPARSE_NEAR` within a graph pattern returns its `LIMIT`
+  when another pattern stands under `NOT` or `OR`** (core, every surface,
+  2026-12-24). `vector NEAR $v AND MATCH (d)-[:S]->(x) AND NOT MATCH
+  (d)-[:R]->(y) LIMIT 2` read the two nearest rows of the first pattern, then
+  dropped those the second one excludes: a short page, or an empty one, while
+  rows matched. After: it reads the over-fetch window the other shapes with a
+  pattern under `NOT` or `OR` read (`docs/VELESQL_SPEC.md`, over-fetch window).
+
 - **A graph predicate beside a `NEAR_FUSED` filters its rows** (core, every
   surface, 2026-12-24). `vector NEAR_FUSED [$a, $b] AND MATCH (d)-[:R]->(x)`
   returned the fused rows whether or not they start the pattern: the fusion

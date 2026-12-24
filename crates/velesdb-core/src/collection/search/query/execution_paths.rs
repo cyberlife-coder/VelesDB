@@ -268,7 +268,7 @@ impl Collection {
         let Some(metadata_cond) = Self::extract_metadata_filter(cond) else {
             return Ok(self.execute_scan_query(&empty_filter(), execution_limit, None));
         };
-        Ok(self.dispatch_metadata_filter(cond, &metadata_cond, execution_limit))
+        Ok(self.dispatch_metadata_filter(&metadata_cond, execution_limit))
     }
 
     /// The text `MATCH` conjunct of `cond` ranks the rows by BM25, and the
@@ -300,7 +300,6 @@ impl Collection {
     /// Extracted from `dispatch_metadata_only` to keep cyclomatic complexity ≤ 8.
     fn dispatch_metadata_filter(
         &self,
-        cond: &crate::velesql::Condition,
         metadata_cond: &crate::velesql::Condition,
         execution_limit: usize,
     ) -> Vec<SearchResult> {
@@ -332,7 +331,7 @@ impl Collection {
         // Try BM25 text search for LIKE conditions before falling back to full scan.
         // When a LIKE pattern contains a word-like substring (e.g. `%google%`),
         // BM25 can narrow candidates significantly faster than a sequential scan.
-        if let Some(like_results) = self.try_like_via_text_index(cond, execution_limit) {
+        if let Some(like_results) = self.try_like_via_text_index(metadata_cond, execution_limit) {
             return like_results;
         }
 
