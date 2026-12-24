@@ -97,8 +97,9 @@ of the one it replaces — where the process may not give it that group, the
 group it has gets no right that others have not — and `0666` less the umask
 when it replaces none; an access control list is not kept. A link is
 replaced by a file, and what it led to is left. A temporary file a crash
-left is never read, and the next open of the collection removes it: one
-whose name is that of a file above, no other.
+left is never read, and the next open of the collection by its database,
+which holds `velesdb.lock`, removes it: one whose name is that of a file
+above, no other.
 
 ## Configuration File (config.json)
 

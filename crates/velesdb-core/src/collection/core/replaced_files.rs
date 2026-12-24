@@ -36,7 +36,9 @@ pub(crate) fn is_replaced(name: &str) -> bool {
 }
 
 /// Removes the temporary files a crash left in the collection directory
-/// `dir`, for the open of the collection.
-pub(super) fn sweep_temporaries(dir: &Path) {
+/// `dir`. For the database's open of the collection, which holds
+/// `velesdb.lock`: without it another process may be writing one, which
+/// only its own process knows of.
+pub(crate) fn sweep_temporaries(dir: &Path) {
     crate::storage::temporary_files::sweep(dir, is_replaced);
 }

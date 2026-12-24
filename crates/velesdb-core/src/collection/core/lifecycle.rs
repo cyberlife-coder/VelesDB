@@ -386,7 +386,6 @@ impl Collection {
         let mut config = super::recovery::load_config(&path)?;
 
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
-        super::replaced_files::sweep_temporaries(&path);
         let index = Self::load_or_create_hnsw(&path, &config)?;
         // Issue #389: try snapshot + WAL first, fall back to payload
         // rebuild if no snapshot exists (backward-compat).

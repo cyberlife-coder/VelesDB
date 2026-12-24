@@ -158,3 +158,18 @@ fn an_open_removes_what_a_crash_left_of_a_replacement() {
     }
     assert!(named_as_ours.exists(), "nor is a directory");
 }
+
+/// An open by path holds no `velesdb.lock`: a file another process may be
+/// writing is left to it.
+#[test]
+fn an_open_by_path_removes_no_temporary_file() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let (db, v, path) = collection(dir.path());
+    drop((v, db));
+    let written = path.join("vectors.idx.tmp.a1B2c3");
+    std::fs::write(&written, b"being written").expect("test: write");
+
+    drop(crate::collection::Collection::open(path).expect("an open by path"));
+
+    assert!(written.exists(), "another process's");
+}

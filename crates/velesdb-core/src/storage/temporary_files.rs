@@ -4,7 +4,8 @@
 //! A replacement of `<name>` is written beside it in
 //! `<name>.tmp.<6 random characters>`, then renamed over it. A process that
 //! stops in between leaves the temporary file, which nothing reads again:
-//! the next open of the directory removes it ([`sweep`]).
+//! the next open of the directory by a database, which has the directory to
+//! itself, removes it ([`sweep`]).
 //!
 //! # The mode
 //!

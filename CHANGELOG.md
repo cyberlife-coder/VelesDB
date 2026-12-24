@@ -3256,8 +3256,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one on the directory, which every new file takes. The snapshots of an
   existing collection therefore stay `0600` until their mode is changed. A
   process stopped while it wrote one left `<file>.tmp.<6 characters>`
-  beside it for ever; the next open of the collection removes those of its
-  own files, and no other.
+  beside it for ever, as 8.2.0 did; the next `Database::open` removes those
+  of a collection's own files, and no other. `Collection::open` by path,
+  which does not hold the database's lock, removes none: another process may
+  be writing one.
 
 - **An edge removal that failed is no longer answered as "no such edge"**
   (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge

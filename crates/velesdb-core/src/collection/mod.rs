@@ -99,6 +99,8 @@ mod write_gate_tests;
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::replaced_files::is_replaced;
 #[cfg(feature = "persistence")]
+pub(crate) use self::core::replaced_files::sweep_temporaries;
+#[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]
 pub use collection_config::{CollectionConfig, CURRENT_SCHEMA_VERSION};
