@@ -650,14 +650,27 @@ An entry starts where a whole entry of the WAL can be read: an edge, a text,
 or a sparse vector, by its length, its opcode and a content of exactly that
 length; the removal of an id, which has only its length and its opcode to be
 told by, when such an entry, a frame with its CRC, or the end of the file
-follows it, entry by entry. No bytes of an edge are read as an entry: it is
+follows it, entry by entry. Where the frame searched is not whole itself, or
+is followed by bytes no entry and no tear begins with, another tear behind
+the removal is enough: a removal between two tears is applied. No bytes of an edge are read as an entry: it is
 JSON, which holds no byte below `0x20`, and every length and opcode has one.
 Those of a sparse vector would have to agree on 72 bits: a length, an opcode
-and a count that says the same as the length. A text may hold any bytes, so nothing is resumed in a `bm25.wal`: one
-with a torn frame before an entry is kept beside, emptied, and the index
-rebuilt from the payload store, whose texts it holds. An entry torn halfway
-is never shown, where 8.2.0 could read one completed by the bytes of the entry
-behind it (a sparse row with weights nobody gave it).
+and a count that says the same as the length. A text may hold any bytes, so
+nothing is resumed in a `bm25.wal`: one with a torn frame before an entry is
+kept beside, emptied, and the index rebuilt from the payload store, whose
+texts it holds.
+
+An open decides what it reads before it applies any of it, and decides again
+on the bytes it keeps until it reads them whole: the next open finds those
+bytes in the file, and shows the same.
+
+An entry torn halfway is not shown where the bytes tell, and an edge or a
+sparse vector that is whole behind a tear always is. Without a CRC, two
+things cannot be told: a torn removal or sparse row that the bytes behind it
+make whole, to a length and a count that agree and with nothing impossible
+behind them, is read as it then is, and what completes it — a removal, or
+torn bytes — is not; and a sparse row torn between two pairs is a row (next
+paragraph).
 
 A sparse WAL of 8.2.0 or earlier can hold one more kind of frame: an upsert
 that declares, in its length and in its count, more pairs than it holds,

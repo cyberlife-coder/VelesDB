@@ -286,14 +286,12 @@ pub(crate) enum Replay {
 /// Returns [`Error::Index`] if the WAL file exists but cannot be read, or if
 /// what is taken out could not be kept.
 pub(crate) fn wal_replay(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<Replay> {
-    let data = match std::fs::read(wal_path) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replay::Named(vec![])),
-        Err(e) => return Err(Error::Index(format!("BM25 WAL read: {e}"))),
+    let Some(data) = read_log(wal_path)? else {
+        return Ok(Replay::Named(Vec::new()));
     };
     let mut named = NamedIds(Vec::new());
     let why = match wal_framing::replay_frames(&data, 0, CTX, &mut named) {
-        Ok(replayed) if replayed.torn.is_empty() => {
+        Ok(replayed) if replayed.read_up_to_a_tail(&data) => {
             tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
             return Ok(Replay::Named(named.0));
         }
@@ -304,8 +302,17 @@ pub(crate) fn wal_replay(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<Repl
         "{CTX} {}: {why}; it is set aside whole, and the index rebuilt from the payloads",
         wal_path.display()
     );
-    tail.keep_what_was_read(wal_path, &data, &Replayed::default(), CTX)?;
+    tail.keep_what_was_read(wal_path, &data, &Replayed::nothing_of(&data), CTX)?;
     Ok(Replay::Untrusted)
+}
+
+/// The bytes of the WAL, `None` when it is not there.
+fn read_log(wal_path: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(wal_path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Index(format!("BM25 WAL read: {e}"))),
+    }
 }
 
 /// The ids the entries of a BM25 WAL name.

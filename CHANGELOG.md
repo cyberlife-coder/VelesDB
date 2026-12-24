@@ -125,7 +125,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept beside the file and taken out of it. A `bm25.wal` is not resumed — a
   text may hold any bytes — but its index is rebuilt from the payloads. The
   one thing 8.2.0 showed and this version does not is an entry torn halfway
-  that 8.2.0 completed with the bytes of the one behind it.
+  that 8.2.0 completed with the bytes of the one behind it; an entry of
+  8.2.0 has no CRC, and a few such still read as whole (STORAGE_FORMAT.md,
+  "Torn tail vs mid-stream corruption").
   An entry this version wrote carries a CRC. One of those that is whole and
   is no entry — its CRC fails with another behind it, or it is empty, of an
   unknown opcode or the wrong length, or does not decode — is corruption no

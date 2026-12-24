@@ -132,7 +132,7 @@ fn an_entry_that_holds_its_pairs_is_read_with_all_of_them() {
             let index = SparseInvertedIndex::new();
             let read = replay_frames(&data, 0, "test", &mut SparseEntries { index: &index })
                 .expect("no corruption");
-            assert_eq!((read.entries, read.torn.len()), (entries, 0), "{data:?}");
+            assert_eq!((read.entries, read.aside.len()), (entries, 0), "{data:?}");
             assert_eq!(index.get_all_postings(7).len(), 1, "{data:?}");
         }
     }

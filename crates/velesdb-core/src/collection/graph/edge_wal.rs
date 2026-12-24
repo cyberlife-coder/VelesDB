@@ -58,7 +58,7 @@ use std::path::{Path, PathBuf};
 use crate::collection::graph::{ConcurrentEdgeStore, GraphEdge};
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
-use crate::index::wal_framing::{self, Replayed, WalEntries};
+use crate::index::wal_framing::{self, WalEntries};
 
 /// Error-message context prefix for shared framing helpers.
 const CTX: &str = "Edge WAL";
@@ -234,7 +234,7 @@ pub(crate) fn wal_keep_after(tail: &mut WalTail<'_>, wal_path: &Path, covered: u
 // ---------------------------------------------------------------------------
 
 /// A single decoded WAL mutation.
-enum ReplayOp {
+pub(crate) enum ReplayOp {
     /// An edge was (re)added.
     Add(GraphEdge),
     /// An edge was removed by id.
@@ -243,8 +243,8 @@ enum ReplayOp {
     RemoveNode(u64),
 }
 
-/// Replays the edge WAL against `store`, returning what the replay read;
-/// nothing for a WAL that is not there (a database of before the WAL).
+/// Replays the edge WAL against `store`, returning how many entries it read;
+/// none for a WAL that is not there (a database of before the WAL).
 ///
 /// The replay reads the file by the rule of every WAL of a collection
 /// ([`wal_framing::replay_frames`]), and takes out of it, kept beside it,
@@ -264,21 +264,21 @@ pub(crate) fn wal_replay(
     tail: &mut WalTail<'_>,
     wal_path: &Path,
     store: &ConcurrentEdgeStore,
-) -> Result<Replayed> {
+) -> Result<u64> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replayed::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("Edge WAL read: {e}"))),
     };
     let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut EdgeEntries { store })
         .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
     tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
-    Ok(replayed)
+    Ok(replayed.entries)
 }
 
 /// The entries of an edge WAL, replayed into a store.
-struct EdgeEntries<'s> {
-    store: &'s ConcurrentEdgeStore,
+pub(crate) struct EdgeEntries<'s> {
+    pub(crate) store: &'s ConcurrentEdgeStore,
 }
 
 impl WalEntries for EdgeEntries<'_> {

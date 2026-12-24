@@ -20,7 +20,7 @@ pub(crate) mod persistence_generation;
 #[cfg(feature = "persistence")]
 mod persistence_tests;
 #[cfg(feature = "persistence")]
-mod persistence_unpaired;
+pub(crate) mod persistence_unpaired;
 #[cfg(feature = "persistence")]
 pub(crate) mod persistence_wal;
 

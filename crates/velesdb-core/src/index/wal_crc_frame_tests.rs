@@ -61,7 +61,7 @@ fn a_torn_remove_is_never_read_as_a_remove_of_another_id() {
                 [1],
                 "remove({id}) zeroed from {from}: only the remove before it"
             );
-            assert_eq!(replayed.good_len, 17, "it stops behind it");
+            assert_eq!(replayed.kept.len(), 17, "it stops behind it");
         }
     }
 }
@@ -75,7 +75,7 @@ fn a_frame_cut_short_anywhere_is_a_torn_tail() {
         let (replayed, ids) = replay(&data);
 
         assert_eq!(ids, [1], "cut at {cut}");
-        assert_eq!(replayed.expect("torn").good_len, 17, "cut at {cut}");
+        assert_eq!(replayed.expect("torn").kept.len(), 17, "cut at {cut}");
     }
 }
 
@@ -88,7 +88,7 @@ fn a_remove_of_an_id_ending_in_zero_bytes_is_read() {
     let (replayed, ids) = replay(&data);
 
     assert_eq!(ids, [256, 5, 1 << 32]);
-    assert_eq!(replayed.expect("whole").good_len, data.len());
+    assert_eq!(replayed.expect("whole").kept.len(), data.len());
 }
 
 /// The last frame, whole by its length, whose bytes do not match its CRC
@@ -103,7 +103,7 @@ fn a_last_frame_failing_its_crc_is_a_torn_tail() {
     let (replayed, ids) = replay(&data);
 
     assert_eq!(ids, [1]);
-    assert_eq!(replayed.expect("torn").good_len, 17);
+    assert_eq!(replayed.expect("torn").kept.len(), 17);
 }
 
 /// A frame failing its CRC with a whole frame behind it: no crash leaves
@@ -119,7 +119,7 @@ fn a_frame_failing_its_crc_with_an_entry_behind_it_is_corruption() {
     let refused = replayed.expect_err("corruption");
     assert_eq!(refused.offset, 17, "names the frame");
     assert!(refused.why.contains("CRC"), "{}", refused.why);
-    assert_eq!(ids, [1], "nothing past it is read");
+    assert!(ids.is_empty(), "nothing is applied");
 }
 
 /// A WAL an earlier version wrote is read as it was, and so are the frames
@@ -131,7 +131,7 @@ fn frames_without_a_crc_are_read_before_and_among_frames_with_one() {
     let (replayed, ids) = replay(&data);
 
     assert_eq!(ids, [3, 4, 256, 5]);
-    assert_eq!(replayed.expect("whole").good_len, data.len());
+    assert_eq!(replayed.expect("whole").kept.len(), data.len());
 }
 
 /// An earlier version's torn tail is still read by its rule: a frame that
@@ -145,7 +145,7 @@ fn a_torn_frame_without_a_crc_is_still_a_torn_tail() {
     let (replayed, ids) = replay(&data);
 
     assert_eq!(ids, [1]);
-    assert_eq!(replayed.expect("torn").good_len, 17);
+    assert_eq!(replayed.expect("torn").kept.len(), 17);
 }
 
 #[test]

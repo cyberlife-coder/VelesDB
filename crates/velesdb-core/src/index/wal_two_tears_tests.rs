@@ -1,0 +1,246 @@
+//! A log of 8.2.0 with one tear or two, at every length of the frames torn:
+//! the first open, the second and the third show the same, and what they
+//! show is what every whole entry of the log says.
+//!
+//! What the bytes cannot tell is left out, and named: a torn entry that the
+//! bytes behind it complete is one that is whole ([`Log::completed`]). An
+//! entry that adds something, whole behind the tear, is read even then.
+
+use super::replay_frames;
+use crate::collection::graph::{edge_wal, ConcurrentEdgeStore, GraphEdge};
+use crate::index::sparse::persistence_unpaired::SparseEntries;
+use crate::index::sparse::SparseInvertedIndex;
+
+const ADD: u8 = 1;
+
+/// `body` as 8.2.0 framed it.
+fn legacy(body: &[&[u8]]) -> Vec<u8> {
+    let body = body.concat();
+    let len = u32::try_from(body.len()).expect("test: small");
+    [&len.to_le_bytes()[..], &body].concat()
+}
+
+fn remove(id: u64) -> Vec<u8> {
+    legacy(&[&[2], &id.to_le_bytes()])
+}
+
+fn edge(id: u64) -> Vec<u8> {
+    let edge = GraphEdge::new(id, 1, 2, "X").expect("test: an edge");
+    legacy(&[&[ADD], &serde_json::to_vec(&edge).expect("test: json")])
+}
+
+/// Two pairs: (5, `id`) and (6, -1).
+fn row(id: u8) -> Vec<u8> {
+    let pair = |term: u32, weight: f32| [term.to_le_bytes(), weight.to_le_bytes()].concat();
+    let pairs = [pair(5, f32::from(id)), pair(6, -1.0)].concat();
+    let count = 2_u32.to_le_bytes();
+    legacy(&[&[ADD], &u64::from(id).to_le_bytes(), &count, &pairs])
+}
+
+/// What an open shows of a log, and the bytes it leaves in it.
+type Open = fn(&[u8]) -> (Vec<String>, Vec<u8>);
+
+fn open_edges(data: &[u8]) -> (Vec<String>, Vec<u8>) {
+    let store = ConcurrentEdgeStore::new();
+    let read = replay_frames(
+        data,
+        0,
+        "Test WAL",
+        &mut edge_wal::EdgeEntries { store: &store },
+    );
+    let mut shown: Vec<_> = store
+        .all_edges()
+        .iter()
+        .map(|e| e.id().to_string())
+        .collect();
+    shown.sort();
+    (
+        shown,
+        read.expect("no log of 8.2.0 is corrupt").kept.into_owned(),
+    )
+}
+
+fn open_sparse(data: &[u8]) -> (Vec<String>, Vec<u8>) {
+    let index = SparseInvertedIndex::new();
+    let mut entries = SparseEntries { index: &index };
+    let read = replay_frames(data, 0, "Test WAL", &mut entries);
+    let mut shown = Vec::new();
+    for term in [5, 6] {
+        let postings = index.get_all_postings(term);
+        shown.extend(
+            postings
+                .iter()
+                .map(|p| format!("{term}: {}={}", p.doc_id, p.weight)),
+        );
+    }
+    shown.sort();
+    (
+        shown,
+        read.expect("no log of 8.2.0 is corrupt").kept.into_owned(),
+    )
+}
+
+/// A log: its frames, and where some of them are cut.
+struct Log<'f> {
+    frames: &'f [Vec<u8>],
+    /// The frame, and the bytes left of it, in order.
+    tears: Vec<(usize, usize)>,
+    open: Open,
+}
+
+impl Log<'_> {
+    fn held(&self, frame: usize) -> &[u8] {
+        let torn = self.tears.iter().find(|&&(torn, _)| torn == frame);
+        &self.frames[frame][..torn.map_or(self.frames[frame].len(), |&(_, len)| len)]
+    }
+
+    fn is_whole(&self, frame: usize) -> bool {
+        self.held(frame).len() == self.frames[frame].len()
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let held = (0..self.frames.len()).map(|frame| self.held(frame));
+        held.collect::<Vec<_>>().concat()
+    }
+
+    /// The whole frames, and the rows of whole pairs right before one: the
+    /// same bytes as a row 8.2.0 took with more indices than values.
+    fn acknowledged(&self) -> Vec<u8> {
+        let of = |frame| {
+            let held = self.held(frame);
+            let entry_behind = frame + 1 < self.frames.len() && self.is_whole(frame + 1);
+            let pairs = held.len().checked_sub(17).filter(|pairs| pairs % 8 == 0);
+            match pairs.filter(|_| held[4] == ADD && held[5] != b'{') {
+                _ if self.is_whole(frame) => held.to_vec(),
+                Some(pairs) if entry_behind => {
+                    let count = u32::try_from(pairs / 8).expect("test: small");
+                    legacy(&[&held[4..13], &count.to_le_bytes(), &held[17..]])
+                }
+                _ => Vec::new(),
+            }
+        };
+        (0..self.frames.len()).flat_map(of).collect()
+    }
+
+    /// Whether the bytes behind a torn frame complete it: it reads as an
+    /// entry, or, with those of another torn frame alone, as a row of whole
+    /// pairs.
+    fn completed(&self) -> bool {
+        self.tears.iter().any(|&(torn, held)| {
+            let missing = self.frames[torn].len() - held;
+            held > 4 && (self.reach(torn, missing) || self.ends_a_pair(torn, held))
+        })
+    }
+
+    /// Whether `missing` bytes are behind the frame `torn`, with no whole
+    /// entry that adds something starting in them.
+    fn reach(&self, torn: usize, mut missing: usize) -> bool {
+        for frame in torn + 1..self.frames.len() {
+            if missing == 0 || self.is_whole(frame) && self.held(frame)[4] == ADD {
+                break;
+            }
+            missing = missing.saturating_sub(self.held(frame).len());
+        }
+        missing == 0
+    }
+
+    fn ends_a_pair(&self, torn: usize, held: usize) -> bool {
+        let next = torn + 1;
+        let is_a_row = self.frames[torn][4] == ADD && self.frames[torn][5] != b'{';
+        is_a_row
+            && next < self.frames.len()
+            && !self.is_whole(next)
+            && held >= 17
+            && (held + self.held(next).len() - 17).is_multiple_of(8)
+    }
+
+    /// Opens the log three times. Whether it was one of [`Self::completed`]
+    /// that shows something else than what was acknowledged.
+    fn check(&self) -> bool {
+        let (shown, once) = (self.open)(&self.bytes());
+        let (again, twice) = (self.open)(&once);
+        assert_eq!(
+            (&again, &twice),
+            (&shown, &once),
+            "{:?}: open 2",
+            self.tears
+        );
+        assert_eq!(
+            (self.open)(&twice),
+            (again, twice),
+            "{:?}: open 3",
+            self.tears
+        );
+        let (acknowledged, _) = (self.open)(&self.acknowledged());
+        if shown == acknowledged {
+            return false;
+        }
+        assert!(
+            self.completed(),
+            "{:?}: {shown:?}, not {acknowledged:?}",
+            self.tears
+        );
+        true
+    }
+}
+
+/// Every log of `frames` with one tear and with two.
+fn check_all(frames: &[Vec<u8>], open: Open) {
+    let mut unlike = 0;
+    let mut checked = 0;
+    let cuts = |frame: usize| (1..frames[frame].len()).map(move |len| (frame, len));
+    for first in 0..frames.len() {
+        for one in cuts(first) {
+            let others = (first + 1..frames.len()).flat_map(cuts).map(Some);
+            for two in std::iter::once(None).chain(others) {
+                let tears = std::iter::once(one).chain(two).collect();
+                checked += 1;
+                unlike += usize::from(
+                    Log {
+                        frames,
+                        tears,
+                        open,
+                    }
+                    .check(),
+                );
+            }
+        }
+    }
+    assert!(unlike * 30 < checked, "{unlike} of {checked}");
+}
+
+#[test]
+fn every_open_of_a_torn_edge_log_shows_what_was_acknowledged() {
+    let frames = [edge(1), edge(2), remove(1), edge(3), remove(2), edge(4)];
+    check_all(&frames, open_edges);
+}
+
+#[test]
+fn every_open_of_a_torn_sparse_log_shows_what_was_acknowledged() {
+    let frames = [row(1), row(2), remove(1), row(3), remove(2), row(4)];
+    check_all(&frames, open_sparse);
+}
+
+/// Whole entries that hold the bytes of a removal, then of the beginning of
+/// another entry, before a torn one, or two: they are read, whatever is left
+/// of it but the length that makes the removal end where the data does, or
+/// where an entry that stands out begins.
+#[test]
+fn a_whole_entry_is_not_cut_for_the_removal_its_bytes_hold() {
+    let id_in_an_id = remove(0x0200_0000_0900);
+    let mut held = vec![9, 0, 0, 0, 2, 0, 0, 0x80, 0, 0, 0, 0, 0];
+    held.extend([9, 0, 0, 0, 2, 0, 0, 0x80, 0, 0, 0]);
+    let count = 3_u32.to_le_bytes();
+    let in_the_pairs = legacy(&[&[ADD], &7_u64.to_le_bytes(), &count, &held]);
+    for (whole, torn, open, ends) in [
+        (&id_in_an_id, edge(3), open_edges as Open, 6),
+        (&in_the_pairs, row(3), open_sparse, 2),
+        (&in_the_pairs, remove(3), open_sparse, 2),
+    ] {
+        let tears = (0..5).flat_map(|one| (0..torn.len()).map(move |two| (one, two)));
+        for (one, two) in tears.filter(|&(one, two)| one != ends && one + two != ends) {
+            let (_, kept) = open(&[whole, &torn[..one], &torn[..two]].concat());
+            assert_eq!(&kept, whole, "{one} and {two} bytes behind it");
+        }
+    }
+}

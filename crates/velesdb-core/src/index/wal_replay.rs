@@ -19,11 +19,14 @@
 //!
 //! # Where the next entry starts
 //!
-//! At the first offset that holds a whole entry ([`Search::starts`]). An
-//! entry that adds something is told from other bytes by its own: its
-//! length prefix, its opcode, and a content of exactly that length that
-//! decodes. An entry that removes an id is told by five bytes only, which
-//! another entry can hold; it counts by what is behind it.
+//! At the first offset that holds a whole entry ([`Search`]). An entry that
+//! adds something is told from other bytes by its own: its length prefix,
+//! its opcode, and a content of exactly that length that decodes. An entry
+//! that removes an id is told by five bytes only, which another entry can
+//! hold; it counts by what is behind it ([`Run`]): one that adds something,
+//! or the end of the data, or another tear where the frame searched is not
+//! whole itself, or is one that nothing can follow
+//! ([`Search::is_whole`]).
 //!
 //! A torn frame can also decode, with the entries behind it as its own
 //! bytes. So an entry without a CRC is read only if no other starts within
@@ -32,6 +35,7 @@
 //! a sparse vector would have to agree on 72 bits. A text can, and the BM25
 //! WAL has a remedy of its own (`bm25_persistence_wal`).
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
@@ -46,7 +50,7 @@ mod search;
 
 #[cfg(test)]
 pub(crate) use search::work;
-use search::{declared_at, whole_at, Search, Whole};
+use search::{declared_at, whole_at, Run, Search, Whole};
 
 /// The entries of one WAL: how its replay reads and applies them.
 pub(crate) trait WalEntries {
@@ -84,17 +88,34 @@ pub(crate) trait WalEntries {
     fn apply(&mut self, entry: Self::Entry<'_>);
 }
 
-/// What a replay read of a WAL's bytes.
+/// What a replay made of a WAL's bytes.
 #[must_use = "what the replay could not read is still in the file"]
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Replayed {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Replayed<'a> {
     /// Entries applied.
     pub(crate) entries: u64,
-    /// Where the replay stopped: the end of the last entry it read whole.
-    /// Short of the data's length, the rest is a torn tail.
-    pub(crate) good_len: usize,
-    /// The torn frames before that, each up to the entry behind it.
-    pub(crate) torn: Vec<Range<usize>>,
+    /// The bytes it read, all of them: the next replay reads the same
+    /// entries of them.
+    pub(crate) kept: Cow<'a, [u8]>,
+    /// The bytes it could not read.
+    pub(crate) aside: Vec<u8>,
+}
+
+impl Replayed<'_> {
+    /// `data` set aside whole.
+    pub(crate) fn nothing_of(data: &[u8]) -> Self {
+        Self {
+            entries: 0,
+            kept: Cow::Borrowed(&[]),
+            aside: data.to_vec(),
+        }
+    }
+
+    /// Whether what it could not read of `data` is a torn tail, and no
+    /// torn entry with others behind it.
+    pub(crate) fn read_up_to_a_tail(&self, data: &[u8]) -> bool {
+        data.starts_with(&self.kept)
+    }
 }
 
 /// A frame found in a WAL's bytes, whole by its length.
@@ -161,7 +182,7 @@ fn read_at<'a, W: WalEntries>(
     }
     // One to three bytes of a prefix 8.2.0 left, read with the first bytes
     // of the entry behind them.
-    if let Some(resumes) = search.first_in(pos + 1..pos + 4) {
+    if let Some(resumes) = search.first_in(pos + 1..pos + 4, Run::ToATear) {
         return Read::Torn { resumes };
     }
     let Some(frame) = frame_at(data, pos) else {
@@ -185,13 +206,19 @@ fn read_without_crc<'a, W: WalEntries>(
     search: &mut Search<'a, W>,
 ) -> Read<W::Entry<'a>> {
     let end = declared_at::<W>(data, pos).map_or(data.len(), |declared| declared.end);
-    if let Some(resumes) = search.first_in(pos + 1..end) {
+    let told = search.first_in(pos + 1..end, Run::Told);
+    let to_a_tear = search.first_in(pos + 1..told.unwrap_or(end), Run::ToATear);
+    let within = match to_a_tear {
+        Some(at) if !search.is_whole(pos) => Some(at),
+        _ => told,
+    };
+    if let Some(resumes) = within {
         return up_to::<W>(data, pos, resumes);
     }
     if let Some(Whole { entry, end, .. }) = whole_at::<W>(data, pos) {
         return Read::Entry { entry, end };
     }
-    match search.first_in(end..data.len()) {
+    match search.first_in(end..data.len(), Run::ToATear) {
         Some(resumes) => up_to::<W>(data, pos, resumes),
         None => Read::Tail,
     }
@@ -288,24 +315,65 @@ impl NotAnEntry {
 ///   the entry behind it, or is a torn tail when there is none (module
 ///   documentation).
 ///
+/// Nothing is applied before it is decided what is read. What a replay sets
+/// aside changes what is behind the entries it keeps, and that is what tells
+/// some of them; so it is decided again on the bytes that are kept, until
+/// they are read whole. They are what the open leaves in the file: the next
+/// one reads the same entries.
+///
 /// `STORAGE_FORMAT`, "Torn tail vs mid-stream corruption", states it.
-pub(crate) fn replay_frames<W: WalEntries>(
-    data: &[u8],
+pub(crate) fn replay_frames<'a, W: WalEntries>(
+    data: &'a [u8],
     start: usize,
     context: &str,
     wal: &mut W,
-) -> std::result::Result<Replayed, NotAnEntry> {
-    let mut replayed = Replayed {
-        good_len: start.min(data.len()),
-        ..Replayed::default()
+) -> std::result::Result<Replayed<'a>, NotAnEntry> {
+    let mut kept = Cow::Borrowed(data);
+    let mut aside = Vec::new();
+    loop {
+        let Decided { entries, unread } = decide::<W>(&kept, start, context)?;
+        if unread.is_empty() {
+            let applied = entries.len() as u64;
+            for entry in entries {
+                wal.apply(entry);
+            }
+            return Ok(Replayed {
+                entries: applied,
+                kept,
+                aside,
+            });
+        }
+        drop(entries);
+        let (read, set_aside) = split(&kept, &unread);
+        aside.extend(set_aside);
+        kept = Cow::Owned(read);
+    }
+}
+
+/// What one pass over a WAL's bytes reads of them.
+struct Decided<E> {
+    entries: Vec<E>,
+    /// What is no entry: the torn frames, each up to the entry behind it,
+    /// then the torn tail.
+    unread: Vec<Range<usize>>,
+}
+
+/// One pass of [`replay_frames`], which applies nothing.
+fn decide<'a, W: WalEntries>(
+    data: &'a [u8],
+    start: usize,
+    context: &str,
+) -> std::result::Result<Decided<W::Entry<'a>>, NotAnEntry> {
+    let mut decided = Decided {
+        entries: Vec::new(),
+        unread: Vec::new(),
     };
     let mut search = Search::<W>::of(data);
-    while replayed.good_len < data.len() {
-        let pos = replayed.good_len;
-        replayed.good_len = match read_at(data, pos, &mut search, context) {
+    let mut pos = start;
+    while pos < data.len() {
+        pos = match read_at(data, pos, &mut search, context) {
             Read::Entry { entry, end } => {
-                wal.apply(entry);
-                replayed.entries += 1;
+                decided.entries.push(entry);
                 end
             }
             Read::Torn { resumes } => {
@@ -313,17 +381,18 @@ pub(crate) fn replay_frames<W: WalEntries>(
                     "{context} holds a torn entry of an earlier version at offset {pos}: the \
                      entry behind it, at offset {resumes}, is read"
                 );
-                replayed.torn.push(pos..resumes);
+                decided.unread.push(pos..resumes);
                 resumes
             }
             Read::Tail => {
                 tracing::warn!("{context} cannot be read from offset {pos} on: a torn tail");
-                break;
+                decided.unread.push(pos..data.len());
+                data.len()
             }
             Read::Corrupt(why) => return Err(NotAnEntry { offset: pos, why }),
         };
     }
-    Ok(replayed)
+    Ok(decided)
 }
 
 /// Whether `len` is the length of an entry that holds an id behind its
@@ -365,17 +434,17 @@ impl WalTail<'_> {
         &mut self,
         wal_path: &Path,
         data: &[u8],
-        replayed: &Replayed,
+        replayed: &Replayed<'_>,
         context: &str,
     ) -> Result<()> {
-        if replayed.torn.is_empty() {
-            truncate_torn_tail(wal_path, replayed.good_len, data, context)?;
+        let (read, unreadable) = (&replayed.kept, &replayed.aside);
+        if replayed.read_up_to_a_tail(data) {
+            truncate_torn_tail(wal_path, read.len(), data, context)?;
             self.emptied(wal_path);
             return Ok(());
         }
-        let (read, unreadable) = split(data, replayed);
-        let kept = keep_unreadable(wal_path, &unreadable, context)?;
-        if let Err(error) = crate::storage::atomic_write::atomic_write(wal_path, &read) {
+        let kept = keep_unreadable(wal_path, unreadable, context)?;
+        if let Err(error) = crate::storage::atomic_write::atomic_write(wal_path, read) {
             self.directory_not_synced(wal_path);
             return Err(Error::Index(format!(
                 "{context} holds {} bytes its replay cannot read, kept in {}, and could not be \
@@ -395,17 +464,18 @@ impl WalTail<'_> {
     }
 }
 
-/// `data` in two: what `replayed` read, and what it did not.
-fn split(data: &[u8], replayed: &Replayed) -> (Vec<u8>, Vec<u8>) {
-    let (mut read, mut unreadable) = (Vec::with_capacity(data.len()), Vec::new());
+/// `data` in two: what is outside `unread`, ranges in order, and what is
+/// in them.
+fn split(data: &[u8], unread: &[Range<usize>]) -> (Vec<u8>, Vec<u8>) {
+    let (mut read, mut set_aside) = (Vec::with_capacity(data.len()), Vec::new());
     let mut from = 0;
-    let tail = replayed.good_len..data.len();
-    for torn in replayed.torn.iter().chain([&tail]) {
-        read.extend_from_slice(&data[from..torn.start]);
-        unreadable.extend_from_slice(&data[torn.clone()]);
-        from = torn.end;
+    for gone in unread {
+        read.extend_from_slice(&data[from..gone.start]);
+        set_aside.extend_from_slice(&data[gone.clone()]);
+        from = gone.end;
     }
-    (read, unreadable)
+    read.extend_from_slice(&data[from..]);
+    (read, set_aside)
 }
 
 /// Keeps `unreadable`, bytes of the WAL at `wal_path`, beside it.

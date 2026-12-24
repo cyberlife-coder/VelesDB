@@ -81,11 +81,24 @@ fn read_whole<'a, W: WalEntries>(
     })
 }
 
+/// What the entries that follow one another from an offset on come to: how
+/// much they say for an entry starting there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Run {
+    /// No entry is there, or bytes that are none follow it.
+    Nowhere,
+    /// Entries, then bytes that may be another one, torn.
+    ToATear,
+    /// An entry that no other bytes are, at the offset or behind entries
+    /// that start there; or such entries up to the end of the data.
+    Told,
+}
+
 /// A search through a WAL's bytes. See the module documentation.
 pub(super) struct Search<'a, W> {
     data: &'a [u8],
     /// What the offsets of the runs walked answered.
-    known: FxHashMap<usize, bool>,
+    known: FxHashMap<usize, Run>,
     /// The bytes the search may still read.
     left: usize,
     entries: std::marker::PhantomData<fn() -> W>,
@@ -101,15 +114,18 @@ impl<'a, W: WalEntries> Search<'a, W> {
         }
     }
 
-    /// The first offset of `within` an entry starts at ([`Self::starts`]).
-    pub(super) fn first_in(&mut self, mut within: std::ops::Range<usize>) -> Option<usize> {
-        within.find(|&at| self.starts(at))
+    /// The first offset of `within` whose run comes to `run`, or to more.
+    pub(super) fn first_in(
+        &mut self,
+        mut within: std::ops::Range<usize>,
+        run: Run,
+    ) -> Option<usize> {
+        within.find(|&at| self.run_from(at) >= run)
     }
 
-    /// Whether an entry starts at `at`: one with a CRC, one whose own bytes
-    /// tell it ([`WalEntries::stands_out`]), or one behind which such an
-    /// entry, or the end of the data, follows entry by entry.
-    fn starts(&mut self, at: usize) -> bool {
+    /// What the run of entries from `at` on comes to. An entry with a CRC is
+    /// told, and one whose own bytes tell it ([`WalEntries::stands_out`]).
+    fn run_from(&mut self, at: usize) -> Run {
         let mut pos = at;
         let mut walked = Vec::new();
         let answer = loop {
@@ -117,17 +133,55 @@ impl<'a, W: WalEntries> Search<'a, W> {
                 break known;
             }
             let Some(whole) = self.entry_at(pos) else {
-                break W::opens_overstated(self.data.get(pos..).unwrap_or_default());
+                break self.behind_the_last(pos, !walked.is_empty());
             };
             walked.push(pos);
             if whole.crc || W::stands_out(&whole.entry) || whole.end == self.data.len() {
-                break true;
+                break Run::Told;
             }
             pos = whole.end;
         };
         self.known
             .extend(walked.into_iter().map(|pos| (pos, answer)));
         answer
+    }
+
+    /// What a run comes to that ends at `pos`, where no whole entry is,
+    /// `run` telling whether an entry is before it.
+    fn behind_the_last(&self, pos: usize, run: bool) -> Run {
+        if W::opens_overstated(self.data.get(pos..).unwrap_or_default()) {
+            return Run::Told;
+        }
+        if run && self.may_be_torn(pos) {
+            return Run::ToATear;
+        }
+        Run::Nowhere
+    }
+
+    /// Whether a whole entry is at `pos`, and what is behind it can be behind
+    /// one: the end of the data, another entry, or a torn one. A torn entry
+    /// that the bytes behind it complete ends anywhere in those.
+    pub(super) fn is_whole(&mut self, pos: usize) -> bool {
+        let end = self.entry_at(pos).map(|whole| whole.end);
+        end.is_some_and(|end| self.run_from(end) != Run::Nowhere || self.may_be_torn(end))
+    }
+
+    /// Whether `pos` may be where an entry was torn: an entry may begin
+    /// there, or, a part of its length prefix being all that is left of it,
+    /// another within the four bytes behind it.
+    fn may_be_torn(&self, pos: usize) -> bool {
+        (pos..=pos + 4).any(|at| self.may_begin(at))
+    }
+
+    /// Whether the bytes at `pos` may be the first ones of an entry: a
+    /// length prefix with an opcode it can go with, or fewer.
+    fn may_begin(&self, pos: usize) -> bool {
+        let rest = self.data.get(pos..).unwrap_or_default();
+        rest.split_first_chunk::<4>()
+            .is_none_or(|(prefix, behind)| {
+                let len = (u32::from_le_bytes(*prefix) & !CRC_FRAME) as usize;
+                W::may_be(len, &behind[..behind.len().min(1)])
+            })
     }
 
     /// [`whole_at`] within what the search may read.

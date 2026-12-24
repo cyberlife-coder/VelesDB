@@ -235,8 +235,7 @@ impl Collection {
             &mut self.graph.edge_wal_lock.lock(),
             &wal_path,
             &self.graph.edge_store,
-        )?
-        .entries;
+        )?;
         if replayed > 0 {
             // Refresh the CSR read snapshot so traversals see replayed edges.
             self.graph.edge_store.build_read_snapshot();

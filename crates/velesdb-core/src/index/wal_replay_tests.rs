@@ -36,7 +36,7 @@ impl WalEntries for Removes {
 }
 
 /// What a replay of `data` reads, and the ids of its entries.
-pub(super) fn replay(data: &[u8]) -> (Result<Replayed, NotAnEntry>, Vec<u64>) {
+pub(super) fn replay(data: &[u8]) -> (Result<Replayed<'_>, NotAnEntry>, Vec<u64>) {
     let mut removes = Removes::default();
     let replayed = replay_frames(data, 0, "Test WAL", &mut removes);
     (replayed, removes.0)
@@ -57,8 +57,8 @@ fn assert_torn_after_valid(data: &[u8]) {
     let (replayed, ids) = replay(data);
     let expected = Replayed {
         entries: 1,
-        good_len: VALID.len(),
-        torn: vec![],
+        kept: VALID[..].into(),
+        aside: data[VALID.len()..].to_vec(),
     };
     assert_eq!(replayed, Ok(expected), "stops behind the entry it read");
     assert_eq!(ids.len(), 1);
@@ -113,8 +113,8 @@ fn a_frame_without_a_crc_that_is_no_entry_is_skipped_to_the_entry_behind_it() {
 
     let expected = Replayed {
         entries: 2,
-        good_len: data.len(),
-        torn: std::iter::once(13..26).collect(),
+        kept: [VALID, VALID].concat().into(),
+        aside: no_entry.to_vec(),
     };
     assert_eq!(replayed, Ok(expected));
     assert_eq!(ids.len(), 2);
@@ -122,7 +122,8 @@ fn a_frame_without_a_crc_that_is_no_entry_is_skipped_to_the_entry_behind_it() {
 
 #[test]
 fn a_last_frame_with_its_crc_that_is_no_entry_is_corruption() {
-    let (replayed, _) = replay(&after_valid(&no_entry([1, 1])));
+    let data = after_valid(&no_entry([1, 1]));
+    let (replayed, _) = replay(&data);
     let refused = replayed.expect_err("whole, and no crash left it");
     assert_eq!(refused.offset, VALID.len(), "names the entry");
     assert!(refused.why.contains("not a remove"), "{}", refused.why);
@@ -137,7 +138,7 @@ fn a_frame_with_its_crc_that_is_no_entry_with_an_entry_behind_it_is_corruption()
     let (replayed, ids) = replay(&data);
     let refused = replayed.expect_err("an acknowledged entry may follow it");
     assert_eq!(refused.offset, VALID.len(), "names the entry");
-    assert_eq!(ids.len(), 1, "nothing past it is read");
+    assert_eq!(ids.len(), 0, "nothing is applied");
 }
 
 /// Zero bytes after a whole entry that is no entry and does not end in
@@ -156,6 +157,6 @@ fn zeros_behind_a_whole_frame_that_is_no_entry_do_not_make_it_a_tail() {
 fn a_valid_last_entry_ending_in_zeros_is_read() {
     let data = after_valid(&[9, 0, 0, 0, 0x02, 1, 0, 0, 0, 0, 0, 0, 0]);
     let (replayed, ids) = replay(&data);
-    assert_eq!(replayed.expect("valid").good_len, data.len());
+    assert_eq!(replayed.expect("valid").kept, data);
     assert_eq!(ids.len(), 2);
 }

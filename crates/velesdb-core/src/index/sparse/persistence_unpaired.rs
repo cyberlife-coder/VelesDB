@@ -25,14 +25,14 @@ const UPSERT_LENGTH: usize = 1 + 8 + 4;
 const PAIR: usize = 4 + 4;
 
 /// An entry of a sparse WAL.
-pub(super) enum SparseOp {
+pub(crate) enum SparseOp {
     Upsert { id: u64, vector: SparseVector },
     Delete { id: u64 },
 }
 
 /// The entries of a sparse WAL, replayed into an index.
-pub(super) struct SparseEntries<'i> {
-    pub(super) index: &'i SparseInvertedIndex,
+pub(crate) struct SparseEntries<'i> {
+    pub(crate) index: &'i SparseInvertedIndex,
 }
 
 impl WalEntries for SparseEntries<'_> {

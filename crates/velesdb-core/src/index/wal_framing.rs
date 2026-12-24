@@ -672,6 +672,10 @@ mod wal_framing_tests;
 mod wal_replay_tests;
 
 #[cfg(test)]
+#[path = "wal_two_tears_tests.rs"]
+mod wal_two_tears_tests;
+
+#[cfg(test)]
 #[path = "wal_work_tests.rs"]
 mod wal_work_tests;
 
