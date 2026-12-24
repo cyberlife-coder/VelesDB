@@ -98,16 +98,7 @@ pub(crate) fn ensure_match_runnable(clause: &MatchClause) -> Result<()> {
 }
 
 fn check_statement(query: &Query, depth: u32) -> Result<()> {
-    for site in query.read_sites() {
-        if let ReadSite::Subquery {
-            subquery,
-            nested: false,
-            ..
-        } = site
-        {
-            check_subquery(subquery, depth)?;
-        }
-    }
+    check_subqueries(query, depth)?;
     let binds_let = !query.let_bindings.is_empty();
     if let Some(clause) = &query.match_clause {
         return check_match(clause, binds_let);
@@ -125,6 +116,22 @@ fn check_statement(query: &Query, depth: u32) -> Result<()> {
         // The ORDER BY after an operand names the first one's columns.
         check_sorted_vectors(&query.select, select.order_by.as_deref())
     })
+}
+
+/// Asks [`check_subquery`] about each scalar subquery `query` holds, one
+/// inside another left to it.
+fn check_subqueries(query: &Query, depth: u32) -> Result<()> {
+    for site in query.read_sites() {
+        if let ReadSite::Subquery {
+            subquery,
+            nested: false,
+            ..
+        } = site
+        {
+            check_subquery(subquery, depth)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a scalar subquery that can answer no scalar: one nested past
@@ -175,6 +182,17 @@ fn refuse(message: &str) -> Result<()> {
 fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
     check_joined_vectors(select)?;
     check_sorted_vectors(select, select.order_by.as_deref())?;
+    check_search(select, binds_let)?;
+    for join in &select.joins {
+        if JoinKeys::of(join).is_none() {
+            return Err(Error::join_without_key(&join.table));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses the search of `select` ([`searched_where`]) no engine runs.
+fn check_search(select: &SelectStatement, binds_let: bool) -> Result<()> {
     let searched = searched_where(select)?;
     if let Some(condition) = &searched {
         validate_vector_predicates(condition)?;
@@ -185,11 +203,6 @@ fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
     // The validator read the whole WHERE; a JOIN's base read scores by its
     // own part only.
     QueryValidator::validate_similarity_context(select, searched.as_ref())?;
-    for join in &select.joins {
-        if JoinKeys::of(join).is_none() {
-            return Err(Error::join_without_key(&join.table));
-        }
-    }
     Ok(())
 }
 
