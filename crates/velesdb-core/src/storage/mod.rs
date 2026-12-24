@@ -20,6 +20,8 @@ pub mod async_ops;
 pub(crate) mod atomic_write;
 mod change_log;
 mod compaction;
+#[cfg(target_os = "linux")]
+mod fallocate;
 mod guard;
 mod histogram;
 #[cfg(test)]

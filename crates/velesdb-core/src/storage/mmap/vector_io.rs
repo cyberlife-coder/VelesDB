@@ -210,13 +210,10 @@ impl MmapStorage {
             .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
         self.write_vectors_to_mmap(&held, vector_size, &FxHashMap::default())?;
         let logged = self.take_off_the_log(&held, &new, written);
+        // Punched even where the log refused the undoing: the entry it then
+        // still holds has the whole vector, and a replay writes it again.
         for id in new {
-            if logged.is_ok() {
-                self.remove_from_index_and_punch(id);
-            } else {
-                // Not punched: no entry on the disk says it is deleted.
-                self.index.remove(id);
-            }
+            self.remove_from_index_and_punch(id);
         }
         logged
     }
@@ -363,7 +360,8 @@ impl MmapStorage {
     /// Removes `id` from the index and hole-punches its data region.
     ///
     /// Callers MUST have made the corresponding WAL delete entry durable (per
-    /// their durability mode) before calling — the hole-punch is destructive (see the #898 note in [`Self::delete_batch`]).
+    /// their durability mode) before calling, or know the vector to be in the
+    /// WAL ([`Self::put_back`]) — the hole-punch is destructive (see the #898 note in [`Self::delete_batch`]).
     fn remove_from_index_and_punch(&self, id: u64) {
         // Get offset before removing from index (for hole-punch).
         // EPIC-033/US-004: Use sharded index for reduced contention.

@@ -81,7 +81,7 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 #[cfg(target_os = "linux")]
 fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-    match fallocate(file, mode, offset, len) {
+    match super::fallocate::fallocate(file, mode, offset, len) {
         Ok(()) => Ok(true), // Disk space reclaimed
         // EOPNOTSUPP means filesystem doesn't support hole punching: fall
         // back to zeroing.
@@ -105,14 +105,18 @@ fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 #[cfg(target_os = "linux")]
 pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<()> {
     let full = |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
-    match fallocate(file, libc::FALLOC_FL_KEEP_SIZE, offset, len) {
+    match super::fallocate::fallocate(file, libc::FALLOC_FL_KEEP_SIZE, offset, len) {
         Err(e) if full(&e) => Err(e),
         _ => Ok(()),
     }
 }
 
-/// Makes the new `file` `len` bytes long, on blocks the disk gave it for the
-/// first `written` ones. Refused, it is empty: the disk is full.
+/// Makes the new `file` `len` bytes long, with blocks from the disk for the
+/// first `written` bytes.
+///
+/// # Errors
+///
+/// The refusal of a full disk: the file is then empty.
 fn make_room(file: &File, len: u64, written: u64) -> io::Result<()> {
     file.set_len(len)?;
     #[cfg(target_os = "linux")]
@@ -123,38 +127,6 @@ fn make_room(file: &File, len: u64, written: u64) -> io::Result<()> {
     #[cfg(not(target_os = "linux"))]
     let _ = written;
     Ok(())
-}
-
-/// `fallocate(2)` on the `len` bytes of `file` from `offset`.
-#[cfg(target_os = "linux")]
-fn fallocate(file: &File, mode: i32, offset: u64, len: u64) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-
-    let fd = file.as_raw_fd();
-    let offset_off_t = libc::off_t::try_from(offset).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "offset does not fit in libc::off_t",
-        )
-    })?;
-    let len_off_t = libc::off_t::try_from(len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "len does not fit in libc::off_t",
-        )
-    })?;
-
-    // SAFETY: `libc::fallocate` requires a valid fd and offsets.
-    // - Condition 1: `fd` comes from `file.as_raw_fd()` on an open file handle.
-    // - Condition 2: `offset`/`len` are caller-provided ranges for the same file.
-    // SAFETY: Hole punching and block reservation are only exposed through this syscall on Linux.
-    let ret = unsafe { libc::fallocate(fd, mode, offset_off_t, len_off_t) };
-
-    if ret == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 /// Windows implementation using FSCTL_SET_ZERO_DATA.
