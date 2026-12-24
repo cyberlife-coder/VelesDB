@@ -51,6 +51,16 @@ exits unexpectedly, `BackpressureError::DrainTaskDead` is returned;
 Dropping points silently is never done for you: backpressure is always
 surfaced as an error value.
 
+## When the stream ends
+
+The stream does not keep its collection open. Deleting the collection stops
+it: `stream_insert` on a handle kept meanwhile returns
+`BackpressureError::CollectionDropped`, and the points still queued are
+refused, and logged with their number. When the last handle on the
+collection is dropped, the drain writes the points the channel holds, then
+ends; nothing waits for it, and a runtime that is shut down first loses
+them.
+
 ## When a streamed point is searchable
 
 A point is searchable once its micro-batch is flushed — after `batch_size`

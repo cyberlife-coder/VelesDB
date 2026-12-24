@@ -95,6 +95,8 @@ mod refused_delete_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod stats_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod stream_release_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod tombstone_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod training_tests;

@@ -560,8 +560,9 @@ impl Database {
     /// delete that is refused has changed nothing: the writes that waited
     /// run, and nothing was closed, unregistered or purged. One that is
     /// committed ends the directory's life (`wal_appender::forget_dir_after`):
-    /// every handle kept on it is refused from then on. The registered
-    /// handle is then dropped, which closes its files unless another keeps
+    /// every handle kept on it is refused from then on. The collection's
+    /// stream is then stopped, which gives back the handle its task holds,
+    /// and the registered handle dropped, which closes its files unless another keeps
     /// them open, and what is left of the directory removed; what cannot be
     /// is logged, and removed by the next open or create of the name.
     ///
@@ -591,6 +592,7 @@ impl Database {
         super::open_hooks::reached(super::open_hooks::At::Unregistering);
         let closed = self.remove_from_all_registries(name);
         let callback = closed.as_ref().and_then(Collection::auto_reindex_manager);
+        closed.iter().for_each(Collection::stop_streaming);
         drop(closed);
         self.open_dirs.release(name);
         #[cfg(test)]

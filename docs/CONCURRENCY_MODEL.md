@@ -1010,10 +1010,14 @@ unregistered, bumped and purged nothing, the life goes on, and the writes
 that waited run. Windows renames no directory while a file in it is open
 or mapped, so there the delete is committed inside the directory, by the
 rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
-After the commit the delete unregisters the collection, drops the handle
-the registry held, with no registry locked, and removes what is left; a
-file another handle keeps open is left to the next create of the name or
-the next open. Between the commit and the unregistering a getter still
+After the commit the delete unregisters the collection, stops its stream,
+drops the handle the registry held, with no registry locked, and removes
+what is left; a file another handle keeps open is left to the next create
+of the name or the next open. A stream's drain task is no such handle: it
+writes through a slot the delete empties (`StreamIngester::let_go`), since
+a task ends only when its runtime runs it, and the points it still holds
+are refused and logged. The handle in the slot has no stream of its own, so
+the task and the collection do not keep each other. Between the commit and the unregistering a getter still
 answers the registered handle, whose writes are refused. A write that
 entered before the delete completes; every write through the handle after it is refused,
 `Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`

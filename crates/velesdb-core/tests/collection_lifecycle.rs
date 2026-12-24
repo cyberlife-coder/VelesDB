@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use serde_json::json;
+use velesdb_core::collection::streaming::StreamingConfig;
 use velesdb_core::{AnyCollection, Database, DistanceMetric, Error, GraphSchema, Point};
 
 const KINDS: [&str; 3] = ["vector", "graph", "metadata"];
@@ -140,5 +141,36 @@ fn an_open_removes_what_a_handle_kept() {
         let db = Database::open(dir.path()).expect("the next open");
         assert_deleted(&db, kind);
         assert_eq!(left_in(dir.path()), [""; 0], "{kind}");
+    }
+}
+
+/// A stream enabled on the collection does not keep it: the delete stops
+/// the stream and closes the files, whatever its task did meanwhile, and
+/// the name is free at once.
+#[test]
+fn a_collection_with_a_stream_is_deleted_and_created_again() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let _entered = runtime.enter();
+    let dir = tempfile::tempdir().expect("a directory");
+    let db = Database::open(dir.path()).expect("the database");
+    for round in 0..2 {
+        create(&db, "vector");
+        let streamed = db.get_vector_collection("c").expect("registered");
+        write(&collection(&db), 1).expect("a write");
+        streamed
+            .enable_streaming(StreamingConfig::default())
+            .expect("a stream");
+        for id in 2..5 {
+            let point = Point::new(id, vec![1.0; 4], None);
+            streamed.stream_insert(point).expect("queued");
+        }
+        drop(streamed);
+
+        db.delete_collection("c").expect("the delete");
+        assert_deleted(&db, "vector");
+        assert_eq!(left_in(dir.path()), [""; 0], "round {round}");
     }
 }

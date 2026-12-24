@@ -3123,12 +3123,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection's directory cannot be renamed, the delete is committed by
   renaming its `config.json` to `.velesdb-deleted` in it, and the files are
   removed once the database has closed them. A file another handle keeps
-  open — a variable that holds the collection, a query in progress, an
-  enabled stream — stays, under a directory that is no collection, 8.2.0
+  open — a variable that holds the collection, a query in progress, a
+  stream's batch being written — stays, under a directory that is no collection, 8.2.0
   included: the next create of the name removes it, or is refused with
   `VELES-039` (REST 409) while the handle is there, and the next open of the
   database removes it. When neither rename is possible the delete fails, and
   the collection, its caches, indexes and limits are as they were.
+
+- **A stream does not keep its collection open** (core, REST server,
+  Python, mobile, Tauri, 2026-12-24). Before: `enable_streaming` gave the
+  background task a handle on the collection, which held the task: neither
+  was ever let go. A deleted collection's files stayed open and mapped, and
+  their disk space used, until the process ended, and so did those of a
+  collection whose database was closed. After: a delete stops the stream
+  and closes the files; the points still queued are refused, and logged with
+  their number. When the last handle is dropped without a delete, the task
+  writes the points it holds, then ends.
 
 - **An edge removal that failed is no longer answered as "no such edge"**
   (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge

@@ -442,8 +442,9 @@ impl Error {
                 dir.display()
             ),
             refused: "the create is refused. A handle kept on the deleted collection — a \
-                      variable, a query in progress, a stream — keeps its files open: drop it \
-                      and create again. The next open of the database removes them too"
+                      variable, a query or a stream's batch in progress — keeps its files \
+                      open: drop it and create again. The next open of the database removes \
+                      them too"
                 .to_string(),
         }
     }

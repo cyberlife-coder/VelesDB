@@ -668,7 +668,9 @@ impl VectorCollection {
     /// [`stream_insert`](Self::stream_insert) or [`stream_insert_batch`](Self::stream_insert_batch).
     ///
     /// Calling this when streaming is already active replaces the existing
-    /// ingester (the old drain task is aborted via `Drop`).
+    /// ingester (the old drain task is aborted, and the points it holds are
+    /// lost). A stream does not keep its collection: a delete stops it, and
+    /// reports the points it still holds refused in the log.
     ///
     /// # Errors
     ///

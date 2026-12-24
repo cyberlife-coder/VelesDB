@@ -3,6 +3,7 @@
 use crate::collection::types::Collection;
 use crate::point::Point;
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -152,28 +153,57 @@ pub enum BackpressureError {
 ///
 /// # Shutdown
 ///
-/// Call [`shutdown`](Self::shutdown) to gracefully drain remaining points.
-/// If dropped without shutdown, the drain task is aborted (points in the
-/// channel may be lost).
+/// Call [`shutdown`](Self::shutdown) to drain the remaining points and wait
+/// for it. Dropped without it — with the last handle on the collection —
+/// the drain task writes the points the channel holds, then ends: nothing
+/// waits for it, and a runtime that stops first loses them.
 pub struct StreamIngester {
     sender: mpsc::Sender<Point>,
     config: StreamingConfig,
-    drain_handle: Option<tokio::task::JoinHandle<()>>,
+    drain_handle: tokio::task::JoinHandle<()>,
     shutdown: Arc<Notify>,
+    drained: Arc<Drained>,
+}
+
+/// The collection a drain task writes to, until a delete takes it back.
+///
+/// The task does not hold the collection itself: a task ends when its
+/// runtime runs it, and a delete has to close the collection's files before
+/// it returns — Windows removes no file that is mapped. The lock is a leaf:
+/// held to clone the handle, or to take it, never across a write.
+struct Drained {
+    name: String,
+    collection: Mutex<Option<Collection>>,
+}
+
+impl Drained {
+    /// Writes `points`, as an upsert does; refused once the collection was
+    /// taken back.
+    fn upsert(&self, points: Vec<Point>) -> crate::error::Result<()> {
+        let collection = self.collection.lock().clone();
+        collection
+            .ok_or_else(|| crate::error::Error::CollectionDropped(self.name.clone()))?
+            .upsert(points)
+    }
 }
 
 impl StreamIngester {
     /// Creates a new streaming ingester for the given collection.
     ///
     /// Spawns a background drain task that accumulates points and flushes
-    /// micro-batches via `Collection::upsert`.
+    /// micro-batches via `Collection::upsert`. `collection` must not hold
+    /// the ingester: the two would keep each other for ever.
     #[must_use]
     pub(crate) fn new(collection: Collection, config: StreamingConfig) -> Self {
         let (tx, rx) = mpsc::channel(config.buffer_size);
         let shutdown = Arc::new(Notify::new());
+        let drained = Arc::new(Drained {
+            name: collection.config().name,
+            collection: Mutex::new(Some(collection)),
+        });
 
         let drain_handle = tokio::spawn(drain_loop(
-            collection,
+            Arc::clone(&drained),
             rx,
             config.batch_size,
             config.flush_interval_ms,
@@ -183,8 +213,9 @@ impl StreamIngester {
         Self {
             sender: tx,
             config,
-            drain_handle: Some(drain_handle),
+            drain_handle,
             shutdown,
+            drained,
         }
     }
 
@@ -242,22 +273,26 @@ impl StreamIngester {
     /// Gracefully shuts down the ingester, flushing any remaining buffered points.
     ///
     /// This notifies the drain loop to exit and awaits its completion.
-    pub async fn shutdown(mut self) {
+    pub async fn shutdown(self) {
         self.shutdown.notify_one();
-        if let Some(handle) = self.drain_handle.take() {
-            // Ignore JoinError — the drain loop should not panic.
-            let _ = handle.await;
-        }
+        // Ignore JoinError — the drain loop should not panic.
+        let _ = self.drain_handle.await;
     }
-}
 
-impl Drop for StreamIngester {
-    fn drop(&mut self) {
-        // Abort the drain task to prevent orphaned background tasks.
-        // For graceful shutdown with flush, call `shutdown()` before dropping.
-        if let Some(handle) = self.drain_handle.take() {
-            handle.abort();
-        }
+    /// Takes the collection back from the drain task, for its delete: the
+    /// task reports the points it still holds refused, and ends. A batch
+    /// being written keeps the collection until its write, which the delete
+    /// refuses or waited for, returns.
+    pub(crate) fn let_go(self) {
+        let collection = self.drained.collection.lock().take();
+        drop(collection);
+    }
+
+    /// Stops the drain task where it is, for the ingester that replaces
+    /// this one: the points it still holds are lost.
+    pub(crate) fn abort(self) {
+        self.drain_handle.abort();
+        self.let_go();
     }
 }
 
@@ -271,7 +306,7 @@ impl Drop for StreamIngester {
 // what the actual logic warrants. Each branch delegates to a helper function.
 #[allow(clippy::cognitive_complexity)]
 async fn drain_loop(
-    collection: Collection,
+    collection: Arc<Drained>,
     mut rx: mpsc::Receiver<Point>,
     batch_size: usize,
     flush_interval_ms: u64,
@@ -314,7 +349,7 @@ async fn drain_loop(
 /// Flushes at `batch_size` boundaries to bound memory usage, then
 /// flushes any remaining partial batch.
 async fn drain_on_shutdown(
-    collection: &Collection,
+    collection: &Arc<Drained>,
     rx: &mut mpsc::Receiver<Point>,
     batch: &mut Vec<Point>,
     batch_size: usize,
@@ -329,7 +364,7 @@ async fn drain_on_shutdown(
 }
 
 /// Flushes the batch only when it contains at least one point.
-async fn flush_if_non_empty(collection: &Collection, batch: &mut Vec<Point>) {
+async fn flush_if_non_empty(collection: &Arc<Drained>, batch: &mut Vec<Point>) {
     if !batch.is_empty() {
         flush_batch(collection, batch).await;
     }
@@ -339,7 +374,7 @@ async fn flush_if_non_empty(collection: &Collection, batch: &mut Vec<Point>) {
 ///
 /// Returns `true` to continue the drain loop, `false` to break.
 async fn handle_received_point(
-    collection: &Collection,
+    collection: &Arc<Drained>,
     batch: &mut Vec<Point>,
     batch_size: usize,
     interval: &mut tokio::time::Interval,
@@ -365,20 +400,21 @@ async fn handle_received_point(
 ///
 /// Runs the blocking upsert on Tokio's blocking thread pool to avoid stalling
 /// the async runtime.
-async fn flush_batch(collection: &Collection, batch: &mut Vec<Point>) {
-    let points: Vec<Point> = std::mem::take(batch);
+async fn flush_batch(collection: &Arc<Drained>, batch: &mut Vec<Point>) {
+    let batch: Vec<Point> = std::mem::take(batch);
+    let points = batch.len();
 
-    let coll = collection.clone();
+    let coll = Arc::clone(collection);
     // spawn_blocking wraps the synchronous upsert call (which acquires
     // multiple RwLocks and does mmap I/O) to prevent blocking the async runtime.
-    let result = tokio::task::spawn_blocking(move || coll.upsert(points)).await;
+    let result = tokio::task::spawn_blocking(move || coll.upsert(batch)).await;
     match result {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            tracing::error!("Streaming drain flush failed: {e}");
+            tracing::error!(points, "Streaming drain flush failed: {e}");
         }
         Err(e) => {
-            tracing::error!("Streaming drain task panicked: {e}");
+            tracing::error!(points, "Streaming drain task panicked: {e}");
         }
     }
 }

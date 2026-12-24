@@ -247,7 +247,7 @@ fn an_open_removes_a_moved_link_and_the_directory_behind_it() {
 
 /// The files in `dir` this process has open or mapped.
 #[cfg(target_os = "linux")]
-fn in_use(dir: &Path) -> Vec<String> {
+pub(super) fn in_use(dir: &Path) -> Vec<String> {
     let dir = dir.canonicalize().expect("test: the directory");
     let inside = |path: &str| path.contains(dir.to_str().expect("test: UTF-8"));
     let maps = std::fs::read_to_string("/proc/self/maps").expect("test: maps");
