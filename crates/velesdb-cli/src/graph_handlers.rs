@@ -358,24 +358,14 @@ pub(crate) fn handle_graph_doctor(
     };
 
     let fixed = match mode {
-        DoctorMode::Purge => {
-            let n = graph_doctor::purge_phantom_edges(&col, &phantoms)?;
-            if n > 0 {
-                col.flush()
-                    .map_err(|e| anyhow::anyhow!("Flush failed: {e}"))?;
-            }
-            n
-        }
-        DoctorMode::Stub => {
-            let n = graph_doctor::stub_phantom_edges(&col, &phantoms)?;
-            if n > 0 {
-                col.flush()
-                    .map_err(|e| anyhow::anyhow!("Flush failed: {e}"))?;
-            }
-            n
-        }
+        DoctorMode::Purge => graph_doctor::purge_phantom_edges(&col, &phantoms)?,
+        DoctorMode::Stub => graph_doctor::stub_phantom_edges(&col, &phantoms)?,
         DoctorMode::Report => 0,
     };
+    if fixed > 0 {
+        col.flush()
+            .map_err(|e| anyhow::anyhow!("Flush failed: {e}"))?;
+    }
 
     graph_doctor::print_report(collection, &phantoms, mode, fixed, format)
 }

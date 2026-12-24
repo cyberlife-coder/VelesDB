@@ -31,23 +31,25 @@ impl Database {
         // The codebook, the quantizer and the config are written by path:
         // held for the whole training, the collection's directory is its own.
         let _alive = collection.alive()?;
-        let train_params = TrainParams::from_statement(stmt)?;
+        let dim = collection.config().dimension;
+        let params = TrainParams::checked(stmt, dim)?;
+        Self::check_already_trained(&collection, params.force)?;
+        let vectors = Self::extract_training_vectors(&collection, params.sample_limit)?;
+        Self::train(&collection, vectors, &params, dim)
+    }
 
-        train_params.validate_basic()?;
-
-        let config = collection.config();
-        let dim = config.dimension;
-        train_params.validate_dimension(dim)?;
-
-        Self::check_already_trained(&collection, train_params.force)?;
-
-        let vectors = Self::extract_training_vectors(&collection, train_params.sample_limit)?;
-
-        match train_params.train_type.as_str() {
-            "pq" => Self::train_pq(&collection, &vectors, &train_params),
-            "opq" => Self::train_opq(&collection, &vectors, &train_params),
-            "rabitq" => Self::train_rabitq(&collection, vectors, dim),
-            "sq8" => Self::train_sq8(&collection, vectors, dim),
+    /// Trains the quantizer the statement names on `vectors`.
+    fn train(
+        collection: &crate::collection::Collection,
+        vectors: Vec<Vec<f32>>,
+        params: &TrainParams,
+        dim: usize,
+    ) -> Result<Vec<SearchResult>> {
+        match params.train_type.as_str() {
+            "pq" => Self::train_pq(collection, &vectors, params),
+            "opq" => Self::train_opq(collection, &vectors, params),
+            "rabitq" => Self::train_rabitq(collection, vectors, dim),
+            "sq8" => Self::train_sq8(collection, vectors, dim),
             other => Err(Error::InvalidQuantizerConfig(format!(
                 "unknown quantizer type: '{other}'. Supported: pq, opq, rabitq, sq8"
             ))),
@@ -349,13 +351,23 @@ struct TrainParams {
 }
 
 impl TrainParams {
-    /// Extracts training parameters from a `TrainStatement`.
+    /// The training parameters of a `TrainStatement`, checked against the
+    /// dimension of the collection it trains.
     ///
     /// # Errors
     ///
-    /// `Error::InvalidQuantizerConfig` when a key is not in
+    /// `Error::InvalidQuantizerConfig` for a parameter no training takes, and
+    /// when a key is not in
     /// [`TRAIN_PARAM_KEYS`] — `opq=true` used to train plain PQ and report
     /// success, because the key was never read.
+    fn checked(stmt: &crate::velesql::TrainStatement, dim: usize) -> Result<Self> {
+        let params = Self::from_statement(stmt)?;
+        params.validate_basic()?;
+        params.validate_dimension(dim)?;
+        Ok(params)
+    }
+
+    /// Reads the parameters, whose values are not checked.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn from_statement(stmt: &crate::velesql::TrainStatement) -> Result<Self> {
         use crate::velesql::WithValue;

@@ -85,6 +85,11 @@ impl Collection {
                 return Ok(None);
             }
         };
+        Ok(Self::hnsw_of_config(idx, config))
+    }
+
+    /// `idx`, unless it is not of the dimension and metric of the collection.
+    fn hnsw_of_config(idx: HnswIndex, config: &CollectionConfig) -> Option<HnswIndex> {
         if idx.dimension() != config.dimension || idx.metric() != config.metric {
             tracing::warn!(
                 loaded_dimension = idx.dimension(),
@@ -94,9 +99,9 @@ impl Collection {
                 "persisted HNSW index does not match the collection config; \
                  falling back to full rebuild from vector storage"
             );
-            return Ok(None);
+            return None;
         }
-        Ok(Some(idx))
+        Some(idx)
     }
 
     /// Loads default, legacy named, and manifested named sparse indexes.

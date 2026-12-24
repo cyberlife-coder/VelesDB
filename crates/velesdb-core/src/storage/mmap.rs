@@ -412,31 +412,32 @@ impl MmapStorage {
         let flat_index: FxHashMap<u64, usize> = postcard::from_bytes(&bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
+        let max_end = Self::end_of_vectors(&flat_index, dimension, data_len)?;
+        Ok((ShardedIndex::from_hashmap(flat_index), max_end))
+    }
+
+    /// Where the last vector `flat_index` places ends, each one inside the
+    /// data file.
+    fn end_of_vectors(
+        flat_index: &FxHashMap<u64, usize>,
+        dimension: usize,
+        data_len: u64,
+    ) -> io::Result<usize> {
+        let refused = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
         let vector_size = dimension * std::mem::size_of::<f32>();
         let mut max_end = 0usize;
         for &offset in flat_index.values() {
-            let end = offset.checked_add(vector_size).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset arithmetic overflow",
-                )
-            })?;
-            let end_u64 = u64::try_from(end).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset exceeds addressable range",
-                )
-            })?;
+            let end = offset
+                .checked_add(vector_size)
+                .ok_or_else(|| refused("index offset arithmetic overflow"))?;
+            let end_u64 = u64::try_from(end)
+                .map_err(|_| refused("index offset exceeds addressable range"))?;
             if end_u64 > data_len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset exceeds data file size",
-                ));
+                return Err(refused("index offset exceeds data file size"));
             }
             max_end = max_end.max(end);
         }
-
-        Ok((ShardedIndex::from_hashmap(flat_index), max_end))
+        Ok(max_end)
     }
 
     /// Replays the WAL to recover writes since the last flush.
