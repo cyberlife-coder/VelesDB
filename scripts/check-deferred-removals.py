@@ -59,7 +59,11 @@ DEFERRED_REMOVALS: "list[dict]" = [
     {
         # A second JOIN beside `velesql::hash_join`, called by its tests alone;
         # public in 8.2.0, so it leaves with a major. No issue tracks it yet.
-        "what": "collection::search::query::execute_join and what only it uses",
+        # The constant JOIN_ROW_CEILING stays, private to the crate: the
+        # engine's own JOIN bounds its stages by it
+        # (`database/query_engine_join.rs`). Only its re-export leaves.
+        "what": "collection::search::query::execute_join, JoinedResult and the "
+        "public name of JOIN_ROW_CEILING",
         "remove_at_major": 9,
         "issue": None,
         "sites": [

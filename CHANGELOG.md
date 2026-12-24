@@ -3679,9 +3679,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 - **Core: `collection::search::query::execute_join`, `JoinedResult` and
-  `JOIN_ROW_CEILING` leave in 9.0.0** (core library, 2026-12-24). No JOIN of
-  the engine runs them. Migration: run the JOIN as a statement
-  (`Database::execute_query`).
+  `JOIN_ROW_CEILING` leave the public API in 9.0.0** (core library,
+  2026-12-24). No JOIN of the engine runs `execute_join` or builds a
+  `JoinedResult`. `JOIN_ROW_CEILING` is the 100,000-row ceiling the engine
+  holds each stage of a JOIN to: its public name leaves, the ceiling stays
+  (`docs/VELESQL_SPEC.md`, Joined rows). Migration: run the JOIN as a
+  statement (`Database::execute_query`).
 
 ### Removed
 
