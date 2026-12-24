@@ -217,6 +217,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row; use an `INNER` or a `LEFT JOIN` for the matched ones alone. The scope of
   the joined collection is its own, and is refused as before.
 
+- **BREAKING (core, every surface): two sides of a JOIN under one name are
+  refused** (core, REST, Python, CLI, WASM, 2026-12-24). In `FROM docs JOIN docs
+  ON docs.parent = docs.id`, `FROM docs d JOIN tags d ON …` or a chain that
+  names a side twice, a column that name qualifies was read on one side or the
+  other by the clause that read it, and the joined row carried one side only
+  under it. The run and `EXPLAIN` refuse them with `VELES-010`, on core and
+  WASM, naming the side to alias. On a collection handle a self-join written on
+  the nominal `FROM` name keeps that name, as the `FROM` does. Migration: give
+  one side an alias of its own (`FROM docs JOIN docs AS p ON docs.parent =
+  p.id`).
+
 - **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
   own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
   `execute_aggregate` on a `VectorCollection` or an `AnyCollection` dropped a

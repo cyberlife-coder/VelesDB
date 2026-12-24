@@ -28,8 +28,9 @@
 //!   `EXCEPT` operand written `T`; each keeps its written name as its alias
 //!   when it declares none, so `SELECT * FROM T WHERE T.price > 0` still
 //!   resolves `T.price`;
-//! - a `JOIN` whose table is `T` (a self-join), and a scalar subquery whose
-//!   `FROM` is `T`, in `WHERE` and in `HAVING`;
+//! - a `JOIN` whose table is `T` (a self-join), which keeps its name as the
+//!   `FROM` does, and a scalar subquery whose `FROM` is `T`, in `WHERE` and in
+//!   `HAVING`;
 //! - `SELECT EDGES FROM <any>`;
 //! - a `MATCH`: it walks the handle's collection, whatever a `_collection`
 //!   parameter names (the engine reads a statement's own target first);
@@ -246,17 +247,28 @@ impl Scope<'_> {
     /// What a SELECT reads beside its `FROM`: the self-joins and the scalar
     /// subqueries that name the written collection.
     fn retarget_sources(&self, select: &mut SelectStatement) {
-        for join in &mut select.joins {
-            if join.table == self.written {
-                join.table = self.collection.to_string();
-            }
-        }
+        self.retarget_joins(select);
         if let Some(condition) = select.where_clause.as_mut() {
             self.retarget_condition(condition);
         }
         for having in select.having.iter_mut().flat_map(|h| &mut h.conditions) {
             self.retarget_value(&mut having.value);
         }
+    }
+
+    /// Each self-join on the written name, its side still named as written.
+    fn retarget_joins(&self, select: &mut SelectStatement) {
+        if self.written == self.collection {
+            return;
+        }
+        let base = super::base_alias(select).map(str::to_string);
+        let written = select.joins.iter_mut();
+        for join in written.filter(|join| join.table == self.written) {
+            let name = std::mem::replace(&mut join.table, self.collection.to_string());
+            join.alias.get_or_insert(name);
+        }
+        let joined = select.joins.iter().filter_map(|join| join.alias.clone());
+        select.from_alias = base.into_iter().chain(joined).collect();
     }
 
     fn retarget_condition(&self, condition: &mut Condition) {

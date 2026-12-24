@@ -1593,6 +1593,24 @@
       "expected_code": "VELES-010",
       "query": "SELECT * FROM docs d JOIN docs t ON d.id = t.id ORDER BY similarity(t.vector, $a) DESC",
       "note": "a joined side's own vector: a joined row carries that side's payload, not its vector, so every row had a NULL key"
+    },
+    {
+      "id": "R054",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs JOIN docs ON docs.year = docs.id",
+      "note": "two sides under one name: a column it qualifies would be either side's"
+    },
+    {
+      "id": "R055",
+      "expected_code": "VELES-010",
+      "query": "SELECT COUNT(*) AS n FROM docs d LEFT JOIN docs_l2 d ON d.id = d.id",
+      "note": "the same under one alias, in an aggregation"
+    },
+    {
+      "id": "R056",
+      "expected_code": "VELES-010",
+      "query": "EXPLAIN SELECT * FROM docs d JOIN docs_l2 ON d.id = docs_l2.id JOIN docs docs_l2 ON d.id = docs_l2.id",
+      "note": "the same in a chain, explained"
     }
   ],
   "dml_cases": [

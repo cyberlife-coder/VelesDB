@@ -100,6 +100,31 @@ fn test_a_self_join_is_retargeted_and_a_join_on_another_collection_is_refused() 
     }
 }
 
+/// GIVEN a join on the written name with no alias of its own
+/// WHEN the handle retargets it
+/// THEN the side keeps the written name, in every column it qualifies, and
+/// two sides that share one are refused as the statement itself is.
+#[test]
+fn test_a_self_join_keeps_the_name_it_is_written_with() {
+    let scoped = on_docs(
+        "SELECT * FROM vectors v JOIN vectors ON v.boss = vectors.id JOIN vectors w ON w.id = v.id",
+    );
+    assert_eq!(scoped.select.from_alias, ["v", "vectors", "w"]);
+    let sides: Vec<_> = scoped.select.joins.iter().map(|j| &j.alias).collect();
+    assert_eq!(
+        sides,
+        [&Some("vectors".to_string()), &Some("w".to_string())]
+    );
+    assert!(crate::velesql::ensure_runnable(&scoped).is_ok());
+
+    let shared = "SELECT * FROM vectors JOIN vectors ON vectors.boss = vectors.id";
+    let refused = crate::velesql::ensure_runnable(&on_docs(shared)).expect_err("test: one name");
+    assert!(
+        refused.to_string().contains("are named 'vectors'"),
+        "{refused}"
+    );
+}
+
 fn subquery_from(value: &Value) -> &str {
     match value {
         Value::Subquery(subquery) => &subquery.select.from,

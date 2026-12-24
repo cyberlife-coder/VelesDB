@@ -74,6 +74,28 @@ impl<'s> JoinSides<'s> {
     }
 }
 
+/// Refuses two sides of the JOINs of `select` under one name: a column it
+/// qualifies would be either's, and a joined row carries one side under it.
+///
+/// # Errors
+///
+/// [`Error::Query`] naming the side to alias.
+pub(crate) fn check_side_names(select: &SelectStatement) -> Result<()> {
+    let mut taken = vec![base_side(select)];
+    for join in &select.joins {
+        let name = side_alias(join.alias.as_deref(), &join.table);
+        if taken.contains(&name) {
+            let table = &join.table;
+            return Err(Error::Query(format!(
+                "two sides of a JOIN are named '{name}', so a column it qualifies would be \
+                 either's: give '{table}' an alias of its own (JOIN {table} AS other)"
+            )));
+        }
+        taken.push(name);
+    }
+    Ok(())
+}
+
 /// Refuses a `similarity()` of a joined side's own vector in the WHERE of
 /// `select`: a joined row carries the FROM side's vector and every side's
 /// payload, never a joined point's own vector.

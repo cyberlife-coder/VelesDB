@@ -385,7 +385,10 @@ row: its id, score `0`, its fields flat and under its alias, and every
 earlier side's alias with a `null` id, so `WHERE o.id IS NULL` finds it.
 
 The FROM side is named by its alias, or by its table when it has none; an
-aliased table's own name names no side, as in SQL. What a column name means
+aliased table's own name names no side, as in SQL. Each side of a JOIN has a
+name of its own: two under one, an unaliased self-join (`FROM t JOIN t`)
+included, are refused (`VELES-010`) by the run and by `EXPLAIN`, and an alias
+tells them apart (`FROM t JOIN t AS m`). What a column name means
 depends on the FROM alone, never on the clause that reads it, and is decided
 once for the whole statement (`velesql::resolve_names`, core and WASM):
 

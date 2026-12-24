@@ -113,6 +113,31 @@ const REFUSED: &[(&str, &str)] = &[
         "SELECT * FROM d AS a JOIN o AS b ON a.id = b.id WHERE d.t MATCH 'a'",
         "'d' names no side (the sides are: a, b)",
     ),
+    // Two sides of the JOINs under one name, their collections' or not.
+    (
+        "SELECT * FROM d JOIN d ON d.boss = d.id",
+        "two sides of a JOIN are named 'd'",
+    ),
+    (
+        "SELECT * FROM d x LEFT JOIN o x ON x.id = x.id",
+        "two sides of a JOIN are named 'x'",
+    ),
+    (
+        "SELECT * FROM d AS o RIGHT JOIN o ON o.id = o.k",
+        "give 'o' an alias of its own (JOIN o AS other)",
+    ),
+    (
+        "SELECT * FROM d JOIN o ON d.id = o.id FULL JOIN p AS o ON d.id = o.id",
+        "give 'p' an alias of its own (JOIN p AS other)",
+    ),
+    (
+        "SELECT * FROM d x JOIN o ON x.id = o.id JOIN o ON o.k = o.id",
+        "two sides of a JOIN are named 'o'",
+    ),
+    (
+        "SELECT x FROM d UNION SELECT x FROM d JOIN d USING (id)",
+        "two sides of a JOIN are named 'd'",
+    ),
     // A scalar subquery is one column of one row.
     (
         "SELECT * FROM d WHERE x = (SELECT * FROM o)",
@@ -221,6 +246,9 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SELECT c, ROW_NUMBER() OVER (ORDER BY c) AS r FROM d GROUP BY c",
         "SELECT d.c FROM d JOIN o ON d.id = o.id GROUP BY d.c HAVING COUNT(*) > 1",
         "SELECT * FROM d JOIN o USING (id) WHERE o.t MATCH 'a' AND d.t MATCH 'b'",
+        // Each side under a name of its own, one collection read twice.
+        "SELECT * FROM d JOIN d AS m ON d.boss = m.id JOIN d AS n ON m.boss = n.id",
+        "SELECT * FROM d AS o JOIN o AS d ON d.id = o.id UNION SELECT * FROM o JOIN d USING (id)",
         "SELECT similarity() FROM d RIGHT JOIN o ON d.id = o.id WHERE vector NEAR $v",
         "LET s = 1.0 SELECT * FROM d LEFT JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) < 0.5",
         "SELECT * FROM d JOIN o ON d.id = o.id WHERE similarity(d.vector, $v) > 0.5 ORDER BY similarity(o.meta.vector, $v)",

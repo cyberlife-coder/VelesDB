@@ -18,7 +18,8 @@
 use super::condition_tree::any_subtree;
 use super::grouping::select_aggregations;
 use super::join_where::{
-    check_joined_vectors, check_sorted_vectors, resolve_join_text_matches, JoinWhere,
+    check_joined_vectors, check_side_names, check_sorted_vectors, resolve_join_text_matches,
+    JoinWhere,
 };
 use super::similarity_route::needs_exact_similarity_scan;
 use super::text_match::{check_similarity_node, match_statement_id};
@@ -180,6 +181,7 @@ fn refuse(message: &str) -> Result<()> {
 /// Refuses a SELECT no engine runs. `binds_let`: the statement holds `LET`
 /// bindings, which its first SELECT evaluates.
 fn check_select(select: &SelectStatement, binds_let: bool) -> Result<()> {
+    check_side_names(select)?;
     check_joined_vectors(select)?;
     check_sorted_vectors(select, select.order_by.as_deref())?;
     check_search(select, binds_let)?;
