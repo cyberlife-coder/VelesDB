@@ -211,6 +211,21 @@ fn index_files(dir: &Path, prefix: &str) -> Vec<std::path::PathBuf> {
     .collect()
 }
 
+/// Whether `file` is the name of a file [`index_files`] lists for some
+/// index, or of a move's marker ([`move_marker`]).
+pub(crate) fn is_index_file(file: &str) -> bool {
+    let of_an_index = |prefix: &str| prefix == "sparse" || prefix.starts_with("sparse-");
+    if let Some(next) = file.strip_prefix('.') {
+        return next.rsplit_once(".next.").is_some_and(|(prefix, kind)| {
+            of_an_index(prefix) && matches!(kind, "meta" | "terms" | "idx")
+        });
+    }
+    file.rsplit_once('.').is_some_and(|(prefix, kind)| {
+        let known = ["snapshot", "meta", "terms", "idx", "wal", "moving-aside"];
+        of_an_index(prefix) && known.contains(&kind)
+    })
+}
+
 fn move_marker(dir: &Path, prefix: &str) -> std::path::PathBuf {
     dir.join(format!("{prefix}.moving-aside"))
 }

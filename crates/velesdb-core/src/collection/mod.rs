@@ -96,6 +96,8 @@ mod stale_handle_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod write_gate_tests;
 
+#[cfg(all(test, feature = "persistence"))]
+pub(crate) use self::core::replaced_files::is_replaced;
 #[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]

@@ -39,6 +39,7 @@ mod sharded_index;
 #[cfg(test)]
 mod sharded_index_tests;
 pub(crate) mod snapshot;
+pub(crate) mod temporary_files;
 mod traits;
 pub mod vector_bytes;
 #[cfg(test)]

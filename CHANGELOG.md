@@ -3140,6 +3140,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their number. When the last handle is dropped without a delete, the task
   writes the points it holds, then ends.
 
+- **A file the engine replaces keeps its mode, and a crash leaves no
+  temporary file for good** (core, 2026-12-24). Before: a snapshot of the
+  HNSW graph, the text or a sparse index, of the edges or the property
+  indexes was `0600` after every flush, whatever its mode was, and
+  `config.json`, `vectors.idx` and `payloads.snapshot` went back to `0666`
+  less the umask: a collection opened to a group, or closed to it, did not
+  stay so. After: the replacement has the mode of the file it replaces, and
+  a new file, of any kind, `0666` less the umask. The snapshots of an
+  existing collection therefore stay `0600` until their mode is changed. A
+  process stopped while it wrote one left `<file>.tmp.<6 characters>`
+  beside it for ever; the next open of the collection removes those of its
+  own files, and no other.
+
 - **An edge removal that failed is no longer answered as "no such edge"**
   (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge
   log refused the removal, which leaves the edge in place, both REST edge

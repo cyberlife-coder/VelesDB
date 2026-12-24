@@ -13,9 +13,10 @@ use std::cell::Cell;
 
 /// Writes `data` to `final_path` atomically.
 ///
-/// Serializes to a securely-created, uniquely-named sibling temp file (same
-/// directory → same filesystem, so the replacement is atomic and cannot fail
-/// with `EXDEV`), fsyncs it, replaces the target, then persists that namespace
+/// Serializes to a uniquely-named sibling temp file, of the mode of the file
+/// it replaces (`storage::temporary_files`; same directory → same
+/// filesystem, so the replacement is atomic and cannot fail with `EXDEV`),
+/// fsyncs it, replaces the target, then persists that namespace
 /// change. Unix uses a parent-directory fsync; Windows uses
 /// `MOVEFILE_WRITE_THROUGH`.
 /// A crash mid-write therefore leaves either the previous complete file or the
@@ -45,17 +46,9 @@ pub(crate) fn atomic_write_with<T, E>(
 where
     E: From<io::Error>,
 {
-    let (file, tmp_path) = create_temporary_file(final_path)?;
-    atomic_write_inner(file, tmp_path.as_ref(), final_path, write)
-}
-
-fn create_temporary_file(final_path: &Path) -> io::Result<(std::fs::File, tempfile::TempPath)> {
-    let file_name = final_path.file_name().unwrap_or_default().to_string_lossy();
-    let prefix = format!("{file_name}.tmp.");
-    tempfile::Builder::new()
-        .prefix(&prefix)
-        .tempfile_in(parent_directory(final_path))
-        .map(tempfile::NamedTempFile::into_parts)
+    let (file, temporary) =
+        super::temporary_files::create(parent_directory(final_path), final_path)?;
+    atomic_write_inner(file, temporary.path(), final_path, write)
 }
 
 fn atomic_write_inner<T, E>(

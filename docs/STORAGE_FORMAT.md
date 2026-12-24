@@ -84,6 +84,20 @@ create or a delete of its name is refused with `VELES-039`, the message
 naming the directory, nothing changed. It is moved out of the data
 directory by hand.
 
+### Files replaced whole
+
+`config.json`, `collection.stats.json`, `vectors.idx`,
+`payloads.snapshot`, the `native_*`, `rabitq.idx`, `sq8.idx`,
+`codebook.pq`, `rotation.opq`, `edge_store.bin`, `property_index.bin`,
+`range_index.bin`, `bm25.snapshot`, `bm25.coverage` and the sparse
+snapshots are never written in place, nor is a WAL that is cut down:
+the new content goes to `<file>.tmp.<6 letters or digits>` beside the file,
+is synced, and is renamed over it. A file has the mode of the one it
+replaces, and `0666` less the umask when it replaces none; a link is
+replaced by a file, and what it led to is left. A temporary file a crash
+left is never read, and the next open of the collection removes it: one
+whose name is that of a file above, no other.
+
 ## Configuration File (config.json)
 
 The file is the `CollectionConfig` struct of

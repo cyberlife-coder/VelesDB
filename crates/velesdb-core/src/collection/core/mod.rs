@@ -81,6 +81,9 @@ mod recovery;
 mod recovery_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod refused_write_tests;
+pub(crate) mod replaced_files;
+#[cfg(all(test, feature = "persistence"))]
+mod replaced_files_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;
 mod row_undo;
