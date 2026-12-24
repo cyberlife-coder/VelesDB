@@ -3232,7 +3232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its pairs' boundaries where another entry starts — and reads it with the
   pairs it has and every entry behind it, those appended since included.
   Unpaired as the last entry of the file, it cannot be told from one a crash
-  cut short, and goes as a torn tail does. The file is not rewritten, and
+  cut short, and goes as a torn tail does. A row a crash tore exactly
+  between two pairs cannot be told from one either: with an entry behind it,
+  it is read with the pairs it holds, and replaces an older, whole vector of
+  the same point. The file is not rewritten, and
   no entry with a CRC is read this way. See STORAGE_FORMAT.md, "Torn tail vs
   mid-stream corruption".
 
