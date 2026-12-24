@@ -18,6 +18,8 @@ use crate::distance::DistanceMetric;
 use crate::index::bm25_persistence::{
     coverage_path, load_coverage, save_coverage, snapshot_path, Bm25Coverage,
 };
+use crate::index::bm25_persistence_wal::CTX;
+use crate::index::wal_framing::fault;
 use crate::index::Bm25Index;
 use crate::point::Point;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
@@ -78,14 +80,21 @@ fn snapshot_version(dir: &Path) -> u32 {
         .0
 }
 
-/// A frame the WAL replays over a snapshot it trusts — and that a rebuild,
-/// which discards the WAL, never sees: whether node 1 is still found tells
-/// which of the two an open did.
+/// A frame older than the payloads: the removal of a text that is stored.
+/// No open applies it; one that rebuilds the index empties the WAL
+/// ([`rebuilt`]).
 fn append_stale_removal(dir: &Path) {
     let wal = crate::index::bm25_persistence_wal::wal_path_for_bm25(dir);
     let appends = crate::index::wal_appender::WalAppender::new();
     crate::index::bm25_persistence_wal::wal_append_remove_document(&mut appends.lock(), &wal, 1)
         .expect("test: stale frame");
+}
+
+/// Whether an open rebuilt the index, the frame of [`append_stale_removal`]
+/// in its WAL: one that loads the snapshot leaves the WAL to the next flush.
+fn rebuilt(dir: &Path) -> bool {
+    let wal = crate::index::bm25_persistence_wal::wal_path_for_bm25(dir);
+    std::fs::metadata(wal).is_ok_and(|wal| wal.len() == 0)
 }
 
 /// Every kind of collection writes the snapshot format an older binary reads:
@@ -125,21 +134,19 @@ fn a_graph_snapshot_without_a_marker_is_rebuilt_once() {
     write_older_snapshot(dir.path());
     std::fs::remove_file(coverage_path(dir.path())).expect("test: no marker");
 
-    let rebuilt = reopen(dir.path());
-    assert_eq!(text_hits(&rebuilt, "world"), vec![1], "rebuilt");
-    assert_eq!(text_hits(&rebuilt, "other"), vec![3]);
+    let once = reopen(dir.path());
+    assert_eq!(text_hits(&once, "world"), vec![1], "rebuilt");
+    assert_eq!(text_hits(&once, "other"), vec![3]);
     assert!(
         coverage_path(dir.path()).exists(),
         "the rebuild is vouched for"
     );
-    drop(rebuilt);
+    drop(once);
 
     append_stale_removal(dir.path());
     let loaded = reopen(dir.path());
-    assert!(
-        text_hits(&loaded, "world").is_empty(),
-        "the next open loads the snapshot and replays its WAL"
-    );
+    assert!(!rebuilt(dir.path()), "the next open loads the snapshot");
+    assert_eq!(text_hits(&loaded, "world"), vec![1]);
 }
 
 /// The marker vouches for one snapshot, byte for byte: a snapshot an older
@@ -266,11 +273,74 @@ fn a_bm25_wal_8_2_0_left_torn_is_rebuilt_from_the_payloads() {
     assert_eq!(text_hits(&reopen(dir.path()), "alpha"), vec![1, 2]);
 }
 
+/// The WAL names ids, the payload store holds the texts. The WAL lacks the
+/// newest text when it refused its append, which fails no write; a crash
+/// between the snapshot's marker and the emptying of the WAL then has the
+/// older WAL replayed over the newer snapshot.
+#[test]
+fn an_older_log_over_a_newer_snapshot_brings_no_older_text_back() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let vectors = flushed_vectors(dir.path());
+    let store = |id, payload| {
+        vectors
+            .upsert(vec![Point::new(id, vec![1.0, 0.0], payload)])
+            .expect("test: a write the BM25 WAL alone may refuse");
+    };
+    store(1, Some(json!({"content": "older"})));
+    store(2, Some(json!({"content": "older"})));
+    {
+        let _refused = fault::fail_next_flush_after(CTX, 0);
+        store(1, Some(json!({"content": "newest"})));
+    }
+    {
+        let _refused = fault::fail_next_flush_after(CTX, 0);
+        store(2, None);
+    }
+    let wal = dir.path().join("bm25.wal");
+    let older = std::fs::read(&wal).expect("test: the WAL");
+    vectors.flush_full().expect("test: snapshot and marker");
+    drop(vectors);
+    std::fs::write(&wal, older).expect("test: the crash before the emptying");
+
+    let reopened = reopen(dir.path());
+
+    assert_eq!(text_hits(&reopened, "newest"), vec![1]);
+    assert!(text_hits(&reopened, "older").is_empty());
+}
+
+/// Nothing in a BM25 WAL is the only copy of anything: one that is corrupt
+/// is kept beside, and the index rebuilt.
+#[test]
+fn a_corrupt_bm25_wal_is_rebuilt_from_the_payloads() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(flushed_vectors(dir.path()));
+    let whole = |body: &[u8]| crate::index::wal_framing::frame(body).expect("test: a frame");
+    let remove_1 = [9, 0, 0, 0, 0x02, 1, 0, 0, 0, 0, 0, 0, 0];
+    let mut torn = whole(&[0x02, 2, 0, 0, 0, 0, 0, 0, 0]);
+    torn.truncate(9);
+    for corrupt in [whole(&[0x7f, 1]), torn] {
+        let wal = dir.path().join("bm25.wal");
+        let bytes = [&corrupt[..], &remove_1, &remove_1].concat();
+        std::fs::write(&wal, &bytes).expect("test: the WAL");
+
+        let reopened = reopen(dir.path());
+
+        assert_eq!(text_hits(&reopened, "alpha"), vec![1, 2]);
+        assert!(rebuilt(dir.path()));
+        let kept = std::fs::read_dir(dir.path())
+            .expect("test: dir")
+            .map(|entry| entry.expect("test: entry").path())
+            .find(|path| path.to_string_lossy().contains("bm25.wal.unreadable-"))
+            .expect("the WAL is kept");
+        assert_eq!(std::fs::read(&kept).expect("test: kept"), bytes, "whole");
+        std::fs::remove_file(kept).expect("test: next case");
+    }
+}
+
 /// A marker whose payload log position lies past the end of the log — the
 /// log lost its tail since the marker was written — vouches for nothing: the
 /// payloads it would have the open catch up on are not all in the log, so
-/// the index is rebuilt (the stale WAL frame, which a trusted load replays,
-/// is discarded with it).
+/// the index is rebuilt.
 #[test]
 fn a_marker_past_the_end_of_the_payload_log_is_rebuilt() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -284,12 +354,13 @@ fn a_marker_past_the_end_of_the_payload_log_is_rebuilt() {
     append_stale_removal(dir.path());
 
     let reopened = reopen(dir.path());
-    assert_eq!(text_hits(&reopened, "world"), vec![1], "rebuilt");
+    assert!(rebuilt(dir.path()));
+    assert_eq!(text_hits(&reopened, "world"), vec![1]);
     assert_eq!(text_hits(&reopened, "other"), vec![3]);
 }
 
 /// The control of the case above: the same marker at the log's end exactly
-/// is trusted, so the stale WAL frame is replayed.
+/// is trusted.
 #[test]
 fn a_marker_at_the_end_of_the_payload_log_is_trusted() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -302,7 +373,8 @@ fn a_marker_at_the_end_of_the_payload_log_is_trusted() {
         .expect("test: marker at the log's end");
     append_stale_removal(dir.path());
 
-    assert!(text_hits(&reopen(dir.path()), "world").is_empty(), "loaded");
+    assert_eq!(text_hits(&reopen(dir.path()), "world"), vec![1]);
+    assert!(!rebuilt(dir.path()), "loaded");
 }
 
 /// A marker that cannot be decoded — torn by a crash mid-write, or
@@ -325,7 +397,8 @@ fn a_corrupt_or_partial_marker_is_rebuilt() {
         append_stale_removal(dir.path());
 
         let reopened = reopen(dir.path());
-        assert_eq!(text_hits(&reopened, "world"), vec![1], "{case}: rebuilt");
+        assert!(rebuilt(dir.path()), "{case}");
+        assert_eq!(text_hits(&reopened, "world"), vec![1], "{case}");
         assert!(
             load_coverage(dir.path()).is_some(),
             "{case}: the rebuild is vouched for"

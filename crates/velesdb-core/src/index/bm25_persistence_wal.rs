@@ -1,10 +1,13 @@
 //! BM25 index WAL: append + replay for incremental persistence.
 //!
 //! The WAL captures `add_document` / `remove_document` mutations applied
-//! after the most recent snapshot. On collection open, the snapshot is
-//! loaded first and the WAL is replayed on top to bring the index
-//! up-to-date. After a successful `save_snapshot`, the WAL must be
-//! truncated via [`wal_truncate`] so the next open replays zero entries.
+//! after the most recent snapshot. An open takes from it the ids it names,
+//! and nothing else: what text an id has, or that it has none, comes from
+//! the payload store alone (`collection/core/bm25_coverage.rs`). A refused
+//! append fails no write, so the WAL can lack the newest text of an id, and
+//! hold an older one than the snapshot an interrupted flush left. After a
+//! successful `save_snapshot`, the WAL is truncated via [`wal_truncate`], so
+//! the next open finds no id in it.
 //!
 //! ## On-disk entry layout (length-prefixed, little-endian)
 //!
@@ -31,14 +34,13 @@
 //! (`wal_framing::replay_frames`): the torn tail a crash during an append
 //! leaves is taken out of the file once it is kept in
 //! `bm25.wal.unreadable-<ms>` (`WalTail::keep_what_was_read`), so that the
-//! next append is not written behind bytes no replay reads. A whole frame
-//! with a CRC that is no entry fails the open, naming the file and the
-//! offset, with nothing changed.
+//! next append is not written behind bytes no replay reads.
 //!
 //! A torn entry 8.2.0 left with others behind it makes the whole WAL
 //! untrusted: a text can hold the bytes of an entry of this WAL, so where
-//! the next one starts cannot be told for sure. The file is set aside whole
-//! and the index rebuilt from the payloads, whose texts it holds
+//! the next one starts cannot be told for sure. So does a whole frame with a
+//! CRC that is no entry. The WAL is the only copy of nothing: the file is
+//! set aside whole and the index rebuilt from the payloads
 //! ([`Replay::Untrusted`]).
 //!
 //! ## Crash-safety ordering
@@ -54,7 +56,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::index::bm25::Bm25Index;
 use crate::index::wal_appender::WalTail;
 use crate::index::wal_framing::{self, Replayed, WalEntries};
 
@@ -263,18 +264,17 @@ pub(crate) fn wal_truncate(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<()
 
 /// What a replay of the BM25 WAL gave.
 #[must_use = "an untrusted WAL leaves the index to rebuild"]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Replay {
-    /// The index holds the WAL's entries, this many.
-    Applied(u64),
-    /// The WAL held a torn entry with others behind it (module
-    /// documentation): it was set aside whole, and what the replay made of
-    /// the index means nothing. The payload store has every text.
+    /// The ids the WAL's entries name, one for each entry: their text, or
+    /// that they have none, is the payload store's to say.
+    Named(Vec<u64>),
+    /// The WAL cannot be read to its end (module documentation): it was set
+    /// aside whole.
     Untrusted,
 }
 
-/// Replays the BM25 WAL against the provided `index`. A WAL that is not
-/// there has no entries.
+/// Replays the BM25 WAL. A WAL that is not there has no entries.
 ///
 /// The replay reads the file by the rule of every WAL of a collection
 /// ([`wal_framing::replay_frames`]), and takes out of it, kept beside it,
@@ -283,38 +283,37 @@ pub(crate) enum Replay {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Index`] if the WAL file exists but cannot be read, if
-/// it holds a whole frame with a CRC that is no entry — an empty body, an
-/// unknown opcode, a body of the wrong length for its opcode, text that is
-/// not UTF-8 — naming the file and the offset, with nothing changed, or if
+/// Returns [`Error::Index`] if the WAL file exists but cannot be read, or if
 /// what is taken out could not be kept.
-pub(crate) fn wal_replay(
-    tail: &mut WalTail<'_>,
-    wal_path: &Path,
-    index: &Bm25Index,
-) -> Result<Replay> {
+pub(crate) fn wal_replay(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<Replay> {
     let data = match std::fs::read(wal_path) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replay::Applied(0)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Replay::Named(vec![])),
         Err(e) => return Err(Error::Index(format!("BM25 WAL read: {e}"))),
     };
-    let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut TextEntries { index })
-        .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
-    if replayed.torn.is_empty() {
-        tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
-        return Ok(Replay::Applied(replayed.entries));
-    }
+    let mut named = NamedIds(Vec::new());
+    let why = match wal_framing::replay_frames(&data, 0, CTX, &mut named) {
+        Ok(replayed) if replayed.torn.is_empty() => {
+            tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
+            return Ok(Replay::Named(named.0));
+        }
+        Ok(_) => "an entry an earlier version left torn has others behind it".to_owned(),
+        Err(corrupt) => format!("at offset {}, {}", corrupt.offset, corrupt.why),
+    };
+    tracing::warn!(
+        "{CTX} {}: {why}; it is set aside whole, and the index rebuilt from the payloads",
+        wal_path.display()
+    );
     tail.keep_what_was_read(wal_path, &data, &Replayed::default(), CTX)?;
     Ok(Replay::Untrusted)
 }
 
-/// The entries of a BM25 WAL, replayed into an index.
-struct TextEntries<'i> {
-    index: &'i Bm25Index,
-}
+/// The ids the entries of a BM25 WAL name.
+struct NamedIds(Vec<u64>);
 
-impl WalEntries for TextEntries<'_> {
-    type Entry<'a> = WalOp<'a>;
+impl WalEntries for NamedIds {
+    /// Whether it adds a text, and the id.
+    type Entry<'a> = (bool, u64);
 
     fn may_be(len: usize, bytes: &[u8]) -> bool {
         match (bytes.first(), bytes.first_chunk::<ADD_ENTRY_HEADER>()) {
@@ -328,34 +327,29 @@ impl WalEntries for TextEntries<'_> {
         }
     }
 
-    fn decode(body: &[u8]) -> std::result::Result<WalOp<'_>, String> {
+    fn decode(body: &[u8]) -> std::result::Result<(bool, u64), String> {
         let Some((&op, rest)) = body.split_first() else {
             return Err("an empty body".to_owned());
         };
         match op {
-            WAL_OP_ADD => decode_add(rest).map(|(id, text)| WalOp::Add { id, text }),
-            WAL_OP_REMOVE => wal_framing::id_entry(rest).map(|id| WalOp::Remove { id }),
+            WAL_OP_ADD => decode_add(rest).map(|id| (true, id)),
+            WAL_OP_REMOVE => wal_framing::id_entry(rest).map(|id| (false, id)),
             unknown => Err(format!("unknown opcode 0x{unknown:02x}")),
         }
     }
 
-    fn stands_out(entry: &WalOp<'_>) -> bool {
-        matches!(entry, WalOp::Add { .. })
+    fn stands_out(&(adds, _): &(bool, u64)) -> bool {
+        adds
     }
 
-    fn apply(&mut self, entry: WalOp<'_>) {
-        match entry {
-            WalOp::Add { id, text } => self.index.add_document(id, text),
-            WalOp::Remove { id } => {
-                self.index.remove_document(id);
-            }
-        }
+    fn apply(&mut self, (_, id): (bool, u64)) {
+        self.0.push(id);
     }
 }
 
-/// The `(point_id, text)` an add entry carries after its opcode: the id,
+/// The id of an add entry, `rest` what it carries after its opcode: the id,
 /// the text's length, then exactly that many bytes of UTF-8.
-fn decode_add(rest: &[u8]) -> std::result::Result<(u64, &str), String> {
+fn decode_add(rest: &[u8]) -> std::result::Result<u64, String> {
     let short = || {
         format!(
             "an add entry of {} bytes, short of its header",
@@ -373,7 +367,6 @@ fn decode_add(rest: &[u8]) -> std::result::Result<(u64, &str), String> {
             text.len()
         ));
     }
-    let text = std::str::from_utf8(text)
-        .map_err(|e| format!("an add entry whose text is not UTF-8: {e}"))?;
-    Ok((id, text))
+    std::str::from_utf8(text).map_err(|e| format!("an add entry whose text is not UTF-8: {e}"))?;
+    Ok(id)
 }

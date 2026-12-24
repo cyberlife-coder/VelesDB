@@ -4,9 +4,11 @@
 //! bytes or failing its CRC is a torn tail, cut off once kept
 //! (`wal_zero_tail_tests`). Any other whole frame that is no entry is
 //! corruption, and an acknowledged entry may follow it: no open cuts or
-//! skips it. The edge and BM25 WALs fail the open, naming the file and the
-//! offset, with nothing changed; a sparse index is moved aside whole, as any
-//! of its files that does not decode.
+//! skips it. The edge WAL fails the open, naming the file and the offset,
+//! with nothing changed: it is the only copy of its edges. A sparse index is
+//! moved aside whole, as any of its files that does not decode. The BM25 WAL
+//! is the only copy of nothing: it is set aside and the index rebuilt from
+//! the payloads (`bm25_coverage_tests`).
 //!
 //! Each test writes a whole frame that is no entry — an unknown opcode,
 //! with an id's body — and a valid frame behind it.
@@ -102,33 +104,6 @@ fn an_edge_wal_with_a_whole_frame_that_is_no_entry_refuses_the_open() {
         .expect("test: edge 1");
     drop(graph);
     let wal = dir.path().join("edges.wal");
-    let offset = corrupt(&wal);
-
-    assert_open_refused(dir.path(), &wal, offset);
-}
-
-#[test]
-fn a_bm25_wal_with_a_whole_frame_that_is_no_entry_refuses_the_open() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let collection = Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Cosine)
-        .expect("test: create");
-    let document = |id: u64, text: &str| {
-        Point::new(
-            id,
-            vec![0.1, 0.2, 0.3, 0.4],
-            Some(serde_json::json!({ "content": text })),
-        )
-    };
-    collection
-        .upsert([document(1, "alpha")])
-        .expect("test: upsert");
-    // The WAL is replayed on a BM25 snapshot.
-    collection.flush_full().expect("test: BM25 snapshot");
-    collection
-        .upsert([document(2, "beta")])
-        .expect("test: upsert");
-    drop(collection);
-    let wal = dir.path().join("bm25.wal");
     let offset = corrupt(&wal);
 
     assert_open_refused(dir.path(), &wal, offset);

@@ -7,7 +7,6 @@ use std::path::Path;
 
 use super::replay::work;
 use crate::collection::graph::{edge_wal, ConcurrentEdgeStore, GraphEdge};
-use crate::index::bm25::Bm25Index;
 use crate::index::bm25_persistence_wal;
 use crate::index::sparse::persistence::wal_replay as sparse_replay;
 use crate::index::sparse::SparseInvertedIndex;
@@ -145,9 +144,8 @@ fn open_edges(wal: &Path) {
 }
 
 fn open_texts(wal: &Path) {
-    let index = Bm25Index::new();
-    let _ = bm25_persistence_wal::wal_replay(&mut WalAppender::new().lock(), wal, &index)
-        .expect("test: opens");
+    let _ =
+        bm25_persistence_wal::wal_replay(&mut WalAppender::new().lock(), wal).expect("test: opens");
 }
 
 #[test]

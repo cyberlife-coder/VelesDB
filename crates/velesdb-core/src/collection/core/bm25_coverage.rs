@@ -17,15 +17,18 @@
 //! beside every one it saves ([`Bm25Coverage`]: the fingerprint of that
 //! snapshot's bytes, and the payload log position its writer read before
 //! serializing the index). A payload stored before that position had its
-//! BM25 change in the snapshot or in the WAL after it: `flush_full` holds
+//! BM25 change in the snapshot, or its id in the WAL after it, or both: the
+//! WAL of a flush that a crash stopped before it emptied it is older than
+//! the snapshot. `flush_full` holds
 //! `text_wal` exclusively from the serialization through the WAL truncate,
 //! and every BM25 change holds it shared from its WAL append through its
 //! in-memory apply (`Collection::flush_bm25_index`). On open:
 //!
-//! - a marker for this exact snapshot → the snapshot is loaded, its WAL
-//!   replayed, every payload written to the log since the recorded position
-//!   indexed again from what is stored, and every document whose payload is
-//!   gone dropped;
+//! - a marker for this exact snapshot → the snapshot is loaded; every id
+//!   its WAL names, and every payload written to the log since the recorded
+//!   position, is indexed again from what is stored, and every document
+//!   whose payload is gone dropped. No text is read from the WAL, which a
+//!   refused append leaves without the newest one;
 //! - no marker, another snapshot's (8.2.0 wrote it), a position past the
 //!   log's end (the log lost its tail), or a WAL that is not to be trusted
 //!   (`bm25_persistence_wal::Replay::Untrusted`) → the index is rebuilt from
@@ -66,18 +69,18 @@ impl Collection {
             return Self::rebuild_covered_bm25(path, payload_storage);
         };
         let index = Arc::new(stored.index);
-        let Replay::Applied(entries) = wal_replay(
+        let Replay::Named(changed) = wal_replay(
             &mut appender_for(path, WalKind::Bm25).lock(),
             &wal_path_for_bm25(path),
-            &index,
         )?
         else {
             return Self::rebuild_covered_bm25(path, payload_storage);
         };
-        let caught_up = catch_up(&index, &payload_storage.read(), coverage.payloads_from)?;
+        let from = coverage.payloads_from;
+        let caught_up = catch_up(&index, &payload_storage.read(), changed, from)?;
         tracing::debug!(
-            "BM25 restored from snapshot + {entries} WAL entries, {caught_up} documents caught \
-             up on the payloads ({} docs)",
+            "BM25 restored from its snapshot, {caught_up} documents caught up on the payloads \
+             ({} docs)",
             index.len()
         );
         Ok(index)
@@ -140,13 +143,21 @@ impl Collection {
     }
 }
 
-/// Indexes again, from what is stored, every payload written to the log at
-/// or after `from`, and drops every document whose payload is gone; returns
-/// how many documents it looked at again. A payload without text drops the
-/// document its id had.
-fn catch_up(index: &Bm25Index, payloads: &LogPayloadStorage, from: u64) -> Result<usize> {
-    let mut ids = payloads.ids_written_since(from);
+/// Indexes again, from what is stored, the ids of `changed` and those of
+/// every payload written to the log at or after `from`, and drops every
+/// document whose payload is gone; returns how many documents it looked at
+/// again. A payload without text drops the document its id had.
+fn catch_up(
+    index: &Bm25Index,
+    payloads: &LogPayloadStorage,
+    changed: Vec<u64>,
+    from: u64,
+) -> Result<usize> {
+    let mut ids = changed;
+    ids.extend(payloads.ids_written_since(from));
     ids.extend(index.ids_where(|id| !payloads.contains(id)));
+    ids.sort_unstable();
+    ids.dedup();
     for &id in &ids {
         index.remove_document(id);
         let text = payload_to_index(payloads, id)?

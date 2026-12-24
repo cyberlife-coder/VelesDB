@@ -1629,7 +1629,8 @@ ensure no data is lost.
 │     └─ Load failure or config mismatch → empty index (rebuild below)   │
 │                                                                        │
 │  4. load_bm25_index()                                                  │
-│     └─ bm25.snapshot + bm25.wal replay; payload rebuild if no snapshot │
+│     └─ bm25.snapshot, then the ids bm25.wal names from the payloads;   │
+│        payload rebuild if no snapshot                                  │
 │        (loaded only where bm25.coverage vouches for it, then caught up │
 │        on the payloads stored since; else rebuilt and vouched for)     │
 │                                                                        │

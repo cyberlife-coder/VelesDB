@@ -90,8 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length with the high bit set, its body, and the CRC32 of both, as the
   vector WAL's records carry one. A last frame that fails its CRC is a
   torn tail, cut off as any; a frame that fails it with a frame behind it
-  is corruption, and the open fails as for any whole frame that is no
-  entry. A WAL an earlier version wrote, frames without a CRC, opens, and
+  is corruption, as any whole frame that is no entry (next entry). A WAL an earlier version wrote, frames without a CRC, opens, and
   takes frames with one behind its own. Migration: copy the data directory
   before the upgrade, and go back to 8.2.0 on that copy. 8.2.0 opens a
   directory this version wrote to, without an error: it does not see the
@@ -130,11 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An entry this version wrote carries a CRC. One of those that is whole and
   is no entry — its CRC fails with another behind it, or it is empty, of an
   unknown opcode or the wrong length, or does not decode — is corruption no
-  crash leaves: an open of `edges.wal` or `bm25.wal` that finds one fails
-  with `Error::Index`
-  naming the file and the entry's offset, with no file changed, and a
-  sparse index whose WAL holds one is moved aside whole, as any of its
-  files that does not decode. What the caller changes: restore the WAL
+  crash leaves: an open of `edges.wal` that finds one fails with
+  `Error::Index` naming the file and the entry's offset, with no file
+  changed, a sparse index whose WAL holds one is moved aside whole, as any
+  of its files that does not decode, and a `bm25.wal` is kept beside and
+  its index rebuilt from the payloads. What the caller changes: restore the WAL
   from a backup, or move it aside by hand, accepting the loss of what it
   holds. `Collection::open` returns the error. Every other surface — the
   REST server, the CLI, Python, Node (through `velesdb-memory`), mobile
@@ -3214,7 +3213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection and in no text search for good once a BM25 snapshot existed;
   only a graph caught up. After: every BM25 snapshot has the coverage marker
   a graph's had (`bm25.coverage`), so an open indexes again each payload
-  stored since the snapshot and drops a text whose payload is gone. A
+  stored since the snapshot and drops a text whose payload is gone. From
+  `bm25.wal` it takes the ids alone, their texts from the payloads: a log
+  that a crash left behind a newer snapshot brings no older text back. A
   snapshot without the marker, which is any that 8.2.0 wrote, is rebuilt
   from the payloads: the first open of an upgraded collection with a text
   index reads its payloads once.

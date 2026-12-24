@@ -13,7 +13,6 @@ use std::path::Path;
 
 use super::CRC_FRAME;
 use crate::collection::graph::{edge_wal, ConcurrentEdgeStore, GraphEdge};
-use crate::index::bm25::Bm25Index;
 use crate::index::bm25_persistence_wal::{self, Replay};
 use crate::index::sparse::persistence::wal_replay as sparse_replay;
 use crate::index::sparse::SparseInvertedIndex;
@@ -164,18 +163,14 @@ fn a_bm25_wal_with_a_torn_entry_in_it_is_not_trusted() {
             let wal = dir.path().join("bm25.wal");
             std::fs::write(&wal, pieces.concat()).expect("test: the log");
             let open = || {
-                let replay = bm25_persistence_wal::wal_replay(
-                    &mut WalAppender::new().lock(),
-                    &wal,
-                    &Bm25Index::new(),
-                );
+                let replay = bm25_persistence_wal::wal_replay(&mut WalAppender::new().lock(), &wal);
                 replay.expect("the open goes on")
             };
 
             assert_eq!(open(), Replay::Untrusted, "frame {torn} cut to {len} bytes");
 
             assert_eq!(kept_beside(&wal), [pieces.concat()], "whole");
-            assert_eq!(open(), Replay::Applied(0), "once");
+            assert_eq!(open(), Replay::Named(vec![]), "once");
         }
     }
 }
