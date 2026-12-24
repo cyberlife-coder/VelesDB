@@ -257,15 +257,11 @@ impl LogPayloadStorage {
 
         let mut pos = start_pos;
         while pos < end_pos {
-            // `read` returns `None` to stop cleanly on a torn tail (crash
-            // mid-append) or on mid-stream corruption (unknown marker), keeping
-            // every entry replayed so far; see `wal_entry`'s policy.
-            let Some(entry) = WalEntry::read(&mut reader_buf, pos) else {
-                break;
-            };
-            // `apply` returns `Ok(None)` for a torn tail in the payload region
-            // (short/oversized final record): stop cleanly, keeping prior entries.
-            let Some(next_pos) = entry.apply(&mut index, &mut reader_buf, end_pos)? else {
+            // `None` stops cleanly on a torn tail (crash mid-append) or on
+            // mid-stream corruption (unknown marker), keeping every entry
+            // replayed so far; see `wal_entry`'s policy.
+            let next = WalEntry::replay_next(&mut index, &mut reader_buf, pos, end_pos)?;
+            let Some(next_pos) = next else {
                 break;
             };
             pos = next_pos;

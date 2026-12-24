@@ -40,6 +40,7 @@ use super::log_payload_io::{
     compute_delete_crc, compute_store_crc, CRC_DELETE_MARKER, CRC_STORE_MARKER,
     LEGACY_DELETE_MARKER, LEGACY_STORE_MARKER,
 };
+use super::presence::read_or_end;
 use rustc_hash::FxHashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -60,29 +61,44 @@ enum WalOp {
 }
 
 impl WalEntry {
+    /// Reads the entry at `pos`, where `reader` is, and applies it to
+    /// `index`: the position of the next one, `None` where a replay stops.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`] and [`Self::apply`].
+    pub(super) fn replay_next(
+        index: &mut FxHashMap<u64, u64>,
+        reader: &mut BufReader<File>,
+        pos: u64,
+        wal_end: u64,
+    ) -> io::Result<Option<u64>> {
+        match Self::read(reader, pos)? {
+            Some(entry) => entry.apply(index, reader, wal_end),
+            None => Ok(None),
+        }
+    }
+
     /// Reads one WAL entry from the reader. Returns `None` to stop replay
     /// cleanly — on EOF, on a torn tail (truncated header), or on an unknown
     /// marker (mid-stream corruption); see the module-level policy. The caller
     /// keeps every entry already read.
     ///
-    /// Header parsing never surfaces an I/O error: a short read is a torn tail,
-    /// not a failure, so this returns `Option` rather than `io::Result`. The
-    /// payload I/O in [`WalEntry::apply`] is what can genuinely fail.
-    pub(super) fn read(reader: &mut BufReader<File>, pos: u64) -> Option<Self> {
-        let mut marker = [0u8; 1];
-        if reader.read_exact(&mut marker).is_err() {
-            return None;
+    /// # Errors
+    ///
+    /// The I/O error of a read that failed: the entry may be whole, and the
+    /// caller cuts the log where a replay stops.
+    fn read(reader: &mut BufReader<File>, pos: u64) -> io::Result<Option<Self>> {
+        let mut header = [0u8; 1 + 8];
+        if !read_or_end(reader, &mut header)? {
+            // The end, or a torn tail: crashed before the full id.
+            return Ok(None);
         }
-
-        let mut id_bytes = [0u8; 8];
-        if reader.read_exact(&mut id_bytes).is_err() {
-            // Torn tail: crashed after the marker but before the full id.
-            return None;
-        }
+        let [marker, id_bytes @ ..] = header;
         let id = u64::from_le_bytes(id_bytes);
         let pos_after_header = pos + 1 + 8;
 
-        let (op, has_crc) = match marker[0] {
+        let (op, has_crc) = match marker {
             LEGACY_STORE_MARKER => (WalOp::Store { id }, false),
             LEGACY_DELETE_MARKER => (WalOp::Delete { id }, false),
             CRC_STORE_MARKER => (WalOp::Store { id }, true),
@@ -98,18 +114,18 @@ impl WalEntry {
                 // contract: the caller stops rather than failing the open.
                 crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
                 tracing::warn!(
-                    marker = marker[0],
+                    marker,
                     "Unknown WAL payload marker during replay — stopping at corrupt entry"
                 );
-                return None;
+                return Ok(None);
             }
         };
 
-        Some(Self {
+        Ok(Some(Self {
             op,
             pos_after_header,
             has_crc,
-        })
+        }))
     }
 
     /// Applies this entry to the index, returning the new file position.
@@ -121,7 +137,7 @@ impl WalEntry {
     /// `wal_end` is the logical end of the WAL being replayed; it bounds the
     /// declared payload length so a corrupt length field cannot drive an
     /// unbounded allocation (#897/#898).
-    pub(super) fn apply(
+    fn apply(
         self,
         index: &mut FxHashMap<u64, u64>,
         reader: &mut BufReader<File>,
@@ -129,7 +145,7 @@ impl WalEntry {
     ) -> io::Result<Option<u64>> {
         match self.op {
             WalOp::Store { id } => self.apply_store(id, index, reader, wal_end),
-            WalOp::Delete { id } => Ok(self.apply_delete(id, index, reader)),
+            WalOp::Delete { id } => self.apply_delete(id, index, reader),
         }
     }
 
@@ -142,7 +158,7 @@ impl WalEntry {
     ) -> io::Result<Option<u64>> {
         let len_offset = self.pos_after_header;
         let mut len_bytes = [0u8; 4];
-        if reader.read_exact(&mut len_bytes).is_err() {
+        if !read_or_end(reader, &mut len_bytes)? {
             // Torn tail: crashed after the id but before the full length field.
             return Ok(None);
         }
@@ -207,12 +223,12 @@ impl WalEntry {
         id: u64,
         index: &mut FxHashMap<u64, u64>,
         reader: &mut BufReader<File>,
-    ) -> Option<u64> {
+    ) -> io::Result<Option<u64>> {
         if self.has_crc {
             let mut crc_bytes = [0u8; 4];
-            if reader.read_exact(&mut crc_bytes).is_err() {
+            if !read_or_end(reader, &mut crc_bytes)? {
                 // Torn tail: crashed after the id but before the CRC.
-                return None;
+                return Ok(None);
             }
             let stored_crc = u32::from_le_bytes(crc_bytes);
             let computed_crc = compute_delete_crc(id);
@@ -226,10 +242,10 @@ impl WalEntry {
                 );
             }
 
-            Some(self.pos_after_header + 4)
+            Ok(Some(self.pos_after_header + 4))
         } else {
             index.remove(&id);
-            Some(self.pos_after_header)
+            Ok(Some(self.pos_after_header))
         }
     }
 }

@@ -38,6 +38,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::lifecycle_load::payload_to_index;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::bm25_persistence::{
@@ -73,13 +74,32 @@ impl Collection {
         else {
             return Self::rebuild_covered_bm25(path, payload_storage);
         };
-        let caught_up = catch_up(&index, &payload_storage.read(), coverage.payloads_from);
+        let caught_up = catch_up(&index, &payload_storage.read(), coverage.payloads_from)?;
         tracing::debug!(
             "BM25 restored from snapshot + {entries} WAL entries, {caught_up} documents caught \
              up on the payloads ({} docs)",
             index.len()
         );
         Ok(index)
+    }
+
+    /// Rebuilds the BM25 full-text index from persisted payloads.
+    pub(super) fn rebuild_bm25_index(
+        payload_storage: &Arc<RwLock<LogPayloadStorage>>,
+        text_index: &Arc<Bm25Index>,
+    ) -> Result<()> {
+        let storage = payload_storage.read();
+        let ids = storage.ids();
+        for id in ids {
+            if let Some(payload) = payload_to_index(&storage, id)? {
+                let text = Self::extract_text_from_payload(&payload);
+                if !text.is_empty() {
+                    text_index.add_document(id, &text);
+                }
+            }
+        }
+        drop(storage);
+        Ok(())
     }
 
     /// Rebuilds the BM25 index from the payload store and persists it with
@@ -90,7 +110,7 @@ impl Collection {
     ) -> Result<Arc<Bm25Index>> {
         let payloads_from = payload_storage.read().wal_position();
         let index = Arc::new(Bm25Index::new());
-        Self::rebuild_bm25_index(payload_storage, &index);
+        Self::rebuild_bm25_index(payload_storage, &index)?;
         wal_truncate(
             &mut appender_for(path, WalKind::Bm25).lock(),
             &wal_path_for_bm25(path),
@@ -124,20 +144,17 @@ impl Collection {
 /// or after `from`, and drops every document whose payload is gone; returns
 /// how many documents it looked at again. A payload without text drops the
 /// document its id had.
-fn catch_up(index: &Bm25Index, payloads: &LogPayloadStorage, from: u64) -> usize {
+fn catch_up(index: &Bm25Index, payloads: &LogPayloadStorage, from: u64) -> Result<usize> {
     let mut ids = payloads.ids_written_since(from);
     ids.extend(index.ids_where(|id| !payloads.contains(id)));
     for &id in &ids {
         index.remove_document(id);
-        let text = payloads
-            .retrieve(id)
-            .ok()
-            .flatten()
+        let text = payload_to_index(payloads, id)?
             .map(|payload| Collection::extract_text_from_payload(&payload))
             .unwrap_or_default();
         if !text.is_empty() {
             index.add_document(id, &text);
         }
     }
-    ids.len()
+    Ok(ids.len())
 }

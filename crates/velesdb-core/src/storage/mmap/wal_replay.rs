@@ -47,13 +47,13 @@
 //! entries written by those versions are still recovered.
 
 use crate::storage::log_payload::crc32_hash;
-use crate::storage::presence::len_of;
+use crate::storage::presence::{len_of, read_or_end};
 use crate::storage::quarantine::keep_parts_beside;
 use crate::storage::sharded_index::ShardedIndex;
 
 use memmap2::MmapMut;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek};
+use std::io::{self, BufReader, Seek};
 use std::ops::Range;
 use std::path::Path;
 
@@ -300,38 +300,46 @@ fn is_crc_framed_wal(wal_path: &Path, file_len: u64) -> io::Result<bool> {
     }
 
     let mut reader = BufReader::new(File::open(wal_path)?);
-    loop {
-        if reader.stream_position()? >= file_len {
-            return Ok(false);
-        }
-
-        let mut op = [0u8; 1];
-        if reader.read_exact(&mut op).is_err() {
-            return Ok(false);
-        }
-
-        match op[0] {
-            1 => match read_store_entry(&mut reader, file_len)? {
-                // A CRC-valid store frame proves the file is CRC-framed.
-                Some((_, _, true)) => return Ok(true),
-                // Framed but CRC-failing: possible mid-stream corruption inside a
-                // CRC-framed file — keep scanning for a valid frame behind it.
-                Some((_, _, false)) => {}
-                // Torn/short tail with nothing validated before it: not CRC.
-                None => return Ok(false),
-            },
-            2 => match read_delete_entry(&mut reader, file_len)? {
-                Some((_, true)) => return Ok(true),
-                Some((_, false)) => {}
-                None => return Ok(false),
-            },
-            // Bare legacy compaction marker (no payload): skip and keep scanning
-            // so a WAL whose first real record sits behind a marker is detected.
-            4 => {}
-            // Unknown opcode: this is not a CRC-framed record boundary.
-            _ => return Ok(false),
+    while let Some(op) = read_op(&mut reader, file_len)? {
+        match is_whole_frame(&mut reader, file_len, op)? {
+            // A CRC-valid frame proves the file is CRC-framed.
+            Some(true) => return Ok(true),
+            // Framed but CRC-failing: possible mid-stream corruption inside a
+            // CRC-framed file — keep scanning for a valid frame behind it.
+            Some(false) => {}
+            // Torn/short tail with nothing validated before it, or no record
+            // boundary: not CRC.
+            None => return Ok(false),
         }
     }
+    Ok(false)
+}
+
+/// Whether the record `op` begins is whole and matches its CRC, `None` when
+/// it is torn, or `op` begins none.
+fn is_whole_frame(reader: &mut BufReader<File>, file_len: u64, op: u8) -> io::Result<Option<bool>> {
+    Ok(match op {
+        1 => read_store_entry(reader, file_len)?.map(|(_, _, crc_ok)| crc_ok),
+        2 => read_delete_entry(reader, file_len)?.map(|(_, crc_ok)| crc_ok),
+        // Bare legacy compaction marker (no payload): skip and keep scanning
+        // so a WAL whose first real record sits behind a marker is detected.
+        4 => Some(false),
+        _ => None,
+    })
+}
+
+/// The opcode of the next record, `None` at the end of the file.
+fn read_op(reader: &mut BufReader<File>, file_len: u64) -> io::Result<Option<u8>> {
+    if is_at_tail(reader, file_len)? {
+        return Ok(None);
+    }
+    Ok(read_array(reader)?.map(|[op]: [u8; 1]| op))
+}
+
+/// The next `N` bytes, `None` when the file ends before them.
+fn read_array<const N: usize>(reader: &mut BufReader<File>) -> io::Result<Option<[u8; N]>> {
+    let mut bytes = [0u8; N];
+    Ok(read_or_end(reader, &mut bytes)?.then_some(bytes))
 }
 
 // ---------------------------------------------------------------------------
@@ -349,17 +357,11 @@ fn replay_one_entry(
     vector_size: usize,
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<EntryOutcome> {
-    let pos = reader.stream_position()?;
-    if pos >= file_len {
+    let Some(op) = read_op(reader, file_len)? else {
         return Ok(EntryOutcome::Stop);
-    }
+    };
 
-    let mut op = [0u8; 1];
-    if reader.read_exact(&mut op).is_err() {
-        return Ok(EntryOutcome::Stop);
-    }
-
-    match op[0] {
+    match op {
         1 => replay_store(
             reader,
             file_len,
@@ -381,7 +383,7 @@ fn replay_one_entry(
         // it for visibility, mirroring the CRC path; a trailing partial byte is
         // just a torn tail and stays silent.
         _ => {
-            if reader.stream_position()? < file_len {
+            if !is_at_tail(reader, file_len)? {
                 crate::metrics::global_guardrails_metrics().record_wal_replay_corrupt_entry();
             }
             Ok(EntryOutcome::Stop)
@@ -395,11 +397,9 @@ fn read_store_entry(
     reader: &mut BufReader<File>,
     file_len: u64,
 ) -> io::Result<Option<(u64, Vec<u8>, bool)>> {
-    let mut id_bytes = [0u8; 8];
-    let mut len_bytes = [0u8; 4];
-    if reader.read_exact(&mut id_bytes).is_err() || reader.read_exact(&mut len_bytes).is_err() {
+    let (Some(id_bytes), Some(len_bytes)) = (read_array(reader)?, read_array(reader)?) else {
         return Ok(None);
-    }
+    };
 
     // OOM guard (#897/#898): reject a declared length larger than the remaining
     // file before allocating `data`.
@@ -408,17 +408,12 @@ fn read_store_entry(
     };
 
     let mut data = vec![0u8; data_len];
-    if reader.read_exact(&mut data).is_err() {
-        return Ok(None);
-    }
-
-    let mut stored_crc = [0u8; 4];
-    if reader.read_exact(&mut stored_crc).is_err() {
-        return Ok(None);
-    }
-
-    let crc_ok = store_crc_matches(id_bytes, len_bytes, &data, stored_crc);
-    Ok(Some((u64::from_le_bytes(id_bytes), data, crc_ok)))
+    let whole = read_or_end(reader, &mut data)?;
+    let stored_crc = read_array(reader)?.filter(|_| whole);
+    Ok(stored_crc.map(|stored_crc| {
+        let crc_ok = store_crc_matches(id_bytes, len_bytes, &data, stored_crc);
+        (u64::from_le_bytes(id_bytes), data, crc_ok)
+    }))
 }
 
 /// Reads a delete entry (`op=2` already consumed), returning `None` for a torn
@@ -434,15 +429,9 @@ fn read_delete_entry(
         return Ok(None);
     }
 
-    let mut id_bytes = [0u8; 8];
-    if reader.read_exact(&mut id_bytes).is_err() {
+    let (Some(id_bytes), Some(stored_crc)) = (read_array(reader)?, read_array(reader)?) else {
         return Ok(None);
-    }
-
-    let mut stored_crc = [0u8; 4];
-    if reader.read_exact(&mut stored_crc).is_err() {
-        return Ok(None);
-    }
+    };
 
     let crc_ok = delete_frame_crc(id_bytes) == u32::from_le_bytes(stored_crc);
     Ok(Some((u64::from_le_bytes(id_bytes), crc_ok)))

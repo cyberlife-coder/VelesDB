@@ -20,6 +20,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::atomic_write::{replace_file, sync_parent_directory};
+use super::presence::is_entry;
 
 /// The current time as the quarantine names carry it.
 pub(crate) fn unix_millis() -> u128 {
@@ -155,7 +156,7 @@ pub(crate) fn move_directory_aside_at(dir: &Path, millis: u128) -> std::io::Resu
     let base = format!("{name}.unreadable-{millis}");
     let mut target = dir.with_file_name(&base);
     let mut taken: u64 = 0;
-    while std::fs::symlink_metadata(&target).is_ok() {
+    while is_entry(&target)? {
         taken += 1;
         target = dir.with_file_name(format!("{base}-{taken}"));
     }

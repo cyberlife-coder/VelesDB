@@ -137,6 +137,25 @@ fn an_interrupted_move_is_finished_under_the_time_its_marker_holds() {
         .all(|name| name.ends_with(&format!(".unreadable-{begun}"))));
 }
 
+/// A file that cannot be looked at is not one that is not there: the marker
+/// stays, and the next open moves it.
+#[test]
+fn a_move_keeps_its_marker_when_a_file_cannot_be_looked_at() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    index_on_disk(dir.path());
+
+    let refused = crate::storage::presence::fault::at_the_next_look("sparse-title.wal");
+    move_index_aside(dir.path(), "title").expect_err("not looked at");
+    drop(refused);
+
+    assert!(dir.path().join("sparse-title.moving-aside").is_file());
+    let finished = finish_interrupted_move(dir.path(), "title")
+        .expect("test: finished")
+        .expect("test: a move was marked");
+    assert_eq!(finished.len(), 1, "the WAL: {finished:?}");
+    assert!(!dir.path().join("sparse-title.wal").is_file());
+}
+
 #[test]
 fn no_marker_means_no_move_to_finish_whatever_quarantine_files_are_there() {
     let dir = tempfile::tempdir().expect("test: tempdir");

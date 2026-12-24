@@ -24,7 +24,7 @@
 use super::log_payload_io::{
     CRC_DELETE_MARKER, CRC_STORE_MARKER, LEGACY_DELETE_MARKER, LEGACY_STORE_MARKER,
 };
-use super::presence::len_of;
+use super::presence::{len_of, read_or_end};
 use super::wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -140,10 +140,10 @@ fn read_frames(
 fn read_one_frame(file: &mut File, pos: u64, durable_len: u64) -> io::Result<Option<WalRecord>> {
     file.seek(SeekFrom::Start(pos))?;
     let mut marker = [0u8; 1];
-    if file.read_exact(&mut marker).is_err() {
+    if !read_or_end(file, &mut marker)? {
         return Ok(None);
     }
-    let Some(body_len) = frame_body_len(file, marker[0]) else {
+    let Some(body_len) = frame_body_len(file, marker[0])? else {
         return Ok(None);
     };
     let total = 1 + body_len;
@@ -162,31 +162,31 @@ fn read_one_frame(file: &mut File, pos: u64, durable_len: u64) -> io::Result<Opt
 /// given marker, reading the length field for store records. The file cursor
 /// is positioned immediately after the marker. Returns `None` for an unknown
 /// marker or a header truncated by a torn tail.
-fn frame_body_len(file: &mut File, marker: u8) -> Option<u64> {
-    match marker {
-        LEGACY_STORE_MARKER => store_body_len(file, false),
-        CRC_STORE_MARKER => store_body_len(file, true),
+fn frame_body_len(file: &mut File, marker: u8) -> io::Result<Option<u64>> {
+    Ok(match marker {
+        LEGACY_STORE_MARKER => store_body_len(file, false)?,
+        CRC_STORE_MARKER => store_body_len(file, true)?,
         LEGACY_DELETE_MARKER => Some(DELETE_LEGACY_BODY),
         CRC_DELETE_MARKER => Some(DELETE_CRC_BODY),
         _ => None,
-    }
+    })
 }
 
 /// Reads a store record's body length: `id(8) + len(4) + payload(len)` plus a
 /// trailing `crc(4)` when `has_crc`. The cursor is positioned right after the
 /// marker. Returns `None` if the header is truncated (torn tail).
-fn store_body_len(file: &mut File, has_crc: bool) -> Option<u64> {
+fn store_body_len(file: &mut File, has_crc: bool) -> io::Result<Option<u64>> {
     let mut id_bytes = [0u8; 8];
-    if file.read_exact(&mut id_bytes).is_err() {
-        return None;
+    if !read_or_end(file, &mut id_bytes)? {
+        return Ok(None);
     }
     let mut len_bytes = [0u8; 4];
-    if file.read_exact(&mut len_bytes).is_err() {
-        return None;
+    if !read_or_end(file, &mut len_bytes)? {
+        return Ok(None);
     }
     let payload_len = u64::from(u32::from_le_bytes(len_bytes));
     let crc_len = if has_crc { 4 } else { 0 };
-    Some(8 + 4 + payload_len + crc_len)
+    Ok(Some(8 + 4 + payload_len + crc_len))
 }
 
 /// Reads exactly `total` bytes of a framed record starting at `pos`.

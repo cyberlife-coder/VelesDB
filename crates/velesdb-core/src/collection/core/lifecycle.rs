@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
 use crate::index::wal_appender::{appender_for, WalKind};
 use crate::index::{Bm25Index, HnswIndex};
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
+use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
 
 use super::graph_property_index_wiring::GraphRangeIndexes;
@@ -320,23 +320,6 @@ impl Collection {
         HnswIndex::with_params_in_dir(config.dimension, config.metric, params, true, arena_dir)
     }
 
-    /// Rebuilds the BM25 full-text index from persisted payloads.
-    pub(super) fn rebuild_bm25_index(
-        payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-        text_index: &Arc<Bm25Index>,
-    ) {
-        let storage = payload_storage.read();
-        let ids = storage.ids();
-        for id in ids {
-            if let Ok(Some(payload)) = storage.retrieve(id) {
-                let text = Self::extract_text_from_payload(&payload);
-                if !text.is_empty() {
-                    text_index.add_document(id, &text);
-                }
-            }
-        }
-    }
-
     /// Loads the BM25 index from its snapshot + WAL if present, falling
     /// back to the payload-scan rebuild otherwise.
     ///
@@ -360,7 +343,7 @@ impl Collection {
             return Self::load_covered_bm25(path, payload_storage, stored);
         }
         let index = Arc::new(Bm25Index::new());
-        Self::rebuild_bm25_index(payload_storage, &index);
+        Self::rebuild_bm25_index(payload_storage, &index)?;
         tracing::debug!(
             "BM25 snapshot absent; rebuilt from payload storage ({} docs)",
             index.len()

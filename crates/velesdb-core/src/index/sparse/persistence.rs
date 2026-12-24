@@ -37,7 +37,7 @@ use super::types::PostingEntry;
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
 use crate::storage::atomic_write::{atomic_write, atomic_write_with, sync_parent_directory};
-use crate::storage::presence::is_there;
+use crate::storage::presence::{is_entry, is_there};
 
 // Re-export WAL operations for backward compatibility.
 pub(crate) use super::persistence_wal::BatchAppends;
@@ -302,9 +302,12 @@ fn move_marked_index_aside(
     millis: u128,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut moved = Vec::new();
-    // `symlink_metadata`: a dangling link is still a name to free.
-    let there = |file: &std::path::PathBuf| file.symlink_metadata().is_ok();
-    for file in index_files(dir, prefix).into_iter().filter(there) {
+    for file in index_files(dir, prefix) {
+        // One that cannot be looked at is left with its marker: the next
+        // open moves it.
+        if !is_entry(&file)? {
+            continue;
+        }
         #[cfg(test)]
         super::load_hooks::moving(&file)?;
         moved.push(crate::storage::quarantine::move_aside_at(&file, millis)?);

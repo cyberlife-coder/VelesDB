@@ -3140,6 +3140,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their number. When the last handle is dropped without a delete, the task
   writes the points it holds, then ends.
 
+- **An open whose disk fails a read keeps the logs it was reading** (core,
+  2026-12-24). Before, as in 8.2.0: a read of `payloads.log` or
+  `vectors.wal` that failed was taken for the end of a log torn by a crash.
+  The open went on without the entries behind it, cut them off
+  `payloads.log`, and moved those of `vectors.wal` aside; a payload that
+  could not be read was left out of the text index, and the next flush
+  saved it so. After: the collection is not opened, the reason is logged,
+  and the next open finds every entry. A change consumer
+  (`LogWalCursor::read_from`) gets the error, where it was told the log
+  ended. The getter of a collection whose directory cannot be looked at
+  still answers `None`, and says why in the log. A payload whose bytes do
+  not decode is, as before, in no index.
+
 - **A file the engine replaces keeps its mode, and a crash leaves no
   temporary file for good** (core, 2026-12-24). Before: a snapshot of the
   HNSW graph, the text or a sparse index, of the edges or the property

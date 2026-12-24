@@ -60,6 +60,25 @@ fn a_getter_of_a_link_to_an_open_collection_is_refused_and_logged_once() {
     );
 }
 
+/// A directory that cannot be looked at is not one that is not there: the
+/// getter has no way to answer an error, and logs it, once.
+#[cfg(unix)]
+#[test]
+fn a_getter_of_a_directory_that_cannot_be_looked_at_says_so_once() {
+    let dir = data_with_docs_and_alias();
+    let db = Database::open(dir.path()).expect("test: database");
+    let around = dir.path().join("around");
+    std::os::unix::fs::symlink(&around, &around).expect("test: a link to itself");
+    reset_counts();
+
+    for _ in 0..3 {
+        assert!(db.get_any_collection("around").is_none());
+        assert!(db.get_any_collection("nowhere").is_none());
+    }
+
+    assert_eq!(counted(Counted::RefusalsLogged), 1);
+}
+
 /// A getter of a name that leads nowhere yet, and the create that makes
 /// the directory it leads to in between: the directory is the create's,
 /// and stays claimed for it once the getter is done.

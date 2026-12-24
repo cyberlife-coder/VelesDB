@@ -16,6 +16,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 
 use super::name_locks::NameLock;
+use super::open_dirs::DirClaim;
 use super::registration::{Dropped, Reservation};
 use super::Database;
 
@@ -173,31 +174,38 @@ impl Database {
         }
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Claiming);
-        let claim = match self.open_dirs.claim(name, &path) {
-            Ok(Ok(claim)) => claim,
-            Ok(Err(holder)) => {
-                self.log_refusal(name, &holder);
-                return None;
-            }
-            Err(_) => return None,
-        };
+        let claim = self.claim_or_log(name, &path)?;
         let opened = open()?;
         claim.keep();
         Some(opened)
     }
 
-    /// Logs that `name` was not opened because `holder` has its directory
-    /// open. Once for a name and its holder: a getter asked again and
-    /// again — `get_any_collection` alone asks each kind — does not fill
-    /// the log.
-    fn log_refusal(&self, name: &str, holder: &str) {
+    /// The directory `path` claimed for a getter of `name`. `None` when
+    /// nothing is there, or, said in the log, when another name holds it or
+    /// it cannot be looked at.
+    fn claim_or_log(&self, name: &str, path: &std::path::Path) -> Option<DirClaim<'_>> {
+        match self.open_dirs.claim(name, path) {
+            Ok(Ok(claim)) => return Some(claim),
+            Ok(Err(holder)) => self.log_refusal(name, &holder, || {
+                format!("its directory is open as collection '{holder}'")
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => self.log_refusal(name, &error.to_string(), || {
+                format!("its directory cannot be looked at: {error}")
+            }),
+        }
+        None
+    }
+
+    /// Logs that `name` was not opened: `holder` has its directory open, or
+    /// is the error of the look at it. Once for a name and what refused it:
+    /// a getter asked again and again — `get_any_collection` alone asks
+    /// each kind — does not fill the log.
+    fn log_refusal(&self, name: &str, holder: &str, why: impl FnOnce() -> String) {
         if self.open_dirs.refusal_is_news(name, holder) {
             #[cfg(test)]
             super::open_hooks::count(super::open_hooks::Counted::RefusalsLogged);
-            tracing::warn!(
-                collection = name,
-                "not opened: its directory is open as collection '{holder}'"
-            );
+            tracing::warn!(collection = name, "not opened: {}", why());
         }
     }
 

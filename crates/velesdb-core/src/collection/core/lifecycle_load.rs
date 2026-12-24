@@ -17,6 +17,28 @@ use std::sync::Arc;
 
 use super::lifecycle::{GraphParts, Storages};
 
+/// The payload of `id`, for an index an open builds from the payloads.
+/// `None` for one whose bytes do not decode, logged: no index can hold it.
+///
+/// # Errors
+///
+/// The I/O error of a payload the system cannot read. It may be whole, and
+/// an index built without it would be saved without it.
+pub(super) fn payload_to_index(
+    payloads: &LogPayloadStorage,
+    id: u64,
+) -> std::io::Result<Option<serde_json::Value>> {
+    #[cfg(test)]
+    crate::storage::presence::fault::refused(std::path::Path::new("a payload to index"))?;
+    match payloads.retrieve(id) {
+        Err(error) if !crate::storage::presence::is_system_failure(&error) => {
+            tracing::warn!(id, %error, "a payload that cannot be read is in no index");
+            Ok(None)
+        }
+        read => read,
+    }
+}
+
 impl Collection {
     /// Loads the persisted HNSW index or creates an empty one.
     ///
@@ -168,13 +190,14 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns the error of [`Self::load_edge_store`], or of a property or
-    /// range index the system cannot read ([`Self::load_or_default`]).
+    /// Returns the error of [`Self::load_edge_store`], or of a payload, a
+    /// property or a range index the system cannot read
+    /// ([`payload_to_index`], [`Self::load_or_default`]).
     pub(super) fn load_graph_parts(
         path: &std::path::Path,
         payload_storage: &Arc<RwLock<LogPayloadStorage>>,
     ) -> Result<GraphParts> {
-        let (label_index, graph_range_indexes) = Self::rebuild_payload_indexes(payload_storage);
+        let (label_index, graph_range_indexes) = Self::rebuild_payload_indexes(payload_storage)?;
         Ok(GraphParts {
             property_index: Self::load_property_index(path)?,
             label_index,
@@ -254,16 +277,17 @@ impl Collection {
     /// candidate set and hid every node written before the reopen.
     fn rebuild_payload_indexes(
         payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-    ) -> (LabelIndex, GraphRangeIndexes) {
+    ) -> Result<(LabelIndex, GraphRangeIndexes)> {
         let storage = payload_storage.read();
         let mut index = LabelIndex::new();
         let mut range_indexes = GraphRangeIndexes::new();
         for id in storage.ids() {
-            if let Ok(Some(payload)) = storage.retrieve(id) {
+            if let Some(payload) = payload_to_index(&storage, id)? {
                 index.index_from_payload(id, &payload);
                 index_payload_ranges(&mut range_indexes, id, &payload);
             }
         }
+        drop(storage);
         // ONE aggregated line for the whole rebuild, not one per node: on a
         // memory store every hashed u64 id exceeds u32::MAX, so the per-node
         // form described the NOMINAL state 788 times per startup and buried
@@ -277,7 +301,7 @@ impl Collection {
                  indexed — label lookups fall back to a full scan"
             );
         }
-        (index, range_indexes)
+        Ok((index, range_indexes))
     }
 
     fn load_range_index(path: &std::path::Path) -> Result<RangeIndex> {

@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::presence::{self, fault};
-use super::{MmapStorage, VectorStorage};
+use super::wal_cursor::{WalCursor, WalPosition};
+use super::wal_cursor_reader::LogWalCursor;
+use super::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
 use crate::collection::graph::GraphEdge;
 use crate::{Database, DistanceMetric, Point};
 
@@ -109,6 +111,89 @@ fn a_store_that_cannot_look_at_its_log_or_index_does_not_open_without_it() {
         let store = MmapStorage::new(dir.path(), 2).expect("test: readable again");
         assert_eq!(store.len(), 8, "{file}");
     }
+}
+
+/// A read of a log that fails is not its end: what is behind it was cut off
+/// the log for good.
+#[test]
+fn a_log_that_cannot_be_read_is_not_torn_there() {
+    let rows = 0..ROWS;
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let mut vectors = MmapStorage::new(dir.path(), 2).expect("test: store");
+    let mut payloads = LogPayloadStorage::new(dir.path()).expect("test: store");
+    for id in rows.clone() {
+        vectors.store(id, &[1.0, 0.0]).expect("test: row");
+        payloads
+            .store(id, &serde_json::json!({ "n": id }))
+            .expect("test: row");
+    }
+    payloads.delete(0).expect("test: a delete, for its reads");
+    vectors.flush().expect("test: flush");
+    payloads.flush().expect("test: flush");
+    drop((vectors, payloads));
+    let before = files(dir.path());
+
+    // Five reads tell the format, then five of each entry of vectors.wal;
+    // two of each entry of payloads.log, two of the delete.
+    let last = 2 * usize::try_from(ROWS).expect("test: a small count");
+    for reads in [0, 4, 5, 6, 12, 18] {
+        let refused = fault::after_reads(reads);
+        assert!(MmapStorage::new(dir.path(), 2).is_err(), "{reads}: opened");
+        drop(refused);
+        assert!(files(dir.path()) == before, "{reads}: the open wrote");
+    }
+    for reads in [0, 3, 6, last, last + 1] {
+        let refused = fault::after_reads(reads);
+        assert!(LogPayloadStorage::new(dir.path()).is_err(), "{reads}");
+        drop(refused);
+        assert!(files(dir.path()) == before, "{reads}: the open wrote");
+    }
+    // Its consumers read the marker of a delete, whose length is known.
+    let last = last / 2 * 3;
+    for reads in [0, 4, 8, last] {
+        let refused = fault::after_reads(reads);
+        let mut cursor = LogWalCursor::new(dir.path()).read_from(WalPosition::new(0), 100);
+        drop(refused);
+        assert!(cursor.is_err(), "{reads}: a consumer was told the log ends");
+        cursor = LogWalCursor::new(dir.path()).read_from(WalPosition::new(0), 100);
+        assert_eq!(cursor.expect("test: read").len() as u64, ROWS + 1);
+    }
+
+    let vectors = MmapStorage::new(dir.path(), 2).expect("test: readable again");
+    let payloads = LogPayloadStorage::new(dir.path()).expect("test: readable again");
+    assert_eq!(vectors.len() as u64, ROWS);
+    assert_eq!(payloads.ids().len() as u64, ROWS - 1);
+}
+
+/// An index an open builds from the payloads is not built without one that
+/// could not be read: the next flush would save it so.
+#[test]
+fn an_open_that_cannot_read_a_payload_does_not_index_without_it() {
+    let data = tempfile::tempdir().expect("test: tempdir");
+    docs(data.path());
+
+    let refused = fault::at_the_next_look("a payload to index");
+    let db = Database::open(data.path()).expect("test: the database opens without it");
+    assert!(db.list_collections().is_empty());
+    drop(refused);
+    drop(db);
+
+    let db = Database::open(data.path()).expect("test: open");
+    assert_eq!(db.list_collections(), ["docs"]);
+}
+
+/// A name that cannot be looked at may be taken.
+#[test]
+fn a_directory_is_not_moved_to_a_name_that_cannot_be_looked_at() {
+    let data = tempfile::tempdir().expect("test: tempdir");
+    let dir = data.path().join("docs");
+    std::fs::create_dir(&dir).expect("test: dir");
+
+    let refused = fault::at_the_next_look("docs.unreadable-7");
+    super::quarantine::move_directory_aside_at(&dir, 7).expect_err("not looked at");
+    drop(refused);
+
+    assert!(dir.is_dir());
 }
 
 /// A flush that cannot look at the edge snapshot says so, and keeps the
