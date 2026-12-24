@@ -716,8 +716,8 @@ coverage marker records. So every change holds
 `text_wal` shared across its append and its apply
 (`Collection::change_text_index`), always taken with no other collection
 lock held (`Collection::text_wal_shared` checks it in every unit test): a
-write's payload effects take it once their storage guards are released; a
-vector collection's row write and a delete take it first, before their node
+payload write's effects take it once their storage guards are released; a
+row write and a delete take it first, before their node
 locks and storage write guards (1c, 2, 3, 4, 7), and hold it through their
 BM25 change (`Collection::change_text_index_ordered`). `flush_full` holds it
 exclusively, with no other collection lock, from the serialization through
@@ -817,8 +817,8 @@ collection's row writes follow one rule of **node locks** (position
 `upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
 the DML writes that run through them, on every kind of collection — takes
 `text_wal` (1a) shared, then the node locks of its ids, and holds both
-across its payload store, its vector store (payloads first), its BM25
-change and its sparse vectors (`Collection::write_rows`); on a vector
+across its payload store, its vector store (payloads first), its sparse
+vectors and its BM25 change (`Collection::write_rows`); on a vector
 collection a payload write to its rows alone (`upsert_metadata`) checks
 that its ids store vectors through the vector store's shared id index under
 those locks (`Collection::write_payloads_where_vectors`); and a delete takes
@@ -828,7 +828,42 @@ vectors or loses them all, and its BM25 document follows whichever came last
 (`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no
 vector guard is held across a payload store and sync. The histograms are
 changed once the node locks are released: their I/O lock (12) is taken with
-no other lock held. On a graph,
+no other lock held.
+
+**A row write is whole or not there.** The payload log, the vector log and
+the sparse logs each take their part of a row write in one append, or refuse
+it. Refused by one of them, the write is taken back from those that accepted
+it, under the node locks it still holds, before its error returns
+(`Collection::write_rows_whole`, `collection/core/row_undo.rs`): an error
+means that no read finds any row of the batch, and `Ok` that every search
+finds all of them. A read running meanwhile may see the rows of a write that
+is then refused, as it may see those of one not yet acknowledged. The BM25
+WAL refuses no write: the texts are in the payload log, and an open indexes
+the ones the WAL does not hold.
+
+**What a row write is after a crash.** No record spans the logs. An
+acknowledged write is whole at the next open (under `DurabilityMode::Fsync`,
+after a power cut too). A write the crash interrupted, which was never
+acknowledged, may be there in part:
+
+- in one log, a batch is there up to where its append was torn: the first
+  rows of it, each record whole;
+- payloads are written before vectors: a row the vector log does not hold is
+  no row of a vector collection and a node without its new embedding on a
+  graph, and a row written over keeps its old vector beside its new payload;
+- sparse vectors are written last and stored nowhere else: a row can be
+  there without its new sparse vectors, or with the ones it had, and no open
+  can tell;
+- a delete logs the removal of the node's edges, then the vector, then the
+  payload, then the sparse vectors: a node can remain without its edges, or
+  a graph's node without its embedding. A payload or a sparse vector left
+  without its row is never read as one.
+
+The open brings in line with the logs everything derived from them: the HNSW
+index, the text index, the label, property and range indexes. Writing such a
+batch again, or repeating the delete, leaves it whole.
+
+On a graph,
 whose size is `|vectors ∪ payloads|`, a write that only stores into ids its
 store already holds — an overwrite of existing nodes — cannot change the
 size and runs under its store's write guard alone (`StoreEffect::Stores`).

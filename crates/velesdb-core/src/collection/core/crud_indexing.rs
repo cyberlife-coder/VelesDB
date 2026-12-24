@@ -147,27 +147,21 @@ impl Collection {
     /// the payloads, so the BM25 WAL never leads payload durability.
     ///
     /// The histograms count only each id's last write (Bug #47) in one
-    /// decrement-and-increment cycle (Bug #49). BM25 is WAL-before-apply at
-    /// batch granularity (#389, #1797): one durability barrier for the
-    /// batch, the in-memory index touched only once it succeeded — see
-    /// [`Self::classify_text_mutations`] for which writes add, remove or do
-    /// nothing. A batch that stores and replaces no payload reads no
+    /// decrement-and-increment cycle (Bug #49). BM25 appends the batch to
+    /// its WAL under one durability barrier (#389, #1797), then changes in
+    /// memory — see [`Self::classify_text_mutations`] for which writes add,
+    /// remove or do nothing. A batch that stores and replaces no payload reads no
     /// statistics file, and one that stores no payload into an empty index
     /// skips BM25 without classifying it.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any BM25 WAL open / write / flush / fsync failure; the
-    /// histograms, which describe the stored payloads, are updated first.
     pub(super) fn apply_payload_effects(
         &self,
         writes: &[(u64, Option<&Value>)],
         old_payloads: &[Option<Value>],
-    ) -> Result<()> {
+    ) {
         self.apply_payload_histograms(writes, old_payloads);
         self.apply_payload_text(writes, old_payloads, |adds, removes| {
-            self.change_text_index(adds, removes)
-        })
+            self.change_text_index(adds, removes);
+        });
     }
 
     /// The histogram half of [`Self::apply_payload_effects`]: each id's last
@@ -196,26 +190,21 @@ impl Collection {
     /// change a write makes under the guard it holds — unless there are
     /// none; a batch that stores no payload into an empty index skips it
     /// without classifying it.
-    ///
-    /// # Errors
-    ///
-    /// What `change` returns.
     pub(super) fn apply_payload_text(
         &self,
         writes: &[(u64, Option<&Value>)],
         old_payloads: &[Option<Value>],
-        change: impl FnOnce(&[(u64, String)], &[u64]) -> Result<()>,
-    ) -> Result<()> {
+        change: impl FnOnce(&[(u64, String)], &[u64]),
+    ) {
         let stores_none = writes.iter().all(|(_, new)| new.is_none());
         if stores_none && self.storage.text_index.is_empty() {
-            return Ok(());
+            return;
         }
         let changes = Self::payload_changes(writes.iter().copied(), old_payloads);
         let (adds, removes) = Self::classify_text_mutations(&changes);
-        if adds.is_empty() && removes.is_empty() {
-            return Ok(());
+        if !adds.is_empty() || !removes.is_empty() {
+            change(&adds, &removes);
         }
-        change(&adds, &removes)
     }
 
     /// Appends `adds` and `removes` to the BM25 WAL under one barrier, then
@@ -224,16 +213,16 @@ impl Collection {
     /// between them: a change is in the snapshot, or in the WAL that
     /// survives its truncate (`Collection::flush_bm25_index`).
     ///
-    /// # Errors
-    ///
-    /// Propagates any WAL open / write / flush / fsync failure; memory is
-    /// then left as it was.
+    /// A WAL that refuses the batch — an open, write, flush or fsync failure
+    /// — is logged and refuses nothing else: the payloads are stored, the
+    /// index changes in memory as they did, and an open that finds the WAL
+    /// without the change makes it from them (`bm25_coverage.rs`).
     ///
     /// LOCK ORDER: text_wal(1a, shared), with no collection lock held;
     /// nothing is taken under it but the BM25 index's own locks.
-    pub(super) fn change_text_index(&self, adds: &[(u64, String)], removes: &[u64]) -> Result<()> {
+    pub(super) fn change_text_index(&self, adds: &[(u64, String)], removes: &[u64]) {
         let ordered = self.text_wal_shared();
-        self.change_text_index_ordered(&ordered, adds, removes)
+        self.change_text_index_ordered(&ordered, adds, removes);
     }
 
     /// `text_wal` taken shared: what every BM25 change holds across its WAL
@@ -261,28 +250,29 @@ impl Collection {
     /// already holds — a delete, which takes it first and keeps it across
     /// its storage writes. Taking it again here could deadlock: a snapshot
     /// queued for the exclusive guard parks every new shared taker.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::change_text_index`].
     pub(super) fn change_text_index_ordered(
         &self,
         ordered: &TextWalShared<'_>,
         adds: &[(u64, String)],
         removes: &[u64],
-    ) -> Result<()> {
-        self.append_text_batch_to_wal(ordered, adds, removes)?;
+    ) {
+        if let Err(error) = self.append_text_batch_to_wal(ordered, adds, removes) {
+            tracing::warn!(
+                %error,
+                collection = %self.storage.path.display(),
+                "the BM25 WAL refused a change: an open before the next flush makes it from \
+                 the payloads"
+            );
+        }
         #[cfg(test)]
         super::write_hooks::after_text_wal();
 
-        // Only now is the batch durable, so only now does memory change.
         for (id, text) in adds {
             self.storage.text_index.add_document(*id, text);
         }
         for id in removes {
             self.storage.text_index.remove_document(*id);
         }
-        Ok(())
     }
 
     /// Splits a batch into the BM25 mutations it implies.
@@ -428,7 +418,10 @@ impl Collection {
     // indivisible with respect to compaction, which takes this lock through
     // its reset.
     #[expect(clippy::significant_drop_tightening)]
-    pub(super) fn apply_sparse_batch_upsert(&self, points: &[Point]) -> Result<()> {
+    pub(super) fn apply_sparse_batch_upsert<'p>(
+        &self,
+        points: impl Iterator<Item = &'p Point>,
+    ) -> Result<()> {
         let latest = latest_versions(points);
         let stored = sparse_entries(&latest)?;
         // Keep WAL append and in-memory apply indivisible with respect to
@@ -566,8 +559,8 @@ fn last_writes<'a>(writes: &[(u64, Option<&'a Value>)]) -> Vec<Option<&'a Value>
 
 /// The last occurrence of each point id in `points`, ordered by id: the
 /// version an upsert batch leaves behind.
-fn latest_versions(points: &[Point]) -> BTreeMap<u64, &Point> {
-    points.iter().map(|point| (point.id, point)).collect()
+fn latest_versions<'p>(points: impl Iterator<Item = &'p Point>) -> BTreeMap<u64, &'p Point> {
+    points.map(|point| (point.id, point)).collect()
 }
 
 /// `(index name, point id, vector)` for every sparse vector of `latest`, in

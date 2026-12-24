@@ -3323,31 +3323,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph's arena returned the error at once: the points were stored and
   durable, but no search found them until the collection was opened again,
   their sparse vectors were in no index, and the plan cache kept serving
-  plans made before the write. A bulk write whose sparse WAL refused the
-  batch likewise returned before the write generation moved. After: the
-  ids of the stored points are queued for the builder, which places them
-  itself, the sparse batch is applied and the write generation moves; the
-  error is returned once that is done.
+  plans made before the write. After: the ids of the stored points are
+  queued for the builder, which places them itself, the sparse batch is
+  applied, the write generation moves, and the write returns its count.
 
-- **An upsert that fails after it stored its rows indexes them as stored**
-  (core, 2026-12-14). An `upsert` whose BM25 WAL refused the text of its
-  payloads returned there, with the rows stored and durable: the vectors
-  were not in the vector index until the collection was opened again, the
-  sparse vectors were in no index, the payload mirror still held the old
-  payloads and the write generation had not moved. One whose sparse WAL
-  refused its sparse vectors likewise left the mirror and the generation
-  behind. After: the vector index, the sparse indexes, the mirror and the
-  generation follow the stored rows, and the first error is returned once
-  they have. The rule holds for every row write: a payload row write — a
-  metadata collection's rows, a graph's nodes without an embedding —
-  applied its rows' sparse vectors only when BM25 had taken the batch, so a
-  BM25 refusal left them stored with no sparse posting and a row replaced
-  without sparse vectors with the postings of the row it replaced; a bulk
-  write skipped its sparse batch on a BM25 refusal the same way; and a
-  graph batch mixing nodes with and without an embedding stopped at the
-  first half's error with the other half unwritten. Every row a write
-  stored is now indexed, BM25 and sparse vectors, whatever the other index
-  answered; only a store's own error is returned at once.
+- **An upsert is stored whole, or not at all** (core, every surface,
+  2026-12-24). Before: a write that one log refused after another had
+  accepted it returned the error with its rows stored, readable and
+  searchable: the new payload without the new vector, both without the
+  sparse vectors, or everything but the text. A graph batch mixing nodes
+  with and without an embedding could store one half of them. After: an
+  `upsert`, an `upsert_bulk`, an `upsert_bulk_from_raw` or a
+  `store_node_payloads` that returns an error has changed nothing, for any
+  read or at the next open: the rows it had stored are taken back, the ones
+  it had replaced are there again. A refusal of the text index's own log no
+  longer fails a write or a delete: the text is in the payload, the index
+  follows it at once, and an open reads it from there.
+  `docs/CONCURRENCY_MODEL.md` says what a crash can leave of a write that
+  was not acknowledged.
 
 - **A create, a delete and a first use of one collection name no longer
   run into each other** (core, 2026-12-14). What a name stands for was

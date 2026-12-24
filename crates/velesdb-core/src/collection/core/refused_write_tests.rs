@@ -2,8 +2,8 @@
 //! refused with the fault inside one log's append, later writes are
 //! acknowledged, the process stops with no shutdown, and the next open
 //! holds every acknowledged row, with its vector, its payload, its text,
-//! its sparse vector and its edge. The refused row promises nothing: what
-//! the logs before the refusing one took of it may be there or not.
+//! its sparse vector and its edge. A refused row is nowhere
+//! (`row_undo_tests.rs`), and the BM25 WAL refuses none.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,6 +39,13 @@ fn row(id: u64) -> Point {
 fn write(collection: &Collection, id: u64) -> crate::error::Result<()> {
     collection.upsert([row(id)])?;
     collection.add_edge(GraphEdge::new(id, id, 1, "KNOWS")?)
+}
+
+/// Writes row 2 with a fault armed for `log`: refused, by all but the BM25
+/// WAL, whose index follows the payloads.
+fn write_the_faulty_row(log: &str, collection: &Collection) {
+    let written = write(collection, 2);
+    assert_eq!(written.is_ok(), log == "BM25 WAL", "{log}: {written:?}");
 }
 
 /// The rows acknowledged around the refused one, 2.
@@ -84,7 +91,7 @@ fn assert_later_rows_survive(log: &str, fault: impl FnOnce() -> Armed) {
         Collection::create(dir.path().to_path_buf(), 4, DistanceMetric::Euclidean).expect("test");
     write(&collection, 1).expect("test: row 1");
     let armed = fault();
-    write(&collection, 2).expect_err("test: refused");
+    write_the_faulty_row(log, &collection);
     drop(armed);
     for id in 3..=5 {
         write(&collection, id).expect("test: a later row");
@@ -127,7 +134,7 @@ fn a_write_refused_at_its_sync_costs_no_later_row_at_a_power_cut() {
         write(&collection, 1).expect("test: row 1");
         let disk = crate::storage::power_cut_hooks::watch(dir.path());
         let armed = fault::fail_next_fsync(log);
-        write(&collection, 2).expect_err("test: refused");
+        write_the_faulty_row(log, &collection);
         drop(armed);
         for id in 3..=5 {
             write(&collection, id).expect("test: a later row");

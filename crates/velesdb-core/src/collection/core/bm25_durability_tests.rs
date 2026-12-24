@@ -268,34 +268,23 @@ fn every_acknowledged_document_survives_reopen() {
     }
 }
 
-/// A WAL failure returns `Err` AND leaves the in-memory index untouched.
-///
-/// This is the ordering claim the counters cannot make. The WAL path is broken
-/// by putting a DIRECTORY where `bm25.wal` belongs, so opening it for append
-/// fails deterministically on any platform — no fault-injection hooks, no
-/// timing. If the index were mutated before the durability barrier, the search
-/// below would find the documents even though nothing was acknowledged.
+/// A WAL that takes nothing — a DIRECTORY where `bm25.wal` belongs — fails
+/// no write: the rows are stored, and the text index follows them, now and
+/// at the next open, which reads them from the payloads.
 #[test]
-fn a_wal_failure_is_propagated_and_leaves_the_index_untouched() {
+fn a_wal_that_takes_nothing_costs_no_text_of_a_stored_row() {
     let dir = tempfile::tempdir().expect("temp dir");
     let col = Collection::create(PathBuf::from(dir.path()), DIM, DistanceMetric::Cosine)
         .expect("created");
     std::fs::create_dir(wal_path(&dir)).expect("obstruct the WAL path with a directory");
 
-    let result = col.upsert_bulk(&text_points(4));
+    col.upsert_bulk(&text_points(4)).expect("rows stored");
+    assert!((1..=4).all(|id| found(&col, id)), "found at once");
+    drop(col);
 
-    assert!(
-        result.is_err(),
-        "a WAL that cannot be written must not be reported as success"
-    );
-    for id in 1..=4 {
-        assert!(
-            !found(&col, id),
-            "document {id} was never acknowledged, so it must not be in the \
-             in-memory index — mutating memory before the fsync would make an \
-             unacknowledged batch visible and unrecoverable"
-        );
-    }
+    std::fs::remove_dir(wal_path(&dir)).expect("clear the WAL path");
+    let reopened = Collection::open(PathBuf::from(dir.path())).expect("reopen");
+    assert!((1..=4).all(|id| found(&reopened, id)), "and reopened");
 }
 
 /// A batch with no indexable text writes nothing to the BM25 WAL.

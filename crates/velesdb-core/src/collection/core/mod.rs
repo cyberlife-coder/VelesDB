@@ -80,8 +80,9 @@ mod recovery_tests;
 mod refused_write_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;
+mod row_undo;
 #[cfg(all(test, feature = "persistence"))]
-mod row_write_fault_tests;
+mod row_undo_tests;
 mod rows;
 #[cfg(all(test, feature = "persistence"))]
 mod rows_tests;

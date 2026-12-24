@@ -158,6 +158,11 @@ impl MmapStorage {
         self.index.contains_key(id)
     }
 
+    /// Whether a write goes through the log, or straight to the data file.
+    pub(crate) fn is_logged(&self) -> bool {
+        self.durability != DurabilityMode::None
+    }
+
     /// Stores the vectors of a row write: one append of the log, brought to
     /// the configured barrier. Accepted, they are as durable as the mode
     /// makes a write; refused, nothing of them is stored or in the log. A
@@ -172,6 +177,44 @@ impl MmapStorage {
             self.mmap.write().flush()?;
         }
         Ok(())
+    }
+
+    /// Takes back a write of ids that held `before` it what it says: their
+    /// vector, or none. One append of the log at the configured barrier, then
+    /// the data file and the index.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the log: the ids hold what they held all the same,
+    /// until the next open, which may replay the write.
+    pub(crate) fn put_back(&mut self, before: &[(u64, Option<Vec<f32>>)]) -> io::Result<()> {
+        let held: Vec<(u64, &[f32])> = before
+            .iter()
+            .filter_map(|(id, vector)| Some((*id, vector.as_deref()?)))
+            .collect();
+        let new = before.iter().filter(|(_, vector)| vector.is_none());
+        let new: Vec<u64> = new.map(|&(id, _)| id).collect();
+        let vector_size = self.dimension * std::mem::size_of::<f32>();
+        let logged = if self.durability == DurabilityMode::None {
+            Ok(())
+        } else {
+            let mut frames = store_frames(&held, vector_size);
+            frames.extend(delete_frames(&new));
+            let mut wal = self.wal.write();
+            wal.append(&frames, self.durability.into()).map(drop)
+        };
+        self.changes
+            .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+        self.write_vectors_to_mmap(&held, vector_size, &FxHashMap::default())?;
+        for id in new {
+            if logged.is_ok() {
+                self.remove_from_index_and_punch(id);
+            } else {
+                // Not punched: no entry on the disk says it is deleted.
+                self.index.remove(id);
+            }
+        }
+        logged
     }
 
     /// Stores `vectors`, their log entries brought to `barrier`: every store

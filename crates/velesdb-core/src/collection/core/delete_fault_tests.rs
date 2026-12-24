@@ -65,14 +65,11 @@ fn text_hit(collection: &Collection, id: u64) -> bool {
         .any(|hit| hit.point.id == id)
 }
 
-/// Deletes row 1 of `collection` with `fault` armed, and checks the delete
-/// failed, the row is gone, its sparse vectors with it, and the generation
-/// moved.
-fn assert_delete_runs_to_its_end<F>(collection: &Collection, fault: impl FnOnce() -> F) {
+/// Checks that `delete` of row 1 left no row, none of its sparse vectors,
+/// and moved the generation.
+fn assert_deletes_the_row(collection: &Collection, delete: impl FnOnce()) {
     let generation = collection.write_generation();
-    let armed = fault();
-    collection.delete(&[1]).expect_err("the step failed");
-    drop(armed);
+    delete();
 
     assert!(
         collection.get(&[1]).pop().flatten().is_none(),
@@ -85,17 +82,29 @@ fn assert_delete_runs_to_its_end<F>(collection: &Collection, fault: impl FnOnce(
     );
 }
 
-/// A delete whose BM25 WAL refuses the removal has removed the row: the
-/// vector index and the sparse index follow it, and the generation moves.
-/// It used to return at the refusal with the row in both indexes.
+/// Deletes row 1 while the BM25 WAL refuses the removal: no failure of the
+/// delete, the index following the payloads at every open.
+fn delete_unheard_by_the_bm25_wal(collection: &Collection) {
+    let fsync = fault::fail_next_fsync(BM25_WAL);
+    collection.delete(&[1]).expect("the row is deleted");
+    drop(fsync);
+    assert!(!text_hit(collection, 1), "nor in BM25");
+}
+
+/// A delete whose BM25 WAL refuses the removal has removed the row, from
+/// the vector index, BM25 and the sparse index, and reports it done; the
+/// next open does not bring its text back.
 #[test]
 fn a_delete_whose_bm25_wal_refuses_removes_the_row_from_every_index() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
     collection.upsert([row(1, true)]).expect("test: row");
 
-    assert_delete_runs_to_its_end(&collection, || fault::fail_next_fsync(BM25_WAL));
+    assert_deletes_the_row(&collection, || delete_unheard_by_the_bm25_wal(&collection));
     assert!(!in_vector_index(&collection, 1), "nor in the vector index");
+    drop(collection);
+    let reopened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+    assert_eq!(reopened.storage.text_index.len(), 0);
 }
 
 /// A delete whose payload store fails once the vector is removed has
@@ -108,7 +117,11 @@ fn a_delete_whose_payload_store_fails_removes_the_row_from_every_index() {
     let collection = vectors(dir.path());
     collection.upsert([row(1, true)]).expect("test: row");
 
-    assert_delete_runs_to_its_end(&collection, || fault::fail_next_flush_after(PAYLOAD_LOG, 0));
+    assert_deletes_the_row(&collection, || {
+        let flush = fault::fail_next_flush_after(PAYLOAD_LOG, 0);
+        collection.delete(&[1]).expect_err("the step failed");
+        drop(flush);
+    });
     assert!(!in_vector_index(&collection, 1), "nor in the vector index");
 }
 
@@ -134,16 +147,14 @@ fn a_delete_whose_sparse_wal_refuses_removes_the_row_from_every_other_index() {
     );
 }
 
-/// A metadata collection's delete runs to its end by the same rule: its
-/// BM25 WAL refusing the removal leaves the row removed, from its sparse
-/// index too, and moves the generation.
+/// The same on a metadata collection.
 #[test]
 fn a_metadata_delete_whose_bm25_wal_refuses_removes_the_row_from_every_index() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = metadata(dir.path());
     collection.upsert([row(1, false)]).expect("test: row");
 
-    assert_delete_runs_to_its_end(&collection, || fault::fail_next_fsync(BM25_WAL));
+    assert_deletes_the_row(&collection, || delete_unheard_by_the_bm25_wal(&collection));
 }
 
 /// A delete whose first store fails has removed nothing, and changes

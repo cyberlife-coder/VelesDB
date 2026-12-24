@@ -35,6 +35,7 @@ use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -315,6 +316,90 @@ impl LogPayloadStorage {
             .filter(|&(_, &offset)| offset >= position)
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// Where the payload of each id of `ids` is in the log, `None` where the
+    /// id stores none: what [`Self::put_back`] takes. An index lookup, no I/O.
+    pub(crate) fn positions(&self, ids: &[u64]) -> Vec<(u64, Option<u64>)> {
+        let index = self.index.read();
+        ids.iter()
+            .map(|&id| (id, index.get(&id).copied()))
+            .collect()
+    }
+
+    /// Takes back the write that appended `appended` to the log, its ids
+    /// holding again what they held `before` ([`Self::positions`]): the log
+    /// is append-only, so the payloads they had are still in it.
+    ///
+    /// The records of the write leave the log while nothing was written
+    /// behind them, which takes no room on a full disk; else the payloads the
+    /// ids had, and the tombstones of those that had none, are written behind
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the log: the ids hold what they held all the same,
+    /// until the next open, which may replay the write.
+    pub(crate) fn put_back(
+        &mut self,
+        before: &[(u64, Option<u64>)],
+        appended: &[Range<u64>],
+    ) -> io::Result<()> {
+        {
+            let mut index = self.index.write();
+            for &(id, position) in before {
+                match position {
+                    Some(position) => index.insert(id, position),
+                    None => index.remove(&id),
+                };
+            }
+        }
+        self.changes
+            .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+        if self.cut_last_records(appended)? {
+            return Ok(());
+        }
+        let records = self.records_of(before.iter().map(|&(id, _)| id))?;
+        let appended = self.wal.write().append(&records, self.durability.into());
+        self.follow_the_log();
+        appended.map(drop)
+    }
+
+    /// The records a replay makes `ids` hold what they hold now from.
+    fn records_of(&self, ids: impl Iterator<Item = u64>) -> io::Result<Vec<u8>> {
+        let mut records = Vec::new();
+        for id in ids {
+            match self.retrieve(id)? {
+                Some(payload) => {
+                    push_store_record(&mut records, id, &payload)?;
+                }
+                None => push_tombstones(&mut records, &[id]),
+            }
+        }
+        Ok(records)
+    }
+
+    /// Brings `write_offset` to the end of the log.
+    fn follow_the_log(&self) {
+        let end = self.wal.read().end();
+        *self.write_offset.write() = end;
+    }
+
+    /// Cuts `appended` off the end of the log, and answers whether it could:
+    /// `false`, with nothing or only the last of them cut, when a record of
+    /// another write is behind one of them, or a snapshot of the index counts
+    /// on it.
+    fn cut_last_records(&mut self, appended: &[Range<u64>]) -> io::Result<bool> {
+        let snapshot = *self.last_snapshot_wal_pos.read();
+        for range in appended.iter().rev() {
+            if self.wal.read().end() != range.end || snapshot > range.start {
+                return Ok(false);
+            }
+            let cut = self.wal.write().cut_to(range.start);
+            self.follow_the_log();
+            cut?;
+        }
+        Ok(true)
     }
 
     /// Returns `true` when a payload is stored under `id` — an index lookup,

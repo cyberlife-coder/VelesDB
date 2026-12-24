@@ -15,10 +15,9 @@
 //! `Collection::open` counts it from storage ([`RowUniverse::count`]: for a
 //! graph with embeddings, `min(|V|, |P|)` id lookups, once). From there,
 //! every write that can change which ids a store holds runs through
-//! [`Collection::write_vector_store`], [`Collection::write_payload_store`]
-//! (or [`Collection::write_payloads_beside_vectors`], for a graph's write
-//! that also reads the vector store; or [`RowStores`], which a row write
-//! gets them through) or [`Collection::write_both_stores`],
+//! [`Collection::write_vector_store`], [`Collection::write_payloads_beside_vectors`]
+//! (or [`RowStores`], which a row write gets them through) or
+//! [`Collection::write_both_stores`],
 //! which measure what the write changed and move the counter by it while the
 //! write's storage guards are held:
 //!
@@ -72,6 +71,8 @@
 //! `size_tests.rs` drives every write path of every kind of collection and
 //! compares the count with a recount.
 
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use rustc_hash::FxHashSet;
@@ -254,24 +255,7 @@ impl Collection {
         written
     }
 
-    /// Runs `write` on the payload store under its write guard and moves the
-    /// size by what it changed; `rows` are the collection's
-    /// ([`Collection::row_universe`], read by the caller before it takes any
-    /// lock), `ids` the ids `write` writes or removes, and `effect` what it
-    /// does to them.
-    ///
-    /// LOCK ORDER: as [`Self::write_payloads_beside_vectors`].
-    pub(crate) fn write_payload_store<T>(
-        &self,
-        rows: RowUniverse,
-        ids: &[u64],
-        effect: StoreEffect,
-        write: impl FnOnce(&mut LogPayloadStorage) -> T,
-    ) -> T {
-        self.write_payloads_beside_vectors(rows, ids, effect, |_, payloads| write(payloads))
-    }
-
-    /// [`Self::write_payload_store`] on a vector collection's rows: refuses,
+    /// The payload write on a vector collection's rows alone: refuses,
     /// before writing anything, a batch naming an id that stores no vector —
     /// a payload there would be no row — holding the node locks of `ids`
     /// from that check through `write` ([`Self::write_payloads_where_vectors`]).
@@ -297,12 +281,10 @@ impl Collection {
     }
 
     /// How a payload is written to a vector collection's rows apart from
-    /// their vectors — `upsert_metadata` and a bulk upsert's second store; a
-    /// plain `upsert` writes its payloads through
-    /// [`Self::write_payload_store`], beside the vectors it stored in the
-    /// same call, without this check. Under the node locks of `ids`, `write`
-    /// gets whether each id stores a
-    /// vector — read through the vector store's shared id index, no vector
+    /// their vectors — `upsert_metadata`; an upsert writes its payloads
+    /// through [`RowStores::payloads`], beside the vectors of the same call,
+    /// without this check. Under the node locks of `ids`, `write`
+    /// gets whether each id stores a vector — read through the vector store's shared id index, no vector
     /// guard taken — and stores a payload only where one does, so the
     /// payload belongs to a row. Every write that may remove a vector of a
     /// vector collection takes the locks of its ids first
@@ -312,9 +294,7 @@ impl Collection {
     /// size counts its vectors, so nothing moves it.
     ///
     /// [`Self::write_payloads_of_vector_rows`] refuses a batch naming an id
-    /// without a vector; a bulk upsert, whose vectors a delete may remove
-    /// between its two stores, stores the payloads of the ids that still
-    /// store one (`Collection::store_payload_entries`).
+    /// without a vector.
     ///
     /// LOCK ORDER: node_locks(1c) → payload_storage(3) → what `write` takes.
     pub(crate) fn write_payloads_where_vectors<T>(
@@ -332,8 +312,11 @@ impl Collection {
         written
     }
 
-    /// [`Self::write_payload_store`] for a write that asks whether an id of
-    /// its batch holds a vector — a graph's node write, which creates a node
+    /// Runs `write` on the payload store under its write guard and moves the
+    /// size by what it changed; `rows` are the collection's
+    /// ([`Collection::row_universe`], read by the caller before it takes any
+    /// lock), `ids` the ids `write` writes or removes, and `effect` what it
+    /// does to them. It may ask whether an id holds a vector — a graph's node write, which creates a node
     /// only where none is stored: `write` gets that answer, read once its
     /// node locks are held, so it stays true while it writes. On a vector or
     /// metadata collection it answers `false`: their payload write takes no
@@ -457,12 +440,17 @@ impl Collection {
 pub(crate) struct RowStores<'c> {
     collection: &'c Collection,
     rows: RowUniverse,
+    /// What the write appended to the payload log, in order, each range
+    /// measured under the store's guard: what taking it back needs.
+    payloads_appended: RefCell<Vec<Range<u64>>>,
+    /// Whether the write changed the vector store.
+    changed_vectors: Cell<bool>,
     text_wal: super::crud_indexing::TextWalShared<'c>,
     _nodes: Vec<MutexGuard<'c, ()>>,
 }
 
 impl RowStores<'_> {
-    /// Runs `write` on the payload store ([`Collection::write_payload_store`]),
+    /// Runs `write` on the payload store ([`Collection::write_payloads_beside_vectors`]),
     /// `ids` the ids it writes or removes.
     pub(crate) fn payloads<T>(
         &self,
@@ -470,13 +458,17 @@ impl RowStores<'_> {
         effect: StoreEffect,
         write: impl FnOnce(&mut LogPayloadStorage) -> T,
     ) -> T {
-        if self.rows == RowUniverse::StoredNodes {
-            return self
-                .collection
-                .write_graph_payloads_locked(&distinct(ids), |_, payloads| write(payloads));
-        }
-        self.collection
-            .write_payload_store(self.rows, ids, effect, write)
+        self.payloads_beside_vectors(ids, effect, |_, payloads| write(payloads))
+    }
+
+    /// What the write appended to the payload log so far, in order.
+    pub(super) fn payloads_appended(&self) -> Vec<Range<u64>> {
+        self.payloads_appended.borrow().clone()
+    }
+
+    /// Whether the write changed the vector store.
+    pub(super) fn changed_vectors(&self) -> bool {
+        self.changed_vectors.get()
     }
 
     /// Runs `write` on the payload store as
@@ -491,6 +483,15 @@ impl RowStores<'_> {
         effect: StoreEffect,
         write: impl FnOnce(&dyn Fn(u64) -> bool, &mut LogPayloadStorage) -> T,
     ) -> T {
+        let write = |has_vector: &dyn Fn(u64) -> bool, payloads: &mut LogPayloadStorage| {
+            let start = payloads.wal_position();
+            let written = write(has_vector, payloads);
+            let end = payloads.wal_position();
+            if end > start {
+                self.payloads_appended.borrow_mut().push(start..end);
+            }
+            written
+        };
         if self.rows == RowUniverse::StoredNodes {
             return self
                 .collection
@@ -500,13 +501,21 @@ impl RowStores<'_> {
             .write_payloads_beside_vectors(self.rows, ids, effect, write)
     }
 
-    /// Runs `write`, which only stores, on the vector store
-    /// ([`Collection::write_vector_store`] with [`StoreEffect::Stores`]),
-    /// `ids` the ids it writes. The node locks of `ids` are held already: on
-    /// a graph the store counts the nodes it changes under them, without
-    /// taking them again; a vector collection's write that only stores takes
-    /// none.
+    /// Runs `write` on the vector store, `ids` the ids it writes. The node
+    /// locks of `ids` are held already, which a write that removes a vector —
+    /// the one that takes the row write back — needs: on a graph the store
+    /// counts the nodes it changes under them, without taking them again; on
+    /// a vector collection [`Collection::write_vector_store`] is told the
+    /// write only stores, for which it takes none.
     pub(crate) fn vectors<T>(&self, ids: &[u64], write: impl FnOnce(&mut MmapStorage) -> T) -> T {
+        let write = |vectors: &mut MmapStorage| {
+            let before = vectors.changes().revision();
+            let written = write(vectors);
+            if vectors.changes().revision() != before {
+                self.changed_vectors.set(true);
+            }
+            written
+        };
         if self.rows == RowUniverse::StoredNodes {
             return self
                 .collection
@@ -519,17 +528,9 @@ impl RowStores<'_> {
     /// Applies the write's BM25 change under the `text_wal` guard this holds
     /// ([`Collection::change_text_index_ordered`]), so a delete of one of its
     /// ids sees the document added or not at all.
-    ///
-    /// # Errors
-    ///
-    /// Any BM25 WAL failure.
-    pub(crate) fn change_text_index(
-        &self,
-        adds: &[(u64, String)],
-        removes: &[u64],
-    ) -> crate::error::Result<()> {
+    pub(crate) fn change_text_index(&self, adds: &[(u64, String)], removes: &[u64]) {
         self.collection
-            .change_text_index_ordered(&self.text_wal, adds, removes)
+            .change_text_index_ordered(&self.text_wal, adds, removes);
     }
 }
 
@@ -541,13 +542,15 @@ impl Collection {
     /// the write stores.
     ///
     /// `text_wal` is taken shared, then the node locks of `ids`, both held
-    /// until `write` returns: its payload store, its vector store, its BM25
-    /// change and its sparse vectors run under them. A delete takes the same
+    /// until `write` returns: its payload store, its vector store, its sparse
+    /// vectors and its BM25 change run under them. A delete takes the same
     /// two first (`Collection::delete_counted`) and removes the sparse
     /// vectors under them, so it lands wholly before or wholly after the
     /// write, and so does another row write of one of its ids: an id ends
     /// with its vector, its payload and its sparse vectors from one write,
     /// or none of them, and its BM25 document follows whichever came last.
+    /// A write that stores rows goes through `Collection::write_rows_whole`
+    /// (`row_undo.rs`), which takes it back when a log refuses a part of it.
     /// The payload store comes first: a crash between the two leaves a
     /// payload without a vector, which is no row — every read skips it, and
     /// a delete or the next write of the id clears it — never a vector
@@ -559,8 +562,9 @@ impl Collection {
     /// ([`RowStores::vectors`], [`RowStores::payloads_beside_vectors`]).
     ///
     /// LOCK ORDER: text_wal(1a, shared) → node_locks(1c) →
-    /// payload_storage(3), released → vector_storage(2), released → the
-    /// BM25 index's own locks → sparse_indexes(9) → sparse_wal(9a)
+    /// payload_storage(3), released → vector_storage(2), released →
+    /// sparse_indexes(9) → sparse_wal(9a), released → the BM25 index's own
+    /// locks
     /// (`docs/CONCURRENCY_MODEL.md`).
     pub(crate) fn write_rows<T>(
         &self,
@@ -573,6 +577,8 @@ impl Collection {
         write(&RowStores {
             collection: self,
             rows,
+            payloads_appended: RefCell::default(),
+            changed_vectors: Cell::new(false),
             text_wal,
             _nodes: nodes,
         })
@@ -580,7 +586,7 @@ impl Collection {
 }
 
 /// `ids` without repeats, in no particular order.
-fn distinct(ids: &[u64]) -> Vec<u64> {
+pub(super) fn distinct(ids: &[u64]) -> Vec<u64> {
     ids.iter()
         .copied()
         .collect::<FxHashSet<u64>>()

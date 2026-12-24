@@ -22,7 +22,8 @@
 //! metadata collection's rows are written by the payload half of the same
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
-use super::graph_api_node_payload::empty_payload;
+use super::graph_api_node_payload::{empty_payload, NodePayloads};
+use super::size::RowStores;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::Result;
@@ -84,12 +85,10 @@ impl Collection {
     }
 
     /// Writes a graph's rows by what each stores (see the module doc): the
-    /// rows with a vector through the vector pipeline, the rest through
-    /// [`Self::write_payload_rows`]. A repeated id is folded first
+    /// rows with a vector through the vector pipeline, the rest beside them
+    /// as [`Self::write_payload_rows`] writes them, in one row write: all of
+    /// them are stored, or none. A repeated id is folded first
     /// ([`split_graph_rows`]), and the observer hears of the batch once.
-    /// Both halves are written whatever the other answered, so a refusal in
-    /// one leaves no row of the other unwritten; the first error is
-    /// returned at the end.
     ///
     /// The caller has checked the batch
     /// ([`validate_points_for_upsert`](Self::validate_points_for_upsert)).
@@ -101,55 +100,45 @@ impl Collection {
     ) -> Result<()> {
         let count = points.len();
         let (embedded, payload_only) = split_graph_rows(points, absent);
-        let embedded = if embedded.is_empty() {
-            Ok(())
+        if embedded.is_empty() {
+            self.write_payload_rows(&payload_only, absent)?;
         } else {
-            self.write_vector_rows(&embedded, storage_mode, absent)
-        };
-        let payload_only = self.write_payload_rows(&payload_only, absent);
-        embedded?;
-        payload_only?;
+            self.write_vector_rows(&embedded, &payload_only, storage_mode, absent)?;
+        }
         self.report_upsert(count);
         Ok(())
     }
 
     /// [`Self::upsert_bulk`] on a graph, taking its rows by value: the
     /// graph's checks, then its rows written by what each stores — the rows
-    /// with a vector through the bulk vector write, the rest through
-    /// [`Self::write_payload_rows`] — under the bulk contract that a row
-    /// without a payload or without sparse vectors leaves the stored ones.
-    /// Returns how many rows it wrote, the count the observer hears: a row
-    /// that leaves a stored node as it was is not one. Both halves are
-    /// written whatever the other answered; the first error is returned at
-    /// the end.
+    /// with a vector through the bulk vector write, the rest beside them, in
+    /// one row write — under the bulk contract that a row without a payload
+    /// or without sparse vectors leaves the stored ones. Returns how many
+    /// rows it wrote, the count the observer hears: a row that leaves a
+    /// stored node as it was is not one.
     pub(super) fn upsert_bulk_graph_rows(&self, points: Vec<Point>) -> Result<usize> {
         self.validate_graph_rows(&points)?;
         let (embedded, payload_only) = split_graph_rows(points, AbsentFields::Keep);
-        let inserted = if embedded.is_empty() {
-            Ok(0)
+        let count = if embedded.is_empty() {
+            self.write_payload_rows(&payload_only, AbsentFields::Keep)?
         } else {
-            self.write_bulk_vector_rows(&embedded)
+            self.write_bulk_vector_rows(&embedded, &payload_only)?
         };
-        let written = self.write_payload_rows(&payload_only, AbsentFields::Keep);
-        let count = inserted? + written?;
         self.report_upsert(count);
         Ok(count)
     }
 
     /// Writes rows without a vector, each id once, as one row write
-    /// ([`Self::write_rows`]): their payloads through the node-payload write
-    /// ([`Self::store_node_payloads_in`]), which leaves the vector store —
-    /// and an embedding the node already has — alone, and their sparse
-    /// vectors as `absent` says ([`Self::write_row_sparse`]): replaced, as an
-    /// upsert replaces a point's, or added, as a bulk write and a write-back
-    /// add them. Both under the row write's node locks, so a delete or
-    /// another write of one of the ids lands wholly before or after them. A
-    /// graph's payload-only rows and every row of a metadata collection are
-    /// written by this rule, so the two kinds store a row the same way,
-    /// sparse vectors included. The rule is a vector row's
-    /// ([`Self::write_vector_rows`]): every row stored is indexed — BM25
-    /// and sparse vectors — whatever the other index answered, and the
-    /// first error is returned once the write has finished.
+    /// ([`Self::write_rows_whole`]): their payloads through the node-payload
+    /// write ([`Self::store_node_payloads_in`]), which leaves the vector
+    /// store — and an embedding the node already has — alone, and their
+    /// sparse vectors as `absent` says ([`Self::write_row_sparse`]):
+    /// replaced, as an upsert replaces a point's, or added, as a bulk write
+    /// and a write-back add them. Both under the row write's node locks, so
+    /// a delete or another write of one of the ids lands wholly before or
+    /// after them. A graph's payload-only rows and every row of a metadata
+    /// collection are written by this rule, so the two kinds store a row the
+    /// same way, sparse vectors included.
     ///
     /// A row carrying no payload keeps the stored one (`Keep`; under the
     /// other rules every row carries one, [`AbsentFields::normalize`]); where
@@ -161,34 +150,32 @@ impl Collection {
         if rows.is_empty() {
             return Ok(0);
         }
-        let (entries, bare) = payload_row_parts(rows);
+        let nodes = NodeRows::of(rows);
         let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
-        let empty = empty_payload();
-        let (written, sparse) = self.write_rows(self.row_universe(), &ids, |stores| {
-            let written = self.store_node_payloads_in(stores, &entries, &bare, &empty);
-            let sparse = written
-                .stored()
-                .then(|| self.write_row_sparse(rows, absent));
-            (written, sparse)
-        });
+        let sparse = self.changes_sparse(rows.iter(), absent);
+        let written = self.write_rows_whole(&ids, sparse, |stores| {
+            let written = nodes.store(self, stores)?;
+            self.write_row_sparse(rows.iter(), absent)?;
+            self.change_node_text(stores, &written);
+            Ok(written)
+        })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
-        let created = self.finish_node_payloads(written);
-        // The payload mirror follows incrementally when every row carried
-        // its payload, and is dropped otherwise (a row that kept its stored
-        // payload is no empty row), after a failed write too: the records it
-        // left readable are new.
-        if created.is_ok() && bare.is_empty() {
+        let created = self.finish_node_payloads(&written);
+        self.note_written_rows(rows, nodes.carry_payloads());
+        Ok(nodes.count_written(&created))
+    }
+
+    /// Brings what is cached of written `rows` in line with them, and moves
+    /// the write generation: the payload mirror follows incrementally when
+    /// `carry_payloads` — every row carried its payload — and is dropped
+    /// otherwise, a row that kept its stored payload being no empty row.
+    pub(super) fn note_written_rows(&self, rows: &[Point], carry_payloads: bool) {
+        if carry_payloads {
             self.bump_generation_with_mirror_upserts(rows);
         } else {
             self.invalidate_caches_and_bump_generation();
         }
-        let created: FxHashSet<u64> = created?.into_iter().collect();
-        sparse.transpose()?;
-        Ok(rows
-            .iter()
-            .filter(|row| row.payload.is_some() || carries_sparse(row) || created.contains(&row.id))
-            .count())
     }
 
     /// The sparse vectors of written rows, as `absent` says: each row left
@@ -197,7 +184,15 @@ impl Collection {
     /// ([`Self::write_rows`]), whichever store its vector or its payload went
     /// to, so the kinds of collection cannot disagree on what a write does
     /// to a row's sparse vectors.
-    pub(super) fn write_row_sparse(&self, rows: &[Point], absent: AbsentFields) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// The refusal of one of the sparse WALs, with no sparse index changed.
+    pub(super) fn write_row_sparse<'p>(
+        &self,
+        rows: impl Iterator<Item = &'p Point>,
+        absent: AbsentFields,
+    ) -> Result<()> {
         if absent.keeps_sparse() {
             self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows)?)
         } else {
@@ -206,19 +201,58 @@ impl Collection {
     }
 }
 
-/// The two halves of payload rows' write: the `(id, payload)` of each row
-/// carrying one, and the ids of the rows carrying none.
-fn payload_row_parts(rows: &[Point]) -> (Vec<(u64, &serde_json::Value)>, Vec<u64>) {
-    let entries = rows
-        .iter()
-        .filter_map(|row| row.payload.as_ref().map(|payload| (row.id, payload)))
-        .collect();
-    let bare = rows
-        .iter()
-        .filter(|row| row.payload.is_none())
-        .map(|row| row.id)
-        .collect();
-    (entries, bare)
+/// Rows without a vector, as their write takes them.
+pub(super) struct NodeRows<'p> {
+    rows: &'p [Point],
+    /// The `(id, payload)` of each row carrying one.
+    entries: Vec<(u64, &'p serde_json::Value)>,
+    /// The ids of the rows carrying none.
+    bare: Vec<u64>,
+    /// The payload of a row a bare one creates.
+    empty: serde_json::Value,
+}
+
+impl<'p> NodeRows<'p> {
+    pub(super) fn of(rows: &'p [Point]) -> Self {
+        let entry = |row: &'p Point| row.payload.as_ref().map(|payload| (row.id, payload));
+        let bare = rows.iter().filter(|row| row.payload.is_none());
+        Self {
+            rows,
+            entries: rows.iter().filter_map(entry).collect(),
+            bare: bare.map(|row| row.id).collect(),
+            empty: empty_payload(),
+        }
+    }
+
+    /// Stores the rows' payloads ([`Collection::store_node_payloads_in`]);
+    /// no row, nothing stored.
+    pub(super) fn store(
+        &self,
+        collection: &Collection,
+        stores: &RowStores<'_>,
+    ) -> Result<NodePayloads<'_>> {
+        collection.store_node_payloads_in(stores, &self.entries, &self.bare, &self.empty)
+    }
+
+    /// How many rows wrote something: a payload, sparse vectors, or the row
+    /// they created, `created` being those ids.
+    pub(super) fn count_written(&self, created: &[u64]) -> usize {
+        let created: FxHashSet<u64> = created.iter().copied().collect();
+        let wrote = |row: &&Point| {
+            row.payload.is_some() || carries_sparse(row) || created.contains(&row.id)
+        };
+        self.rows.iter().filter(wrote).count()
+    }
+
+    /// The rows' ids.
+    pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.rows.iter().map(|row| row.id)
+    }
+
+    /// Whether every row carries its payload.
+    pub(super) fn carry_payloads(&self) -> bool {
+        self.bare.is_empty()
+    }
 }
 
 /// Whether `row` carries sparse vectors to store.
@@ -285,7 +319,7 @@ impl AbsentFields {
     }
 
     /// Whether the sparse vectors a row does not carry are left as they are.
-    fn keeps_sparse(self) -> bool {
+    pub(super) fn keeps_sparse(self) -> bool {
         self != Self::Replace
     }
 }

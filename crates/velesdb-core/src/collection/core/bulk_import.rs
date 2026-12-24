@@ -4,6 +4,7 @@
 //! These methods accept flat contiguous slices (zero-copy from numpy / FFI)
 //! instead of `Point` structs, avoiding per-row `Vec<f32>` allocation.
 
+use super::rows::NodeRows;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
@@ -65,15 +66,15 @@ impl Collection {
         let vector_refs = raw_vector_refs(vectors, ids, dimension);
         let payload_entries = raw_payload_entries(ids, payloads);
         // The raw buffer carries no sparse vectors.
-        let (_, indexed) =
-            self.store_vectors_and_payloads(&vector_refs, &payload_entries, &BTreeMap::new())?;
+        self.store_vectors_and_payloads(
+            &vector_refs,
+            &payload_entries,
+            &BTreeMap::new(),
+            &NodeRows::of(&[]),
+        )?;
 
-        // The rows are stored: they are indexed, and the generation moves,
-        // whatever BM25 answered; its refusal is returned after.
         let inserted = self.bulk_index_or_defer(&vector_refs);
         self.invalidate_caches_and_bump_generation();
-        indexed?;
-
         self.report_upsert(inserted);
         Ok(inserted)
     }

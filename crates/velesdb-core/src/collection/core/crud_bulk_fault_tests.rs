@@ -2,10 +2,9 @@
 //! derived from the points follows them before the error is returned.
 
 use super::crud_bulk_tests::{
-    builder_pending, first_hit, points, slots_and_nodes, v2_collection, DIM, HOLD_ALL,
+    builder_pending, first_hit, points, slots_and_nodes, v2_collection, HOLD_ALL,
 };
 use crate::collection::Collection;
-use crate::distance::DistanceMetric;
 use crate::point::Point;
 
 fn with_a_sparse_vector(points: Vec<Point>) -> Vec<Point> {
@@ -27,11 +26,9 @@ fn sparse_docs(coll: &Collection, name: &str) -> u64 {
 }
 
 /// An `upsert_bulk` whose vectors cannot be placed in the arena has stored
-/// its points all the same. It is reported failed, and the points are
-/// indexed as what they are — stored: queued for the builder to place,
-/// found by search, in their sparse index, the write generation moved. It
-/// used to return the placement's error at once, which left stored points
-/// that no search found until the collection was opened again.
+/// its points all the same: it is reported done, as they are queued for the
+/// builder to place, found by search, in their sparse index, the write
+/// generation moved.
 #[test]
 fn an_upsert_bulk_whose_placement_fails_indexes_the_points_it_stored() {
     let dir = tempfile::tempdir().expect("test: temp dir");
@@ -40,7 +37,7 @@ fn an_upsert_bulk_whose_placement_fails_indexes_the_points_it_stored() {
 
     let refused = super::write_hooks::refuse_next_placement();
     coll.upsert_bulk(&with_a_sparse_vector(points(0..20)))
-        .expect_err("the placement failed");
+        .expect("the points are stored, and searchable");
     drop(refused);
 
     assert_eq!(coll.len(), 20, "premise: the points are stored");
@@ -56,23 +53,4 @@ fn an_upsert_bulk_whose_placement_fails_indexes_the_points_it_stored() {
     coll.flush().expect("test: flush drains the builder");
     assert_eq!(slots_and_nodes(&coll), (20, 20), "placed and linked once");
     assert_eq!(first_hit(&coll, 3), Some(3));
-}
-
-/// An `upsert_bulk` whose sparse WAL refuses the batch is reported failed
-/// with its points stored: the write generation moves, so no plan cached
-/// before the write is served over them.
-#[test]
-fn an_upsert_bulk_whose_sparse_batch_is_refused_still_moves_the_generation() {
-    let dir = tempfile::tempdir().expect("test: temp dir");
-    let coll = Collection::create(dir.path().join("c"), DIM, DistanceMetric::Euclidean)
-        .expect("test: create");
-    let generation = coll.write_generation();
-
-    let fsync = crate::index::wal_framing::fault::fail_next_fsync("sparse WAL");
-    coll.upsert_bulk(&with_a_sparse_vector(points(0..4)))
-        .expect_err("the sparse WAL refused the batch");
-    drop(fsync);
-
-    assert_eq!(coll.len(), 4, "premise: the points are stored");
-    assert!(coll.write_generation() > generation, "the generation moved");
 }

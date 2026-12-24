@@ -40,18 +40,16 @@ fn sparse(weight: f32) -> SparseVector {
 /// histogram counts — and sparse vectors, which a bulk write could add.
 fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
     collection
-        .write_payload_store(
+        .write_payloads_beside_vectors(
             RowUniverse::Vectors,
             &[id],
             StoreEffect::Stores,
-            |storage| storage.store(id, payload),
+            |_, storage| storage.store(id, payload),
         )
         .expect("test: legacy payload");
+    collection.apply_payload_effects(&[(id, Some(payload))], &[None]);
     collection
-        .apply_payload_effects(&[(id, Some(payload))], &[None])
-        .expect("test: legacy BM25 document");
-    collection
-        .apply_sparse_batch_upsert(&[Point::sparse_only(id, sparse(10.0), None)])
+        .apply_sparse_batch_upsert([Point::sparse_only(id, sparse(10.0), None)].iter())
         .expect("test: legacy sparse vector");
 }
 

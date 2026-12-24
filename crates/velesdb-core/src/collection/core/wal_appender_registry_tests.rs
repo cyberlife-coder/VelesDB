@@ -40,14 +40,14 @@ fn a_sparse_wal_left_unsettled_by_a_collection_refuses_a_path_only_append() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
     collection
-        .apply_sparse_batch_upsert(&[sparse_row(1)])
+        .apply_sparse_batch_upsert([sparse_row(1)].iter())
         .expect("test: point 1");
     let wal = persistence::wal_path_for_name(dir.path(), "");
 
     let rollbacks = fault::fail_rollbacks(SPARSE_WAL);
     let fsync = fault::fail_next_fsync(SPARSE_WAL);
     collection
-        .apply_sparse_batch_upsert(&[sparse_row(2)])
+        .apply_sparse_batch_upsert([sparse_row(2)].iter())
         .expect_err("the append failed");
     drop(fsync);
 
@@ -64,7 +64,7 @@ fn a_sparse_wal_left_unsettled_by_a_path_only_append_refuses_the_collection() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
     collection
-        .apply_sparse_batch_upsert(&[sparse_row(1)])
+        .apply_sparse_batch_upsert([sparse_row(1)].iter())
         .expect("test: point 1");
     let wal = persistence::wal_path_for_name(dir.path(), "");
 
@@ -74,7 +74,7 @@ fn a_sparse_wal_left_unsettled_by_a_path_only_append_refuses_the_collection() {
     drop(fsync);
 
     let refused = collection
-        .apply_sparse_batch_upsert(&[sparse_row(3)])
+        .apply_sparse_batch_upsert([sparse_row(3)].iter())
         .expect_err("the file may hold the failed append");
     assert!(refused.to_string().contains("refuses appends"), "{refused}");
     drop(rollbacks);
