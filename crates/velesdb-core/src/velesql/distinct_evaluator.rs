@@ -75,14 +75,14 @@ pub(super) fn distinct_groups(
     columns: &SelectColumns,
 ) -> Vec<super::GroupOutput> {
     let (named, _) = key_columns(columns);
-    let mut names: Vec<_> = named.iter().map(|col| col.name.clone()).collect();
-    names.extend(aggregate_keys(columns));
+    let mut fields: Vec<_> = named.iter().map(|col| col.name.clone()).collect();
+    fields.extend(aggregate_keys(columns));
     let mut seen: FxHashSet<String> = FxHashSet::default();
     let key = |row: &serde_json::Value| {
-        if names.is_empty() {
+        if fields.is_empty() {
             return canonical_payload(row);
         }
-        let values = names.iter().map(|name| {
+        let values = fields.iter().map(|name| {
             let value = super::row_field(row, name).unwrap_or(&serde_json::Value::Null);
             canonical_value(normalise(std::borrow::Cow::Borrowed(value)))
         });

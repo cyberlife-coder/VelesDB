@@ -216,6 +216,49 @@ fn a_collection_api_reads_its_own_rows_alone() {
     }
 }
 
+/// A JOIN reads past one collection's rows even when it joins that
+/// collection, and a scalar subquery needs the database: the collection's
+/// aggregate API refuses both as its query API does, with the same words. It
+/// aggregated its own rows as if neither were written.
+#[test]
+fn a_collection_api_joins_and_resolves_nothing() {
+    let (_dir, db, _recorder) = fixture();
+    let params = params();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let any = db.get_any_collection("docs").expect("test: any");
+    for tail in [
+        "JOIN other ON docs.id = other.id",
+        "JOIN docs AS b ON docs.id = b.x",
+        "RIGHT JOIN docs AS b ON docs.id = b.id WHERE b.x = 1",
+        "JOIN other USING (id, x)",
+        "WHERE x < (SELECT MIN(x) FROM third)",
+        "WHERE x < (SELECT MAX(x) FROM docs)",
+    ] {
+        let rows = Parser::parse(&format!("SELECT * FROM docs {tail}")).expect("test: parse");
+        let rows = docs.execute_query(&rows, &params).expect_err(tail);
+        let count = Parser::parse(&format!("SELECT COUNT(*) FROM docs {tail}"));
+        let count = count.expect("test: parse");
+        for refused in [
+            docs.execute_aggregate(&count, &params),
+            any.execute_aggregate(&count, &params),
+        ] {
+            assert_eq!(refused.expect_err(tail).to_string(), rows.to_string());
+        }
+        assert_eq!(rows.code(), "VELES-010", "{tail}");
+    }
+    for (sql, count) in [
+        ("SELECT COUNT(*) AS n FROM docs", 6),
+        ("SELECT COUNT(*) AS n FROM vectors AS d WHERE d.x > 2", 4),
+        ("SELECT COUNT(*) AS n FROM vectors WHERE vectors.x > 2", 4),
+    ] {
+        let query = Parser::parse(sql).expect("test: parse");
+        let own = docs
+            .execute_aggregate(&query, &params)
+            .expect("test: own rows");
+        assert_eq!(own, json!({"n": count}), "{sql}");
+    }
+}
+
 /// `EXPLAIN ANALYZE` of an aggregation runs the aggregate engine: its
 /// actual rows are the groups the statement returns, not the rows scanned.
 #[test]

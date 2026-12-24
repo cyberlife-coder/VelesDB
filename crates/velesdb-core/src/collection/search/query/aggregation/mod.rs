@@ -90,8 +90,10 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error when the query fails validation (`V018` for HAVING
-    /// without GROUP BY among them), for a SELECT with no aggregate function
+    /// `VELES-010` for a statement that reads past this collection's rows, as
+    /// `execute_query` refuses it: a JOIN, a scalar subquery. Returns an error
+    /// when the query fails validation (`V018` for HAVING without GROUP BY
+    /// among them), for a SELECT with no aggregate function
     /// and no GROUP BY, for a vector GROUP BY (`NEAR` + `GROUP BY`, a search
     /// that `execute_query` runs), or when underlying scan/filter/aggregation
     /// operations fail.
@@ -100,7 +102,11 @@ impl Collection {
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        self.aggregate_resolved(&crate::velesql::resolve_names(query), params)
+        // The validator's rules first: a compound of aggregations is `V019`
+        // on every entry point, whichever collections its operands read.
+        crate::velesql::QueryValidator::validate(query)?;
+        let own = self.own_rows(query)?;
+        self.aggregate_resolved(&crate::velesql::resolve_names(&own), params)
     }
 
     /// [`Self::execute_aggregate`] for a statement whose names are resolved
@@ -122,25 +128,7 @@ impl Collection {
             self.bind_query_where(query, params, super::text_match::WhereReader::Aggregate)?;
         let query = resolved_query.as_ref().unwrap_or(query);
         let stmt = &query.select;
-
-        let aggregations = select_aggregations(&stmt.columns);
-        if aggregations.is_empty() && stmt.group_by.is_none() {
-            return Err(crate::error::Error::Query(
-                "execute_aggregate requires aggregation functions in SELECT, or a GROUP BY"
-                    .to_string(),
-            ));
-        }
-
-        // A vector GROUP BY groups the results of its search, which its
-        // LIMIT bounds; run here it would group every point, with no score
-        // and no group budget.
-        if stmt.is_vector_group_by() {
-            return Err(crate::error::Error::Query(
-                "a vector GROUP BY (NEAR + GROUP BY) groups search results: run it \
-                 with execute_query"
-                    .to_string(),
-            ));
-        }
+        Self::check_aggregates(stmt)?;
 
         if stmt.group_by.is_some() || !stmt.columns.window_functions().is_empty() {
             // HAVING thresholds are not part of the WHERE condition tree, so
@@ -154,7 +142,30 @@ impl Collection {
         }
 
         let agg_result = self.run_ungrouped_aggregation(stmt, params)?;
+        let aggregations = select_aggregations(&stmt.columns);
         Ok(Self::build_aggregate_result(aggregations, &agg_result))
+    }
+
+    /// Refuses a SELECT the aggregate engine has nothing to compute for, or
+    /// whose groups are those of a search.
+    fn check_aggregates(stmt: &crate::velesql::SelectStatement) -> Result<()> {
+        if select_aggregations(&stmt.columns).is_empty() && stmt.group_by.is_none() {
+            return Err(crate::error::Error::Query(
+                "execute_aggregate requires aggregation functions in SELECT, or a GROUP BY"
+                    .to_string(),
+            ));
+        }
+        // A vector GROUP BY groups the results of its search, which its
+        // LIMIT bounds; run here it would group every point, with no score
+        // and no group budget.
+        if stmt.is_vector_group_by() {
+            return Err(crate::error::Error::Query(
+                "a vector GROUP BY (NEAR + GROUP BY) groups search results: run it \
+                 with execute_query"
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Runs the ungrouped aggregation scan (parallel or sequential).
@@ -226,7 +237,6 @@ impl Collection {
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<()> {
         crate::velesql::check_runnable(query)?;
-        Self::check_whole_where(query)?;
         self.check_select_query_vectors(&query.select, params)
     }
 

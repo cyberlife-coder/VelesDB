@@ -205,58 +205,13 @@ fn a_value_or_a_state_is_refused_by_the_run_alone() {
     }
 }
 
-/// A collection handle knows no other collection: it reads its own rows
-/// under the whole WHERE of a statement with a JOIN, so it refuses the search
-/// that WHERE is, where the predicate that breaks it reads the joined side.
+/// A collection handle refuses the shape its run refuses, as the database
+/// does (what it refuses to read: `collection_read_boundary.rs`).
 #[test]
 fn a_collection_handle_refuses_the_search_it_runs() {
     let params = params();
     let (_dir, db) = fixture(true);
     let docs = db.get_vector_collection("docs").expect("test: docs");
-    let self_join = "RIGHT JOIN docs AS b ON docs.id = b.id WHERE";
-    let two_matches = "docs.title MATCH 'rust' AND b.title MATCH 'rust'";
-    for (sql, words) in [
-        (
-            format!("SELECT * FROM docs {self_join} {two_matches}"),
-            "2 text MATCH clauses",
-        ),
-        (
-            format!(
-                "SELECT * FROM docs {self_join} vector NEAR_FUSED [$v] AND b.title MATCH 'rust'"
-            ),
-            "a text MATCH AND-ed with the WHERE",
-        ),
-    ] {
-        let query = Parser::parse(&sql).expect(&sql);
-        assert_eq!(refusal(db.execute_query(&query, &params)), None, "{sql}");
-        let refused = refusal(docs.execute_query(&query, &params));
-        assert!(
-            refused.is_some_and(|(_, text)| text.contains(words)),
-            "{sql}"
-        );
-    }
-    for (sql, words) in [
-        (
-            format!("SELECT COUNT(*) FROM docs {self_join} {two_matches}"),
-            "2 text MATCH clauses",
-        ),
-        (
-            "SELECT COUNT(*) FROM docs JOIN other USING (id, x)".to_string(),
-            "USING(single_column)",
-        ),
-        (
-            "SELECT COUNT(*) FROM docs JOIN other ON docs.id = other.id WHERE z.title MATCH 'a'"
-                .to_string(),
-            "'z' names no side",
-        ),
-    ] {
-        let query = Parser::parse(&sql).expect(&sql);
-        let refused = refusal(docs.execute_aggregate(&query, &params));
-        assert!(
-            refused.is_some_and(|(_, text)| text.contains(words)),
-            "{sql}"
-        );
-    }
     let edges = Parser::parse("SELECT EDGES FROM docs WHERE label != 'R'").expect("test: edges");
     let refused = refusal(docs.execute_query(&edges, &params));
     assert!(refused.is_some_and(|(_, text)| text.contains("only supports '=' operator")));

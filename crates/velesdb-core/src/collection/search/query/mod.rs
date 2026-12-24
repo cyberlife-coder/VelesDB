@@ -335,7 +335,6 @@ impl Collection {
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Option<crate::velesql::Query>> {
-        Self::check_whole_where(query)?;
         self.check_select_query_vectors(&query.select, params)?;
         self.bind_query_where(query, params, text_match::WhereReader::Select)
     }

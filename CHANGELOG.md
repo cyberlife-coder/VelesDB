@@ -145,9 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate, a
   variable-length relationship). A Rust collection handle's `execute_query`
   ignored a `SELECT EDGES` predicate other than `source = N`, `target = N`,
-  `label = 'X'` and `AND` and returned the collection's points, and its
-  `execute_aggregate` ignored a `JOIN … USING (a, b)` and a text `MATCH`
-  naming no side; both refuse them now. It was so in 8.2.0. After: one core
+  `label = 'X'` and `AND` and returned the collection's points; it refuses it
+  now. It was so in 8.2.0. After: one core
   rule decides what the statement alone does (`velesql::ensure_runnable`,
   additive), asked by the run and the plan of every surface — a bare `MATCH`
   clause (`Database::match_query`, REST `/match`) included — before the read
@@ -161,10 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
   so fix the statement as for a run; drop the `LET` of an aggregate over one
   of these searches, which nothing read, and in WASM that of a `MATCH`;
-  select the aggregate alone in a scalar subquery; in
-  Rust, run a `SELECT EDGES` or a JOIN through `Database::execute_query` or
-  `Database::execute_aggregate`, not through a collection handle; in WASM,
-  expect a refusal in place of an empty answer for the shapes
+  select the aggregate alone in a scalar subquery; in WASM, expect a refusal in place of an empty answer for the shapes
   `docs/guides/WASM_VELESQL.md` lists as rejected.
 
 - **BREAKING (core, every surface): a search of the FROM side means the same
@@ -204,6 +200,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every clause after it, as before. The row scope an observer sets on the
   FROM collection reads that collection's rows, whatever sides are joined.
   Migration: qualify the joined side's column the WHERE filters on (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
+
+- **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
+  own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
+  `execute_aggregate` on a `VectorCollection` or an `AnyCollection` dropped a
+  `JOIN` and left a scalar subquery unresolved: `SELECT COUNT(*) FROM docs
+  JOIN other ON docs.id = other.id` counted the rows of `docs`, and `WHERE x <
+  (SELECT MIN(x) FROM other)` counted none. It refuses both with `VELES-010`,
+  as `execute_query` does. And `execute_query` returned the collection's own
+  rows for a JOIN of the collection to itself, which joined nothing: both
+  refuse it. Migration: run such a statement through
+  `Database::execute_statement`, `execute_query` or `execute_aggregate`. The
+  Python, mobile and WASM handles run a self-join through the database, and
+  are unchanged.
 
 - **BREAKING (core, every surface): `similarity()` of a joined side's own
   vector is refused** (core, REST, Python, CLI, WASM, 2026-12-23). A joined

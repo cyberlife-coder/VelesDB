@@ -565,6 +565,8 @@ impl VectorCollection {
     ///
     /// # Errors
     ///
+    /// - `VELES-010` for a JOIN or a scalar subquery, which only the `Database`
+    ///   runs.
     /// - Returns an error if the query is invalid or aggregation computation fails.
     pub fn execute_aggregate(
         &self,
@@ -577,7 +579,7 @@ impl VectorCollection {
     /// Executes a parsed `VelesQL` query.
     ///
     /// It reads this collection's rows alone: an aggregation (use
-    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// `execute_aggregate`), a scalar subquery, a JOIN, and a set-operation
     /// operand or a MATCH `@collection` on another collection are refused
     /// with `VELES-010` — run those through the `Database`.
     ///
@@ -692,7 +694,7 @@ impl VectorCollection {
     /// Executes a raw VelesQL string, parsing it before execution.
     ///
     /// It reads this collection's rows alone: an aggregation (use
-    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// `execute_aggregate`), a scalar subquery, a JOIN, and a set-operation
     /// operand or a MATCH `@collection` on another collection are refused
     /// with `VELES-010` — run those through the `Database`.
     ///

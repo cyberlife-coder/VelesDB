@@ -124,20 +124,6 @@ impl Collection {
         (limit, fetch_limit)
     }
 
-    /// The search of the WHERE a bare collection runs
-    /// ([`crate::velesql::validate_vector_predicates`]): it knows no other collection, so it
-    /// reads a SELECT with a JOIN as its own rows under the whole WHERE, where
-    /// the statement was checked on the part its base read answers. Without a
-    /// JOIN the two are the same WHERE.
-    pub(super) fn check_whole_where(query: &crate::velesql::Query) -> Result<()> {
-        match &query.select.where_clause {
-            Some(condition) if !query.select.joins.is_empty() => {
-                crate::velesql::validate_vector_predicates(condition)
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// Phase 1: Guard-rail pre-checks, context creation, and query validation.
     ///
     /// Creates a [`QueryContext`](crate::guardrails::QueryContext) with optional
