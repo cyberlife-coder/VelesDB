@@ -262,6 +262,10 @@ Every engine groups the same way:
   ascending, `NULL` last. Groups an ORDER BY ties also fall back to that
   order, and groups whose keys compare equal (two arrays) come by their best
   row's id.
+- `LIMIT` and `OFFSET` bound the rows an aggregate returns, after its ORDER
+  BY: the groups of a `GROUP BY` — every one when it names no `LIMIT` — and
+  the one row of an aggregate without one, which `LIMIT 0` and `OFFSET 1`
+  leave out (a scalar subquery then reads `NULL`).
 - Rows are aggregated in point id order, so a float `SUM` or `AVG` is the
   same on every run. Core sums an aggregate without `GROUP BY` over more
   than 10,000 rows per 1,000-row chunk, then adds the chunk sums, so its

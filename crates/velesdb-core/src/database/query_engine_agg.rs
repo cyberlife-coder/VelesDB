@@ -19,7 +19,8 @@ type AnalyzedRead = (u64, u64, u64, Option<crate::velesql::FilterStrategy>);
 impl Database {
     /// Executes a `GROUP BY` / scalar-aggregate SELECT, returning the aggregate
     /// result as JSON (a single object for scalar aggregates, an array of group
-    /// objects for `GROUP BY`).
+    /// objects for `GROUP BY`). `LIMIT` and `OFFSET` bound either one's rows:
+    /// an empty array when they leave none (`SELECT COUNT(*) … LIMIT 0`).
     ///
     /// The target collection is the query's `FROM` clause, which the grammar
     /// requires of every `SELECT`; `params` never names it (`_collection`

@@ -488,29 +488,22 @@ pub(crate) fn page_search_rows(
     order: velesql_orderby::RowOrder<'_>,
 ) -> Vec<SearchResult> {
     let inputs = order.apply(&mut results);
-    let mut results =
-        apply_limit_offset(stmt, results, velesdb_core::velesql::DEFAULT_SELECT_LIMIT);
+    let mut results = apply_limit_offset(stmt, results);
     let offset = usize::try_from(stmt.offset.unwrap_or_default()).unwrap_or(usize::MAX);
     inputs.publish(&mut results, &stmt.columns, offset);
     results
 }
 
-/// Applies OFFSET/LIMIT, using `default_limit` when the statement omits LIMIT.
-///
-/// Mirror of core (`query_pipeline.rs`): a LIMIT-less plain SELECT defaults to
-/// `DEFAULT_SELECT_LIMIT` (10), not "every row" — previously WASM used
-/// `u64::MAX`, diverging from every other surface (#8b). Aggregation passes
-/// `u64::MAX` so a LIMIT-less GROUP BY still returns every group.
-pub(crate) fn apply_limit_offset<T>(
-    stmt: &SelectStatement,
-    rows: Vec<T>,
-    default_limit: u64,
-) -> Vec<T> {
+/// Applies a row SELECT's OFFSET/LIMIT, as core does (`query_pipeline.rs`):
+/// without a LIMIT it returns `DEFAULT_SELECT_LIMIT` (10) rows, not every row.
+/// An aggregate's groups have no default
+/// (`SelectStatement::window_groups`).
+fn apply_limit_offset<T>(stmt: &SelectStatement, rows: Vec<T>) -> Vec<T> {
     let offset = usize::try_from(stmt.offset.unwrap_or(0)).unwrap_or(usize::MAX);
     // A LIMIT past the ceiling is capped to it, as core caps it.
     let limit = stmt
         .limit
-        .unwrap_or(default_limit)
+        .unwrap_or(velesdb_core::velesql::DEFAULT_SELECT_LIMIT)
         .min(velesdb_core::velesql::MAX_SELECT_LIMIT);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     rows.into_iter().skip(offset).take(limit).collect()

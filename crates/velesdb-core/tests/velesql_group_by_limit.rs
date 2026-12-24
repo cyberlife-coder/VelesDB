@@ -1,9 +1,9 @@
 #![cfg(feature = "persistence")]
-//! Reproducer for issue #1556: `Database::execute_aggregate` must apply the
-//! statement's `OFFSET`/`LIMIT` to GROUP BY results after ORDER BY, matching
-//! the WASM aggregate pipeline (`finalize_aggregated` routes group rows
-//! through `apply_limit_offset` with no default cap — a LIMIT-less GROUP BY
-//! still returns every group).
+//! `Database::execute_aggregate` applies the statement's `OFFSET`/`LIMIT` to
+//! an aggregate's rows after ORDER BY (issue #1556), the one row of an
+//! aggregate without a GROUP BY included, through the window WASM applies
+//! (`SelectStatement::window_groups`): no default cap, so a LIMIT-less GROUP
+//! BY returns every group.
 
 use std::collections::HashMap;
 
@@ -148,4 +148,56 @@ fn a_statement_with_no_group_and_no_aggregate_is_no_aggregation() {
     let query = Parser::parse("SELECT category FROM docs").expect("parse");
     let refused = db.execute_aggregate(&query, &HashMap::new());
     assert_eq!(refused.expect_err("test: refused").code(), "VELES-010");
+}
+
+/// LIMIT and OFFSET bound the rows an aggregate returns: without a `GROUP BY`
+/// it has one, which `LIMIT 0` and `OFFSET 1` leave out — over a table, a JOIN
+/// and beside a window function, as a statement's rows and as the plan
+/// `EXPLAIN ANALYZE` counts. An `ORDER BY` has one row to sort.
+#[test]
+fn a_limit_bounds_the_one_row_of_a_scalar_aggregate() {
+    let (_dir, db) = open_grouped_db();
+    let params = HashMap::new();
+    for (selected, row) in [
+        ("COUNT(*) AS n", json!({ "n": 6 })),
+        (
+            "COUNT(*) AS n, ROW_NUMBER() OVER (ORDER BY n) AS r",
+            json!({ "n": 6, "r": 1 }),
+        ),
+    ] {
+        for from in ["docs", "docs JOIN docs AS o ON docs.id = o.id"] {
+            for (window, kept) in [
+                ("", true),
+                ("LIMIT 1", true),
+                ("ORDER BY n DESC LIMIT 5 OFFSET 0", true),
+                ("LIMIT 0", false),
+                ("OFFSET 1", false),
+                ("LIMIT 5 OFFSET 1", false),
+            ] {
+                let sql = format!("SELECT {selected} FROM {from} {window}");
+                let query = Parser::parse(&sql).expect("parse");
+                let answer = db.execute_aggregate(&query, &params).expect(&sql);
+                let expected = if kept { row.clone() } else { json!([]) };
+                assert_eq!(answer, expected, "{sql}");
+                let rows = db.execute_statement(&query, &params).expect(&sql);
+                assert_eq!(rows.into_rows().len(), usize::from(kept), "{sql}");
+                let analyzed = db.explain_analyze_query(&query, &params).expect(&sql);
+                let actual = analyzed.actual_stats.expect("test: actual stats");
+                assert_eq!(actual.actual_rows, u64::from(kept), "{sql}");
+            }
+        }
+    }
+}
+
+/// A scalar subquery whose aggregate returns no row is `NULL`, as one that
+/// selects no row is.
+#[test]
+fn a_subquery_whose_limit_leaves_no_row_is_null() {
+    let (_dir, db) = open_grouped_db();
+    for (limit, rows) in [("", 6), ("LIMIT 1", 6), ("LIMIT 0", 0)] {
+        let sql = format!("SELECT * FROM docs WHERE year >= (SELECT MIN(year) FROM docs {limit})");
+        let query = Parser::parse(&sql).expect("parse");
+        let found = db.execute_query(&query, &HashMap::new()).expect(&sql);
+        assert_eq!(found.len(), rows, "{sql}");
+    }
 }

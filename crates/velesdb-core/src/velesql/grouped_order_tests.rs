@@ -1,6 +1,6 @@
 //! Tests for [`super::grouped_order`]: distinct output names (`V017`), which
-//! column of a grouped row an ORDER BY item sorts on, and the `V016` refusal
-//! of one that names none.
+//! column of a grouped row an ORDER BY item sorts on, the `V016` refusal
+//! of one that names none, and the window over the grouped rows.
 
 use super::ast::{OrderByExpr, SelectColumns, SelectStatement};
 use super::grouped_order::vector_group_score_is_average;
@@ -327,4 +327,35 @@ fn test_validator_reads_a_deserialized_score_column_as_the_score_pseudo_column()
         ValidationErrorKind::SimilarityWithoutContext,
         "{err}"
     );
+}
+
+/// The window of an aggregate's rows: sorted by the ORDER BY (ties by GROUP BY
+/// key), then cut by OFFSET and LIMIT, with no default LIMIT. Without a GROUP
+/// BY there is one row, which both bound too.
+#[test]
+fn groups_are_ordered_then_cut_to_the_window() {
+    let windowed = |sql: &str, groups: &[(&str, i64)]| -> Vec<String> {
+        let rows = groups
+            .iter()
+            .map(|(category, n)| serde_json::json!({"category": category, "n": n}))
+            .collect();
+        let rows = select(sql).window_groups(rows).expect("test: window");
+        let name = |row: &serde_json::Value| row["category"].as_str().expect("test").to_string();
+        rows.iter().map(name).collect()
+    };
+    let grouped = "SELECT category, COUNT(*) AS n FROM docs GROUP BY category";
+    let many = [("b", 2), ("a", 5), ("d", 3), ("c", 3)];
+    for (window, expected) in [
+        ("", &["b", "a", "d", "c"][..]),
+        ("ORDER BY COUNT(*) DESC", &["a", "c", "d", "b"]),
+        ("ORDER BY n LIMIT 2 OFFSET 1", &["c", "d"]),
+        ("LIMIT 0", &[]),
+        ("OFFSET 4", &[]),
+    ] {
+        assert_eq!(windowed(&format!("{grouped} {window}"), &many), expected);
+    }
+    for (window, kept) in [("", 1), ("ORDER BY n", 1), ("LIMIT 0", 0), ("OFFSET 1", 0)] {
+        let sql = format!("SELECT COUNT(*) AS n FROM docs {window}");
+        assert_eq!(windowed(&sql, &[("all", 7)]).len(), kept, "{window}");
+    }
 }

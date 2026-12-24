@@ -738,6 +738,30 @@
       "query": "SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY year ORDER BY n",
       "expect_groups": [{"year": 2019, "n": 1}],
       "note": "DISTINCT applies to the groups, keyed by the selected fields: five groups of one row are one, the first by GROUP BY key. Both engines ignored it"
+    },
+    {
+      "id": "G030",
+      "query": "SELECT COUNT(*) AS n FROM docs LIMIT 0",
+      "expect_groups": [],
+      "note": "LIMIT bounds the rows an aggregate returns, one without a GROUP BY included. Core returned the row"
+    },
+    {
+      "id": "G031",
+      "query": "SELECT COUNT(*) AS n, MAX(year) AS last FROM docs WHERE category = 'tech' LIMIT 5 OFFSET 1",
+      "expect_groups": [],
+      "note": "OFFSET 1 skips the one row of an aggregate without a GROUP BY"
+    },
+    {
+      "id": "G032",
+      "query": "SELECT COUNT(*) AS n FROM orders JOIN customers ON orders.customer_id = customers.id OFFSET 1",
+      "expect_groups": [],
+      "note": "the same over a JOIN's rows"
+    },
+    {
+      "id": "G033",
+      "query": "SELECT COUNT(*) AS n, ROW_NUMBER() OVER (ORDER BY n) AS r FROM docs LIMIT 0",
+      "expect_groups": [],
+      "note": "the same beside a window function"
     }
   ],
   "setops_cases": [

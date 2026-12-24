@@ -7,8 +7,6 @@
 
 mod grouped;
 mod having;
-#[cfg(test)]
-mod having_tests;
 
 use super::match_exec::MatchStorageGuards;
 use super::row_universe::{RowScope, RowUniverse};
@@ -83,7 +81,9 @@ impl Collection {
     ///
     /// # Returns
     ///
-    /// JSON object with aggregation results, e.g.:
+    /// A JSON object with the aggregation results — for a GROUP BY, an array
+    /// of them, one per group — cut to the statement's LIMIT and OFFSET: an
+    /// empty array when they leave no row. E.g.:
     /// ```json
     /// {"count": 100, "sum_price": 5000.0, "avg_rating": 4.5}
     /// ```
@@ -143,7 +143,8 @@ impl Collection {
 
         let agg_result = self.run_ungrouped_aggregation(stmt, params)?;
         let aggregations = select_aggregations(&stmt.columns);
-        Ok(Self::build_aggregate_result(aggregations, &agg_result))
+        let row = Self::build_aggregate_result(aggregations, &agg_result);
+        Self::windowed_aggregate(stmt, vec![row])
     }
 
     /// Refuses a SELECT the aggregate engine has nothing to compute for, or

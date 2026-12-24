@@ -22,11 +22,13 @@
 //!   thresholds: `HAVING COUNT(*) > 'many'` matched no group, silently.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use super::ast::{
     AggregateArg, AggregateFunction, AggregateType, OrderByExpr, SelectColumns, SelectStatement,
 };
+use super::json_order::compare_json_values;
 use super::validation::{ValidationError, ValidationErrorKind};
 
 impl SelectStatement {
@@ -61,6 +63,35 @@ impl SelectStatement {
             }
         }
         Ok(keys)
+    }
+
+    /// The rows an aggregate query answers with, from the ones its
+    /// [`Grouper`](super::grouping::Grouper) output, in every engine: a GROUP
+    /// BY's ordered by [`Self::grouped_sort_keys`] when it has an ORDER BY
+    /// (stably: groups tied on every key, two array keys, keep the grouper's
+    /// order), then cut by OFFSET and LIMIT. Both bound the one row of an
+    /// aggregate without a GROUP BY too: `LIMIT 0` and `OFFSET 1` leave none.
+    /// Without a LIMIT every row is returned; a SELECT's default is not an
+    /// aggregate's. A vector GROUP BY returns search results, windowed as
+    /// those.
+    ///
+    /// # Errors
+    ///
+    /// `V016`, as [`Self::grouped_sort_keys`].
+    pub fn window_groups(
+        &self,
+        mut groups: Vec<serde_json::Value>,
+    ) -> Result<Vec<serde_json::Value>, ValidationError> {
+        if self.group_by.is_some() && self.order_by.is_some() {
+            let keys = self.grouped_sort_keys()?;
+            groups.sort_by(|a, b| compare_groups(a, b, &keys));
+        }
+        let rows = |bound: u64| usize::try_from(bound).unwrap_or(usize::MAX);
+        Ok(groups
+            .into_iter()
+            .skip(self.offset.map_or(0, rows))
+            .take(self.limit.map_or(usize::MAX, rows))
+            .collect())
     }
 
     /// For a vector GROUP BY, whose groups come back as search results: this
@@ -146,6 +177,26 @@ impl SelectStatement {
             )),
         }
     }
+}
+
+/// Two grouped rows in the order of `(field, descending)` keys, each field
+/// compared as every ORDER BY compares values.
+fn compare_groups(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    keys: &[(String, bool)],
+) -> Ordering {
+    keys.iter()
+        .map(|(field, descending)| {
+            let ordering = compare_json_values(a.get(field), b.get(field));
+            if *descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        })
+        .find(|ordering| ordering.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// Whether a vector GROUP BY scores each group by the average of its rows'

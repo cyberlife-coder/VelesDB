@@ -1,8 +1,9 @@
 //! Grouped aggregation query execution (GROUP BY).
 //!
 //! Extracted from aggregation.rs for complexity reduction (Plan 04-04).
-//! Rows are grouped by the engine-shared [`crate::velesql::Grouper`]; sorting
-//! and parameter resolution are in `having.rs`.
+//! Rows are grouped by the engine-shared [`crate::velesql::Grouper`], ordered
+//! and paged by [`crate::velesql::SelectStatement::window_groups`]; HAVING's
+//! parameters are bound in `having.rs`.
 
 use super::super::match_exec::MatchStorageGuards;
 use super::super::row_universe::RowScope;
@@ -55,14 +56,12 @@ impl Collection {
             .into_iter()
             .map(|group| group.row)
             .collect();
-        Self::shape_groups(stmt, rows)
+        Self::windowed_aggregate(stmt, rows)
     }
 
     /// Aggregates rows the caller produced — a JOIN's joined rows, WHERE
-    /// already applied — through the same [`Grouper`] as a scan: an array of
-    /// groups for a GROUP BY (ordered and paged as
-    /// [`Self::execute_grouped_aggregate`] pages them), else the one group's
-    /// object.
+    /// already applied — through the same [`Grouper`] and the same window
+    /// ([`Self::windowed_aggregate`]) as a scan's.
     ///
     /// # Errors
     ///
@@ -93,33 +92,25 @@ impl Collection {
             .map(|group| group.row)
             .collect();
         check_deadline()?;
-        Self::shape_groups(stmt, groups)
+        Self::windowed_aggregate(stmt, groups)
     }
 
-    /// The aggregate's result from its groups: without GROUP BY, the one
-    /// group's object (an empty object when no row came); with it, the groups
-    /// ordered and paged as [`Self::execute_grouped_aggregate`] pages them.
-    fn shape_groups(
+    /// An aggregate's answer from its group rows, whatever produced them, cut
+    /// to the statement's window
+    /// ([`window_groups`](crate::velesql::SelectStatement::window_groups)):
+    /// the array of its groups for a GROUP BY; without one, the one group's
+    /// object, or an empty array when the window leaves it out.
+    pub(super) fn windowed_aggregate(
         stmt: &crate::velesql::SelectStatement,
         groups: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
-        if stmt.group_by.is_none() {
-            return Ok(groups
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())));
-        }
-        let sort_columns = if stmt.order_by.is_some() {
-            stmt.grouped_sort_keys()?
+        let mut rows = stmt.window_groups(groups)?;
+        let scalar = if stmt.group_by.is_none() {
+            rows.pop()
         } else {
-            Vec::new()
+            None
         };
-        Ok(serde_json::Value::Array(Self::order_and_page(
-            groups,
-            &sort_columns,
-            stmt.limit,
-            stmt.offset,
-        )))
+        Ok(scalar.unwrap_or(serde_json::Value::Array(rows)))
     }
 
     /// Scans all points, applies WHERE filter, and feeds each kept row to
@@ -212,25 +203,5 @@ impl Collection {
                 )))
             })
             .transpose()
-    }
-
-    /// Orders the group rows by ORDER BY, then applies OFFSET/LIMIT (issue
-    /// #1556). Unlike plain SELECT there is no default cap: a LIMIT-less
-    /// GROUP BY returns every group, matching the WASM aggregate pipeline.
-    fn order_and_page(
-        mut results: Vec<serde_json::Value>,
-        sort_columns: &[(String, bool)],
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Vec<serde_json::Value> {
-        Self::sort_aggregation_results(&mut results, sort_columns);
-
-        let skip = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
-        let take = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
-        if skip > 0 || take < results.len() {
-            results = results.into_iter().skip(skip).take(take).collect();
-        }
-
-        results
     }
 }

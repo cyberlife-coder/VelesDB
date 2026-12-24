@@ -255,6 +255,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: drop the `GROUP BY` for one row per point; run a windowed
   `SELECT` through `execute_query`.
 
+- **BREAKING (core, REST, CLI, Rust): `LIMIT` and `OFFSET` bound the one row
+  of an aggregate without a `GROUP BY`** (core, 2026-12-24). In 8.2.0
+  `SELECT COUNT(*) FROM docs LIMIT 0`, and the same with `OFFSET 1`, still
+  answered the row, over a table or a JOIN, where a `GROUP BY` and the browser
+  engine answered none; a scalar subquery cut that way
+  (`(SELECT MIN(price) FROM docs LIMIT 0)`) read the value. After: no row, on
+  every engine — `Database::execute_aggregate` and REST's `result` are an
+  empty array instead of an object, and the subquery is `NULL`. One function
+  orders and pages an aggregate's rows for core and WASM
+  (`SelectStatement::window_groups`, additive). Migration: drop the `LIMIT 0`
+  or the `OFFSET` where the value is wanted.
+
 - **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
   return `Database.explain`'s plan, and take `params`** (python,
   2026-12-18). The handle built its own plan dict from the AST

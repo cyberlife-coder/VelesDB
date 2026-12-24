@@ -302,10 +302,11 @@ fn projected_subquery_column(select: &SelectStatement) -> Option<&str> {
 }
 
 /// The scalar of an aggregate's one result object (e.g. `{"avg_amount": 30.0}`),
-/// which holds the one column the statement's check saw it selects.
+/// which holds the one column the statement's check saw it selects; `NULL`
+/// when its LIMIT left no row.
 fn scalar_from_aggregate(json: &serde_json::Value) -> Result<Value> {
     let object = json.as_object();
-    debug_assert!(object.is_some_and(|object| object.len() <= 1));
+    debug_assert!(object.is_none_or(|object| object.len() <= 1));
     object
         .and_then(|object| object.values().next())
         .map_or(Ok(Value::Null), json_to_value)

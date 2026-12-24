@@ -20,7 +20,8 @@ pub enum HandleRead {
     /// `EXPLAIN`.
     Rows(Vec<SearchResult>),
     /// An aggregation's result, as [`Database::execute_aggregate`] returns
-    /// it: the groups of a `GROUP BY` (an array), else its one object.
+    /// it: the groups of a `GROUP BY` (an array), else its one object, or an
+    /// empty array when the window leaves that row out.
     Aggregate(serde_json::Value),
 }
 
