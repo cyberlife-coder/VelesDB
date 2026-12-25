@@ -89,8 +89,9 @@ pub(crate) fn check_runnable(resolved: &Query) -> Result<()> {
 
 /// Whether `query` is one statement, as every parsed one is. Built by hand it
 /// may hold two: it is checked as one of them, and the other would run
-/// unchecked. A SELECT is one by its FROM; the one beside a MATCH only names
-/// the collection to match in.
+/// unchecked. A SELECT is one by its FROM; beside a MATCH that is where a
+/// handle names the collection to match in, and no entry point runs it
+/// ([`ensure_aggregated`]).
 fn holds_one_statement(query: &Query) -> bool {
     let others = [
         query.match_clause.is_some(),
@@ -105,6 +106,22 @@ fn holds_one_statement(query: &Query) -> bool {
         1 => query.is_match_query() || query.select.from.is_empty(),
         _ => false,
     }
+}
+
+/// Refuses, for the aggregate engine, a statement that is no SELECT.
+///
+/// # Errors
+///
+/// [`Error::Query`] saying where it runs.
+#[cfg(feature = "persistence")]
+pub(crate) fn ensure_aggregated(query: &Query) -> Result<()> {
+    if query.is_select_query() {
+        return Ok(());
+    }
+    refuse(
+        "execute_aggregate aggregates a SELECT, and this statement is none: run it through \
+         Database::execute_statement",
+    )
 }
 
 /// [`ensure_runnable`] for a bare `MATCH` clause, which the entry points

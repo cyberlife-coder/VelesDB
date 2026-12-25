@@ -2986,7 +2986,10 @@ estimated plan and actual execution statistics side-by-side. Unlike `EXPLAIN`
 
 EXPLAIN ANALYZE executes the query, so it accepts what `EXPLAIN` plans,
 reads only: a write is refused before anything runs (see **The contract**
-above).
+above). `Collection::explain_analyze_query` reads that collection's rows alone:
+it accepts what `Collection::execute_query` runs, or an `EXPLAIN` of it, and
+refuses a SELECT EDGES, an aggregation, a JOIN and a scalar subquery
+(`VELES-010`).
 
 #### Invocation
 

@@ -359,6 +359,7 @@ fn a_query_that_holds_two_statements_runs_neither() {
         ("DROP COLLECTION docs", "MATCH (a:L)-[:REL]->(b) RETURN a"),
         ("DELETE FROM docs WHERE id = 1", "MATCH (a:L) RETURN a"),
         ("DELETE FROM docs WHERE id = 1", "SELECT * FROM docs"),
+        ("EXPLAIN SELECT * FROM docs", "SELECT * FROM docs"),
     ] {
         let first = Parser::parse(sql).expect("test: parse");
         let mut query = Parser::parse(second).expect("test: parse");
@@ -375,4 +376,28 @@ fn a_query_that_holds_two_statements_runs_neither() {
     }
     let kept = db.get_vector_collection("docs").expect("test: kept");
     assert_eq!(kept.len(), 6);
+}
+
+/// An aggregation is a SELECT. A MATCH holds none, and what a hand-built
+/// query sets beside one runs on no entry point: it was aggregated, without
+/// the checks a SELECT passes.
+#[test]
+fn a_match_is_not_aggregated() {
+    let (_dir, db, _recorder) = fixture();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let plain = Parser::parse("MATCH (a:L)-[:REL]->(b) RETURN a").expect("test: parse");
+    let mut beside = plain.clone();
+    let select = "SELECT COUNT(*) FROM docs JOIN docs AS o ON docs.x = docs.id";
+    beside.select = Parser::parse(select).expect("test: parse").select;
+    for query in [&plain, &beside] {
+        for answer in [
+            db.execute_aggregate(query, &params()),
+            docs.execute_aggregate(query, &params()),
+        ] {
+            let refusal = answer.expect_err("test: a MATCH").to_string();
+            assert!(refusal.contains("aggregates a SELECT"), "{refusal}");
+        }
+        let rows = db.execute_query(query, &params()).expect("test: rows");
+        assert_eq!(rows.len(), 1, "the MATCH runs");
+    }
 }

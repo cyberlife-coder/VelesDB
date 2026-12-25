@@ -298,7 +298,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aggregation it did not run: it refuses what `execute_query` refuses, and
   analyzes the read an `EXPLAIN` carries. And a `Query` built by hand that
   holds two statements is refused by every entry point: one of them ran without
-  its checks. Migration: run such a statement through
+  its checks. A SELECT beside a MATCH runs on none: `execute_aggregate` refuses
+  what is no SELECT. Migration: run such a statement through
   `Database::execute_statement`, `Database::execute_query` or
   `Database::explain_analyze_query`.
 
@@ -3824,11 +3825,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WHERE c.x = 3`, or `FROM c AS d JOIN d AS o …`, the condition filtered the
   rows of `o`, not those of the side it names. `extract_join_tables` returns
   one name for each side: its alias, or its table when it has none.
-
-- **The REPL's `max_results` caps the rows a compound returns** (CLI,
-  2026-12-25). It capped those the first operand gives instead, so with
-  `\set max_results 2`, `SELECT * FROM docs EXCEPT SELECT * FROM docs WHERE id
-  <= 2` could answer no row, and a `UNION` more than two.
 
 - **The `NOT` of an ordering against another type holds in WASM** (WASM,
   2026-12-24). `WHERE NOT (id <= 'a')` returned no row: the executor read it

@@ -105,6 +105,7 @@ impl Collection {
         // The validator's rules first: a compound of aggregations is `V019`
         // on every entry point, whichever collections its operands read.
         crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::ensure_aggregated(query)?;
         let own = self.own_rows(query)?;
         self.aggregate_resolved(&crate::velesql::resolve_names(&own), params)
     }

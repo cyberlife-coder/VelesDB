@@ -205,13 +205,13 @@ fn retarget_query(query: &mut Query, collection: &str) {
         edges.collection = collection.to_string();
         return;
     }
-    if query.introspection.is_some() {
-        return;
-    }
     if query.match_clause.is_some() {
         // A MATCH has no FROM of its own: the engine resolves its target
         // from this name before the `_collection` parameter.
         query.select.from = collection.to_string();
+        return;
+    }
+    if !query.is_select_query() {
         return;
     }
     let scope = Scope {

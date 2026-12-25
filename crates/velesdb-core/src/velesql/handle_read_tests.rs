@@ -222,3 +222,21 @@ fn test_a_match_walks_the_handle_s_collection_and_refuses_another_annotation() {
         refused_for_reading(statement, "people");
     }
 }
+
+/// A statement that holds no SELECT is given none by a handle: a `DELETE`
+/// got a FROM, and was then two statements in one query.
+#[test]
+fn test_a_statement_without_a_select_is_given_none() {
+    for statement in [
+        "DELETE FROM docs WHERE id = 1",
+        "UPDATE docs SET a = 1 WHERE id = 1",
+        "DROP COLLECTION docs",
+        "FLUSH",
+        "DESCRIBE COLLECTION docs",
+        "SELECT EDGES FROM docs",
+    ] {
+        let query = parse(statement);
+        let scoped = super::scope_to_collection(&query, "docs").expect(statement);
+        assert_eq!(*scoped, query, "{statement}");
+    }
+}

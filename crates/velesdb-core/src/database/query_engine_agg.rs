@@ -70,6 +70,7 @@ impl Database {
         // `execute_query` / `execute_aggregate`, so it is decided by the read
         // gate on its own collection.
         let query = &*crate::velesql::runnable(query)?;
+        crate::velesql::ensure_aggregated(query)?;
         let resolved = self.resolve_subqueries(query, params, decisions)?;
         if let Some(resolved) = &resolved {
             // Asked again: a subquery's value can make a HAVING no threshold
