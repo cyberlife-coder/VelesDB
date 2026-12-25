@@ -635,7 +635,7 @@ its own:
 | What the replay finds | What it is | What the open does |
 |-----------------------|------------|--------------------|
 | A last frame cut short: too few bytes left for its length prefix, or for the body and the CRC the prefix declares; a frame that is no entry — it fails its CRC, or its body does not decode — whose bytes are zeros from some offset to the end of the file (its length reached the disk before all its bytes did, and the frames after it, if any, are zeros too); or a last frame that fails its CRC | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
-| Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes | Corruption — no crash leaves it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots). `bm25.wal`: the only copy of nothing, it is kept beside whole and emptied, and the index rebuilt from the payload store |
+| Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes; or one whose prefix declares more bytes than the file holds, with a whole frame that carries a CRC behind it | Corruption — no crash leaves it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots). `bm25.wal`: the only copy of nothing, it is kept beside whole and emptied, and the index rebuilt from the payload store |
 
 8.2.0 and earlier never cut a torn tail: their next session, or the writes
 after one that was refused, appended behind the bytes that had reached the
@@ -644,6 +644,11 @@ of their files, never corruption, and no open fails or sets an index aside
 for it. What such a file holds is whole entries and beginnings of entries —
 tears —, one behind the other, with nothing that says where one ends:
 
+- What such a version left ends where the next frame that carries a CRC and
+  holds it begins, and is read as if the file ended there: what this version
+  appends behind it never changes how it is read. A frame of this version
+  that lost, on the disk, the bit that says it carries a CRC reads as one of
+  those; its CRC is then set aside, as bytes that are no entry.
 - Whole entries that hide no other are read as they come. A log of nothing
   else is read to its end and stays as it is. Bytes at the end that no entry
   is behind are a torn tail, kept and cut as above.
@@ -734,7 +739,7 @@ directories this version wrote (2026-12-24):
 |-------------------------|------------------|-------------------|
 | Vectors and payloads | All of them, from the snapshots and the logs | Reads and writes them as its own |
 | Edges, texts and sparse vectors not flushed yet, in frames with a CRC in `edges.wal`, `bm25.wal` and `sparse[-name].wal` | None: the first such frame reads as one longer than the file, where its replay stops. What they removed is there again: a deleted edge, the sparse vector of a deleted point. What it appends behind it is not read back at its next open either | It keeps the bytes until it flushes. Its flush, once it holds an entry of that kind, replaces the log by what it holds: the edges and the sparse vectors it did not see are lost for good, in this version too. The texts come back in this version, from the payloads |
-| A log of 8.2.0 that was torn, or a sparse one where a vector holds by chance the bytes an entry begins with, once this version opened it: its entries have frames with a CRC from then on | None, as above: also those 8.2.0 showed before. Any other log is as 8.2.0 wrote it, up to what this version appended | As above |
+| A log of 8.2.0 that was torn, or one where an entry holds by chance the bytes another begins with (a sparse vector, or a removal of an id such as `(2 << 32) + 9`), once this version opened it: its entries have frames with a CRC from then on | None, as above: also those 8.2.0 showed before. Any other log is as 8.2.0 wrote it, up to what this version appended | As above |
 | A sparse index with a version-2 manifest: any this version flushed | The collection opens without that index | A write with a sparse vector for it stores the row and returns `VELES-030`. The index's files stay, and this version reads them again |
 
 A directory 8.2.0 only read, and did not flush, opens in this version with

@@ -163,10 +163,10 @@ fn cost(log: &[u8], open: impl Fn(&Path)) -> usize {
     100 * work::of(|| open(&wal)) / log.len()
 }
 
-/// A log that is not torn is looked through once, for the headers its
-/// entries may hide, and decoded once.
+/// A log that is not torn is looked through twice, for the first frame of this
+/// version and for the headers its entries may hide, and decoded once.
 #[test]
-fn a_whole_log_costs_two_readings() {
+fn a_whole_log_costs_three_readings() {
     let cost_of = |entries: Vec<Vec<u8>>, open: Open| cost(&entries.concat(), open);
     for (what, cost) in [
         ("rows", cost_of(many(a_hundred_terms), open_sparse)),
@@ -174,7 +174,7 @@ fn a_whole_log_costs_two_readings() {
         ("texts", cost_of(many(|id| text(id, "abc ")), open_texts)),
         ("removals", cost_of(many(|id| of_id(2, id)), open_edges)),
     ] {
-        assert!(cost <= 210, "{what}: {cost} hundredths a byte");
+        assert!(cost <= 310, "{what}: {cost} hundredths a byte");
     }
 }
 

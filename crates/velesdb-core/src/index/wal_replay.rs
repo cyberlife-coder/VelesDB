@@ -15,6 +15,11 @@
 //! reading of the bytes is (`reading`). A torn frame of 8.2.0 has no frame
 //! with a CRC behind it: the open that finds it takes it out of the file.
 //!
+//! What 8.2.0 left ends where a frame of this version begins
+//! ([`ours_from`]), and is read as if the file ended there: the open that
+//! let this version append behind it read those bytes and no others, and the
+//! next must read the same of them.
+//!
 //! What such a reading keeps is written back with CRCs, so that no later
 //! open, whatever is appended or torn behind it, decides again
 //! ([`WalTail::keep_what_was_read`]). A log whose entries are all read as
@@ -181,11 +186,12 @@ impl NotAnEntry {
 /// - A frame with a CRC that is cut short at the end of the data, or that
 ///   is no entry and whose bytes are zeros from some offset to the end of
 ///   the data, or that is the last frame and fails its CRC, is a torn tail:
-///   the replay stops before it. A length prefix damaged into declaring
-///   more bytes than the file holds reads the same way.
-/// - Any other whole frame with a CRC that is no entry is corruption: no
-///   crash leaves it, and an entry after it may be acknowledged. The replay
-///   stops with [`NotAnEntry`], and each WAL's open says what follows.
+///   the replay stops before it.
+/// - Any other frame with a CRC that is no entry is corruption, as is one
+///   whose length prefix declares more bytes than the file holds with a whole
+///   frame of this version behind it: no crash leaves it, and an entry after
+///   it may be acknowledged. The replay stops with [`NotAnEntry`], and each
+///   WAL's open says what follows.
 /// - What 8.2.0 tore is set aside, and the entries behind it are read
 ///   (module documentation). It is a torn tail when no entry begins behind
 ///   it.
@@ -205,10 +211,11 @@ pub(crate) fn replay_frames<'a, W: WalEntries>(
         entries: Vec::new(),
         aside: Vec::new(),
         chosen: false,
+        legacy_to: start,
     };
     let mut at = start;
     while at < data.len() {
-        at = match entry_at::<W>(data, at) {
+        at = match read.entry_at(at) {
             Some((entry, end)) => {
                 let what = What::Entry;
                 read.entries.push((entry, Piece { what, at, end }));
@@ -238,16 +245,18 @@ fn carries_crc(data: &[u8], at: usize) -> bool {
     high.is_some_and(|high| high & (CRC_FRAME >> 24) as u8 != 0)
 }
 
-/// The entry at `at` that is certain, and where its frame ends: its CRC
-/// holds, or 8.2.0 wrote it and it is plain.
-fn entry_at<W: WalEntries>(data: &[u8], at: usize) -> Option<(W::Entry, usize)> {
-    if !carries_crc(data, at) {
-        return legacy::plain_at::<W>(data, at);
-    }
-    let frame = frame_at(data, at).filter(|frame| frame.holds)?;
+/// The first offset from `from` on where a frame of this version begins: one
+/// that begins as an entry does, and whose CRC holds; or the end of the data.
+fn ours_from(layout: Layout, data: &[u8], from: usize) -> usize {
+    let ours = |&at: &usize| {
+        carries_crc(data, at)
+            && layout.begins_with_a_crc(data, at)
+            && frame_at(data, at).is_some_and(|frame| frame.holds)
+    };
+    let found = (from..data.len()).find(ours).unwrap_or(data.len());
     #[cfg(test)]
-    work::add(frame.body.len());
-    Some((W::decode(&data[frame.body]).ok()?, frame.end))
+    work::add(found.saturating_sub(from));
+    found
 }
 
 /// What a replay has read of `data` so far.
@@ -259,21 +268,45 @@ struct Read<'a, 'c, W: WalEntries> {
     aside: Vec<Range<usize>>,
     /// Whether a reading was chosen.
     chosen: bool,
+    /// Where the bytes end that 8.2.0 may have left, of those read last
+    /// ([`Self::legacy`]).
+    legacy_to: usize,
 }
 
 impl<'a, W: WalEntries> Read<'a, '_, W> {
+    /// The data up to where the next frame of this version begins behind
+    /// `at`: all that tells what 8.2.0 left at `at`.
+    fn legacy(&mut self, at: usize) -> &'a [u8] {
+        if at >= self.legacy_to {
+            self.legacy_to = ours_from(W::LAYOUT, self.data, at + 1);
+        }
+        &self.data[..self.legacy_to]
+    }
+
+    /// The entry at `at` that is certain, and where its frame ends: its CRC
+    /// holds, or 8.2.0 wrote it and it is plain.
+    fn entry_at(&mut self, at: usize) -> Option<(W::Entry, usize)> {
+        if let Some(frame) = frame_at(self.data, at).filter(|frame| frame.holds) {
+            #[cfg(test)]
+            work::add(frame.body.len());
+            return Some((W::decode(&self.data[frame.body]).ok()?, frame.end));
+        }
+        let data = self.legacy(at);
+        if carries_crc(data, at) {
+            return None;
+        }
+        legacy::plain_at::<W>(data, at)
+    }
+
     /// Reads on from `at`, where no entry is certain; to where.
     fn no_entry_at(&mut self, at: usize) -> std::result::Result<usize, NotAnEntry> {
-        let goes_on = self.legacy_goes_on(at);
+        let data = self.legacy(at);
+        let goes_on = self.legacy_goes_on(data, at);
         let frame = frame_at(self.data, at).filter(|frame| frame.holds || !goes_on);
         if frame.is_none() && goes_on {
-            return self.choose(at);
+            return self.choose(data, at);
         }
-        if let Some(frame) = frame.filter(|frame| !torn(self.data, at, frame, self.context)) {
-            let why = W::decode(&self.data[frame.body]).err();
-            let why = why
-                .filter(|_| frame.holds)
-                .unwrap_or_else(|| "a frame whose CRC is not the CRC of its bytes".to_owned());
+        if let Some(why) = self.corrupt(at, frame.as_ref()) {
             return Err(NotAnEntry { offset: at, why });
         }
         tracing::warn!(
@@ -284,10 +317,31 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
         Ok(self.data.len())
     }
 
+    /// Why what is at `at`, a frame of this version or none, is no torn tail,
+    /// if it is none.
+    fn corrupt(&self, at: usize, frame: Option<&Frame>) -> Option<String> {
+        let ours_behind = self.legacy_to < self.data.len();
+        let Some(frame) = frame else {
+            return ours_behind.then(|| {
+                "it declares more bytes than the file holds, and a whole entry is behind it"
+                    .to_owned()
+            });
+        };
+        if !ours_behind && torn(self.data, at, frame, self.context) {
+            return None;
+        }
+        let why = W::decode(&self.data[frame.body.clone()]).err();
+        Some(
+            why.filter(|_| frame.holds)
+                .unwrap_or_else(|| "a frame whose CRC is not the CRC of its bytes".to_owned()),
+        )
+    }
+
     /// Whether what is at `at` is what 8.2.0 left, with an entry behind the
-    /// torn one or with bytes that are not one torn entry.
-    fn legacy_goes_on(&self, at: usize) -> bool {
-        let (data, layout) = (self.data, W::LAYOUT);
+    /// torn one or with bytes that are not one torn entry. `data` ends where
+    /// what it left does ([`Self::legacy`]).
+    fn legacy_goes_on(&self, data: &[u8], at: usize) -> bool {
+        let layout = W::LAYOUT;
         let behind = at + 1..data.len();
         let last = self.entries.last().map(|(_, last)| last.at);
         if carries_crc(data, at) {
@@ -297,16 +351,20 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
                 || layout.begins_with_a_crc(data, at);
             return !ours && layout.header_in(data, behind, PAIR);
         }
+        // This version cuts a torn tail before it appends: bytes that are no
+        // entry in front of a frame of its own are none.
         // The last entry read may be a torn row that a removal completes.
         let last = last.filter(|&last| !carries_crc(data, last));
-        layout.header_in(data, behind, PAIR)
+        data.len() < self.data.len()
+            || layout.header_in(data, behind, PAIR)
             || last.is_some_and(|last| layout.header_in(data, last + 1..at, PAIR))
             || !layout.may_be_a_tail(data, at)
     }
 
     /// Reads what 8.2.0 left from about `at` on, up to the next offset that
-    /// is certain (`legacy`); to where. Of texts, none is.
-    fn choose(&mut self, at: usize) -> std::result::Result<usize, NotAnEntry> {
+    /// is certain (`legacy`) or the end of `data` ([`Self::legacy`]); to
+    /// where. Of texts, none is.
+    fn choose(&mut self, data: &[u8], at: usize) -> std::result::Result<usize, NotAnEntry> {
         if W::LAYOUT == Layout::Texts {
             let why = "an entry an earlier version left torn, or that holds the bytes of \
                        another, has others behind it"
@@ -314,16 +372,16 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
             return Err(NotAnEntry { offset: at, why });
         }
         self.chosen = true;
-        let legacy = |piece: &Piece| !carries_crc(self.data, piece.at);
+        let legacy = |piece: &Piece| !carries_crc(data, piece.at);
         let before = self.entries.iter().rev().take(CERTAIN);
         let again = before.take_while(|(_, piece)| legacy(piece)).count();
         let again = self.entries.split_off(self.entries.len() - again);
         let from = again.first().map_or(at, |(_, piece)| piece.at);
-        let to = legacy::next_certain::<W>(self.data, at);
+        let to = legacy::next_certain::<W>(data, at);
         let mut aside = 0;
-        for piece in reading::read::<W>(self.data, from..to) {
-            let entry = (piece.what != What::Aside)
-                .then(|| W::decode(&legacy::body_of(self.data, piece)).ok());
+        for piece in reading::read::<W>(data, from..to) {
+            let entry =
+                (piece.what != What::Aside).then(|| W::decode(&legacy::body_of(data, piece)).ok());
             if let Some(entry) = entry.flatten() {
                 self.entries.push((entry, piece));
             } else {

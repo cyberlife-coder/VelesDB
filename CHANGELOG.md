@@ -139,16 +139,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   others behind it. A WAL of 8.2.0 always opens: the entries behind the tear
   are read, those 8.2.0 no longer showed included, the torn bytes are kept
   beside the file, and the file is written again with its entries, each with
-  a CRC; one that was not torn stays as it is, unless a sparse vector in it
-  holds by chance the bytes an entry begins with. A `bm25.wal` is not
+  a CRC; one that was not torn stays as it is, unless an entry in it holds by
+  chance the bytes another begins with (a sparse vector, or a removal of an id
+  such as `(2 << 32) + 9`). A `bm25.wal` is not
   resumed — a text may hold any bytes — but its index is rebuilt from the
   payloads. The one thing 8.2.0 showed and this version does not is an entry
   torn halfway that 8.2.0 completed with the bytes of the one behind it; an
   entry of 8.2.0 has no CRC, and a few such still read as whole
   (STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption").
   An entry this version wrote carries a CRC. One of those that is whole and
-  is no entry — its CRC fails with another behind it, or it is empty, of an
-  unknown opcode or the wrong length, or does not decode — is corruption no
+  is no entry — its CRC fails, or it declares more bytes than the file holds,
+  with another behind it, or it is empty, of an unknown opcode or the wrong length, or does not decode — is corruption no
   crash leaves: an open of `edges.wal` that finds one fails with
   `Error::Index` naming the file and the entry's offset, with no file
   changed, a sparse index whose WAL holds one is moved aside whole, as any
