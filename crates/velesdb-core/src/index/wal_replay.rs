@@ -156,8 +156,8 @@ fn ends_in_zeros(data: &[u8], pos: usize, end: usize, context: &str) -> bool {
     torn
 }
 
-/// A whole frame with a CRC that is no entry of its WAL: corruption, not a
-/// torn tail ([`replay_frames`]).
+/// A frame with a CRC that is no entry of its WAL: corruption, not a torn
+/// tail ([`replay_frames`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NotAnEntry {
     /// Where the frame begins: its length prefix.
@@ -170,9 +170,9 @@ impl NotAnEntry {
     /// What an open says of it: the file, the offset and why.
     pub(crate) fn describe(&self, context: &str, wal_path: &Path) -> String {
         format!(
-            "{context} {}: the entry at offset {} is whole and is no entry ({}); a crash \
-             leaves only the last entry of a file short, or ending the file in zero bytes, \
-             so the open neither cuts nor skips it or the entries after it",
+            "{context} {}: what is at offset {} is no entry ({}), and no torn tail either: \
+             an append cut short leaves the last entry of the file short, or ending it in \
+             zero bytes. The open neither cuts nor skips it or the entries after it",
             wal_path.display(),
             self.offset,
             self.why
@@ -189,9 +189,11 @@ impl NotAnEntry {
 ///   the replay stops before it.
 /// - Any other frame with a CRC that is no entry is corruption, as is one
 ///   whose length prefix declares more bytes than the file holds with a whole
-///   frame of this version behind it: no crash leaves it, and an entry after
-///   it may be acknowledged. The replay stops with [`NotAnEntry`], and each
-///   WAL's open says what follows.
+///   frame of this version behind it: an entry after it may be acknowledged.
+///   The replay stops with [`NotAnEntry`], and each WAL's open says what
+///   follows. No append of one frame that a crash cuts short leaves this; one
+///   of several can, if the disk loses power having written its last sectors
+///   and not the first.
 /// - What 8.2.0 tore is set aside, and the entries behind it are read
 ///   (module documentation). It is a torn tail when no entry begins behind
 ///   it.
@@ -248,10 +250,15 @@ fn carries_crc(data: &[u8], at: usize) -> bool {
 /// The first offset from `from` on where a frame of this version begins: one
 /// that begins as an entry does, and whose CRC holds; or the end of the data.
 fn ours_from(layout: Layout, data: &[u8], from: usize) -> usize {
+    let holds = |frame: Frame| {
+        #[cfg(test)]
+        work::add(frame.body.len());
+        frame.holds
+    };
     let ours = |&at: &usize| {
         carries_crc(data, at)
             && layout.begins_with_a_crc(data, at)
-            && frame_at(data, at).is_some_and(|frame| frame.holds)
+            && frame_at(data, at).is_some_and(holds)
     };
     let found = (from..data.len()).find(ours).unwrap_or(data.len());
     #[cfg(test)]
@@ -345,11 +352,11 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
         let behind = at + 1..data.len();
         let last = self.entries.last().map(|(_, last)| last.at);
         if carries_crc(data, at) {
-            // Bytes of 8.2.0 can look so where an entry is torn. Behind a
-            // frame with a CRC there are none, and they begin as no frame.
-            let ours = last.is_some_and(|last| carries_crc(data, last))
-                || layout.begins_with_a_crc(data, at);
-            return !ours && layout.header_in(data, behind, PAIR);
+            // Behind a frame with a CRC 8.2.0 left nothing.
+            let ours_before = last.is_some_and(|last| carries_crc(data, last));
+            return !ours_before
+                && !self.begins_ours(data, at)
+                && layout.header_in(data, behind, PAIR);
         }
         // This version cuts a torn tail before it appends: bytes that are no
         // entry in front of a frame of its own are none.
@@ -359,6 +366,16 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
             || layout.header_in(data, behind, PAIR)
             || last.is_some_and(|last| layout.header_in(data, last + 1..at, PAIR))
             || !layout.may_be_a_tail(data, at)
+    }
+
+    /// Whether what is at `at`, which has the bit of a CRC, begins as a frame
+    /// of this version, and is none that two entries of 8.2.0 may look like.
+    /// With a frame of this version behind it, it is: the open that let it be
+    /// appended took out what 8.2.0 had left torn.
+    fn begins_ours(&self, data: &[u8], at: usize) -> bool {
+        let ours_behind = data.len() < self.data.len();
+        W::LAYOUT.begins_with_a_crc(data, at)
+            && (ours_behind || !W::LAYOUT.may_be_two_of_8_2_0(data, at))
     }
 
     /// Reads what 8.2.0 left from about `at` on, up to the next offset that

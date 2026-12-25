@@ -2,18 +2,7 @@
 //! and whatever a disk altered in it: no open drops such an entry unless it
 //! is the last, and altered. Where it cannot read one, it refuses the log.
 
-use super::wal_two_tears_tests::{legacy, ours, remove, row_of, try_edges, try_sparse, TryOpen};
-use crate::collection::graph::GraphEdge;
-
-/// The add of an edge whose body has `len` bytes.
-fn edge_of(id: u64, len: usize) -> Vec<u8> {
-    let of = |label: &str| {
-        let edge = GraphEdge::new(id, 1, 2, label).expect("test: an edge");
-        legacy(&[&[1], &serde_json::to_vec(&edge).expect("test: json")])
-    };
-    let shortest = of("X").len() - 4;
-    of(&"X".repeat(len - shortest + 1))
-}
+use super::wal_two_tears_tests::{edge_of, ours, remove, row_of, try_edges, try_sparse, TryOpen};
 
 /// A whole log of 8.2.0 whose last entry ends in the first four bytes of a
 /// removal, or in the first bytes of any other entry, once a frame of this
@@ -66,4 +55,46 @@ fn no_bit_altered_in_one_entry_drops_another() {
     let rows: Vec<_> = (1..7).map(row).collect();
     let shows = ["5: 1=", "5: 2=", "5: 3=", "5: 4=", "5: 5=", "5: 6="];
     check_every_bit(&rows, &shows, try_sparse);
+}
+
+/// A length altered so that its frame ends where the file does is that of no
+/// torn tail while whole frames are behind it.
+#[test]
+fn a_length_that_reaches_the_end_of_the_file_hides_no_entry() {
+    let edges: Vec<_> = (1..4).map(|id| ours(&edge_of(id, 80))).collect();
+    let rows: Vec<_> = (1..4).map(|id| ours(&row_of(id, &[(5, 1.0)]))).collect();
+    for (entries, open) in [(edges, try_edges as TryOpen), (rows, try_sparse)] {
+        let mut log = entries.concat();
+        let len = u32::try_from(log.len() - 8).expect("test: small");
+        log[..4].copy_from_slice(&(len | 1 << 31).to_le_bytes());
+
+        let refused = open(&log).expect_err("two whole frames are behind it");
+
+        assert_eq!(refused.offset, 0);
+    }
+}
+
+/// A frame that lost the bit of its CRC is read as one of 8.2.0, and its CRC
+/// set aside; where the CRC begins as a frame with one, the log is refused.
+#[test]
+fn a_frame_that_lost_the_bit_of_its_crc_is_read_or_the_log_refused() {
+    let (mut read, mut refused) = (0, 0);
+    for id in 1..64 {
+        let entries = [id, 100, 101].map(|id| ours(&edge_of(id, 80)));
+        let begins_a_frame = entries[0].last().is_some_and(|last| last & 0x80 != 0);
+        let mut log = entries.concat();
+        log[3] &= 0x7f;
+        match try_edges(&log) {
+            Ok((shown, _)) => {
+                assert_eq!(shown.len(), 3, "{id}: {shown:?}");
+                assert!(!begins_a_frame, "{id}");
+                read += 1;
+            }
+            Err(corrupt) => {
+                assert!(begins_a_frame, "{id}: {corrupt:?}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(read > 9 && refused > 9, "{read} read, {refused} refused");
 }

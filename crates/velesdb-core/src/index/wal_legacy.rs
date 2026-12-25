@@ -93,6 +93,15 @@ impl Layout {
         declared & CRC_FRAME != 0 && self.header_of(len, &data[at + 4..]).is_some()
     }
 
+    /// Whether a frame with a CRC that begins at `at`, and whose CRC does not
+    /// hold, may be a torn entry of 8.2.0 and the next: the first bytes of a
+    /// removal, then those of an edge whose length has the bytes of a CRC's
+    /// bit and of an opcode, `80 02`. The length of a removal or of a row
+    /// begins with an odd byte, never with that bit alone.
+    pub(super) fn may_be_two_of_8_2_0(self, data: &[u8], at: usize) -> bool {
+        self == Self::Edges && data.get(at + 4).is_some_and(|&opcode| self.removes(opcode))
+    }
+
     /// The header of an entry whose body has `len` bytes and begins `body`.
     fn header_of(self, len: usize, body: &[u8]) -> Option<Header> {
         match *body.first()? {

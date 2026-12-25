@@ -151,8 +151,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption").
   An entry this version wrote carries a CRC. One of those that is whole and
   is no entry — its CRC fails, or it declares more bytes than the file holds,
-  with another behind it, or it is empty, of an unknown opcode or the wrong length, or does not decode — is corruption no
-  crash leaves: an open of `edges.wal` that finds one fails with
+  with another behind it, or it is empty, of an unknown opcode or the wrong
+  length, or does not decode — is corruption, which an append of one entry
+  cut short by a crash never leaves: an open of `edges.wal` that finds one fails with
   `Error::Index` naming the file and the entry's offset, with no file
   changed, a sparse index whose WAL holds one is moved aside whole, as any
   of its files that does not decode, and a `bm25.wal` is kept beside and

@@ -270,8 +270,15 @@ pub(crate) fn wal_replay(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::Index(format!("Edge WAL read: {e}"))),
     };
-    let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut EdgeEntries { store })
-        .map_err(|corrupt| Error::Index(corrupt.describe(CTX, wal_path)))?;
+    let replayed = wal_framing::replay_frames(&data, 0, CTX, &mut EdgeEntries { store }).map_err(
+        |corrupt| {
+            Error::Index(format!(
+                "{}. Restore the file from a backup, or move it aside and lose the edges and \
+                 the removals no snapshot holds",
+                corrupt.describe(CTX, wal_path)
+            ))
+        },
+    )?;
     tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
     Ok(replayed.entries)
 }

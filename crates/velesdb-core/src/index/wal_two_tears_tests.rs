@@ -33,6 +33,16 @@ fn edge(id: u64) -> Vec<u8> {
     legacy(&[&[ADD], &serde_json::to_vec(&edge).expect("test: json")])
 }
 
+/// The add of an edge whose body has `len` bytes.
+pub(super) fn edge_of(id: u64, len: usize) -> Vec<u8> {
+    let of = |label: &str| {
+        let edge = GraphEdge::new(id, 1, 2, label).expect("test: an edge");
+        legacy(&[&[ADD], &serde_json::to_vec(&edge).expect("test: json")])
+    };
+    let shortest = of("X").len() - 4;
+    of(&"X".repeat(len - shortest + 1))
+}
+
 /// Two pairs: (5, `id`) and (6, -1).
 fn row(id: u8) -> Vec<u8> {
     row_of(u64::from(id), &[(5, f32::from(id)), (6, -1.0)])
@@ -270,6 +280,42 @@ fn every_open_of_a_torn_edge_log_shows_what_was_acknowledged() {
     let frames = [edge(1), edge(2), remove(1), edge(3), remove(2), edge(4)];
     let edges = [ours(&edge(300)), ours(&edge(0x0200_0000_0009))].concat();
     check_all(&frames, &[edges], open_edges);
+}
+
+/// The first bytes of a torn removal and those of the edge behind it begin,
+/// for some lengths of the edge, as a removal of this version does.
+#[test]
+fn a_torn_removal_and_an_edge_are_no_frame_of_this_version() {
+    let edges = [ours(&edge(300))];
+    let node = legacy(&[&[3], &1_u64.to_le_bytes()]);
+    for (removal, len) in [
+        (remove(1), 0x280),
+        (remove(1), 0x380),
+        (remove(1), 0x2_8000),
+        (node.clone(), 0x280),
+        (node, 0x380),
+    ] {
+        let frames = [edge(1), removal, edge_of(2, len), remove(7), edge(4)];
+        for torn in 1..13 {
+            for two in [
+                None,
+                Some((2, 1)),
+                Some((2, 2)),
+                Some((2, 9)),
+                Some((2, 40)),
+            ] {
+                let tears = std::iter::once((1, torn)).chain(two).collect();
+                let log = Log {
+                    frames: &frames,
+                    tears,
+                    open: open_edges,
+                    behind: &edges,
+                };
+                // What the bytes behind a tear complete, it names.
+                log.check();
+            }
+        }
+    }
 }
 
 #[test]

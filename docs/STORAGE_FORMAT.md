@@ -599,7 +599,7 @@ Replay distinguishes two failure shapes:
 
 | Shape | Detection | Policy |
 |-------|-----------|--------|
-| **Torn tail** | A short/truncated final record, or a CRC failure at EOF with no validly framed bytes after it (normal after a crash mid-write). | Stop replay cleanly; everything before it is recovered. |
+| **Torn tail** | A record that ends behind the end of the log, or a CRC failure at EOF with no validly framed bytes after it (normal after a crash mid-write). A record whose length was altered on the disk looks the same: the records behind it are not looked for. | Stop replay cleanly; everything before it is recovered, and the bytes from there on are kept beside the log (Quarantine Files). |
 | **Mid-stream corruption** | A CRC failure followed by further validly framed records (bit-rot / tampering). | Skip the bad record, emit a metric + warning, and continue replaying the later valid entries. |
 
 An unknown opcode mid-stream is treated as a torn tail (framing is no longer
@@ -635,7 +635,7 @@ its own:
 | What the replay finds | What it is | What the open does |
 |-----------------------|------------|--------------------|
 | A last frame cut short: too few bytes left for its length prefix, or for the body and the CRC the prefix declares; a frame that is no entry — it fails its CRC, or its body does not decode — whose bytes are zeros from some offset to the end of the file (its length reached the disk before all its bytes did, and the frames after it, if any, are zeros too); or a last frame that fails its CRC | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
-| Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes; or one whose prefix declares more bytes than the file holds, with a whole frame that carries a CRC behind it | Corruption — no crash leaves it, and an acknowledged entry may follow it | Never cuts or skips it. `edges.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots). `bm25.wal`: the only copy of nothing, it is kept beside whole and emptied, and the index rebuilt from the payload store |
+| Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes; or one whose prefix declares more bytes than the file holds, with a whole frame that carries a CRC behind it | Corruption — an append of one entry cut short by a crash never leaves it, and an acknowledged entry may follow it. An append of several entries can, if the power fails with its last sectors on the disk and not the first: nothing tells that from an altered file | Never cuts or skips it. `edges.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots). `bm25.wal`: the only copy of nothing, it is kept beside whole and emptied, and the index rebuilt from the payload store |
 
 8.2.0 and earlier never cut a torn tail: their next session, or the writes
 after one that was refused, appended behind the bytes that had reached the
@@ -648,7 +648,8 @@ tears —, one behind the other, with nothing that says where one ends:
   holds it begins, and is read as if the file ended there: what this version
   appends behind it never changes how it is read. A frame of this version
   that lost, on the disk, the bit that says it carries a CRC reads as one of
-  those; its CRC is then set aside, as bytes that are no entry.
+  those: its CRC is then set aside, as bytes that are no entry, or the log is
+  refused as corrupt where that CRC begins as a frame that carries one.
 - Whole entries that hide no other are read as they come. A log of nothing
   else is read to its end and stays as it is. Bytes at the end that no entry
   is behind are a torn tail, kept and cut as above.
