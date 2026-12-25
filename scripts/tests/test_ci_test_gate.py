@@ -147,6 +147,14 @@ class WithRulesEveryBuildTests(unittest.TestCase):
             (REPO / "crates" / "velesdb-core" / "tests" / "velesql_with_rules_every_build.rs").is_file()
         )
 
+    def test_the_lint_job_compiles_the_unit_tests_miri_runs(self) -> None:
+        # Quality Deep runs them without `persistence`, after the merge only.
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        step = "cargo check -p velesdb-core --no-default-features --lib --profile test"
+        self.assertIn(f"run: {step}\n", ci_job(text, "lint"))
+        miri = CI_WORKFLOW.with_name("quality-deep.yml").read_text(encoding="utf-8")
+        self.assertIn("--no-default-features -p velesdb-core --lib", ci_job(miri, "miri"))
+
     def test_the_wasm_gate_reaches_every_web_suite(self) -> None:
         # `wasm-pack test` runs every test target of the crate unless the
         # stage filters them or the manifest stops discovering them.
