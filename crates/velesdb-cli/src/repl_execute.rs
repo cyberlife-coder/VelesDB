@@ -63,23 +63,26 @@ pub fn execute_query(
 /// Every SELECT of the statement — the statement itself and each operand of
 /// a `UNION` / `INTERSECT` / `EXCEPT` — is given the session's options it
 /// reads ([`inject_session_with_options`]), and `max_results` caps the
-/// effective `LIMIT`. A MATCH takes no `WITH` clause, so the session adds
-/// nothing to one.
+/// `LIMIT` of the rows it returns: a compound's is the one after its last
+/// operand. The session adds nothing to a statement of another kind.
 pub fn apply_session_settings(
     parsed: &mut velesdb_core::velesql::Query,
     session: &SessionSettings,
 ) {
-    if parsed.is_match_query() {
+    if !parsed.is_select_query() {
         return;
     }
-    if parsed.is_select_query() {
-        let options = session_with_options(session);
-        let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
-        for select in std::iter::once(&mut parsed.select).chain(operands.map(|(_, s)| s)) {
-            inject_session_with_options(select, &options);
-        }
+    let options = session_with_options(session);
+    let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
+    let mut selects: Vec<_> = std::iter::once(&mut parsed.select)
+        .chain(operands.map(|(_, select)| select))
+        .collect();
+    for select in &mut selects {
+        inject_session_with_options(select, &options);
     }
-    cap_limit_to_max_results(&mut parsed.select, session.max_results());
+    if let Some(last) = selects.last_mut() {
+        cap_limit_to_max_results(last, session.max_results());
+    }
 }
 
 /// One option a session adds to a statement's `WITH`: its key and value, and

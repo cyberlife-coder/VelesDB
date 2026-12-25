@@ -709,3 +709,56 @@ fn test_execute_query_refuses_a_compound_of_aggregates() {
     };
     assert!(format!("{error:#}").contains("V019"), "{error:#}");
 }
+
+/// A session changes how a SELECT runs, and nothing of any other statement:
+/// each kind the REPL takes runs with one as it does without.
+#[test]
+fn test_a_statement_of_every_kind_runs_in_a_session() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = Database::open(dir.path()).expect("open db");
+    let mut session = SessionSettings::new();
+    session.set("max_results", "2").expect("set max_results");
+    for statement in [
+        "CREATE COLLECTION docs (dimension = 2, metric = 'cosine')",
+        "CREATE METADATA COLLECTION tags",
+        "SHOW COLLECTIONS",
+        "INSERT INTO tags (id, k) VALUES (1, 5)",
+        "UPDATE tags SET k = 6 WHERE id = 1",
+        "DESCRIBE COLLECTION docs",
+        "CREATE INDEX ON docs (k)",
+        "SELECT EDGES FROM docs",
+        "EXPLAIN SELECT * FROM docs",
+        "FLUSH docs",
+        "DELETE FROM tags WHERE id = 1",
+        "DROP COLLECTION tags",
+    ] {
+        let ran = execute_query(&db, statement, None, Some(&session));
+        assert!(ran.is_ok(), "{statement}: {:#}", ran.unwrap_err());
+    }
+}
+
+/// The session's `max_results` caps the rows a compound returns, not those
+/// its first operand gives it: `EXCEPT` and `INTERSECT` lost rows to it.
+#[test]
+fn test_session_max_results_caps_the_rows_of_a_compound() {
+    let dir = TempDir::new().expect("temp dir");
+    let db = seed_docs(&dir, 5);
+    let mut session = SessionSettings::new();
+    let rows = |statement: &str, session: &SessionSettings| {
+        let result = execute_query(&db, statement, None, Some(session)).expect(statement);
+        result.rows
+    };
+    for statement in [
+        "SELECT * FROM docs EXCEPT SELECT * FROM docs WHERE id <= 2",
+        "SELECT * FROM docs INTERSECT SELECT * FROM docs WHERE id >= 3",
+        "SELECT * FROM docs UNION ALL SELECT * FROM docs",
+        "SELECT * FROM docs UNION SELECT * FROM docs LIMIT 4",
+    ] {
+        session.set("max_results", "100").expect("set max_results");
+        let mut all = rows(statement, &session);
+        session.set("max_results", "2").expect("set max_results");
+        all.truncate(2);
+        assert_eq!(all.len(), 2, "{statement}");
+        assert_eq!(rows(statement, &session), all, "{statement}");
+    }
+}
