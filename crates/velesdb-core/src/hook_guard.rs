@@ -145,12 +145,6 @@ impl<T: 'static> Slot<T> {
         None
     }
 
-    /// Whether a hook is armed: a fault that lasts as long as its guard
-    /// and has nothing to say but that it is there.
-    pub(crate) fn is_armed(&self) -> bool {
-        self.armed.borrow().is_some()
-    }
-
     /// What `read` makes of the hook, which stays armed: a fault that
     /// lasts as long as its guard.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {

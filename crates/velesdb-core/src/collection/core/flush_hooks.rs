@@ -55,7 +55,7 @@ pub(crate) fn fail_vector_flush() -> Armed {
 
 /// `flushed`, or an injected failure when the test asked for one.
 pub(crate) fn vector_flush(flushed: std::io::Result<()>) -> std::io::Result<()> {
-    if FAIL_VECTOR_FLUSH.with(Slot::is_armed) {
+    if FAIL_VECTOR_FLUSH.with(|slot| slot.read(|()| ())).is_some() {
         return Err(std::io::Error::other("test: vector storage flush failed"));
     }
     flushed
