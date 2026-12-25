@@ -394,3 +394,24 @@ fn a_from_side_qualifier_decides_nothing() {
     assert!(refusal(refused).is_some_and(|text| text.contains("exhaustive")));
     assert_eq!(refusal(&refused.replace("d.emb", "d.vector")), None);
 }
+
+/// An AST built by hand may hold a SELECT beside a statement of another kind.
+/// Each is checked, and run, as the kind it is, so the pair is refused: the
+/// SELECT would run unchecked.
+#[test]
+fn a_select_beside_a_statement_of_another_kind_is_refused() {
+    for other in [
+        "DELETE FROM docs WHERE id = 1",
+        "SELECT EDGES FROM docs",
+        "DESCRIBE COLLECTION docs",
+        "DROP COLLECTION docs",
+        "FLUSH",
+    ] {
+        let mut query = Parser::parse(other).expect("test: parses");
+        assert!(ensure_runnable(&query).is_ok(), "{other}");
+        let select = "SELECT * FROM docs AS d WHERE MATCH (z)-[:R]->(d)";
+        query.select = Parser::parse(select).expect("test: parses").select;
+        let refusal = ensure_runnable(&query).expect_err(other).to_string();
+        assert!(refusal.contains("one statement"), "{other}: {refusal}");
+    }
+}

@@ -279,6 +279,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python, mobile and WASM handles run a self-join through the database, and
   are unchanged.
 
+- **BREAKING (core, Rust): a collection's own query API refuses a statement
+  that is neither a SELECT nor a MATCH** (core, 2026-12-25). Given a parsed
+  `DELETE FROM docs WHERE id = 1`, `VectorCollection::execute_query` answered
+  the rows of the collection and deleted nothing; an `UPDATE`, a `SELECT
+  EDGES`, a `DESCRIBE` or an `EXPLAIN` answered the same rows, on every
+  collection type. After: `VELES-010`. And a `Query` built by hand that holds
+  a SELECT beside a statement of another kind is refused by every entry point:
+  the SELECT ran without its checks. Migration: run such a statement through
+  `Database::execute_statement` or `Database::execute_query`.
+
 - **BREAKING (core, every surface): `similarity()` of a joined side's own
   vector is refused** (core, REST, Python, CLI, WASM, 2026-12-23). A joined
   row carries that side's payload, not its vector, so `SELECT * FROM docs d

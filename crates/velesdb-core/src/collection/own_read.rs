@@ -9,11 +9,16 @@
 //! [`Collection::own_rows`] — the boundary every binding's handle uses too
 //! ([`scope_to_collection`](crate::velesql::scope_to_collection)) — and
 //! refuse, with `VELES-010` naming where to run it, what they used to answer
-//! with the wrong rows: an aggregation given to the query API (its scanned
-//! rows), a JOIN, of the collection itself included (its own rows, joined to
-//! nothing), an operand or a MATCH `@collection` on another collection (its
-//! own rows, or none), a scalar subquery (left unresolved, so it compared
-//! against nothing).
+//! with the wrong rows:
+//!
+//! - a statement that is neither a SELECT nor a MATCH (the collection's
+//!   rows, a `DELETE` having deleted none);
+//! - an aggregation given to the query API (its scanned rows);
+//! - a JOIN, of the collection itself included (its own rows, joined to
+//!   nothing);
+//! - an operand or a MATCH `@collection` on another collection (its own
+//!   rows, or none);
+//! - a scalar subquery (left unresolved, so it compared against nothing).
 
 use std::borrow::Cow;
 
@@ -44,10 +49,17 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// `VELES-010` for a scalar subquery, a JOIN, and every read
+    /// `VELES-010` for a statement that is neither a SELECT nor a MATCH, a
+    /// scalar subquery, a JOIN, and every read
     /// [`scope_to_collection`](crate::velesql::scope_to_collection) refuses.
     pub(crate) fn own_rows<'q>(&self, query: &'q Query) -> Result<Cow<'q, Query>> {
         let name = self.config().name;
+        if !query.is_select_query() && !query.is_match_query() {
+            return Err(Error::Query(format!(
+                "the query API of collection '{name}' runs a SELECT or a MATCH, and this \
+                 statement is neither: run it through Database::execute_statement"
+            )));
+        }
         let sites = query.read_sites();
         if let Some(site) = sites
             .iter()

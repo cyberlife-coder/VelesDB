@@ -276,3 +276,42 @@ fn explain_analyze_of_an_aggregation_counts_its_groups() {
         assert_eq!(actual.actual_rows, groups, "{sql}");
     }
 }
+
+/// A collection's own query API runs a SELECT and a MATCH. Any other
+/// statement holds no rows of its own to answer: it was answered with rows of
+/// the collection, a `DELETE` having deleted none of them.
+#[test]
+fn a_collection_api_runs_a_select_or_a_match_and_nothing_else() {
+    let (_dir, db, _recorder) = fixture();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    for sql in [
+        "DELETE FROM docs WHERE id = 1",
+        "UPDATE docs SET x = 9 WHERE id = 1",
+        "INSERT INTO docs (id, vector, x) VALUES (9, $v, 9)",
+        "SELECT EDGES FROM docs",
+        "DESCRIBE COLLECTION docs",
+        "FLUSH",
+        "DROP COLLECTION docs",
+        "EXPLAIN SELECT * FROM docs",
+    ] {
+        let query = Parser::parse(sql).expect("test: parse");
+        for (api, answer) in [
+            (
+                "rows",
+                docs.execute_query(&query, &params()).map(|r| r.len()),
+            ),
+            (
+                "text",
+                docs.execute_query_str(sql, &params()).map(|r| r.len()),
+            ),
+            (
+                "aggregate",
+                docs.execute_aggregate(&query, &params()).map(|_| 0),
+            ),
+        ] {
+            let refusal = answer.expect_err(&format!("{api}: {sql}")).to_string();
+            assert!(refusal.contains("SELECT"), "{api}: {sql}: {refusal}");
+        }
+    }
+    assert_eq!(docs.len(), 6, "nothing was written");
+}

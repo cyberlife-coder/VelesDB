@@ -77,6 +77,15 @@ pub(crate) fn runnable(query: &Query) -> Result<std::borrow::Cow<'_, Query>> {
 ///
 /// [`ensure_runnable`]'s.
 pub(crate) fn check_runnable(resolved: &Query) -> Result<()> {
+    // No statement of another kind is parsed with a SELECT of its own: it is
+    // checked as the kind it is, and the SELECT would run unchecked.
+    let rows = resolved.is_select_query() || resolved.is_match_query();
+    if !rows && resolved.select != SelectStatement::empty() {
+        return refuse(
+            "a query holds one statement, and this one holds a SELECT beside a statement of \
+             another kind",
+        );
+    }
     if let Some(explained) = resolved.explained() {
         return ensure_runnable(explained);
     }
