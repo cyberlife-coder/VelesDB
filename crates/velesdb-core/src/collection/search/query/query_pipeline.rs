@@ -157,15 +157,12 @@ impl Collection {
         Ok(ctx)
     }
 
-    /// Phase 3: Join analysis, guard-rail checks, post-processing, and stats update.
+    /// Phase 3: guard-rail checks, post-processing, and stats update.
     pub(super) fn finalize_query_results(
         &self,
         results: &mut Vec<SearchResult>,
         fctx: &QueryFinalizationContext<'_>,
     ) -> Result<()> {
-        // Run pushdown analysis for diagnostic tracing at Collection level.
-        // Database::execute_select_operand runs JOIN pushdown.
-        let _analysis = self.analyze_join_pushdown(fctx.stmt);
         *results = self.apply_select_postprocessing(
             fctx.stmt,
             std::mem::take(results),

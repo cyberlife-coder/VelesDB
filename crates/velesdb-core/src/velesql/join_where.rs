@@ -11,8 +11,8 @@ use super::pushdown::{classify_where, pushable_join_tables, PushdownAnalysis};
 use super::side_qualifier::base_column;
 use super::text_match::{holds_text_match, map_text_matches};
 use super::{
-    base_side, side_alias, Condition, MatchCondition, OrderByExpr, SelectOrderBy, SelectStatement,
-    PRIMARY_VECTOR_FIELD,
+    base_side, side_alias, Condition, JoinClause, MatchCondition, OrderByExpr, SelectOrderBy,
+    SelectStatement, PRIMARY_VECTOR_FIELD,
 };
 use crate::error::{Error, Result};
 
@@ -76,6 +76,7 @@ impl<'s> JoinSides<'s> {
 
 /// Refuses two sides of the JOINs of `select` under one name: a column it
 /// qualifies would be either's, and a joined row carries one side under it.
+/// And an `ON` that means the joined side by a name an earlier side has.
 ///
 /// # Errors
 ///
@@ -91,9 +92,32 @@ pub(crate) fn check_side_names(select: &SelectStatement) -> Result<()> {
                  either's: give '{table}' an alias of its own (JOIN {table} AS other)"
             )));
         }
+        check_on_names(join, name, &taken)?;
         taken.push(name);
     }
     Ok(())
+}
+
+/// Refuses the `ON` of `join`, the side `name`, that qualifies no column with
+/// that name and one with its table's, which one of the `earlier` sides goes
+/// by: `hash_join::orient` would take that side's column for the joined one's.
+fn check_on_names(join: &JoinClause, name: &str, earlier: &[&str]) -> Result<()> {
+    let table = join.table.as_str();
+    let Some(on) = join.condition.as_ref().filter(|_| earlier.contains(&table)) else {
+        return Ok(());
+    };
+    let names = |side: &str| {
+        [&on.left, &on.right]
+            .iter()
+            .any(|c| c.table.as_deref() == Some(side))
+    };
+    if names(name) || !names(table) {
+        return Ok(());
+    }
+    Err(Error::Query(format!(
+        "the ON of '{table} AS {name}' names '{table}', an earlier side, and no column of \
+         '{name}': qualify the joined side's column with '{name}'"
+    )))
 }
 
 /// Refuses a `similarity()` of a joined side's own vector in the WHERE of

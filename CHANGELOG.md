@@ -266,6 +266,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one side an alias of its own (`FROM docs JOIN docs AS p ON docs.parent =
   p.id`).
 
+- **BREAKING (core, every surface): an aliased joined table is named by its
+  alias alone** (core, REST, Python, CLI, WASM, 2026-12-25). In an INNER JOIN
+  the WHERE also read its table's name as that side: `FROM c JOIN d AS o ON
+  c.k = o.id WHERE d.x = 3` filtered `o`, where a LEFT JOIN answered no row;
+  the name is now a path of the FROM side's payload in both. An `ON` may still
+  name the table, unless an earlier side goes by that name: `FROM c JOIN c AS o
+  ON c.k = c.id` read the FROM side's column as the joined one's, and is
+  refused with `VELES-010`. Migration: qualify with the alias (`o.x`).
+
 - **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
   own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
   `execute_aggregate` on a `VectorCollection` or an `AnyCollection` dropped a
@@ -3805,6 +3814,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FROM a JOIN b ... RIGHT JOIN c ... WHERE b.x IS NULL` a point of `c` whose
   row held another `b.x` came back alone, its other sides `null`. After:
   nothing is pushed below a join that a RIGHT or FULL one follows.
+
+- **A condition on a side named like the table of a later, aliased side reads
+  that side alone** (core, 2026-12-25). In `FROM c JOIN c AS o ON o.id = c.k
+  WHERE c.x = 3`, or `FROM c AS d JOIN d AS o …`, the condition was applied to
+  the rows of `o` as well, and an INNER JOIN lost the rows whose `o` does not
+  meet it. `extract_join_tables` returns one name for each side: its alias, or
+  its table when it has none.
 
 - **The `NOT` of an ordering against another type holds in WASM** (WASM,
   2026-12-24). `WHERE NOT (id <= 'a')` returned no row: the executor read it

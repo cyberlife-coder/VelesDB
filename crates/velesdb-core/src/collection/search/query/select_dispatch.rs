@@ -10,7 +10,7 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
 
-use super::{pushdown, ExtractedComponents, MAX_LIMIT};
+use super::{ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
 /// Names a set operand retains for its compound's ordering, `None` for a
@@ -463,38 +463,6 @@ impl Collection {
     /// anchor restriction is exhaustive.
     fn graph_predicates_are_and_required(cond: &crate::velesql::Condition) -> bool {
         !Self::condition_contains_or(cond)
-    }
-
-    /// Analyzes JOIN pushdown opportunities (EPIC-031 US-006).
-    ///
-    /// Returns a [`PushdownAnalysis`](pushdown::PushdownAnalysis) classifying
-    /// WHERE conditions by data source so the caller can route each filter to
-    /// the correct execution stage.
-    #[allow(clippy::unused_self)]
-    pub(super) fn analyze_join_pushdown(
-        &self,
-        stmt: &crate::velesql::SelectStatement,
-    ) -> pushdown::PushdownAnalysis {
-        if stmt.joins.is_empty() {
-            return pushdown::PushdownAnalysis::default();
-        }
-        let Some(ref cond) = stmt.where_clause else {
-            return pushdown::PushdownAnalysis::default();
-        };
-        let graph_vars: std::collections::HashSet<String> = crate::velesql::base_alias(stmt)
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
-        let join_tables = pushdown::extract_join_tables(&stmt.joins);
-        let analysis = pushdown::analyze_for_pushdown(cond, &graph_vars, &join_tables);
-        tracing::debug!(
-            column_store_filters = analysis.column_store_filters.len(),
-            graph_filters = analysis.graph_filters.len(),
-            post_join_filters = analysis.post_join_filters.len(),
-            has_pushdown = analysis.has_pushdown(),
-            "JOIN pushdown analysis complete"
-        );
-        analysis
     }
 
     /// Applies vector GROUP BY and HAVING, DISTINCT, window functions, ORDER BY, OFFSET, LIMIT, and

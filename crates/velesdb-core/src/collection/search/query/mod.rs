@@ -499,7 +499,7 @@ impl Collection {
     // finalize_ranked_results, resolve_fusion_strategy moved to sparse_dispatch.rs (T3-3)
 
     // NOTE: compute_cbo_strategy, dispatch_main_select, dispatch_match_query,
-    // analyze_join_pushdown, apply_select_postprocessing moved to select_dispatch.rs
+    // apply_select_postprocessing moved to select_dispatch.rs
 
     // NOTE: apply_distinct and compute_distinct_key moved to distinct.rs
     // (EPIC-061/US-003 refactoring), then to velesql/distinct_evaluator.rs

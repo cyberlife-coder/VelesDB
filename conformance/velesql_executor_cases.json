@@ -1623,6 +1623,12 @@
       "expected_code": "V011",
       "query": "EXPLAIN SELECT * FROM docs d LEFT JOIN docs ON d.year = docs.id WHERE NOT MATCH (docs)-[:R]->(x)",
       "note": "the same on a joined side its table names, in a self-join, explained"
+    },
+    {
+      "id": "R059",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs JOIN docs AS o ON docs.year = docs.id",
+      "note": "an ON that names the FROM side twice and no column of the joined side"
     }
   ],
   "dml_cases": [

@@ -396,3 +396,55 @@ fn a_side_named_like_a_field_keeps_its_name() {
         }
     }
 }
+
+/// A joined table that goes by an alias lends its own name to no side: where
+/// an earlier side goes by that name, a condition on it reads the earlier
+/// side alone. The rows are those of the statement whose earlier side has a
+/// name of its own.
+#[test]
+fn a_joined_table_s_own_name_beside_its_alias_names_no_side() {
+    let (_dir, db) = fixture();
+    let mut answered = 0;
+    // `@` is the side that takes the name of the table joined as `o`.
+    for (from, table) in [
+        ("docs AS @ {} JOIN docs AS o ON o.id = @.k", "docs"),
+        ("docs AS @ {} JOIN other AS o ON @.k = o.id", "other"),
+        ("docs AS @ {} JOIN third AS o USING (id)", "third"),
+        (
+            "other AS p JOIN docs AS @ ON @.k = p.k {} JOIN docs AS o ON o.id = @.k",
+            "docs",
+        ),
+    ] {
+        for kind in TYPES {
+            for condition in [
+                "@.x = 3",
+                "@.x = 3 AND o.id > 0",
+                "@.k = 2 OR @.x = 10",
+                "NOT (@.x = 3)",
+            ] {
+                let read = |name: &str| {
+                    let from = from.replace("{}", kind);
+                    let sql = format!("SELECT * FROM {from} WHERE {condition} LIMIT 100")
+                        .replace('@', name);
+                    let id = |row: &SearchResult, side: &str| {
+                        let payload = row.point.payload.as_ref().expect("test: payload");
+                        payload[side]["id"].as_u64()
+                    };
+                    let rows = run(&db, &sql);
+                    let ids: Vec<_> = rows.iter().map(|r| (id(r, name), id(r, "o"))).collect();
+                    ids
+                };
+                let own = read("own");
+                assert_eq!(read(table), own, "{kind} {from} WHERE {condition}");
+                answered += own.len();
+            }
+        }
+    }
+    // A bare column is the FROM side's own, whatever name that side goes by.
+    let rows = run(
+        &db,
+        "SELECT * FROM docs JOIN docs AS o ON o.id = docs.k WHERE x = 3",
+    );
+    assert_eq!(rows.iter().map(|r| r.point.id).collect::<Vec<_>>(), [3]);
+    assert!(answered > 50, "the conditions hold for rows: {answered}");
+}

@@ -357,7 +357,9 @@ FROM <table1> [[AS] <alias1>]
 >
 > A JOIN's `ON` is oriented by which side names the joined collection: its
 > alias first, then its table name, so a self-join written
-> `FROM t JOIN t AS m ON t.boss = m.id` reads `m` as the joined side. When
+> `FROM t JOIN t AS m ON t.boss = m.id` reads `m` as the joined side. An `ON`
+> that names the table and not the alias, where an earlier side goes by that
+> name (`FROM t JOIN t AS m ON t.boss = t.id`), is refused (`VELES-010`). When
 > neither side names it, `ON base = joined` is read in the order written.
 
 ### Joined rows

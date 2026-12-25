@@ -54,20 +54,16 @@ pub(crate) fn classify_where(
     analysis
 }
 
-/// Extracts table names from JOIN clauses.
+/// The names the sides `joins` bring go by, each side its one name
+/// ([`super::side_alias`]): the table of an aliased side names no side here,
+/// for an earlier one may go by it.
 #[must_use]
 pub fn extract_join_tables(joins: &[JoinClause]) -> HashSet<String> {
-    let mut tables = HashSet::new();
-    for join in joins {
-        tables.insert(join.table.clone());
-        if let Some(ref alias) = join.alias {
-            tables.insert(alias.clone());
-        }
-    }
-    tables
+    let name = |join: &JoinClause| super::side_alias(join.alias.as_deref(), &join.table).to_owned();
+    joins.iter().map(name).collect()
 }
 
-/// The tables (and aliases) of the INNER joins: the only join sides a WHERE
+/// The names of the sides the INNER joins bring: the only join sides a WHERE
 /// predicate may be pushed below. Under a LEFT, RIGHT or FULL join a
 /// predicate on the outer side must see the null-filled row — pushed below,
 /// `WHERE c.id IS NULL` would filter the join side before the join and the

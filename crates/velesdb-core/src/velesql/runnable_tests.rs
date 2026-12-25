@@ -138,6 +138,15 @@ const REFUSED: &[(&str, &str)] = &[
         "SELECT x FROM d UNION SELECT x FROM d JOIN d USING (id)",
         "two sides of a JOIN are named 'd'",
     ),
+    // An ON that names an earlier side where it means the joined one.
+    (
+        "SELECT * FROM d JOIN d AS m ON d.boss = d.id",
+        "the ON of 'd AS m' names 'd', an earlier side, and no column of 'm'",
+    ),
+    (
+        "SELECT * FROM o AS d JOIN o ON d.k = o.id LEFT JOIN d AS m ON d.k = o.id",
+        "the ON of 'd AS m' names 'd', an earlier side, and no column of 'm'",
+    ),
     // A scalar subquery is one column of one row.
     (
         "SELECT * FROM d WHERE x = (SELECT * FROM o)",
@@ -248,6 +257,8 @@ fn a_statement_some_execution_runs_is_not_refused() {
         "SELECT * FROM d JOIN o USING (id) WHERE o.t MATCH 'a' AND d.t MATCH 'b'",
         // Each side under a name of its own, one collection read twice.
         "SELECT * FROM d JOIN d AS m ON d.boss = m.id JOIN d AS n ON m.boss = n.id",
+        // The joined table by its own name, which no earlier side has.
+        "SELECT * FROM d AS a JOIN d AS m ON d.boss = a.id",
         "SELECT * FROM d AS o JOIN o AS d ON d.id = o.id UNION SELECT * FROM o JOIN d USING (id)",
         "SELECT similarity() FROM d RIGHT JOIN o ON d.id = o.id WHERE vector NEAR $v",
         "LET s = 1.0 SELECT * FROM d LEFT JOIN o ON d.id = o.id WHERE similarity(o.emb, $v) < 0.5",
