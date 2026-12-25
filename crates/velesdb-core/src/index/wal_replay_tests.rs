@@ -2,32 +2,26 @@
 //! frame whose length reached the disk before all its bytes did, and for a
 //! frame that is no entry: corruption where it carries a CRC, a torn entry
 //! of 8.2.0 where it does not (`wal_legacy_tear_tests`: at every length,
-//! for the three WALs).
+//! for the three WALs; `wal_reading_tests`: the rule).
 
 use super::replay::NotAnEntry;
-use super::{frame, replay_frames, Replayed, WalEntries};
+use super::{frame, replay_frames, Layout, Replayed, WalEntries};
 
 /// The one entry these tests accept: opcode 0x02 and an id, kept in replay
-/// order. As in every WAL, five bytes tell it from others.
+/// order.
 #[derive(Default)]
 struct Removes(Vec<u64>);
 
 impl WalEntries for Removes {
-    type Entry<'a> = u64;
+    type Entry = u64;
 
-    fn may_be(len: usize, bytes: &[u8]) -> bool {
-        bytes.first().is_none_or(|&op| op == 0x02) && super::id_entry_len(len)
-    }
+    const LAYOUT: Layout = Layout::Rows;
 
     fn decode(body: &[u8]) -> Result<u64, String> {
         match body.split_first() {
             Some((0x02, id)) => super::id_entry(id),
             _ => Err("not a remove".to_owned()),
         }
-    }
-
-    fn stands_out(_: &u64) -> bool {
-        false
     }
 
     fn apply(&mut self, id: u64) {
@@ -52,16 +46,16 @@ fn after_valid(tail: &[u8]) -> Vec<u8> {
     data
 }
 
-/// Asserts the replay of `data` read `VALID` and stopped behind it.
+/// Asserts the replay of `data` read `VALID` and nothing behind it, and that
+/// the next one reads the same of what it leaves.
 fn assert_torn_after_valid(data: &[u8]) {
     let (replayed, ids) = replay(data);
-    let expected = Replayed {
-        entries: 1,
-        kept: VALID[..].into(),
-        aside: data[VALID.len()..].to_vec(),
-    };
-    assert_eq!(replayed, Ok(expected), "stops behind the entry it read");
-    assert_eq!(ids.len(), 1);
+    let replayed = replayed.expect("a torn tail is no corruption");
+    assert_eq!(replayed.aside, data[VALID.len()..], "all behind the entry");
+    assert_eq!((replayed.entries, ids.len()), (1, 1));
+    let (again, same) = replay(&replayed.kept);
+    assert_eq!(same, ids);
+    assert_eq!(again.map(|again| again.aside), Ok(vec![]));
 }
 
 /// A frame with a CRC whose body, no entry, ends in the bytes `end`.
@@ -111,12 +105,13 @@ fn a_frame_without_a_crc_that_is_no_entry_is_skipped_to_the_entry_behind_it() {
 
     let (replayed, ids) = replay(&data);
 
+    let whole = frame(&VALID[4..]).expect("test: a frame");
     let expected = Replayed {
         entries: 2,
-        kept: [VALID, VALID].concat().into(),
+        kept: [&whole[..], &whole].concat().into(),
         aside: no_entry.to_vec(),
     };
-    assert_eq!(replayed, Ok(expected));
+    assert_eq!(replayed, Ok(expected), "written back with CRCs");
     assert_eq!(ids.len(), 2);
 }
 

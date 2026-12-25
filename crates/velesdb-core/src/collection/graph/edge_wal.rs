@@ -58,7 +58,7 @@ use std::path::{Path, PathBuf};
 use crate::collection::graph::{ConcurrentEdgeStore, GraphEdge};
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
-use crate::index::wal_framing::{self, WalEntries};
+use crate::index::wal_framing::{self, Layout, WalEntries};
 
 /// Error-message context prefix for shared framing helpers.
 const CTX: &str = "Edge WAL";
@@ -282,25 +282,12 @@ pub(crate) struct EdgeEntries<'s> {
 }
 
 impl WalEntries for EdgeEntries<'_> {
-    type Entry<'a> = ReplayOp;
+    type Entry = ReplayOp;
 
-    /// An edge is a JSON object.
-    fn may_be(len: usize, bytes: &[u8]) -> bool {
-        match bytes {
-            [WAL_OP_REMOVE | WAL_OP_REMOVE_NODE, ..] => wal_framing::id_entry_len(len),
-            [] | [WAL_OP_ADD] | [WAL_OP_ADD, b'{', ..] => true,
-            _ => false,
-        }
-    }
+    const LAYOUT: Layout = Layout::Edges;
 
     fn decode(body: &[u8]) -> std::result::Result<ReplayOp, String> {
         decode_entry(body)
-    }
-
-    /// An add is JSON, which holds no byte below 0x20: no edge holds the
-    /// opcode, or the length, of another.
-    fn stands_out(entry: &ReplayOp) -> bool {
-        matches!(entry, ReplayOp::Add(_))
     }
 
     fn apply(&mut self, entry: ReplayOp) {

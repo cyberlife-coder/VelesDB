@@ -37,11 +37,11 @@
 //! next append is not written behind bytes no replay reads.
 //!
 //! A torn entry 8.2.0 left with others behind it makes the whole WAL
-//! untrusted: a text can hold the bytes of an entry of this WAL, so where
-//! the next one starts cannot be told for sure. So does a whole frame with a
-//! CRC that is no entry. The WAL is the only copy of nothing: the file is
-//! set aside whole and the index rebuilt from the payloads
-//! ([`Replay::Untrusted`]).
+//! untrusted, and so does a text of 8.2.0 that holds the bytes an entry
+//! begins with: where the next one starts cannot be told for sure. So does a
+//! whole frame with a CRC that is no entry. The WAL is the only copy of
+//! nothing: the file is set aside whole and the index rebuilt from the
+//! payloads ([`Replay::Untrusted`]).
 //!
 //! ## Crash-safety ordering
 //!
@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::index::wal_appender::WalTail;
-use crate::index::wal_framing::{self, Replayed, WalEntries};
+use crate::index::wal_framing::{self, Layout, Replayed, WalEntries};
 
 /// Error-message context prefix for the shared framing helpers.
 pub(crate) const CTX: &str = "BM25 WAL";
@@ -290,17 +290,19 @@ pub(crate) fn wal_replay(tail: &mut WalTail<'_>, wal_path: &Path) -> Result<Repl
         return Ok(Replay::Named(Vec::new()));
     };
     let mut named = NamedIds(Vec::new());
-    let why = match wal_framing::replay_frames(&data, 0, CTX, &mut named) {
-        Ok(replayed) if replayed.read_up_to_a_tail(&data) => {
+    let corrupt = match wal_framing::replay_frames(&data, 0, CTX, &mut named) {
+        Ok(replayed) => {
             tail.keep_what_was_read(wal_path, &data, &replayed, CTX)?;
             return Ok(Replay::Named(named.0));
         }
-        Ok(_) => "an entry an earlier version left torn has others behind it".to_owned(),
-        Err(corrupt) => format!("at offset {}, {}", corrupt.offset, corrupt.why),
+        Err(corrupt) => corrupt,
     };
     tracing::warn!(
-        "{CTX} {}: {why}; it is set aside whole, and the index rebuilt from the payloads",
-        wal_path.display()
+        "{CTX} {}: at offset {}, {}; it is set aside whole, and the index rebuilt from the \
+         payloads",
+        wal_path.display(),
+        corrupt.offset,
+        corrupt.why
     );
     tail.keep_what_was_read(wal_path, &data, &Replayed::nothing_of(&data), CTX)?;
     Ok(Replay::Untrusted)
@@ -319,37 +321,22 @@ fn read_log(wal_path: &Path) -> Result<Option<Vec<u8>>> {
 struct NamedIds(Vec<u64>);
 
 impl WalEntries for NamedIds {
-    /// Whether it adds a text, and the id.
-    type Entry<'a> = (bool, u64);
+    type Entry = u64;
 
-    fn may_be(len: usize, bytes: &[u8]) -> bool {
-        match (bytes.first(), bytes.first_chunk::<ADD_ENTRY_HEADER>()) {
-            (None, _) => true,
-            (Some(&WAL_OP_ADD), None) => len >= ADD_ENTRY_HEADER,
-            (Some(&WAL_OP_ADD), Some(&[.., t0, t1, t2, t3])) => {
-                let text = u32::from_le_bytes([t0, t1, t2, t3]);
-                len as u64 == ADD_ENTRY_HEADER as u64 + u64::from(text)
-            }
-            (Some(&op), _) => op == WAL_OP_REMOVE && wal_framing::id_entry_len(len),
-        }
-    }
+    const LAYOUT: Layout = Layout::Texts;
 
-    fn decode(body: &[u8]) -> std::result::Result<(bool, u64), String> {
+    fn decode(body: &[u8]) -> std::result::Result<u64, String> {
         let Some((&op, rest)) = body.split_first() else {
             return Err("an empty body".to_owned());
         };
         match op {
-            WAL_OP_ADD => decode_add(rest).map(|id| (true, id)),
-            WAL_OP_REMOVE => wal_framing::id_entry(rest).map(|id| (false, id)),
+            WAL_OP_ADD => decode_add(rest),
+            WAL_OP_REMOVE => wal_framing::id_entry(rest),
             unknown => Err(format!("unknown opcode 0x{unknown:02x}")),
         }
     }
 
-    fn stands_out(&(adds, _): &(bool, u64)) -> bool {
-        adds
-    }
-
-    fn apply(&mut self, (_, id): (bool, u64)) {
+    fn apply(&mut self, id: u64) {
         self.0.push(id);
     }
 }
