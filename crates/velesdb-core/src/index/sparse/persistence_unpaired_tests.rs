@@ -4,7 +4,7 @@
 use super::*;
 use crate::index::sparse::persistence_wal::{wal_append_upsert, wal_replay};
 use crate::index::wal_framing::frame;
-use crate::index::wal_framing::replay_frames;
+use crate::index::wal_framing::{replay_frames, CRC_FRAME};
 
 /// An upsert as 8.2.0 wrote it: the pairs of `terms`, `declared` of them.
 fn upsert(id: u64, declared: u32, terms: &[u32]) -> Vec<u8> {
@@ -70,7 +70,6 @@ fn the_entries_behind_an_unpaired_one_are_read() {
     assert_reads(&[whole(1), unpaired(), delete(1)], &[2]);
     assert_reads(&[whole(1), unpaired(), delete(1), delete(2)], &[]);
     assert_reads(&[whole(1), unpaired(), delete(1), whole(4)], &[2, 4]);
-    assert_reads(&[whole(1), unpaired(), framed_delete(1)], &[2]);
     let second = upsert(3, 40, &[5, 7]);
     assert_reads(&[unpaired(), second, whole(4), whole(5)], &[2, 3, 4, 5]);
     assert_reads(&[upsert(2, 3, &[]), whole(3)], &[3]);
@@ -107,7 +106,7 @@ fn a_torn_tail_behind_an_unpaired_entry_is_cut_alone() {
 /// weight whose lowest byte is `opcode`: the five bytes an entry starts with.
 fn like_an_entry(term: u32, opcode: u8) -> Vec<u8> {
     let mut entry = upsert(1, 4, &[5, term, 6, 7]);
-    entry[4 + UPSERT_LENGTH + PAIR + 4] = opcode;
+    entry[4 + 13 + PAIR + 4] = opcode;
     entry
 }
 

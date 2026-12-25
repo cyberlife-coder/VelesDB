@@ -111,7 +111,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory this version wrote to, without an error: it does not see the
   edges, texts and sparse vectors still in those logs, nor a sparse index
   this version flushed, and its own flush then replaces the logs: edges and
-  sparse vectors it did not see are lost for good. See STORAGE_FORMAT.md,
+  sparse vectors it did not see are lost for good. A log 8.2.0 left torn is
+  one of those once this version opened it. See STORAGE_FORMAT.md,
   "Going back to 8.2.0".
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
@@ -136,13 +137,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection directory writable (or free disk space) and open again.
   8.2.0 never cut such a tail, so its files can hold a torn entry with
   others behind it. A WAL of 8.2.0 always opens: the entries behind the tear
-  are read, those 8.2.0 no longer showed included, and the torn bytes are
-  kept beside the file and taken out of it. A `bm25.wal` is not resumed — a
-  text may hold any bytes — but its index is rebuilt from the payloads. The
-  one thing 8.2.0 showed and this version does not is an entry torn halfway
-  that 8.2.0 completed with the bytes of the one behind it; an entry of
-  8.2.0 has no CRC, and a few such still read as whole (STORAGE_FORMAT.md,
-  "Torn tail vs mid-stream corruption").
+  are read, those 8.2.0 no longer showed included, the torn bytes are kept
+  beside the file, and the file is written again with its entries, each with
+  a CRC; one that was not torn stays as it is, unless a sparse vector in it
+  holds by chance the bytes an entry begins with. A `bm25.wal` is not
+  resumed — a text may hold any bytes — but its index is rebuilt from the
+  payloads. The one thing 8.2.0 showed and this version does not is an entry
+  torn halfway that 8.2.0 completed with the bytes of the one behind it; an
+  entry of 8.2.0 has no CRC, and a few such still read as whole
+  (STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption").
   An entry this version wrote carries a CRC. One of those that is whole and
   is no entry — its CRC fails with another behind it, or it is empty, of an
   unknown opcode or the wrong length, or does not decode — is corruption no
@@ -3314,16 +3317,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declared one per index, so the next open read the entries behind it as
   its pairs: 8.2.0 lost the rows behind it, and an open by this version
   could take the misread entry for corruption and move the whole index
-  aside. After: a replay finds where such an entry ends — at the first of
-  its pairs' boundaries where another entry starts — and reads it with the
-  pairs it has and every entry behind it, those appended since included.
+  aside. After: a replay finds where such an entry ends, between two of its
+  pairs and where another entry starts, and reads it with the pairs it has
+  and every entry behind it, those appended since included.
   Unpaired as the last entry of the file, it cannot be told from one a crash
   cut short, and goes as a torn tail does. A row a crash tore exactly
   between two pairs cannot be told from one either: with an entry behind it,
   it is read with the pairs it holds, and replaces an older, whole vector of
-  the same point. The file is not rewritten, and
-  no entry with a CRC is read this way. See STORAGE_FORMAT.md, "Torn tail vs
-  mid-stream corruption".
+  the same point. The file is written again with the pairs each entry has,
+  every entry with a CRC, and none of those is read this way. See
+  STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption".
 
 - **A vector or payload write the log refuses leaves nothing in it, and
   loses no later write** (core, 2026-12-23). Before: a `store` or

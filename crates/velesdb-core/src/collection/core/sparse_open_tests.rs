@@ -257,14 +257,14 @@ fn an_open_finishes_a_move_aside_that_was_interrupted() {
     }
 }
 
-/// The entry 8.2.0 wrote for a point whose sparse vector had three indices
-/// and one value: three pairs declared, one there. It wrote its entries
+/// The entry 8.2.0 wrote for a point whose sparse vector had `indices` and
+/// one value: as many pairs declared, one there. It wrote its entries
 /// without a CRC; the point's own row is in the vector store.
-fn unpaired_entry(id: u64) -> Vec<u8> {
-    let mut entry = 37_u32.to_le_bytes().to_vec();
+fn entry_of_8_2_0(id: u64, indices: u32) -> Vec<u8> {
+    let mut entry = (13 + 8 * indices).to_le_bytes().to_vec();
     entry.push(1);
     entry.extend_from_slice(&id.to_le_bytes());
-    entry.extend_from_slice(&3_u32.to_le_bytes());
+    entry.extend_from_slice(&indices.to_le_bytes());
     entry.extend_from_slice(&7_u32.to_le_bytes());
     entry.extend_from_slice(&1.0_f32.to_le_bytes());
     entry
@@ -299,14 +299,9 @@ fn a_sparse_wal_with_an_unpaired_entry_of_8_2_0_loses_no_other_row() {
         drop(collection);
         let wal = dir.path().join("sparse.wal");
         let mut bytes = std::fs::read(&wal).expect("test: the WAL");
-        bytes.extend_from_slice(&unpaired_entry(2));
+        bytes.extend(entry_of_8_2_0(2, 3));
+        bytes.extend(entry_of_8_2_0(3, 1));
         std::fs::write(&wal, bytes).expect("test: written by 8.2.0");
-        crate::index::sparse::persistence::wal_append_upsert(
-            &wal,
-            3,
-            &SparseVector::new(vec![(7, 1.0)]),
-        )
-        .expect("test: the row behind it");
 
         let opened = Collection::open(path.clone()).expect("test: open");
         assert_eq!(posted(&opened), vec![1, 2, 3], "flushed {flushed}");

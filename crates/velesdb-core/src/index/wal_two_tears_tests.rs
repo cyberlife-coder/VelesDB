@@ -6,7 +6,7 @@
 //! bytes behind it complete is one that is whole ([`Log::completed`]). An
 //! entry that adds something, whole behind the tear, is read even then.
 
-use super::replay_frames;
+use super::{frame, replay_frames};
 use crate::collection::graph::{edge_wal, ConcurrentEdgeStore, GraphEdge};
 use crate::index::sparse::persistence_unpaired::SparseEntries;
 use crate::index::sparse::SparseInvertedIndex;
@@ -124,12 +124,30 @@ impl Log<'_> {
 
     /// Whether the bytes behind a torn frame complete it: it reads as an
     /// entry, or, with those of another torn frame alone, as a row of whole
-    /// pairs.
+    /// pairs, or all of them as one row torn at the end of the log.
     fn completed(&self) -> bool {
         self.tears.iter().any(|&(torn, held)| {
             let missing = self.frames[torn].len() - held;
-            held > 4 && (self.reach(torn, missing) || self.ends_a_pair(torn, held))
+            held > 4
+                && (self.reach(torn, missing)
+                    || self.ends_a_pair(torn, held)
+                    || self.is_one_tear(torn, held))
         })
+    }
+
+    fn is_a_row(&self, frame: usize) -> bool {
+        self.frames[frame][4] == ADD && self.frames[frame][5] != b'{'
+    }
+
+    /// Whether what is behind a row torn between two pairs, a torn frame the
+    /// last, may be its other pairs: a removal there reads as one.
+    fn is_one_tear(&self, torn: usize, held: usize) -> bool {
+        let behind = (torn + 1..self.frames.len()).map(|frame| self.held(frame).len());
+        self.is_a_row(torn)
+            && held >= 17
+            && (held - 17).is_multiple_of(8)
+            && !self.is_whole(self.frames.len() - 1)
+            && held + behind.sum::<usize>() < self.frames[torn].len()
     }
 
     /// Whether `missing` bytes are behind the frame `torn`, with no whole
@@ -146,8 +164,7 @@ impl Log<'_> {
 
     fn ends_a_pair(&self, torn: usize, held: usize) -> bool {
         let next = torn + 1;
-        let is_a_row = self.frames[torn][4] == ADD && self.frames[torn][5] != b'{';
-        is_a_row
+        self.is_a_row(torn)
             && next < self.frames.len()
             && !self.is_whole(next)
             && held >= 17
@@ -222,9 +239,8 @@ fn every_open_of_a_torn_sparse_log_shows_what_was_acknowledged() {
 }
 
 /// Whole entries that hold the bytes of a removal, then of the beginning of
-/// another entry, before a torn one, or two: they are read, whatever is left
-/// of it but the length that makes the removal end where the data does, or
-/// where an entry that stands out begins.
+/// another entry: they are read, and the log stays as it is or has a CRC in
+/// each frame.
 #[test]
 fn a_whole_entry_is_not_cut_for_the_removal_its_bytes_hold() {
     let id_in_an_id = remove(0x0200_0000_0900);
@@ -232,15 +248,18 @@ fn a_whole_entry_is_not_cut_for_the_removal_its_bytes_hold() {
     held.extend([9, 0, 0, 0, 2, 0, 0, 0x80, 0, 0, 0]);
     let count = 3_u32.to_le_bytes();
     let in_the_pairs = legacy(&[&[ADD], &7_u64.to_le_bytes(), &count, &held]);
-    for (whole, torn, open, ends) in [
-        (&id_in_an_id, edge(3), open_edges as Open, 6),
-        (&in_the_pairs, row(3), open_sparse, 2),
-        (&in_the_pairs, remove(3), open_sparse, 2),
+    for (whole, behind, open) in [
+        (&id_in_an_id, edge(3), open_edges as Open),
+        (&id_in_an_id, row(3), open_sparse),
+        (&in_the_pairs, row(3), open_sparse),
+        (&in_the_pairs, remove(3), open_sparse),
     ] {
-        let tears = (0..5).flat_map(|one| (0..torn.len()).map(move |two| (one, two)));
-        for (one, two) in tears.filter(|&(one, two)| one != ends && one + two != ends) {
-            let (_, kept) = open(&[whole, &torn[..one], &torn[..two]].concat());
-            assert_eq!(&kept, whole, "{one} and {two} bytes behind it");
+        for log in [vec![whole], vec![whole, &behind], vec![&behind, whole]] {
+            let framed = log.iter().map(|entry| frame(&entry[4..]));
+            let framed: Vec<_> = framed.map(|entry| entry.expect("test: a frame")).collect();
+            let log = log.into_iter().cloned().collect::<Vec<_>>().concat();
+            let (_, kept) = open(&log);
+            assert!(kept == log || kept == framed.concat(), "{kept:02x?}");
         }
     }
 }

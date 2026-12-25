@@ -641,46 +641,39 @@ its own:
 after one that was refused, appended behind the bytes that had reached the
 file. A frame without a CRC that cannot be read is therefore a normal state
 of their files, never corruption, and no open fails or sets an index aside
-for it:
+for it. What such a file holds is whole entries and beginnings of entries —
+tears —, one behind the other, with nothing that says where one ends:
 
-| What the replay finds at a frame without a CRC | What the open does |
-|-----------------------|--------------------|
-| An entry | Reads it — unless another entry starts inside it: it is then a torn frame whose length reached over the entries behind it |
-| Anything else, with an entry behind it | Skips the bytes up to that entry and reads on. Once the replay is done, the bytes skipped are copied to `<wal>.unreadable-<ms>` (synced) and the WAL replaced whole, atomically, by its readable frames. 8.2.0 itself went on where the torn frame's length said, and lost entries up to where that happened to be a frame again |
-| Anything else, with no entry behind it | A torn tail, kept and cut as above |
+- Whole entries that hide no other are read as they come. A log of nothing
+  else is read to its end and stays as it is. Bytes at the end that no entry
+  is behind are a torn tail, kept and cut as above.
+- Elsewhere `edges.wal` and a sparse WAL are read by the reading that
+  supposes least (`index::wal_framing`, `reading`): of all the ways to divide
+  the bytes into entries and tears, the one that costs least: 2 for each tear,
+  8 for bytes that begin no entry (altered on the disk), and 3 for each
+  header of an entry left inside any of these pieces. A removal is told by
+  its length and its opcode, an edge by those and the beginning of its JSON,
+  a sparse vector by a length, an opcode and a count that agree. The one
+  header that costs nothing is that of a removal where a pair of a sparse
+  vector begins: the index 9 and a weight are the same bytes. Between equals,
+  the fewest bytes are set aside.
+- The bytes of the tears are copied to `<wal>.unreadable-<ms>` (synced), and
+  the WAL is replaced whole, atomically, by its entries, each in a frame with
+  a CRC. The next open decides nothing again, whatever was appended since.
+- A text may hold the bytes of any entry, so no reading of a `bm25.wal` is
+  chosen: one with an entry behind a tear, or inside a text, is kept beside,
+  emptied, and the index rebuilt from the payload store, whose texts it holds.
 
-An entry starts where a whole entry of the WAL can be read: an edge, a text,
-or a sparse vector, by its length, its opcode and a content of exactly that
-length; the removal of an id, which has only its length and its opcode to be
-told by, when such an entry, a frame with its CRC, or the end of the file
-follows it, entry by entry. Where the frame searched is not whole itself, or
-is followed by bytes no entry and no tear begins with, another tear behind
-the removal is enough: a removal between two tears is applied. No bytes of an edge are read as an entry: it is
-JSON, which holds no byte below `0x20`, and every length and opcode has one.
-Those of a sparse vector would have to agree on 72 bits: a length, an opcode
-and a count that says the same as the length. A text may hold any bytes, so
-nothing is resumed in a `bm25.wal`: one with a torn frame before an entry is
-kept beside, emptied, and the index rebuilt from the payload store, whose
-texts it holds.
+A sparse vector with more indices than values, which 8.2.0 accepted, is in
+its log as a frame that declares more pairs than it holds
+(`index::sparse::persistence_unpaired`). A row torn between two pairs is the
+same bytes. Both are a tear that is read, with the pairs it holds, up to where
+the next entry begins; as the last of the file, a torn tail.
 
-An open decides what it reads before it applies any of it, and decides again
-on the bytes it keeps until it reads them whole: the next open finds those
-bytes in the file, and shows the same.
-
-An entry torn halfway is not shown where the bytes tell, and an edge or a
-sparse vector that is whole behind a tear always is. Without a CRC, two
-things cannot be told: a torn removal or sparse row that the bytes behind it
-make whole, to a length and a count that agree and with nothing impossible
-behind them, is read as it then is, and what completes it — a removal, or
-torn bytes — is not; and a sparse row torn between two pairs is a row (next
-paragraph).
-
-A sparse WAL of 8.2.0 or earlier can hold one more kind of frame: an upsert
-that declares, in its length and in its count, more pairs than it holds,
-written for a vector with more indices than values. Such a frame ends where
-the next entry starts and is read with the pairs before it
-(`index::sparse::persistence_unpaired`), as is a sparse row torn between two
-pairs, which nothing tells from it. As the last of the file it is a torn tail.
+What the bytes cannot tell stays so: a torn removal or sparse row that the
+bytes behind it, torn too, make whole is read as it then is; and a torn sparse
+row that was cut between two pairs replaces an older vector of its point, or
+takes a removal behind it for its pairs when another tear ends the file.
 
 ## Compaction (vectors.dat)
 
@@ -741,6 +734,7 @@ directories this version wrote (2026-12-24):
 |-------------------------|------------------|-------------------|
 | Vectors and payloads | All of them, from the snapshots and the logs | Reads and writes them as its own |
 | Edges, texts and sparse vectors not flushed yet, in frames with a CRC in `edges.wal`, `bm25.wal` and `sparse[-name].wal` | None: the first such frame reads as one longer than the file, where its replay stops. What they removed is there again: a deleted edge, the sparse vector of a deleted point. What it appends behind it is not read back at its next open either | It keeps the bytes until it flushes. Its flush, once it holds an entry of that kind, replaces the log by what it holds: the edges and the sparse vectors it did not see are lost for good, in this version too. The texts come back in this version, from the payloads |
+| A log of 8.2.0 that was torn, or a sparse one where a vector holds by chance the bytes an entry begins with, once this version opened it: its entries have frames with a CRC from then on | None, as above: also those 8.2.0 showed before. Any other log is as 8.2.0 wrote it, up to what this version appended | As above |
 | A sparse index with a version-2 manifest: any this version flushed | The collection opens without that index | A write with a sparse vector for it stores the row and returns `VELES-030`. The index's files stay, and this version reads them again |
 
 A directory 8.2.0 only read, and did not flush, opens in this version with

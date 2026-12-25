@@ -41,7 +41,7 @@ fn a_frame_is_its_flagged_length_its_body_and_the_crc_of_both() {
     let crc = crate::storage::snapshot::crc32_hash(&framed[..13]);
     assert_eq!(framed[13..], crc.to_le_bytes());
     let read = frame_at(&framed, 0).expect("whole");
-    assert_eq!((read.body, read.end, read.crc), (4..13, 17, Some(true)));
+    assert_eq!((read.body, read.end, read.holds), (4..13, 17, true));
 }
 
 /// The torn removes of the review: 261 and 4294967301 keep only their low

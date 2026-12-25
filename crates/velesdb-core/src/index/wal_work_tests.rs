@@ -1,7 +1,7 @@
-//! What a replay costs: the bytes it decodes and hashes and the entries it
-//! walks are a few times the log's length at most, whatever an earlier
-//! version left in it. Counted, not timed (`replay::work`): the log of an
-//! 8.2.0 collection that took minutes to open was not torn at all.
+//! What a replay costs: every byte it looks at, decodes or hashes, and every
+//! offset it asks for the best reading, are a few times the log's length at
+//! most, whatever an earlier version left in it. Counted, not timed
+//! (`replay::work`).
 
 use std::path::Path;
 
@@ -12,13 +12,20 @@ use crate::index::sparse::persistence::wal_replay as sparse_replay;
 use crate::index::sparse::SparseInvertedIndex;
 use crate::index::wal_appender::WalAppender;
 
-/// How many times its length a log's replay may cost: read to be judged,
-/// read again to be applied, a search of twice the length, and one byte
-/// counted for each entry walked and each run of entries asked for.
+/// How many times its length the replay of a log with one tear may cost:
+/// looked through and decoded, both once more around the tear, and the
+/// search among the entries there.
 const TIMES: usize = 6;
+
+/// How many times its length that of a log torn all over, or of any bytes,
+/// may cost.
+const TORN_TIMES: usize = 50;
 
 /// How long the logs are, about.
 const LEN: usize = 2 << 20;
+
+/// What replays the log at a path.
+type Open = fn(&Path);
 
 /// `body` as 8.2.0 framed it.
 fn legacy(body: &[u8]) -> Vec<u8> {
@@ -148,30 +155,69 @@ fn open_texts(wal: &Path) {
         bm25_persistence_wal::wal_replay(&mut WalAppender::new().lock(), wal).expect("test: opens");
 }
 
-/// Fails when the replay by `open` of a log of `entries`, none torn, costs
-/// more than its reading and a quarter.
-fn assert_read_once(what: &str, entries: &[Vec<u8>], open: impl Fn(&Path)) {
+/// What `open` costs for each byte of `log`, in hundredths.
+fn cost(log: &[u8], open: impl Fn(&Path)) -> usize {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let wal = dir.path().join("a.wal");
-    let log = entries.concat();
-    std::fs::write(&wal, &log).expect("test: the log");
-    let (done, len) = (work::of(|| open(&wal)), log.len());
-    assert!(done <= len + len / 4, "{what}: {done} for {len} bytes");
+    std::fs::write(&wal, log).expect("test: the log");
+    100 * work::of(|| open(&wal)) / log.len()
 }
 
-/// A log that is not torn is read once, and what 8.2.0 stored is seldom
-/// walked for another entry: the cheap facts end the search at nearly every
-/// offset, before anything is looked up of it.
+/// A log that is not torn is looked through once, for the headers its
+/// entries may hide, and decoded once.
 #[test]
-fn a_whole_log_costs_little_more_than_its_reading() {
-    assert_read_once("rows", &many(a_hundred_terms), open_sparse);
-    assert_read_once("chinese", &many(chinese), open_edges);
+fn a_whole_log_costs_two_readings() {
+    let cost_of = |entries: Vec<Vec<u8>>, open: Open| cost(&entries.concat(), open);
+    for (what, cost) in [
+        ("rows", cost_of(many(a_hundred_terms), open_sparse)),
+        ("chinese", cost_of(many(chinese), open_edges)),
+        ("texts", cost_of(many(|id| text(id, "abc ")), open_texts)),
+        ("removals", cost_of(many(|id| of_id(2, id)), open_edges)),
+    ] {
+        assert!(cost <= 210, "{what}: {cost} hundredths a byte");
+    }
+}
+
+/// Four times the log costs four times the work, and little more for the
+/// binary searches: logs torn before each entry, headers inside headers,
+/// and bytes that begin entries everywhere.
+#[test]
+fn a_log_torn_all_over_costs_its_length() {
+    let torn = [&[0x3D, 0, 0][..], &of_id(2, 100)].concat();
+    let long = [
+        &(13_u32 + (8 << 20)).to_le_bytes()[..],
+        &[1; 9],
+        &(1_u32 << 20).to_le_bytes(),
+    ];
+    let edges = b"\0\0\x10\0\x01{\"id\":1";
+    let any: Vec<u8> = (0..1 << 20)
+        .map(|n| [9, 0, 0, 0, 1, 2, 13, 29][usize::try_from(spread(n) % 8).expect("test: 8")])
+        .collect();
+    let units: [(&str, Vec<u8>, Open); 8] = [
+        ("removals behind three bytes", torn.clone(), open_edges),
+        ("removals behind three bytes", torn, open_sparse),
+        ("headers in pairs", nested_headers(1), open_sparse),
+        ("rows inside rows", long.concat(), open_sparse),
+        ("edges inside edges", edges.to_vec(), open_edges),
+        ("spaces", vec![b' '], open_edges),
+        ("any bytes", any.clone(), open_sparse),
+        ("any bytes", any, open_edges),
+    ];
+    for (what, unit, open) in units {
+        let costs = [64 << 10, 256 << 10, 1 << 20].map(|len| {
+            let bytes = unit.iter().copied().cycle().take(len);
+            cost(&bytes.collect::<Vec<_>>(), open)
+        });
+        assert!(costs[2] <= 100 * TORN_TIMES, "{what}: {costs:?} hundredths");
+        for more in costs.windows(2) {
+            assert!(more[1] * 4 <= more[0] * 5, "{what}: {costs:?} hundredths");
+        }
+    }
 }
 
 #[test]
 fn the_replay_of_sparse_rows_costs_their_length() {
     assert_linear("rows", &many(a_hundred_terms), open_sparse);
-    assert_linear("headers in pairs", &many(nested_headers), open_sparse);
 }
 
 #[test]
