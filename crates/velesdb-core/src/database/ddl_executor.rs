@@ -238,10 +238,11 @@ impl Database {
                 return error;
             }
             // The failure counts the edges and names one: the same read the
-            // row withholds.
+            // row withholds. Whether rows remain is one too, and some
+            // failures come once every row is gone.
             Error::Storage(
-                "TRUNCATE failed part-way: the collection is NOT empty (the counts are \
-                 withheld: reads of it are denied or scoped)"
+                "TRUNCATE failed part-way: rows may remain (the counts are withheld: \
+                 reads of the collection are denied or scoped)"
                     .to_string(),
             )
         })?;
