@@ -22,7 +22,7 @@ use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -226,16 +226,16 @@ pub(super) fn replace_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> 
     super::atomic_write::atomic_write(path, &bytes)
 }
 
-/// Stages the flat index of a compaction in its sidecar, the
-/// `vectors.idx.tmp` at `path`, with an fsync.
+/// Stages the flat index of a compaction, to replace `idx_path`, in its
+/// sidecar, the `vectors.idx.tmp` at `path`, with an fsync.
 ///
 /// Written in place, under the fixed name startup recovery knows
 /// ([`recover_compaction_artifacts`]): the caller holds the storage
 /// exclusively, and the sidecar counts only once the data file is swapped,
 /// which comes after this returned.
-fn stage_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
+fn stage_flat_index(path: &Path, idx_path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
     let bytes = postcard::to_allocvec(index).map_err(io::Error::other)?;
-    let mut file = File::create(path)?;
+    let mut file = super::temporary_files::create_named(path, idx_path)?;
     file.write_all(&bytes)?;
     file.sync_all()
 }
@@ -288,7 +288,10 @@ fn durable_rename_barrier(dir: Option<&Path>, renamed: &[&Path]) -> io::Result<(
     {
         let _ = dir;
         for path in renamed {
-            OpenOptions::new().write(true).open(path)?.sync_all()?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .sync_all()?;
         }
         Ok(())
     }
@@ -496,12 +499,8 @@ impl CompactionContext<'_> {
         let temp_path = self.path.join("vectors.dat.tmp");
         let idx_tmp_path = self.path.join("vectors.idx.tmp");
         settle_index_before_staging(self.path, &temp_path, &idx_tmp_path)?;
-        let temp_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)?;
+        let data_path = self.path.join("vectors.dat");
+        let temp_file = super::temporary_files::create_named(&temp_path, &data_path)?;
 
         // Size the temp file for active vectors
         // Reason: active_size = active_count * vector_size; both are bounded by
@@ -556,7 +555,7 @@ impl CompactionContext<'_> {
         // 5. Stage the new index sidecar (vectors.idx.tmp, fsynced) BEFORE the
         // swap, so a crash between the swap and the promotion in step 6 is
         // repaired by `recover_compaction_artifacts` at the next startup.
-        stage_flat_index(&idx_tmp_path, &new_index)?;
+        stage_flat_index(&idx_tmp_path, &self.path.join("vectors.idx"), &new_index)?;
 
         // A failed swap keeps the original file, mapping and offsets together.
         // On Windows atomic_replace moves each source to a vacant name. Both

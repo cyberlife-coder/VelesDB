@@ -130,7 +130,8 @@ mod rights {
             let dir = tempfile::tempdir().expect("test: tempdir");
             let path = file(dir.path(), kept);
             let mut builder = tempfile::Builder::new();
-            mode::before(&mut builder, &path).expect("test: looked at");
+            let replaced = mode::of(&path).expect("test: looked at");
+            builder.permissions(PermissionsExt::from_mode(mode::to_create(replaced)));
 
             let created = builder.tempfile_in(dir.path()).expect("test: created");
 
@@ -151,7 +152,8 @@ mod rights {
             let dir = tempfile::tempdir().expect("test: tempdir");
             let path = file(dir.path(), kept);
             let mut builder = tempfile::Builder::new();
-            let replaced = mode::before(&mut builder, &path).expect("test: looked at");
+            let replaced = mode::of(&path).expect("test: looked at");
+            builder.permissions(PermissionsExt::from_mode(mode::to_create(replaced)));
             let created = builder.tempfile_in(dir.path()).expect("test: created");
             // Of another group than the file it replaces.
             if chown(created.path(), None, Some(54321)).is_err() {

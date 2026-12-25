@@ -958,3 +958,27 @@ fn test_compact_finalize_failure_keeps_data_file_on_compacted_file() {
         "survivors after growth past a failed finalize"
     );
 }
+
+/// A compaction replaces files: they keep their mode, as every file the
+/// engine replaces does.
+#[cfg(unix)]
+#[test]
+fn a_compaction_opens_the_vectors_to_no_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().expect("tempdir");
+    let mut storage = storage_with_vectors(dir.path(), 4, &[1, 2, 3]);
+    storage.flush_full().expect("test: its index too");
+    let files = ["vectors.dat", "vectors.idx"].map(|name| dir.path().join(name));
+    for file in &files {
+        let closed = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(file, closed).expect("test: closed to others");
+    }
+    storage.delete(1).expect("delete");
+
+    assert!(storage.compact().expect("compact") > 0);
+
+    for file in &files {
+        let found = std::fs::metadata(file).expect("test: there");
+        assert_eq!(found.permissions().mode() & 0o777, 0o600, "{file:?}");
+    }
+}

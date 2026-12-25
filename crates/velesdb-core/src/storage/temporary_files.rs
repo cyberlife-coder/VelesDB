@@ -13,10 +13,11 @@
 //! collection an administrator opened to a group, or closed to all but the
 //! owner, stays so. It has its group too, which the mode speaks of. Where
 //! the system does not let the process give the file to that group — it is
-//! not a member — the group the file has instead gets no right that others
-//! have not: no group gains one. The owner is the process's, as of any file
-//! it creates. An access control list is not kept: the replacement has the
-//! one its directory gives a new file.
+//! not a member — the group the file has instead and others keep the rights
+//! both had: who was in the one may be in the other now, and no one gains
+//! any. The owner is the process's, as of any file it creates. An access
+//! control list is not kept: the replacement has the one its directory gives
+//! a new file.
 //!
 //! A file that replaces none gets what the process gives a file it creates,
 //! `0666` less the umask.
@@ -83,7 +84,11 @@ pub(super) fn create(dir: &Path, final_path: &Path) -> io::Result<(std::fs::File
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).rand_bytes(RANDOM);
     #[cfg(unix)]
-    let replaced = mode::before(&mut builder, final_path)?;
+    let replaced = mode::of(final_path)?;
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(
+        mode::to_create(replaced),
+    ));
     let mut live = LIVE.lock();
     let (file, path) = builder.tempfile_in(dir)?.into_parts();
     let name = path.file_name().unwrap_or_default().to_os_string();
@@ -96,6 +101,28 @@ pub(super) fn create(dir: &Path, final_path: &Path) -> io::Result<(std::fs::File
     #[cfg(unix)]
     mode::keep(&file, replaced, mode::give_to_group)?;
     Ok((file, temporary))
+}
+
+/// Creates `path`, empty, to replace `final_path`, with the mode the
+/// replacement is to have: for a replacement under a name its own recovery
+/// knows, which no sweep removes (`compaction`).
+///
+/// # Errors
+///
+/// As [`create`].
+pub(super) fn create_named(path: &Path, final_path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    let replaced = mode::of(final_path)?;
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode::to_create(replaced));
+    #[cfg(not(unix))]
+    let _ = final_path;
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    mode::keep(&file, replaced, mode::give_to_group)?;
+    Ok(file)
 }
 
 /// The mode and the group of a replacement (module documentation). Windows
@@ -127,20 +154,20 @@ mod mode {
     }
 
     /// The rights of the file `final_path` leads to, `None` when there is
-    /// none, once `builder` creates with them: a file closed to others, or
-    /// to all groups but its own, is at no time open to them in its
-    /// temporary one.
-    pub(super) fn before(
-        builder: &mut tempfile::Builder<'_, '_>,
-        final_path: &Path,
-    ) -> io::Result<Option<Rights>> {
-        let replaced = present(std::fs::metadata(final_path))?.map(|found| Rights {
+    /// none.
+    pub(super) fn of(final_path: &Path) -> io::Result<Option<Rights>> {
+        let found = present(std::fs::metadata(final_path))?;
+        Ok(found.map(|found| Rights {
             mode: found.permissions().mode() & PERMISSIONS,
             group: found.gid(),
-        });
-        let created = replaced.map_or(0o666, |rights| without_group(rights.mode));
-        builder.permissions(Permissions::from_mode(created));
-        Ok(replaced)
+        }))
+    }
+
+    /// The mode to create the replacement with: a file closed to others, or
+    /// to all groups but its own, is at no time open to them in its temporary
+    /// one.
+    pub(super) fn to_create(replaced: Option<Rights>) -> u32 {
+        replaced.map_or(0o666, |rights| without_group(rights.mode))
     }
 
     /// Gives `file` the rights of the file it replaces, by `give_to_group`
