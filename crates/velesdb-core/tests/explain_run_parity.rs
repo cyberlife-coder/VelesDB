@@ -205,16 +205,33 @@ fn a_value_or_a_state_is_refused_by_the_run_alone() {
     }
 }
 
-/// A collection handle refuses the shape its run refuses, as the database
-/// does (what it refuses to read: `collection_read_boundary.rs`).
+/// A collection handle refuses the shape of a read it runs exactly when the
+/// database does, with the same words, and analyzes it so (what it refuses to
+/// read: `collection_read_boundary.rs`).
 #[test]
-fn a_collection_handle_refuses_the_search_it_runs() {
+fn a_collection_handle_refuses_the_shapes_the_database_does() {
     let params = params();
     let (_dir, db) = fixture(true);
     let docs = db.get_vector_collection("docs").expect("test: docs");
-    let edges = Parser::parse("SELECT EDGES FROM docs WHERE label != 'R'").expect("test: edges");
-    let refused = refusal(docs.execute_query(&edges, &params));
-    assert!(refused.is_some_and(|(_, text)| text.contains("only supports '=' operator")));
+    let selects = clauses(PREDICATES)
+        .into_iter()
+        .map(|clause| format!("SELECT * FROM docs{clause}"));
+    let matches = [
+        "LET k = 1.0 MATCH (a)-[:R]->(b) RETURN a",
+        "MATCH (a)-[r:R]->(b) WHERE r.title MATCH 'rust' RETURN a",
+        "MATCH (a)-[:R]->(b) RETURN a",
+    ];
+    let mut refused = 0;
+    for sql in selects.chain(matches.map(str::to_string)) {
+        let query = Parser::parse(&sql).expect(&sql);
+        let database = refusal(db.execute_query(&query, &params));
+        let handle = refusal(docs.execute_query(&query, &params));
+        assert_eq!(handle, database, "{sql}");
+        let analyzed = refusal(docs.explain_analyze_query(&query, &params));
+        assert_eq!(analyzed, database, "EXPLAIN ANALYZE of {sql}");
+        refused += usize::from(database.is_some());
+    }
+    assert!(refused > 10, "the shapes reach the rules: {refused}");
 }
 
 /// `docs` and `other`, four rows each with one vector and one `emb` apiece,
