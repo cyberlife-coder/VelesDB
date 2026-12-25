@@ -8,7 +8,7 @@ use std::ops::Range;
 use serde_json::json;
 
 use super::super::legacy::{Header, Layout, PAIR};
-use super::{read, Piece, What};
+use super::{read, Pass, Piece, What};
 use crate::collection::graph::GraphEdge;
 use crate::index::wal_framing::{frame, replay_frames, WalEntries};
 
@@ -468,5 +468,25 @@ fn natural_rows_none_torn_are_read_as_they_are() {
             assert!(read == written, "{terms} terms, {most} pairs");
             assert!(aside.is_empty(), "{terms} terms, {most} pairs");
         }
+    }
+}
+
+/// Readings that one may still end at share their pieces, and the others are
+/// not kept: what a pass holds follows the entries, not the bytes.
+#[test]
+fn a_pass_keeps_the_pieces_of_few_readings() {
+    let rows = |id| row(id, &[(7, 0.5), (300, 0.25), (9_000, 0.75)]);
+    let torn = |id: u64| rows(id)[..if id.is_multiple_of(50) { 30 } else { 41 }].to_vec();
+    let logs = [
+        vec![0; 1 << 16],
+        (0..2_000).flat_map(torn).collect(),
+        (0..5_000).flat_map(removal).collect::<Vec<_>>(),
+    ];
+    for log in logs {
+        let mut pass = Pass::over(&log, 0, Layout::Rows, |_| true);
+        (0..log.len()).rev().for_each(|at| pass.step(at));
+        let kept = pass.pieces.all.len();
+        let read = read::<Bodies<false>>(&log, 0..log.len()).len();
+        assert!(kept <= read + 64, "{kept} pieces for a reading of {read}");
     }
 }

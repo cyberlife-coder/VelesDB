@@ -19,15 +19,25 @@
 //!
 //! # What it costs
 //!
-//! One pass from the end finds the cheapest piece at each offset, from what
-//! the offsets behind it cost: an entry's end is known, and that of a tear
-//! is the best of a range behind it, which a stack holds in order ([`Ends`];
-//! an offset enters each once and leaves it once) and a binary search finds.
-//! The headers inside a piece are counted by binary search too. An edge is
-//! decoded only where no byte below 0x20 is in its content; the opcode of
-//! any other is one, so no byte is decoded twice.
+//! Once the headers are found, one pass from the end finds the cheapest
+//! piece at each offset, from what the offsets behind it cost: an entry's
+//! end is known, and that of a tear is the best of a range behind it, which
+//! a stack holds in order ([`Ends`]; an offset enters each once and leaves
+//! it once) and a binary search finds. The headers inside a piece are
+//! counted by binary search too. An edge is decoded only where no byte
+//! below 0x20 is in its content; the opcode of any other is one, so no byte
+//! is decoded twice.
+//!
+//! In memory are the headers and the readings a piece may still end at,
+//! which share their [`Pieces`]. At the peak that is, for each byte of the
+//! data, up to 3 bytes where one entry in a hundred is torn, 7 where all are
+//! whole removals, 12 where each of those is torn, and 18 where the data is
+//! nothing but the headers of removals.
 
+use std::collections::VecDeque;
 use std::ops::Range;
+
+use rustc_hash::FxHashMap;
 
 use super::legacy::{Header, Layout, PAIR, ROW};
 use super::WalEntries;
@@ -69,41 +79,130 @@ impl Piece {
 }
 
 /// The cheapest reading from an offset on: what it pays, how many bytes it
-/// sets aside, and its first piece.
-#[derive(Debug, Clone, Copy)]
+/// sets aside, and its first piece, among the [`Pieces`].
+#[derive(Debug, Clone, Copy, Default)]
 struct Best {
     cost: i64,
     aside: usize,
-    piece: Piece,
-    /// What a short row pays here that ends there ([`Pass::push`]).
-    short: i64,
+    first: usize,
+}
+
+/// A piece that a reading begins with: where, the one behind it, and how many
+/// refer to it.
+#[derive(Debug, Clone, Copy)]
+struct First {
+    at: usize,
+    behind: usize,
+    held: usize,
+}
+
+/// The pieces of the readings that one may still end at, and no other.
+struct Pieces {
+    all: Vec<First>,
+    /// What each is.
+    what: Vec<What>,
+    /// One that is free, the next free one behind it; or none, itself.
+    free: usize,
+}
+
+impl Pieces {
+    /// The end of the data alone: the piece 0, never free.
+    fn up_to(at: usize) -> Self {
+        let end = First {
+            at,
+            behind: 0,
+            held: 1,
+        };
+        Self {
+            all: vec![end],
+            what: vec![What::Aside],
+            free: 0,
+        }
+    }
+
+    fn of(&self, piece: usize) -> First {
+        self.all[piece]
+    }
+
+    fn at(&self, best: &Best) -> usize {
+        self.of(best.first).at
+    }
+
+    /// A new piece, before the one that is `behind` it.
+    fn add(&mut self, at: usize, what: What, behind: usize) -> usize {
+        self.hold(behind);
+        let first = First {
+            at,
+            behind,
+            held: 0,
+        };
+        let piece = self.free;
+        if piece == 0 {
+            self.all.push(first);
+            self.what.push(what);
+            return self.all.len() - 1;
+        }
+        self.free = self.of(piece).behind;
+        self.all[piece] = first;
+        self.what[piece] = what;
+        piece
+    }
+
+    /// The pieces of the reading that begins with `first`.
+    fn from(&self, first: usize) -> impl Iterator<Item = Piece> + '_ {
+        let each = std::iter::successors(Some(first), |&piece| Some(self.of(piece).behind));
+        each.take_while(|&piece| piece != 0).map(|piece| {
+            let First { at, behind, .. } = self.of(piece);
+            let (what, end) = (self.what[piece], self.of(behind).at);
+            Piece { what, at, end }
+        })
+    }
+
+    fn hold(&mut self, piece: usize) {
+        self.all[piece].held += 1;
+    }
+
+    /// One refers to `piece` no more: when none does, it goes, and refers to
+    /// the one behind it no more.
+    fn release(&mut self, mut piece: usize) {
+        loop {
+            let first = &mut self.all[piece];
+            first.held -= 1;
+            if first.held > 0 {
+                return;
+            }
+            let behind = std::mem::replace(&mut first.behind, self.free);
+            self.free = piece;
+            piece = behind;
+        }
+    }
 }
 
 /// Where a piece may end, the last offset first, without those that a
-/// nearer one is as good as: what it pays there, the bytes set aside, and
-/// the offset.
+/// nearer one is as good as: what it pays there and the bytes set aside.
 #[derive(Default)]
-struct Ends(Vec<(i64, usize, usize)>);
+struct Ends(Vec<Best>);
 
 impl Ends {
-    fn push(&mut self, cost: i64, aside: usize, at: usize) {
-        while self
-            .0
-            .last()
-            .is_some_and(|last| (last.0, last.1) >= (cost, aside))
-        {
+    fn push(&mut self, end: Best, pieces: &mut Pieces) {
+        pieces.hold(end.first);
+        while let Some(last) = self.0.pop() {
+            if (last.cost, last.aside) < (end.cost, end.aside) {
+                self.0.push(last);
+                break;
+            }
             #[cfg(test)]
             super::work::add(0);
-            self.0.pop();
+            pieces.release(last.first);
         }
-        self.0.push((cost, aside, at));
+        self.0.push(end);
     }
 
     /// The best end up to `last`.
-    fn best(&self, last: usize) -> Option<(i64, usize, usize)> {
+    fn best(&self, last: usize, pieces: &Pieces) -> Option<Best> {
         #[cfg(test)]
         super::work::add(self.0.len().checked_ilog2().unwrap_or(0) as usize);
-        let beyond = self.0.partition_point(|&(_, _, at)| at > last);
+        let beyond = self.0.partition_point(|end| pieces.at(end) > last);
         self.0.get(beyond).copied()
     }
 }
@@ -156,14 +255,25 @@ struct Pass<'a> {
     data: &'a [u8],
     layout: Layout,
     is_entry: fn(&[u8]) -> bool,
-    /// The best reading from each offset on, the last one first.
-    best: Vec<Best>,
+    pieces: Pieces,
+    /// Where an entry ends if there is one at a header, the last at the end:
+    /// those before the offset.
+    wanted: Vec<usize>,
+    /// The best reading from those behind it, and at how many of the headers
+    /// before it.
+    behind: FxHashMap<usize, (Best, usize)>,
+    /// The best reading from each of the last [`ROW`] offsets, as a short row
+    /// pays there.
+    recent: VecDeque<Best>,
     headers: Headers,
     /// The ends of tears, by where the pairs of the torn entry begin.
     tears: [Ends; PAIR + 1],
     /// The ends of short rows, by their offset modulo [`PAIR`]: a row's
     /// first is behind its count.
     shorts: [Ends; PAIR],
+    /// Where each row ends at the last when it is short, in order, by that
+    /// offset too: an end that is the best up to none of them is not kept.
+    last: [Vec<usize>; PAIR],
     /// The first byte below 0x20 behind an opcode at the offset's.
     control: usize,
     /// Where the zeros end that begin at the offset.
@@ -173,50 +283,76 @@ struct Pass<'a> {
 /// The pieces of the least surprising reading of `within` the data.
 pub(super) fn read<W: WalEntries>(data: &[u8], within: Range<usize>) -> Vec<Piece> {
     let data = &data[..within.end];
-    let mut pass = Pass::over(data, W::LAYOUT, |body| W::decode(body).is_ok());
+    let mut pass = Pass::over(data, within.start, W::LAYOUT, |body| {
+        W::decode(body).is_ok()
+    });
     for at in within.clone().rev() {
         pass.step(at);
     }
-    let mut pieces = Vec::new();
-    let mut at = within.start;
-    while at < data.len() {
-        let piece = pass.from(at).piece;
-        pieces.push(piece);
-        at = piece.end;
-    }
-    pieces
+    // The last offset taken is the last end of a tear.
+    let first = pass.tears[PAIR].0.last().map_or(0, |best| best.first);
+    let pieces = pass.into_pieces();
+    let mut read = Vec::with_capacity(pieces.from(first).count());
+    read.extend(pieces.from(first));
+    read
 }
 
+/// Where the entry at `at` ends, by its length.
+fn end_of(data: &[u8], at: usize) -> Option<usize> {
+    let prefix = data.get(at..)?.first_chunk::<4>()?;
+    (at + 4).checked_add(u32::from_le_bytes(*prefix) as usize)
+}
+
+/// Where the row at `at` ends at the last when it is short.
+fn short_end_of(data: &[u8], at: usize) -> Option<usize> {
+    end_of(data, at)?.checked_sub(PAIR)
+}
+
+/// A piece that may begin at an offset: what the reading then pays, with the
+/// first piece behind it.
+type Supposed = (What, Best);
+
 impl<'a> Pass<'a> {
-    fn over(data: &'a [u8], layout: Layout, is_entry: fn(&[u8]) -> bool) -> Self {
-        let (at, end) = (data.len(), data.len());
-        let nothing = Best {
-            cost: 0,
-            aside: 0,
-            piece: Piece {
-                what: What::Aside,
-                at,
-                end,
-            },
-            short: 0,
-        };
+    fn over(data: &'a [u8], start: usize, layout: Layout, is_entry: fn(&[u8]) -> bool) -> Self {
+        #[cfg(test)]
+        super::work::add(data.len() - start);
+        let mut wanted = Vec::new();
+        let mut last: [Vec<_>; PAIR] = Default::default();
+        for at in start..data.len() {
+            let header = layout.header_at(data, at);
+            let end = header.and_then(|_| end_of(data, at));
+            wanted.extend(end.filter(|&end| end <= data.len()));
+            if let Some(last) = last.get_mut(layout.pairs_of(data, at)) {
+                let add = header.filter(|&header| header == Header::Add);
+                last.extend(add.and_then(|_| short_end_of(data, at)));
+            }
+        }
+        wanted.sort_unstable();
+        for last in &mut last {
+            last.sort_unstable();
+        }
         let mut pass = Self {
             data,
             layout,
             is_entry,
-            best: Vec::new(),
+            pieces: Pieces::up_to(data.len()),
+            wanted,
+            behind: FxHashMap::default(),
+            recent: VecDeque::new(),
             headers: Headers::default(),
-            tears: std::array::from_fn(|_| Ends::default()),
-            shorts: std::array::from_fn(|_| Ends::default()),
-            control: end,
-            zeros: end,
+            tears: Default::default(),
+            shorts: Default::default(),
+            last,
+            control: data.len(),
+            zeros: data.len(),
         };
-        pass.push(at, nothing);
+        pass.push(data.len(), Best::default());
         pass
     }
 
-    fn from(&self, at: usize) -> Best {
-        self.best[self.data.len() - at]
+    /// The pieces alone: the rest goes.
+    fn into_pieces(self) -> Pieces {
+        self.pieces
     }
 
     fn step(&mut self, at: usize) {
@@ -228,35 +364,53 @@ impl<'a> Pass<'a> {
         if self.data[at] != 0 {
             self.zeros = at;
         }
-        if at + ROW < self.data.len() {
-            let end = self.from(at + ROW);
-            self.shorts[(at + ROW) % PAIR].push(end.short, end.aside, at + ROW);
+        if self.recent.len() == ROW {
+            self.end_a_row();
         }
         let header = self.layout.header_at(self.data, at);
         let pairs = self.layout.pairs_of(self.data, at);
         let torn = at + self.layout.torn_at(self.data, at, self.control);
+        let behind = header.and_then(|_| self.behind(at));
         let supposed = [
-            header.and_then(|_| self.entry(at, pairs)),
+            behind.and_then(|behind| self.entry(at, pairs, behind)),
             header.and_then(|header| self.short(at, header, pairs)),
             self.tear(at, pairs, TEAR, torn.max(self.zeros)),
             self.tear(at, PAIR, NO_ENTRY, self.data.len()),
         ];
         // The first of the least.
         let least = supposed.into_iter().flatten();
-        let least = least.min_by_key(|best| (best.cost, best.aside));
+        let least = least.min_by_key(|(_, best)| (best.cost, best.aside));
         if let Some(header) = header {
             self.headers.push(header, at);
         }
-        if let Some(best) = least {
-            self.push(at, best);
+        if let Some((what, best)) = least {
+            let first = self.pieces.add(at, what, best.first);
+            self.push(at, Best { first, ..best });
+        }
+        if let Some(behind) = behind {
+            self.pieces.release(behind.first);
         }
     }
 
-    /// The whole entry at `at`.
-    fn entry(&self, at: usize, pairs: usize) -> Option<Best> {
-        let prefix = self.data[at..].first_chunk::<4>()?;
-        let end = (at + 4).checked_add(u32::from_le_bytes(*prefix) as usize)?;
-        let body = self.data.get(at + 4..end)?;
+    /// The best reading from where the entry at `at` ends, if there is one:
+    /// held, for the caller to release.
+    fn behind(&mut self, at: usize) -> Option<Best> {
+        let end = end_of(self.data, at)?;
+        let (best, headers) = self.behind.get_mut(&end)?;
+        let best = *best;
+        *headers -= 1;
+        if *headers == 0 {
+            self.behind.remove(&end);
+        } else {
+            self.pieces.hold(best.first);
+        }
+        Some(best)
+    }
+
+    /// The whole entry at `at`, and the best reading `behind` it.
+    fn entry(&self, at: usize, pairs: usize, behind: Best) -> Option<Supposed> {
+        let end = self.pieces.at(&behind);
+        let body = &self.data[at + 4..end];
         if self.layout == Layout::Edges && body[0] == 1 {
             #[cfg(test)]
             super::work::add(end.min(self.control) - at);
@@ -264,64 +418,77 @@ impl<'a> Pass<'a> {
                 return None;
             }
         }
-        let behind = self.from(end);
-        Some(Best {
-            cost: behind.cost + self.headers.before(end, pairs),
-            aside: behind.aside,
-            piece: Piece {
-                what: What::Entry,
-                at,
-                end,
-            },
-            short: 0,
-        })
+        let cost = behind.cost + self.headers.before(end, pairs);
+        Some((What::Entry, Best { cost, ..behind }))
     }
 
     /// The row at `at`, with fewer pairs than it counts and something behind
     /// it: at the end of the data it is torn.
-    fn short(&self, at: usize, header: Header, pairs: usize) -> Option<Best> {
+    fn short(&self, at: usize, header: Header, pairs: usize) -> Option<Supposed> {
         let ends = self.shorts.get(pairs).filter(|_| header == Header::Add)?;
-        let prefix = self.data[at..].first_chunk::<4>()?;
-        let end = (at + 4).checked_add(u32::from_le_bytes(*prefix) as usize)?;
-        let (cost, aside, end) = ends.best(end.checked_sub(PAIR)?)?;
-        Some(Best {
-            cost: cost + TEAR + self.headers.all(pairs),
-            aside,
-            piece: Piece {
-                what: What::Short,
-                at,
-                end,
-            },
-            short: 0,
-        })
+        let mut best = ends.best(short_end_of(self.data, at)?, &self.pieces)?;
+        best.cost += TEAR + self.headers.all(pairs);
+        Some((What::Short, best))
     }
 
     /// The bytes from `at` on, up to `last` at most, set aside for `cost`.
-    fn tear(&self, at: usize, pairs: usize, cost: i64, last: usize) -> Option<Best> {
-        let (behind, aside, end) = self.tears[pairs].best(last)?;
-        Some(Best {
-            cost: behind + cost + self.headers.all(pairs),
-            aside: aside - at,
-            piece: Piece {
-                what: What::Aside,
-                at,
-                end,
-            },
-            short: 0,
-        })
+    fn tear(&self, at: usize, pairs: usize, cost: i64, last: usize) -> Option<Supposed> {
+        let mut best = self.tears[pairs].best(last, &self.pieces)?;
+        best.cost += cost + self.headers.all(pairs);
+        best.aside -= at;
+        Some((What::Aside, best))
     }
 
     /// Takes `best` for the reading from `at` on, and lets a piece end
     /// there: it pays what that costs, less the headers that are not inside
     /// it ([`Headers::all`] of a piece adds them back).
-    fn push(&mut self, at: usize, mut best: Best) {
-        best.short = best.cost - self.headers.all(at % PAIR);
-        self.best.push(best);
-        let first = if self.layout == Layout::Rows { 0 } else { PAIR };
-        for pairs in first..=PAIR {
-            let cost = best.cost - self.headers.all(pairs);
-            self.tears[pairs].push(cost, best.aside + at, at);
+    fn push(&mut self, at: usize, best: Best) {
+        let entries = self.wanted.iter().rev().take_while(|&&end| end == at);
+        let entries = entries.count();
+        if entries > 0 {
+            self.wanted.truncate(self.wanted.len() - entries);
+            self.pieces.hold(best.first);
+            self.behind.insert(at, (best, entries));
         }
+        let end = |cost: i64, aside| Best {
+            cost: best.cost - cost,
+            aside,
+            first: best.first,
+        };
+        let mut first = PAIR;
+        if self.layout == Layout::Rows {
+            first = 0;
+            if at < self.data.len() {
+                self.pieces.hold(best.first);
+            }
+            self.recent
+                .push_back(end(self.headers.all(at % PAIR), best.aside));
+        }
+        for pairs in first..=PAIR {
+            let end = end(self.headers.all(pairs), best.aside + at);
+            self.tears[pairs].push(end, &mut self.pieces);
+        }
+    }
+
+    /// Lets a short row end at the first of the recent offsets.
+    fn end_a_row(&mut self) {
+        let Some(end) = self.recent.pop_front() else {
+            return;
+        };
+        let at = self.pieces.at(&end);
+        // At the end of the data a row is torn, not short.
+        if at == self.data.len() {
+            return;
+        }
+        let (ends, last) = (&mut self.shorts[at % PAIR], &self.last[at % PAIR]);
+        ends.push(end, &mut self.pieces);
+        let further = ends.0.iter().nth_back(1).map(|end| self.pieces.at(end));
+        let asks = last.get(last.partition_point(|&last| last < at));
+        if asks.is_none_or(|&last| further.is_some_and(|further| last >= further)) {
+            ends.0.pop();
+            self.pieces.release(end.first);
+        }
+        self.pieces.release(end.first);
     }
 }
 
