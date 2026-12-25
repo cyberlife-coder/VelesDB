@@ -343,7 +343,8 @@ impl Collection {
     ) -> Result<crate::velesql::ExplainOutput> {
         use crate::velesql::{build_leaf_node_stats, ActualStats, ExplainOutput, QueryPlan};
 
-        let query = &*crate::velesql::resolve_names(query);
+        let query = self.own_read(crate::velesql::planned_statement(query)?)?;
+        let query = &*crate::velesql::resolve_names(&query);
         // Thread the live indexed-field set and (for MATCH) the real graph
         // CollectionStats so the plan emits IndexLookup / a MatchTraversal node
         // with a calibrated strategy instead of a bare TableScan (backlog #14).

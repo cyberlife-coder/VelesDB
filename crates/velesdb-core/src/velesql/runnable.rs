@@ -77,20 +77,34 @@ pub(crate) fn runnable(query: &Query) -> Result<std::borrow::Cow<'_, Query>> {
 ///
 /// [`ensure_runnable`]'s.
 pub(crate) fn check_runnable(resolved: &Query) -> Result<()> {
-    // No statement of another kind is parsed with a SELECT of its own: it is
-    // checked as the kind it is, and the SELECT would run unchecked.
-    let rows = resolved.is_select_query() || resolved.is_match_query();
-    if !rows && resolved.select != SelectStatement::empty() {
-        return refuse(
-            "a query holds one statement, and this one holds a SELECT beside a statement of \
-             another kind",
-        );
+    if !holds_one_statement(resolved) {
+        return refuse("a query holds one statement, and this one holds two");
     }
     if let Some(explained) = resolved.explained() {
         return ensure_runnable(explained);
     }
     QueryValidator::validate_resolved(resolved)?;
     check_statement(resolved, 0)
+}
+
+/// Whether `query` is one statement, as every parsed one is. Built by hand it
+/// may hold two: it is checked as one of them, and the other would run
+/// unchecked. A SELECT is one by its FROM; the one beside a MATCH only names
+/// the collection to match in.
+fn holds_one_statement(query: &Query) -> bool {
+    let others = [
+        query.match_clause.is_some(),
+        query.dml.is_some(),
+        query.train.is_some(),
+        query.ddl.is_some(),
+        query.introspection.is_some(),
+        query.admin.is_some(),
+    ];
+    match others.into_iter().filter(|held| *held).count() {
+        0 => true,
+        1 => query.is_match_query() || query.select.from.is_empty(),
+        _ => false,
+    }
 }
 
 /// [`ensure_runnable`] for a bare `MATCH` clause, which the entry points

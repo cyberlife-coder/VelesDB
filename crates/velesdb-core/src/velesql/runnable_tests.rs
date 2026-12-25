@@ -424,5 +424,9 @@ fn a_select_beside_a_statement_of_another_kind_is_refused() {
         query.select = Parser::parse(select).expect("test: parses").select;
         let refusal = ensure_runnable(&query).expect_err(other).to_string();
         assert!(refusal.contains("one statement"), "{other}: {refusal}");
+        // What a caller sets on the SELECT beside, with no FROM, is no SELECT.
+        query.select = SelectStatement::empty();
+        query.select.limit = Some(5);
+        assert!(ensure_runnable(&query).is_ok(), "{other}");
     }
 }

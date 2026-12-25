@@ -267,13 +267,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   p.id`).
 
 - **BREAKING (core, every surface): an aliased joined table is named by its
-  alias alone** (core, REST, Python, CLI, WASM, 2026-12-25). In an INNER JOIN
-  the WHERE also read its table's name as that side: `FROM c JOIN d AS o ON
-  c.k = o.id WHERE d.x = 3` filtered `o`, where a LEFT JOIN answered no row;
-  the name is now a path of the FROM side's payload in both. An `ON` may still
-  name the table, unless an earlier side goes by that name: `FROM c JOIN c AS o
-  ON c.k = c.id` read the FROM side's column as the joined one's, and is
-  refused with `VELES-010`. Migration: qualify with the alias (`o.x`).
+  alias alone** (core, REST, Python, CLI, WASM, 2026-12-25). The WHERE also
+  read its table's name as that side: `FROM c JOIN d AS o ON c.k = o.id WHERE
+  d.x = 3` filtered `o`. The name is now a path of the FROM side's payload,
+  under every type of JOIN. An `ON` may still name the table, unless an earlier
+  side goes by that name: `FROM c JOIN c AS o ON c.id = c.k` ran as `ON o.id =
+  c.k`, taking one of the two columns of the FROM side for the joined one's,
+  and is refused with `VELES-010`. Migration: qualify with the alias (`o.x`).
 
 - **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
   own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
@@ -293,10 +293,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DELETE FROM docs WHERE id = 1`, `VectorCollection::execute_query` answered
   the rows of the collection and deleted nothing; an `UPDATE`, a `SELECT
   EDGES`, a `DESCRIBE` or an `EXPLAIN` answered the same rows, on every
-  collection type. After: `VELES-010`. And a `Query` built by hand that holds
-  a SELECT beside a statement of another kind is refused by every entry point:
-  the SELECT ran without its checks. Migration: run such a statement through
-  `Database::execute_statement` or `Database::execute_query`.
+  collection type. After: `VELES-010`. `explain_analyze_query` on a collection
+  counted those rows too, and those of a JOIN, a scalar subquery or an
+  aggregation it did not run: it refuses what `execute_query` refuses, and
+  analyzes the read an `EXPLAIN` carries. And a `Query` built by hand that
+  holds two statements is refused by every entry point: one of them ran without
+  its checks. Migration: run such a statement through
+  `Database::execute_statement`, `Database::execute_query` or
+  `Database::explain_analyze_query`.
 
 - **BREAKING (core, every surface): `similarity()` of a joined side's own
   vector is refused** (core, REST, Python, CLI, WASM, 2026-12-23). A joined

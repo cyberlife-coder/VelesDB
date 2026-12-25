@@ -315,3 +315,64 @@ fn a_collection_api_runs_a_select_or_a_match_and_nothing_else() {
     }
     assert_eq!(docs.len(), 6, "nothing was written");
 }
+
+/// `EXPLAIN ANALYZE` through a collection runs what its query API runs, and
+/// plans the read an `EXPLAIN` statement carries. It counted the rows of the
+/// collection for every other statement.
+#[test]
+fn a_collection_analyzes_what_its_query_api_runs() {
+    let (_dir, db, _recorder) = fixture();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    let analyze = |sql: &str| {
+        let query = Parser::parse(sql).expect("test: parse");
+        docs.explain_analyze_query(&query, &params())
+    };
+    for sql in [
+        "DELETE FROM docs WHERE id = 1",
+        "SELECT EDGES FROM docs",
+        "DESCRIBE COLLECTION docs",
+        "TRUNCATE docs",
+        "EXPLAIN SELECT COUNT(*) FROM docs",
+        "SELECT * FROM docs JOIN docs AS o ON docs.id = o.id",
+        "SELECT * FROM docs WHERE x < (SELECT MIN(x) FROM third)",
+    ] {
+        let refusal = analyze(sql).expect_err(sql).to_string();
+        assert!(refusal.contains("VELES-010"), "{sql}: {refusal}");
+    }
+    for sql in [
+        "SELECT * FROM docs WHERE x > 4",
+        "EXPLAIN SELECT * FROM docs WHERE x > 4",
+    ] {
+        let actual = analyze(sql).expect(sql).actual_stats;
+        assert_eq!(actual.expect("test: stats").actual_rows, 2, "{sql}");
+    }
+    assert_eq!(docs.len(), 6, "nothing was written");
+}
+
+/// A query built by hand that holds two statements runs neither: a MATCH
+/// beside a `DROP` dropped the collection, unchecked.
+#[test]
+fn a_query_that_holds_two_statements_runs_neither() {
+    let (_dir, db, _recorder) = fixture();
+    let docs = db.get_vector_collection("docs").expect("test: docs");
+    for (second, sql) in [
+        ("DROP COLLECTION docs", "MATCH (a:L)-[:REL]->(b) RETURN a"),
+        ("DELETE FROM docs WHERE id = 1", "MATCH (a:L) RETURN a"),
+        ("DELETE FROM docs WHERE id = 1", "SELECT * FROM docs"),
+    ] {
+        let first = Parser::parse(sql).expect("test: parse");
+        let mut query = Parser::parse(second).expect("test: parse");
+        query.select = first.select;
+        query.match_clause = first.match_clause;
+        for refusal in [
+            db.execute_query(&query, &params()).map(drop),
+            db.execute_statement(&query, &params()).map(drop),
+            docs.execute_query(&query, &params()).map(drop),
+        ] {
+            let refusal = refusal.expect_err(second).to_string();
+            assert!(refusal.contains("VELES-010"), "{sql}, {second}: {refusal}");
+        }
+    }
+    let kept = db.get_vector_collection("docs").expect("test: kept");
+    assert_eq!(kept.len(), 6);
+}

@@ -597,13 +597,13 @@ impl VectorCollection {
         Ok(results)
     }
 
-    /// Executes a query with instrumentation and returns plan + actual stats.
-    ///
-    /// Delegates to [`crate::Database::explain_analyze_query`].
+    /// Executes a query with instrumentation and returns plan + actual stats:
+    /// `query`, or the read an `EXPLAIN` statement carries.
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails.
+    /// What [`Self::execute_query`] refuses, with the same code; a statement
+    /// that is no read has no plan (`VELES-010`).
     pub fn explain_analyze_query(
         &self,
         query: &crate::velesql::Query,
