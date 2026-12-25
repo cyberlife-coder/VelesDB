@@ -318,6 +318,42 @@ fn a_torn_removal_and_an_edge_are_no_frame_of_this_version() {
     }
 }
 
+/// The same with a third tear that ends the file: no whole entry is behind
+/// them, and the log opens all the same.
+#[test]
+fn three_torn_entries_at_the_end_refuse_no_log() {
+    let node = legacy(&[&[3], &1_u64.to_le_bytes()]);
+    for (removal, len) in [
+        (remove(1), 0x180),
+        (remove(1), 0x280),
+        (node.clone(), 0x280),
+        (node, 0x380),
+    ] {
+        let torn = edge_of(2, len);
+        for (first, second, third) in cuts_of_three() {
+            let log = [
+                &edge(1),
+                &edge(3),
+                &removal[..first],
+                &torn[..second],
+                &edge(4)[..third],
+            ]
+            .concat();
+
+            let read = try_edges(&log);
+
+            let (shown, _) =
+                read.unwrap_or_else(|why| panic!("{first}, {second}, {third}: {why:?}"));
+            assert!(shown.len() >= 2, "{first}, {second}, {third}: {shown:?}");
+        }
+    }
+}
+
+fn cuts_of_three() -> impl Iterator<Item = (usize, usize, usize)> {
+    let of_two = |first| (1..24).flat_map(move |two| (1..24).map(move |three| (first, two, three)));
+    (1..13).flat_map(of_two)
+}
+
 #[test]
 fn every_open_of_a_torn_sparse_log_shows_what_was_acknowledged() {
     let frames = [row(1), row(2), remove(1), row(3), remove(2), row(4)];

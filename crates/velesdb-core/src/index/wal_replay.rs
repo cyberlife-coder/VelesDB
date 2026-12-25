@@ -314,6 +314,10 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
             return self.choose(data, at);
         }
         if let Some(why) = self.corrupt(at, frame.as_ref()) {
+            if self.may_be_two(data, at) {
+                // Both torn, and more behind them, with no whole header.
+                return self.choose(data, at);
+            }
             return Err(NotAnEntry { offset: at, why });
         }
         tracing::warn!(
@@ -352,11 +356,10 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
         let behind = at + 1..data.len();
         let last = self.entries.last().map(|(_, last)| last.at);
         if carries_crc(data, at) {
-            // Behind a frame with a CRC 8.2.0 left nothing.
-            let ours_before = last.is_some_and(|last| carries_crc(data, last));
-            return !ours_before
-                && !self.begins_ours(data, at)
-                && layout.header_in(data, behind, PAIR);
+            // Bytes of 8.2.0 can look so where an entry is torn: they begin no
+            // frame of this version, or one that two entries may look like.
+            let begins = layout.begins_with_a_crc(data, at) && !self.may_be_two(data, at);
+            return !self.is_behind_ours() && !begins && layout.header_in(data, behind, PAIR);
         }
         // This version cuts a torn tail before it appends: bytes that are no
         // entry in front of a frame of its own are none.
@@ -368,14 +371,21 @@ impl<'a, W: WalEntries> Read<'a, '_, W> {
             || !layout.may_be_a_tail(data, at)
     }
 
-    /// Whether what is at `at`, which has the bit of a CRC, begins as a frame
-    /// of this version, and is none that two entries of 8.2.0 may look like.
-    /// With a frame of this version behind it, it is: the open that let it be
-    /// appended took out what 8.2.0 had left torn.
-    fn begins_ours(&self, data: &[u8], at: usize) -> bool {
-        let ours_behind = data.len() < self.data.len();
-        W::LAYOUT.begins_with_a_crc(data, at)
-            && (ours_behind || !W::LAYOUT.may_be_two_of_8_2_0(data, at))
+    /// Whether the entry read last is a frame with a CRC: behind one 8.2.0
+    /// left nothing.
+    fn is_behind_ours(&self) -> bool {
+        let last = self.entries.last();
+        last.is_some_and(|(_, last)| carries_crc(self.data, last.at))
+    }
+
+    /// Whether what is at `at` may be two entries of 8.2.0
+    /// ([`Layout::may_be_two_of_8_2_0`]). Between frames of this version it is
+    /// a damaged one: the open that let the next be appended took out what
+    /// 8.2.0 had left torn.
+    fn may_be_two(&self, data: &[u8], at: usize) -> bool {
+        data.len() == self.data.len()
+            && !self.is_behind_ours()
+            && W::LAYOUT.may_be_two_of_8_2_0(data, at)
     }
 
     /// Reads what 8.2.0 left from about `at` on, up to the next offset that

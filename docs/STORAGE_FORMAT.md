@@ -637,6 +637,12 @@ its own:
 | A last frame cut short: too few bytes left for its length prefix, or for the body and the CRC the prefix declares; a frame that is no entry — it fails its CRC, or its body does not decode — whose bytes are zeros from some offset to the end of the file (its length reached the disk before all its bytes did, and the frames after it, if any, are zeros too); or a last frame that fails its CRC | A torn tail — what a crash during an append leaves | Replays every entry before it, copies the tail to `<wal>.unreadable-<ms>` (synced), then cuts it off the file, so a later append is read back; an open that can do neither fails, with the WAL as it was |
 | Any other whole frame that is no entry: it fails its CRC with a frame behind it, or its body is empty, an unknown opcode, longer or shorter than its opcode's entry, or bytes that do not decode — and it does not end the file in zero bytes; or one whose prefix declares more bytes than the file holds, with a whole frame that carries a CRC behind it | Corruption — an append of one entry cut short by a crash never leaves it, and an acknowledged entry may follow it. An append of several entries can, if the power fails with its last sectors on the disk and not the first: nothing tells that from an altered file | Never cuts or skips it. `edges.wal`: the collection's open fails, naming the file and the frame's offset; no file is moved or changed. A sparse WAL: the index is moved aside whole, as any of its files that does not decode (Sparse Index Snapshots). `bm25.wal`: the only copy of nothing, it is kept beside whole and emptied, and the index rebuilt from the payload store |
 
+One damaged frame is not told from what 8.2.0 left: one with no whole frame of
+this version behind it, and no frame of it before it, where entries of 8.2.0
+are behind it, or, in `edges.wal`, that begins as a removal does — so do a
+removal 8.2.0 tore at its third byte and an edge behind it. It is read as
+theirs, below: set aside, and kept beside the file.
+
 8.2.0 and earlier never cut a torn tail: their next session, or the writes
 after one that was refused, appended behind the bytes that had reached the
 file. A frame without a CRC that cannot be read is therefore a normal state

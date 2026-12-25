@@ -98,3 +98,17 @@ fn a_frame_that_lost_the_bit_of_its_crc_is_read_or_the_log_refused() {
     }
     assert!(read > 9 && refused > 9, "{read} read, {refused} refused");
 }
+
+/// A damaged frame in front of one of this version is no tear of 8.2.0,
+/// whatever its bytes hold: the open that let the other be appended would
+/// have taken a tear out.
+#[test]
+fn a_damaged_frame_with_one_behind_it_is_refused_whatever_it_holds() {
+    let mut damaged = ours(&remove(0x0200_0000_0900));
+    *damaged.last_mut().expect("test: a CRC") ^= 1;
+    let log = [damaged, ours(&edge_of(1, 80))].concat();
+
+    let refused = try_edges(&log).expect_err("a frame of this version was altered");
+
+    assert_eq!(refused.offset, 0);
+}
