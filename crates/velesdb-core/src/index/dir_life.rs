@@ -17,11 +17,11 @@
 //! [`Alive`], until it ends: the check and the write are one critical
 //! section. A delete ends the life ([`DirLife::end`]): it waits until no
 //! write is in, keeps new ones out while it removes the directory, and
-//! then marks the life dead ([`confirm`](gate::Ending::confirm)) and forgets it
+//! then marks the life dead ([`Ending::confirm`]) and forgets it
 //! ([`forget`]): every write through a handle that held it is refused
 //! from then on with [`Error::CollectionDropped`](crate::Error::CollectionDropped), and the next open of
 //! the directory gets a new life. A delete that fails gives the life back
-//! alive ([`Ending`](gate::Ending) dropped unconfirmed): the collection takes writes as
+//! alive ([`Ending`] dropped unconfirmed): the collection takes writes as
 //! before.
 //!
 //! A store kept with its handle still has a file open when the life ended,
@@ -41,6 +41,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::storage::atomic_write::parent_directory;
 
 mod gate;
 #[cfg(all(test, loom))]
@@ -81,10 +83,18 @@ fn identity(dir: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// `dir`, canonicalized; as given when it cannot be (it is not there).
+/// `dir`, canonicalized. One that is not there is given the path it will
+/// have, or, its parent not there either, is left as it is.
 #[must_use]
 pub(crate) fn canonical(dir: &Path) -> PathBuf {
-    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+    let to_come = || {
+        let parent = std::fs::canonicalize(parent_directory(dir)).ok()?;
+        Some(parent.join(dir.file_name()?))
+    };
+    std::fs::canonicalize(dir)
+        .ok()
+        .or_else(to_come)
+        .unwrap_or_else(|| dir.to_path_buf())
 }
 
 /// The life of the collection directory `dir`: the one every handle and

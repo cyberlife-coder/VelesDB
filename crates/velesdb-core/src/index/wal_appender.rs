@@ -62,8 +62,7 @@ static REGISTRY: parking_lot::Mutex<BTreeMap<(PathBuf, WalKind), Arc<WalAppender
 /// those files takes — a collection at runtime and at its open, and the
 /// sparse persistence functions that take only a path — so what a fault
 /// left unsettled in a file is seen by all of them (module documentation).
-/// `dir` is canonicalized; one that cannot be (it is not there yet) is
-/// keyed as given.
+/// `dir` is canonicalized ([`dir_life::canonical`]).
 pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
     let dir = dir_life::canonical(dir);
     let mut registry = REGISTRY.lock();
@@ -109,8 +108,14 @@ pub(crate) fn forget_dir_after<T>(
     let lives = dir_life::registered(&dir);
     let ending: Vec<_> = lives.iter().map(|life| life.end()).collect();
     let done = step()?;
+    // In one step for [`appender_for`]: no new appender takes an ended life.
+    let mut registry = REGISTRY.lock();
     dir_life::forget(&lives);
-    REGISTRY.lock().retain(|(held, _), _| *held != dir);
+    // An appender is filed under the name its directory had.
+    registry.retain(|(held, _), appender| {
+        *held != dir && !lives.iter().any(|ended| appender.is_of(ended))
+    });
+    drop(registry);
     ending.into_iter().for_each(Ending::confirm);
     Ok(done)
 }
@@ -179,6 +184,10 @@ impl WalAppender {
             }),
             life: None,
         }
+    }
+
+    fn is_of(&self, life: &Arc<DirLife>) -> bool {
+        self.life.as_ref().is_some_and(|own| Arc::ptr_eq(own, life))
     }
 
     /// The appender of the WALs in the canonical directory `dir`, on the

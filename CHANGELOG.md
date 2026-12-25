@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and went on writing into the files after another `Database` was opened on
   the directory in the same process: two writers, each unaware of the other,
   whose rows were lost or changed at the next open. After: `Database::open`
-  ends the life of every collection it opens; every write through a handle
+  ends the life of every collection it opens, and a create that of one that
+  was in the same place, removed or moved since; every write through a handle
   kept from before is refused with `Error::CollectionDropped`
   (`VELES-040`), and its drop leaves the files as they are. Its reads go on,
   over files the new database changes: what it answers for a row written

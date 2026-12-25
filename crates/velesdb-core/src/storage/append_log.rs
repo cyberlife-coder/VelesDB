@@ -288,7 +288,15 @@ impl AppendLog {
     pub(super) fn close(&mut self) {
         let life = Arc::clone(&self.life);
         if let Some(_alive) = life.enter_to_close() {
-            if let Err(error) = self.settle().and_then(|()| self.writer.flush()) {
+            let settled = self.settle();
+            // One that cannot be settled still has what it accepted to write.
+            let to_write = if settled.is_ok() {
+                Ok(())
+            } else {
+                self.cut_back()
+            };
+            let written = to_write.and_then(|()| self.writer.flush());
+            if let Err(error) = settled.and(written) {
                 tracing::error!(
                     %error,
                     "{}: the next open may replay a refused write, or miss one that was not synced",

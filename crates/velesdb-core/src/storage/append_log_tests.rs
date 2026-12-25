@@ -210,3 +210,22 @@ fn a_log_closed_writes_what_it_holds() {
     assert_eq!(bytes(&path), b"held");
     assert_eq!(readers.accepted(), u64::MAX, "no store has it open");
 }
+
+/// A log that cannot be settled when it is closed keeps what it accepted, and
+/// nothing of what it refused.
+#[test]
+fn a_log_closed_unsettled_writes_what_it_accepted() {
+    let (_dir, path, mut log) = log();
+    log.append(b"held", Barrier::Held).expect("test: held");
+    {
+        let _faults = (
+            fault::fail_next_flush_after(LOG, 2),
+            fault::fail_next_truncate_sync(LOG),
+        );
+        log.append(b"refused", Barrier::Flushed)
+            .expect_err("test: refused");
+    }
+    let _fault = fault::fail_next_truncate_sync(LOG);
+    drop(log);
+    assert_eq!(bytes(&path), b"held");
+}

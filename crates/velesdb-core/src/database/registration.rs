@@ -174,7 +174,8 @@ impl<'a> Reservation<'a> {
     /// directory any more. The directory's entries are synced, and it is
     /// renamed onto the name in one step under the lock of the claims
     /// (`OpenDirs::move_claimed`): something that took the name's place in
-    /// the meantime is never replaced, unless an empty directory. The
+    /// the meantime is never replaced, unless an empty directory. The life of
+    /// what was there before ends with that step (`forget_dir_after`). The
     /// staging directory, empty, is removed, and the collection opened
     /// from its place.
     ///
@@ -196,7 +197,12 @@ impl<'a> Reservation<'a> {
         let built_in = staging.join(name);
         drop(built);
         crate::index::wal_appender::forget_dir(&built_in);
-        if let Err(error) = rename_onto(db, &mut claim, &built_in, &target) {
+        // A handle may be kept on a collection that was there, in a directory
+        // removed or moved since: it writes by the same paths.
+        let published = crate::index::wal_appender::forget_dir_after(&target, || {
+            rename_onto(db, &mut claim, &built_in, &target)
+        });
+        if let Err(error) = published {
             super::dir_moves::remove_or_log(&staging);
             return Err(if std::fs::symlink_metadata(&target).is_ok() {
                 Error::CollectionExists(name.to_string())

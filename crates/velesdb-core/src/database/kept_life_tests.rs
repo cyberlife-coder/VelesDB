@@ -78,3 +78,68 @@ fn a_kept_handle_dropped_cuts_nothing_off_the_logs() {
         assert_eq!(whole.count(), 10, "{log}");
     }
 }
+
+/// What became of the data directory a handle was kept from.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Was {
+    Removed,
+    /// Moved, and opened and closed where it is before another is made.
+    OpenedElsewhere,
+    /// Moved, and opened where it is beside the one made in its place.
+    OpenedBeside,
+}
+
+/// A database made where another was: its collection takes every write, and
+/// the handle kept from the other none, whatever became of the directory of
+/// that one.
+#[cfg(unix)]
+#[test]
+fn a_collection_made_in_the_place_of_another_is_its_own() {
+    for was in [Was::Removed, Was::OpenedElsewhere, Was::OpenedBeside] {
+        let root = tempfile::tempdir().expect("test: tempdir");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path(), &link).expect("test: link");
+        // By a link: the path of a directory to come is not its canonical one.
+        let [data, old] = ["data", "old"].map(|name| link.join(name));
+        let text = |id| Point::new(id, vec![1.0, 0.0], Some(serde_json::json!({"t": "blue"})));
+        let create = |db: &Database| {
+            db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
+                .expect("test: create");
+        };
+        let db = Database::open(&data).expect("test: database");
+        create(&db);
+        let kept = v(&db);
+        kept.upsert([text(1)]).expect("test: written");
+        drop(db);
+        if was == Was::Removed {
+            std::fs::remove_dir_all(&data).expect("test: removed");
+        } else {
+            std::fs::rename(&data, &old).expect("test: moved");
+        }
+        if was == Was::OpenedElsewhere {
+            drop(Database::open(&old).expect("test: opened elsewhere"));
+        }
+        let db = Database::open(&data).expect("test: another");
+        create(&db);
+        v(&db)
+            .upsert([text(10)])
+            .expect("the collection is its own");
+
+        let beside = (was == Was::OpenedBeside).then(|| Database::open(&old).expect("test: old"));
+
+        let refused = kept.upsert([text(2)]).expect_err("the files are another's");
+        assert!(
+            matches!(refused, Error::CollectionDropped(_)),
+            "{was:?}: {refused}"
+        );
+        kept.flush_full().expect_err("so is what a flush writes");
+        let written = v(&db).upsert([text(11)]);
+        written.unwrap_or_else(|error| panic!("{was:?}: {error}"));
+        drop((kept, beside, db));
+        let db = Database::open(&data).expect("test: reopen");
+        assert_eq!(ids(&v(&db)), [10, 11], "{was:?}");
+        let found = v(&db).text_search("blue", 9).expect("test: searched");
+        assert_eq!(found.len(), 2, "{was:?}");
+    }
+}

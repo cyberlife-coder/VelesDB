@@ -117,3 +117,22 @@ fn a_writer_kept_out_by_a_delete_does_not_hold_the_append_lock() {
             .expect("the life was given back");
     });
 }
+
+/// A directory that was renamed is forgotten with the appenders it had under
+/// its old name: what is in its place now has its own.
+#[cfg(unix)]
+#[test]
+fn a_directory_forgotten_under_a_new_name_drops_the_appenders_of_the_old() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let [was, is] = ["was", "is"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&was).expect("test: a directory");
+    let kept = appender_for(&was, WalKind::Edge);
+    std::fs::rename(&was, &is).expect("test: renamed");
+
+    forget_dir(&is);
+
+    kept.lock().alive().expect_err("forgotten");
+    std::fs::create_dir(&was).expect("test: another in its place");
+    let new = appender_for(&was, WalKind::Edge);
+    drop(new.lock().alive().expect("which takes writes"));
+}

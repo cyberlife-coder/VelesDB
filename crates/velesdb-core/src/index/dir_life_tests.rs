@@ -204,3 +204,37 @@ fn a_store_closes_beside_a_delete_and_not_behind_it() {
     closing.join().expect("test: closed");
     assert!(life.enter_to_close().is_none(), "ended");
 }
+
+/// Two directories that took each other's name: the life of the one of that
+/// name ends, and that of the one that had it.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_took_the_name_of_another_ends_both_lives() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let [one, two, aside] = ["one", "two", "aside"].map(|name| dir.path().join(name));
+    for made in [&one, &two] {
+        std::fs::create_dir(made).expect("test: a directory");
+    }
+    let lives = [&one, &two].map(|dir| life_for(dir));
+    for (from, to) in [(&one, &aside), (&two, &one), (&aside, &two)] {
+        std::fs::rename(from, to).expect("test: renamed");
+    }
+
+    crate::index::wal_appender::forget_dir(&one);
+
+    assert!(lives.iter().all(|life| !life.is_alive()));
+}
+
+/// A directory that is not there has the path it will have.
+#[cfg(unix)]
+#[test]
+fn a_directory_to_come_is_known_by_the_path_it_will_have() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).expect("test: link");
+    let to_come = canonical(&link.join("new"));
+
+    std::fs::create_dir(dir.path().join("new")).expect("test: made");
+
+    assert_eq!(to_come, canonical(&link.join("new")));
+}

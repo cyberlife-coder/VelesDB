@@ -102,7 +102,8 @@ pub(crate) fn sync_parent_directory(_final_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn parent_directory(path: &Path) -> &Path {
+/// The directory `path` is in, for a path with no directory too.
+pub(crate) fn parent_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
