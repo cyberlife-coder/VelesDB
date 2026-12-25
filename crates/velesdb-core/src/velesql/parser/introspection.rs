@@ -44,23 +44,25 @@ impl Parser {
         ))
     }
 
-    /// Parses an `EXPLAIN <query>` statement.
+    /// Parses an `EXPLAIN <read>` statement: the read is parsed by the
+    /// parser of the statement it is, so `EXPLAIN` plans exactly what the
+    /// engine runs.
     ///
     /// Grammar:
     /// ```text
-    /// EXPLAIN compound_query
+    /// EXPLAIN (match_query | select_edges_stmt | compound_query)
     /// ```
     pub(crate) fn parse_explain_stmt(
         pair: pest::iterators::Pair<Rule>,
     ) -> Result<Query, ParseError> {
-        let compound_pair = pair
-            .into_inner()
-            .find(|p| p.as_rule() == Rule::compound_query)
-            .ok_or_else(|| {
-                ParseError::syntax(0, "", "EXPLAIN requires a query (e.g. EXPLAIN SELECT ...)")
-            })?;
-
-        let inner_query = Self::parse_compound_query(compound_pair)?;
+        let read = pair.into_inner().next().ok_or_else(|| {
+            ParseError::syntax(0, "", "EXPLAIN requires a query (e.g. EXPLAIN SELECT ...)")
+        })?;
+        let inner_query = match read.as_rule() {
+            Rule::match_query => Self::parse_match_query(read)?,
+            Rule::select_edges_stmt => Self::parse_select_edges_stmt(read)?,
+            _ => Self::parse_compound_query(read)?,
+        };
 
         Ok(Query::new_introspection(IntrospectionStatement::Explain(
             Box::new(inner_query),

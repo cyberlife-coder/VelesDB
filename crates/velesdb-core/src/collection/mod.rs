@@ -21,6 +21,8 @@
 // The remaining collection submodules are storage/index-coupled and stay gated.
 pub mod query_cost;
 pub mod stats;
+// The traversal defaults the cost model reads; `graph` re-exports them.
+pub(crate) mod traversal_defaults;
 
 #[cfg(feature = "persistence")]
 pub mod auto_reindex;
@@ -44,6 +46,8 @@ mod graph_collection_query;
 mod metadata_collection;
 #[cfg(feature = "persistence")]
 pub(crate) mod order_by_advisor;
+#[cfg(feature = "persistence")]
+mod own_read;
 #[cfg(feature = "persistence")]
 pub(crate) mod payload_mirror;
 #[cfg(feature = "persistence")]
@@ -100,6 +104,8 @@ mod write_gate_tests;
 pub(crate) use self::core::replaced_files::is_replaced;
 #[cfg(feature = "persistence")]
 pub(crate) use self::core::replaced_files::sweep_temporaries;
+#[cfg(all(test, feature = "persistence"))]
+pub(crate) use self::core::write_hooks;
 #[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]

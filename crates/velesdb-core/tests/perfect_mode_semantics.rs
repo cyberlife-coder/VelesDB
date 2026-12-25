@@ -183,3 +183,33 @@ fn search_mode_perfect_survives_only_the_lossless_conversion() {
          This assertion documents the loss -- flip it only by removing the loss."
     );
 }
+
+/// `ef_search` wins over `mode`, in the executor and in the `WITH` reader
+/// alike: `mode = 'perfect', ef_search = 64` walks the graph at ef 64, so the
+/// perfect cap does not refuse it and its `rerank` runs, while `mode =
+/// 'perfect'` alone is the capped exhaustive scan. Before one function
+/// answered both, the reader refused the `rerank` the executor would have
+/// applied.
+#[test]
+fn an_ef_search_beside_a_perfect_mode_runs_the_graph_walk_with_its_rerank() {
+    let dir = tempfile::TempDir::new().expect("test: tempdir");
+    let collection = collection_with_cap(&dir, CAP);
+    let params =
+        std::collections::HashMap::from([("v".to_string(), serde_json::json!(vec![7.0_f32; DIM]))]);
+    let near = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5";
+    let capped = format!("{near} WITH (mode = 'perfect')");
+    let refused = collection
+        .execute_query_str(&capped, &params)
+        .expect_err("perfect alone is the capped exhaustive scan");
+    assert!(
+        refused.to_string().contains("max_perfect_mode_vectors"),
+        "{refused}"
+    );
+    for rerank in [true, false] {
+        let sql = format!("{near} WITH (mode = 'perfect', ef_search = 64, rerank = {rerank})");
+        let rows = collection
+            .execute_query_str(&sql, &params)
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(rows.len(), 5, "{sql}");
+    }
+}

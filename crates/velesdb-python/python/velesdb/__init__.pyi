@@ -1087,7 +1087,18 @@ class Collection:
     def query(self, query_str: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """Execute a read-only VelesQL query against this collection.
 
-        A SELECT's ``FROM`` is rewritten to this collection. An aggregate
+        The statement reads this collection, whatever its ``FROM`` names:
+        the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+        ``EXCEPT`` operand written with the same name (which stays usable as
+        an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+        subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+        (whatever a ``_collection`` key in ``params`` says) and the statement
+        an ``EXPLAIN`` carries. A statement that reads any other collection
+        (:meth:`ParsedStatement.read_collections`) — a ``JOIN``, a scalar
+        subquery, an operand or a MATCH ``@collection`` naming it — is
+        refused with ``VelesQLError``; run it through
+        :meth:`Database.execute_query`. ``SHOW`` / ``DESCRIBE`` run as
+        written. An aggregate
         (``COUNT``, ``SUM``, ``AVG``, ``MIN``, ``MAX``, or a ``GROUP BY``)
         returns its rows: one dict of its values without ``GROUP BY``, one
         per group with it.
@@ -1136,13 +1147,27 @@ class Collection:
         """
         ...
 
-    def explain(self, query_str: str) -> Dict[str, Any]:
-        """Return execution plan for a VelesQL query.
+    def explain(
+        self, query_str: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Return the execution plan of a read on this collection (EXPLAIN).
 
-        The plan is calibrated with this collection's indexed fields and
-        statistics: a SELECT whose WHERE targets an indexed field shows an
-        ``IndexLookup`` node and a MATCH reports a real traversal strategy.
-        Raises ``ValueError`` for a semantically invalid query.
+        The statement is retargeted onto this collection and planned by
+        :meth:`Database.explain`, so the two return the same dict for the
+        same retargeted statement: the plan is calibrated with this
+        collection's indexed fields and statistics (a SELECT whose WHERE
+        targets an indexed field shows an ``IndexLookup`` node) and goes
+        through the same plan cache. ``params`` are accepted for parity with
+        :meth:`Database.explain`; a plan binds none of them.
+
+        Returns:
+            Dict with keys ``tree``, ``estimated_cost_ms``,
+            ``filter_strategy``, ``index_used``, ``cache_hit``,
+            ``plan_reuse_count``.
+
+        Raises:
+            ValueError: For a statement this handle refuses (a write, a read
+                of another collection) or a semantically invalid one.
         """
         ...
 
@@ -1710,8 +1735,12 @@ class Database:
         """Explain a VelesQL statement at database scope (plan only, no
         execution), through the same gate and plan cache as ``execute_query``.
 
-        Unlike :meth:`Collection.explain`, JOIN targets and cross-collection
-        MATCH resolve from the database registry.
+        :meth:`Collection.explain` is this method on the statement retargeted
+        onto its collection: both resolve a JOIN's other side and a MATCH's
+        ``@collection`` from the database registry, and both plans carry the
+        cache fields. A write, ``SHOW`` or ``DESCRIBE`` is refused (it has no
+        read plan), and so is a read naming a collection that does not exist
+        anywhere in it, a subquery included (``VELES-002``).
 
         Returns:
             Dict with keys ``tree``, ``estimated_cost_ms``,
@@ -1840,14 +1869,32 @@ class ParsedStatement:
     def has_vector_search(self) -> bool: ...
     def has_order_by(self) -> bool: ...
     def has_group_by(self) -> bool: ...
+    def is_aggregation(self) -> bool:
+        """Whether the statement is an aggregation (aggregate functions or
+        ``GROUP BY``; a vector ``GROUP BY`` over ``NEAR`` is not): the
+        engine's verdict ``Database.execute_query`` refuses one by."""
+        ...
     def has_distinct(self) -> bool: ...
     def has_joins(self) -> bool: ...
     def has_fusion(self) -> bool: ...
     def has_having(self) -> bool: ...
     def is_ddl(self) -> bool: ...
-    def is_dml(self) -> bool: ...
+    def is_dml(self) -> bool:
+        """Whether the statement is a DML write; ``SELECT EDGES`` reads."""
+        ...
+    def is_select_edges(self) -> bool:
+        """Whether the statement is ``SELECT EDGES``, a read."""
+        ...
     def is_delete(self) -> bool: ...
     def is_insert_edge(self) -> bool: ...
+    def read_collections(self) -> List[str]:
+        """Every collection the statement reads rows from, on the engine's
+        own parse: ``FROM``, compound operands, ``JOIN`` tables, scalar
+        subqueries in any clause, MATCH ``@collection`` annotations,
+        ``SELECT EDGES``, ``DESCRIBE``, and the target of an ``UPDATE``, a
+        ``DELETE`` or a ``DELETE EDGE``, which selects what it writes; in
+        order of first appearance, each once."""
+        ...
     @property
     def join_count(self) -> int: ...
 
@@ -1870,7 +1917,8 @@ class StreamingConfig:
     """Configuration for streaming BFS/DFS traversal.
 
     Args:
-        max_depth: Maximum traversal depth (default: 3)
+        max_depth: Maximum traversal depth (default: core's
+            ``DEFAULT_MAX_DEPTH``, 3)
         max_visited: The result cap when ``limit`` is unset (default: 10000).
             For ``traverse_bfs_streaming`` it is also the size of the visited
             set core tracks before it deduplicates on its parent map alone;
@@ -1889,7 +1937,7 @@ class StreamingConfig:
 
     def __init__(
         self,
-        max_depth: int = 3,
+        max_depth: Optional[int] = None,
         max_visited: int = 10000,
         relationship_types: Optional[List[str]] = None,
         limit: Optional[int] = None,
@@ -1997,8 +2045,21 @@ class GraphStore:
     def get_outgoing_by_label(self, node_id: int, label: str) -> List[GraphEdgeDict]: ...
 
     def traverse_bfs_streaming(
-        self, start_node: int, config: StreamingConfig
-    ) -> List[TraversalResult]: ...
+        self,
+        source: int,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
+        relationship_types: Optional[List[str]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> List[TraversalResult]:
+        """Run a forward BFS from ``source``.
+
+        Same calling form as :meth:`traverse_bfs`: a ``StreamingConfig``, or
+        the keyword options.
+        """
+        ...
 
     def get_incoming_by_label(self, node_id: int, label: str) -> List[GraphEdgeDict]: ...
     def get_edge(self, edge_id: int) -> Optional[GraphEdgeDict]:
@@ -2014,15 +2075,22 @@ class GraphStore:
 
     def traverse_bfs(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10000,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         relationship_types: Optional[List[str]] = None,
         direction: str = "forward",
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResult]:
-        """Run a BFS traversal from ``source`` (keyword-only arguments).
+        """Run a BFS traversal from ``source``.
+
+        The three traversals share one calling form: pass a
+        ``StreamingConfig`` as ``config``, or the keyword options
+        ``max_depth``, ``limit``, ``relationship_types`` and ``timeout_ms``
+        (an option left out takes ``StreamingConfig``'s default: depth 3,
+        10000 results). Passing both raises ``TypeError``.
 
         ``direction`` is ``"forward"`` (outgoing edges, default),
         ``"reverse"`` (incoming) or ``"both"``; ``timeout_ms`` is a
@@ -2032,14 +2100,15 @@ class GraphStore:
 
     def traverse_dfs(
         self,
-        *,
         source: int,
-        max_depth: int = 3,
-        limit: int = 10000,
+        config: Optional[StreamingConfig] = None,
+        *,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         relationship_types: Optional[List[str]] = None,
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResult]:
-        """Run core's DFS from ``source`` (keyword-only arguments).
+        """Run core's DFS from ``source``, in :meth:`traverse_bfs`'s calling form.
 
         One result per node reached, in depth-first order, describing the
         edge that reached it; ``limit`` caps the results, as for
@@ -2257,8 +2326,8 @@ class _GraphCollectionMembers:
     def traverse_bfs(
         self,
         source_id: int,
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2266,7 +2335,11 @@ class _GraphCollectionMembers:
     ) -> List[TraversalResultDict]:
         """Perform BFS traversal from a source node.
 
-        ``min_depth`` is the minimum hop count included (default: 1);
+        ``max_depth`` is the maximum traversal depth (default: core's
+        ``DEFAULT_MAX_DEPTH``, 3), ``limit`` the maximum results returned
+        (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100), ``min_depth`` the
+        minimum hop count included (default: core's
+        ``TraversalConfig::default``, 1);
         ``timeout_ms`` is a wall-clock budget after which the partial result
         accumulated so far is returned (default: none).
         """
@@ -2275,8 +2348,8 @@ class _GraphCollectionMembers:
     def traverse_dfs(
         self,
         source_id: int,
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2290,8 +2363,8 @@ class _GraphCollectionMembers:
     def traverse_bfs_parallel(
         self,
         source_ids: List[int],
-        max_depth: Optional[int] = 3,
-        limit: Optional[int] = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
         rel_types: Optional[List[str]] = None,
         relationship_types: Optional[List[str]] = None,
         min_depth: Optional[int] = None,
@@ -2301,11 +2374,11 @@ class _GraphCollectionMembers:
 
         Args:
             source_ids: List of starting node IDs
-            max_depth: Maximum traversal depth (default: 3)
-            limit: Maximum results to return (default: 100)
+            max_depth: Maximum traversal depth (default: core's ``DEFAULT_MAX_DEPTH``, 3)
+            limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
             rel_types: Optional relationship type filter
             relationship_types: Alias for rel_types
-            min_depth: Minimum hops included (default: 1)
+            min_depth: Minimum hops included (default: core's ``TraversalConfig::default``, 1)
             timeout_ms: Wall-clock budget in milliseconds (default: none)
         """
         ...
@@ -2336,11 +2409,18 @@ class _GraphCollectionMembers:
     ) -> List[SearchResultDict]:
         """Execute a VelesQL query (SELECT or MATCH).
 
-        The statement always runs on this collection: its ``FROM`` is
-        rewritten to this collection's name, and a ``_collection`` key in
-        ``params`` (which picks a bare MATCH's target in
-        ``Database.execute_query``) does not retarget it. A MATCH node
-        annotated ``@collection`` reads its properties from that collection.
+        The statement reads this collection, whatever its ``FROM`` names:
+        the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+        ``EXCEPT`` operand written with the same name (which stays usable as
+        an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+        subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+        (whatever a ``_collection`` key in ``params`` says) and the statement
+        an ``EXPLAIN`` carries. A statement that reads any other collection
+        (:meth:`ParsedStatement.read_collections`) — a ``JOIN``, a scalar
+        subquery, an operand or a MATCH ``@collection`` naming it — is
+        refused with ``VelesQLError``; run it through
+        :meth:`Database.execute_query`. ``SHOW`` / ``DESCRIBE`` run as
+        written.
 
         Args:
             query_str: VelesQL query string
@@ -2388,17 +2468,27 @@ class _GraphCollectionMembers:
         """
         ...
 
-    def explain(self, query_str: str) -> Dict[str, Any]:
+    def explain(
+        self, query_str: str, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """Return query execution plan (EXPLAIN).
 
-        MATCH queries report a real traversal strategy; a semantically
-        invalid query raises ``ValueError``.
+        The statement is retargeted onto this graph collection and planned
+        by :meth:`Database.explain`; MATCH queries report a real traversal
+        strategy. ``params`` are accepted for parity; a plan binds none.
 
         Args:
             query_str: VelesQL query string
+            params: Optional query parameters.
 
         Returns:
-            Dict with tree, estimated_cost_ms, filter_strategy, index_used
+            Dict with keys ``tree``, ``estimated_cost_ms``,
+            ``filter_strategy``, ``index_used``, ``cache_hit``,
+            ``plan_reuse_count``.
+
+        Raises:
+            ValueError: For a statement this handle refuses or a
+                semantically invalid one.
         """
         ...
 
@@ -2667,8 +2757,8 @@ class GraphCollection(_GraphCollectionMembers):
     def bfs(
         self,
         start_id: int,
-        max_depth: int = 3,
-        limit: int = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Compatibility alias for :meth:`traverse_bfs`."""
         ...
@@ -2676,8 +2766,8 @@ class GraphCollection(_GraphCollectionMembers):
     def dfs(
         self,
         start_id: int,
-        max_depth: int = 3,
-        limit: int = 100,
+        max_depth: Optional[int] = None,
+        limit: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Compatibility alias for :meth:`traverse_dfs`."""
         ...

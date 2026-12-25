@@ -84,3 +84,25 @@ crates/velesdb-core/src/velesql/error.rs fn missing_parameter
 # `Collection::get` moved, unchanged, beside the other reads of a collection's
 # rows (velesdb-core/src/collection/core/row_reads.rs).
 crates/velesdb-core/src/collection/core/crud_read_delete.rs fn get
+# A second, private quantizer no command, flag or pipeline step called, and
+# whose bytes were not the ones `velesdb-core` stores (the SQ8 helper dropped
+# the min/max the values decode with). Removed rather than documented as a
+# storage format; quantized storage is `destination.storage_mode`.
+crates/velesdb-migrate/src/transform.rs fn quantize_binary
+crates/velesdb-migrate/src/transform.rs fn quantize_sq8
+# A unit-length helper no command, flag or pipeline step called: the engine
+# normalises where the metric needs it (cosine), so the migrator does not.
+crates/velesdb-migrate/src/transform.rs fn normalize_vector
+# Moved to velesdb-core/src/collection/traversal_defaults.rs, which compiles
+# without `persistence` so the cost model can read it, and re-exported from
+# graph::traversal by `pub use`: the public path is unchanged, not a removal.
+crates/velesdb-core/src/collection/graph/traversal.rs const DEFAULT_MAX_DEPTH
+# Moved to velesdb-core/src/velesql/pushdown.rs, which compiles without
+# `persistence` so `velesql::ensure_runnable` can read how a JOIN's WHERE
+# splits, and re-exported from collection/search/query/pushdown.rs by
+# `pub use`: the public path is unchanged, not a removal.
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn extract_join_tables
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn has_pushdown
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn new
+crates/velesdb-core/src/collection/search/query/pushdown.rs fn total_conditions
+crates/velesdb-core/src/collection/search/query/pushdown.rs struct PushdownAnalysis

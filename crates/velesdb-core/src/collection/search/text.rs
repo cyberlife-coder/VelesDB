@@ -45,14 +45,17 @@ pub(super) fn anchored_depth(k: usize) -> usize {
 /// it is among the best `depth` rows of a branch that hold both; the text
 /// branch walks every BM25 candidate for them (`Collection::ranked_rows`),
 /// and the vector branch is the filtered or anchored vector search, whose
-/// own candidate bounds apply ([`Collection::search_with_filter`],
-/// [`Collection::search_near_within_anchors`]).
+/// own candidate bounds apply ([`Collection::search_with_filter_and_opts`],
+/// [`Collection::search_near_within_anchors`]). The vector branch reads the
+/// index as `opts` say: a statement's `WITH (mode, quality, ef_search,
+/// rerank)` applies to it as to a `NEAR` alone (`index_read.rs`).
 pub(super) struct HybridQuery<'a> {
     pub(super) vector: &'a [f32],
     pub(super) text: &'a str,
     pub(super) depth: usize,
     pub(super) filter: Option<&'a crate::filter::Filter>,
     pub(super) anchors: Option<&'a HashSet<u64>>,
+    pub(super) opts: &'a crate::collection::search::query::QuerySearchOptions,
 }
 
 /// Attaches RRF component scores to a `SearchResult` from the component map.
@@ -215,12 +218,14 @@ impl Collection {
         vector_weight: Option<f32>,
         rrf_k: Option<u32>,
     ) -> Result<Vec<SearchResult>> {
+        let opts = crate::collection::search::query::QuerySearchOptions::default();
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
             depth: rrf_depth(k),
             filter: None,
             anchors: None,
+            opts: &opts,
         };
         self.hybrid_rrf(&query, k, vector_weight, rrf_k)
     }
@@ -279,7 +284,7 @@ impl Collection {
     /// nearest vectors and the best BM25 hits among the vector rows. Each
     /// branch admits only the rows the filter matches, among the anchors
     /// when there are — the anchored or filtered vector search
-    /// ([`Self::search_near_within_anchors`], [`Self::search_with_filter`])
+    /// ([`Self::search_near_within_anchors`], [`Self::search_with_filter_and_opts`])
     /// and the BM25 walk admitting by both ([`Self::bm25_rows_where`]) — so
     /// the filter and the anchors decide which rows are fused, not which of
     /// the fused rows are kept. `metric` is the collection's, checked against
@@ -293,44 +298,7 @@ impl Collection {
         query: &HybridQuery<'_>,
         metric: crate::DistanceMetric,
     ) -> Result<HybridStreams> {
-        let as_scored = |results: Vec<SearchResult>| {
-            results
-                .into_iter()
-                .map(|r| crate::scored_result::ScoredResult::new(r.point.id, r.score))
-                .collect()
-        };
-        let vector_scored = match (query.anchors, query.filter) {
-            (Some(anchors), filter) => as_scored(self.search_near_within_anchors(
-                query.vector,
-                anchors,
-                filter,
-                query.depth,
-            )?),
-            (None, Some(filter)) => {
-                as_scored(self.search_with_filter(query.vector, query.depth, filter)?)
-            }
-            // `search_with_quality`, not `search`: the latter pins
-            // `Balanced` and so ignores the configured `[search]` quality
-            // (#2430). The nearest live rows: an expired one takes no place.
-            (None, None) => as_scored(self.nearest_live(
-                &super::live::Nearest::rows(query.vector, metric, query.depth),
-                |asked| {
-                    self.search_merging_pending(
-                        query.vector,
-                        asked,
-                        metric,
-                        PendingRestriction::NONE,
-                        |n| {
-                            self.storage.index.search_with_quality(
-                                query.vector,
-                                n,
-                                self.runtime_search_quality(),
-                            )
-                        },
-                    )
-                },
-            )?),
-        };
+        let vector_scored = self.hybrid_vector_branch(query, metric)?;
         let text_scored = self.bm25_rows_where(
             query.text,
             query.depth,
@@ -339,6 +307,50 @@ impl Collection {
             query.filter,
         );
         Ok((vector_scored, text_scored))
+    }
+
+    /// The vector branch of [`Self::hybrid_streams`]: the anchored search,
+    /// the filtered one, or the index read the options resolve to.
+    fn hybrid_vector_branch(
+        &self,
+        query: &HybridQuery<'_>,
+        metric: crate::DistanceMetric,
+    ) -> Result<Vec<crate::scored_result::ScoredResult>> {
+        let results = match (query.anchors, query.filter) {
+            (Some(anchors), filter) => self.search_near_within_anchors(
+                query.vector,
+                anchors,
+                filter,
+                query.depth,
+                query.opts,
+            )?,
+            (None, Some(filter)) => {
+                self.search_with_filter_and_opts(query.vector, query.depth, filter, query.opts)?
+            }
+            // The index read the options resolve to, not `search`: the latter
+            // pins `Balanced` and so ignores the configured `[search]`
+            // quality (#2430). The nearest live rows: an expired one takes
+            // no place.
+            (None, None) => {
+                let read = self.index_read(query.opts)?;
+                self.nearest_live(
+                    &super::live::Nearest::rows(query.vector, metric, query.depth),
+                    |asked| {
+                        self.search_merging_pending(
+                            query.vector,
+                            asked,
+                            metric,
+                            PendingRestriction::NONE,
+                            |n| read.nearest(&self.storage.index, query.vector, n, None),
+                        )
+                    },
+                )?
+            }
+        };
+        Ok(results
+            .into_iter()
+            .map(|r| crate::scored_result::ScoredResult::new(r.point.id, r.score))
+            .collect())
     }
 
     /// Computes RRF fused scores and per-component score breakdowns.
@@ -446,12 +458,14 @@ impl Collection {
         filter: &crate::filter::Filter,
         rrf_k: Option<u32>,
     ) -> Result<Vec<SearchResult>> {
+        let opts = crate::collection::search::query::QuerySearchOptions::default();
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
             depth: rrf_depth(k),
             filter: Some(filter),
             anchors: None,
+            opts: &opts,
         };
         self.hybrid_rrf(&query, k, vector_weight, rrf_k)
     }

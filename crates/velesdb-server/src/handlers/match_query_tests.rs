@@ -111,8 +111,11 @@ fn test_match_handler_applies_return_order_by() {
         .collect();
     coll.upsert(points).expect("upsert Person nodes");
 
-    let clause = parse_match_clause("MATCH (n:Person) RETURN n ORDER BY n.age DESC LIMIT 10")
-        .expect("parse MATCH clause");
+    let clause = parse_match_clause(
+        "MATCH (n:Person) RETURN n ORDER BY n.age DESC LIMIT 10",
+        "people",
+    )
+    .expect("parse MATCH clause");
     let results = db
         .match_query("people", &clause, &HashMap::new(), None)
         .expect("match_query");
@@ -126,4 +129,20 @@ fn test_match_handler_applies_return_order_by() {
         vec![3, 5, 1, 4, 2],
         "/match must honor RETURN ORDER BY n.age DESC (ages 50,40,30,20,10)"
     );
+}
+
+/// The route names its collection: a pattern node annotated with another
+/// collection is refused (`VELES-010`) as every collection handle refuses
+/// it, and one annotated with the route's own collection runs.
+#[test]
+fn test_match_route_reads_its_own_collection_only() {
+    for query in [
+        "MATCH (a@other) RETURN a LIMIT 3",
+        "MATCH (a:Person)-[:KNOWS]->(b@other) RETURN b",
+    ] {
+        let error = parse_match_clause(query, "people").expect_err(query);
+        assert_eq!(error.code(), "VELES-010", "{query}: {error}");
+        assert!(error.to_string().contains("'other'"), "{query}: {error}");
+    }
+    parse_match_clause("MATCH (a@people) RETURN a", "people").expect("its own collection");
 }

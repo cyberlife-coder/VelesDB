@@ -18,8 +18,8 @@
 //! - `Collection::search`                    — vector branch (no metadata_only)
 //! - `Collection::search_with_ef`            — prologue+epilogue via ef bracket
 //! - `Collection::search_with_quality`       — prologue+epilogue via explicit quality
-//! - `Collection::search_with_opts{force_rerank=Some(true)}`  → `search_with_forced_rerank`
-//! - `Collection::search_with_opts{force_rerank=Some(false)}` → `search_with_quality_no_rerank`
+//! - `Collection::search_with_opts{force_rerank=Some(true)}`  → `IndexRead::nearest`, forced rerank
+//! - `Collection::search_with_opts{force_rerank=Some(false)}` → `IndexRead::nearest`, HNSW only
 
 use crate::collection::search::query::QuerySearchOptions;
 use crate::{collection::Collection, distance::DistanceMetric, point::Point};

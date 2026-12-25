@@ -1,6 +1,7 @@
 //! Tests for `pushdown` module - Filter pushdown analysis.
 
-use super::pushdown::*;
+use super::*;
+use crate::collection::search::query::pushdown::analyze_for_pushdown;
 use crate::velesql::{
     ColumnRef, CompareOp, Comparison, Condition, JoinClause, JoinCondition, Value,
 };
@@ -145,9 +146,8 @@ fn test_extract_join_tables() {
 
     let tables = extract_join_tables(&joins);
 
-    assert!(tables.contains("prices"));
-    assert!(tables.contains("pr"));
-    assert_eq!(tables.len(), 2);
+    // The alias alone: `prices` may be the name of an earlier side.
+    assert_eq!(tables, HashSet::from(["pr".to_string()]));
 }
 
 #[test]

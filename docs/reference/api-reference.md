@@ -102,7 +102,8 @@ List all collections.
 
 ### POST /collections
 
-Create a new collection.
+Create a new collection. A name already taken is refused with `409` and
+`VELES-001` (`CollectionExists`); nothing is replaced.
 
 **Request Body:**
 
@@ -1098,6 +1099,14 @@ Set `"analyze": true` to execute the query and add `actual_time_ms`,
 
 ## Graph API
 
+Every operation below runs on a graph collection (one created with
+`collection_type = "graph"`). A missing collection answers `404` with
+`VELES-002`; a collection of that name that is not a graph collection answers
+`409`. The two operations that add edges answer `409` for an edge id already
+stored as well (`VELES-019`, `EdgeExists`). The OpenAPI document declares
+both once, as the shared responses `NotAGraphCollection` and
+`GraphEdgeConflict`, and its base path is `/v1`.
+
 ### GET /collections/:name/graph/nodes
 
 List node IDs present in a graph collection.
@@ -1355,7 +1364,7 @@ Create a property index on a vector collection.
 ### DELETE /collections/:name/indexes/:label/:property
 
 Delete a property index. Returns `200` on success, `404` when the index or
-collection does not exist.
+collection does not exist, or the collection is not a vector collection.
 
 ---
 

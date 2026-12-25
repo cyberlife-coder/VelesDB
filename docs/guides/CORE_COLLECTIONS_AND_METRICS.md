@@ -84,6 +84,12 @@ so a `match` on it needs a wildcard arm. `execute_query_str` and
 gate is consulted by `Database::execute_query` and
 `Database::execute_aggregate`, not here (see
 [Core: operations API](./CORE_OPERATIONS_API.md#control-plane-observer)).
+`execute_query` / `execute_query_str` read the collection's own rows only:
+a statement that reads another collection (a `JOIN`, a compound operand, a
+MATCH `@collection`, a `DESCRIBE`), `SHOW COLLECTIONS`, a subquery or an
+aggregation is refused with `VELES-010` naming the entry point to run it
+through — `Database::execute_query`, or `execute_aggregate` for an
+aggregation.
 
 ## Distance metrics
 

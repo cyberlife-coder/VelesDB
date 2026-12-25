@@ -40,19 +40,19 @@
 //! Rejected statements surface a descriptive error mentioning the unsupported
 //! feature so JavaScript callers can react without parsing the SQL themselves.
 //!
-//! Semantic validation is core's: every statement goes through the same
-//! [`QueryValidator`] that `Database::execute_query` runs, so a query core
-//! refuses is refused here too rather than answered with a result core never
-//! produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
+//! What the statement alone decides is core's: every statement is asked
+//! [`ensure_runnable`](velesdb_core::velesql::ensure_runnable), as
+//! `Database::execute_query` asks it, so a query core refuses is refused here
+//! too rather than answered with a result core never produces (`rejected_cases` in `conformance/velesql_executor_cases.json`).
 
-use velesdb_core::velesql::{DmlStatement, Parser, Query, QueryValidator};
+use velesdb_core::velesql::{DmlStatement, Parser, Query};
 
 use crate::database::DatabaseInner;
 use crate::exec_error::ExecError;
 use crate::velesql_result::{classify_query, QueryResult, QueryResultRow};
 use crate::velesql_value::{parse_params, Params};
 use crate::{
-    velesql_admin, velesql_ddl, velesql_delete, velesql_graph, velesql_insert,
+    velesql_admin, velesql_admission, velesql_ddl, velesql_delete, velesql_graph, velesql_insert,
     velesql_introspection, velesql_select, velesql_setops, velesql_update,
 };
 
@@ -68,12 +68,12 @@ pub(crate) fn execute(
 ) -> Result<QueryResult, ExecError> {
     let parsed = Parser::parse(sql).map_err(velesdb_core::Error::from)?;
     let params = parse_params(params_json)?;
-
-    QueryValidator::validate(&parsed).map_err(velesdb_core::Error::from)?;
-    reject_unsupported_top_level(&parsed)?;
+    velesql_admission::admit(db, &parsed, &params)?;
 
     let kind = classify_query(&parsed);
-    match dispatch(db, &parsed, &params)? {
+    // Admitted as written; its names are read once, for every clause below.
+    let resolved = velesdb_core::velesql::resolve_names(&parsed);
+    match dispatch(db, &resolved, &params)? {
         DispatchOutcome::Rows(rows) => Ok(QueryResult::from_parts(kind, rows)),
         // Finding F13: DML paths carry a count without placeholder rows,
         // saving O(n) allocations per mutation.
@@ -151,16 +151,6 @@ fn mutate(db: &mut DatabaseInner, dml: &DmlStatement, params: &Params) -> Result
             "Unsupported DML variant in WASM: {dml:?}"
         ))),
     }
-}
-
-/// Rejects top-level features that the executor cannot handle yet.
-fn reject_unsupported_top_level(query: &Query) -> Result<(), ExecError> {
-    if query.is_train() {
-        return Err(ExecError::refused(
-            "TRAIN QUANTIZER requires the persistence feature; not available in WASM",
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@
 //! `Balanced`.
 //!
 //! The branch only runs above `ANCHORED_EXACT_SCORE_MAX` anchors through
-//! `search_near_with_anchor_ids`, so these tests call `search_anchors_bitmap`
-//! directly instead of building a graph of that size.
+//! `search_near_with_anchor_ids`, so these tests read the anchor bitmap directly
+//! ([`read_anchors`]) instead of building a graph of that size.
 //!
 //! A sparse anchor set is what makes `ef_search` observable on a small
 //! corpus: the index keeps only the candidates that fall in the bitmap, so a
@@ -25,10 +25,13 @@ const DIM: usize = 32;
 const POINTS: u64 = 4_000;
 /// One id in `ANCHOR_STRIDE` is an anchor.
 const ANCHOR_STRIDE: u64 = 10;
+/// A dense anchor set (one id in two): a narrow beam still fills `K` from
+/// it, with other anchors than a wide one finds.
+const DENSE_STRIDE: u64 = 2;
 const K: usize = 10;
 /// The smallest `ef_search` a `[search]` section accepts.
 const LOW_EF: usize = 16;
-const QUERIES: u64 = 8;
+const QUERIES: u64 = 16;
 
 /// Deterministic pseudo-random coordinates: a fixture that changes between runs
 /// would make a recall-sensitive assertion flap.
@@ -46,12 +49,17 @@ fn vector(seed: u64) -> Vec<f32> {
 }
 
 fn fixture() -> (tempfile::TempDir, Collection, HashSet<u64>) {
+    strided_fixture(ANCHOR_STRIDE)
+}
+
+/// The corpus, one id in `stride` an anchor.
+fn strided_fixture(stride: u64) -> (tempfile::TempDir, Collection, HashSet<u64>) {
     let (dir, collection) = setup_collection(DIM);
     let points: Vec<Point> = (0..POINTS)
         .map(|id| Point::new(id, vector(id), None))
         .collect();
     collection.upsert(points).expect("test: upsert");
-    let anchors = (0..POINTS).filter(|id| id % ANCHOR_STRIDE == 0).collect();
+    let anchors = (0..POINTS).filter(|id| id.is_multiple_of(stride)).collect();
     (dir, collection, anchors)
 }
 
@@ -59,12 +67,22 @@ fn queries() -> Vec<Vec<f32>> {
     (0..QUERIES).map(|i| vector(POINTS + 1 + i)).collect()
 }
 
+/// The ids the bitmap branch returns for `query`, best first.
+fn read_anchors(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) -> Vec<u64> {
+    let read = collection
+        .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+        .expect("test: index read");
+    let bitmap = collection.anchor_bitmap(anchors, None);
+    let want = super::Nearest::rows(query, DistanceMetric::Cosine, K);
+    let hits: Vec<crate::SearchResult> = collection
+        .read_anchor_bitmap(want, &bitmap, None, read)
+        .expect("test: read the anchor bitmap");
+    hits.iter().map(|hit| hit.point.id).collect()
+}
+
 /// What the bitmap branch returns for `query`, as a sorted id list.
 fn anchored_ids(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) -> Vec<u64> {
-    let results = collection
-        .search_anchors_bitmap(query, anchors, None, K, DistanceMetric::Cosine)
-        .expect("test: search_anchors_bitmap");
-    let mut ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
+    let mut ids = read_anchors(collection, query, anchors);
     ids.sort_unstable();
     ids
 }
@@ -91,40 +109,58 @@ fn index_ids(
     ids
 }
 
-/// With `[search] ef_search` set, the bitmap branch answers as the index does
-/// at that quality.
-///
-/// The control comes first: unless `LOW_EF` and `Balanced` disagree for some
-/// query on this fixture, the assertion below cannot tell a branch that reads
-/// the configuration from one that ignores it.
+/// With `[search] ef_search` set, the bitmap branch reads the index at that
+/// quality: a full answer of the index at it is the branch's answer. A
+/// narrow beam over a sparse anchor set leaves fewer than `K` anchors, and
+/// that short answer used to be the branch's too — 3 rows for `K = 10` with
+/// 400 anchors to choose from; the read now asks again and scans exactly,
+/// so it returns `K` anchors whatever the beam found. Over a dense anchor
+/// set the narrow beam fills `K` with other anchors than `Balanced` finds:
+/// the second control keeps the first assertion a pin, so a branch reading
+/// a hard-coded `Balanced` fails it.
 #[test]
 fn test_anchor_bitmap_search_follows_the_configured_search_quality() {
-    let (_dir, collection, anchors) = fixture();
-    let low = SearchQuality::Custom(LOW_EF);
-    let queries = queries();
-
-    let disagreeing = queries
-        .iter()
-        .filter(|q| {
-            index_ids(&collection, q, &anchors, low)
-                != index_ids(&collection, q, &anchors, SearchQuality::Balanced)
-        })
-        .count();
-    assert!(
-        disagreeing > 0,
-        "CONTROL: ef_search={LOW_EF} and Balanced must answer differently for at least one of \
-         {QUERIES} queries, or the assertion below is vacuous"
-    );
-
-    collection.set_runtime_search_quality(low);
-    for (qi, query) in queries.iter().enumerate() {
-        assert_eq!(
-            anchored_ids(&collection, query, &anchors),
-            index_ids(&collection, query, &anchors, low),
-            "the bitmap branch must use the configured [search] quality, not a hard-coded \
-             Balanced (query {qi})"
-        );
+    let (mut short, mut pinned) = (0, 0);
+    for stride in [ANCHOR_STRIDE, DENSE_STRIDE] {
+        let (_dir, collection, anchors) = strided_fixture(stride);
+        let low = SearchQuality::Custom(LOW_EF);
+        collection.set_runtime_search_quality(low);
+        let read = collection
+            .index_read(&crate::collection::search::query::QuerySearchOptions::default())
+            .expect("test: index read");
+        assert_eq!(read.quality(), low, "the configured [search] quality");
+        for (qi, query) in queries().iter().enumerate() {
+            let index = index_ids(&collection, query, &anchors, low);
+            let branch = anchored_ids(&collection, query, &anchors);
+            if index.len() < K {
+                short += 1;
+                assert_eq!(
+                    branch.len(),
+                    K,
+                    "a short answer settled the read (query {qi})"
+                );
+                assert!(branch.iter().all(|id| anchors.contains(id)), "query {qi}");
+                continue;
+            }
+            if index != index_ids(&collection, query, &anchors, SearchQuality::Balanced) {
+                pinned += 1;
+            }
+            assert_eq!(
+                branch, index,
+                "a full answer at the configured quality (query {qi})"
+            );
+        }
     }
+    assert!(
+        short > 0,
+        "CONTROL: ef_search={LOW_EF} must leave fewer than {K} anchors for at least one query, \
+         or the short-answer assertion is vacuous"
+    );
+    assert!(
+        pinned > 0,
+        "CONTROL: ef_search={LOW_EF} must answer {K} anchors other than Balanced's for at least \
+         one query, or a branch that ignores the configured quality passes"
+    );
 }
 
 /// A collection whose `[search]` is untouched keeps answering at `Balanced`:
@@ -178,12 +214,10 @@ fn test_anchor_bitmap_search_returns_no_pending_point_outside_its_anchors() {
         .expect("test: pending upsert_bulk");
     let anchors: HashSet<u64> = (0..300).collect();
 
-    let hits = collection
-        .search_anchors_bitmap(&vector(450), &anchors, None, K, DistanceMetric::Cosine)
-        .expect("test: search_anchors_bitmap");
+    let hits = read_anchors(&collection, &vector(450), &anchors);
     let outside: Vec<u64> = hits
         .iter()
-        .map(|hit| hit.point.id)
+        .copied()
         .filter(|id| !anchors.contains(id))
         .collect();
     assert!(
@@ -220,11 +254,25 @@ fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outsid
     assert!(!anchors.in_native_bitmap(wide));
     let q = [1.0, 1.0];
     let pairs = col
-        .ordered_anchor_hits(&ids, &anchors, &q, 3, DistanceMetric::Cosine)
+        .ordered_anchor_hits(
+            &ids,
+            &anchors,
+            &q,
+            3,
+            DistanceMetric::Cosine,
+            col.index_read(&crate::collection::search::query::QuerySearchOptions::default())
+                .expect("test: index read"),
+        )
         .expect("IDs and scores");
     let all = ids.into_iter().collect();
     let rows = col
-        .search_near_with_anchor_ids(&q, &all, cond, 3)
+        .search_near_with_anchor_ids(
+            &q,
+            &all,
+            cond,
+            3,
+            &crate::collection::search::query::QuerySearchOptions::default(),
+        )
         .expect("native hydrated rows");
     assert_eq!(pairs.len(), 3);
     assert!(pairs.iter().all(|r| r.id % 4 == 0));

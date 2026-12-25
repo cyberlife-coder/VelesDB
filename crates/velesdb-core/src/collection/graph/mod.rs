@@ -112,7 +112,7 @@ pub use streaming::{
 };
 pub use traversal::{
     bfs_traverse, bfs_traverse_reverse, TraversalConfig, TraversalPath, TraversalResult,
-    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_DEPTH, DEFAULT_TRAVERSAL_LIMIT,
 };
 pub use traversal_bidir::bfs_traverse_both;
 pub use traversal_csr::{bfs_traverse_csr, bfs_traverse_csr_filtered};

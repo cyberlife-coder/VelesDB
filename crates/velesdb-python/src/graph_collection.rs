@@ -544,11 +544,12 @@ impl PyGraphCollection {
     ///
     /// Args:
     ///     source_id: Starting node ID
-    ///     max_depth: Maximum traversal depth (default: 3)
-    ///     limit: Maximum results to return (default: 100)
+    ///     max_depth: Maximum traversal depth (default: core's ``DEFAULT_MAX_DEPTH``, 3)
+    ///     limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
     ///     rel_types: Optional list of relationship types to follow.
     ///         Alias: ``relationship_types`` (same effect, either name works).
-    ///     min_depth: Minimum hops (inclusive) to include (default: 1)
+    ///     min_depth: Minimum hops (inclusive) to include
+    ///         (default: core's ``TraversalConfig::default``, 1)
     ///     timeout_ms: Wall-clock budget in milliseconds; when it expires the
     ///         partial result accumulated so far is returned (default: none)
     ///
@@ -584,8 +585,8 @@ impl PyGraphCollection {
     ///
     /// Args:
     ///     source_id: Starting node ID
-    ///     max_depth: Maximum traversal depth (default: 3)
-    ///     limit: Maximum results to return (default: 100)
+    ///     max_depth: Maximum traversal depth (default: core's ``DEFAULT_MAX_DEPTH``, 3)
+    ///     limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
     ///     rel_types: Optional list of relationship types to follow.
     ///         Alias: ``relationship_types`` (same effect, either name works).
     ///
@@ -624,8 +625,8 @@ impl PyGraphCollection {
     ///
     /// Args:
     ///     source_ids: List of starting node IDs
-    ///     max_depth: Maximum traversal depth (default: 3)
-    ///     limit: Maximum results to return (default: 100)
+    ///     max_depth: Maximum traversal depth (default: core's ``DEFAULT_MAX_DEPTH``, 3)
+    ///     limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
     ///     rel_types: Optional list of relationship types to follow.
     ///         Alias: ``relationship_types`` (same effect, either name works).
     ///
@@ -917,10 +918,12 @@ fn build_traversal_config(
     rel_types: Option<Vec<String>>,
     timeout_ms: Option<u64>,
 ) -> TraversalConfig {
+    // A parameter left unset takes core's default (`TraversalConfig::default`).
+    let defaults = TraversalConfig::default();
     TraversalConfig {
-        min_depth: min_depth.unwrap_or(1),
-        max_depth: max_depth.unwrap_or(3),
-        limit: limit.unwrap_or(100),
+        min_depth: min_depth.unwrap_or(defaults.min_depth),
+        max_depth: max_depth.unwrap_or(defaults.max_depth),
+        limit: limit.unwrap_or(defaults.limit),
         rel_types: rel_types.unwrap_or_default(),
         deadline: timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
     }

@@ -63,10 +63,12 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// The read gate's refusal, [`crate::error::Error::CollectionNotFound`]
+    /// What no engine runs (the clause's validation, a text `MATCH` with no
+    /// indexed text), before the gate is asked; then the read gate's
+    /// refusal, [`crate::error::Error::CollectionNotFound`]
     /// for the target or an annotation naming no collection,
     /// [`crate::error::Error::Query`] for a non-finite threshold, or any error
-    /// of the MATCH itself (validation, guard rails, a dimension mismatch).
+    /// of the MATCH itself (guard rails, a dimension mismatch).
     pub fn match_query(
         &self,
         collection: &str,
@@ -74,6 +76,7 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         scoring: Option<MatchScoring<'_>>,
     ) -> Result<Vec<MatchResult>> {
+        crate::velesql::ensure_match_runnable(clause)?;
         self.authorize_match_clause(Some(collection), Some(clause), &GateDecisions::default())?;
         self.report_read(collection, || {
             let target = self.resolve_collection(collection)?;

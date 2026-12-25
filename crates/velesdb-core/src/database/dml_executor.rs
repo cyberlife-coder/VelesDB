@@ -32,7 +32,9 @@ impl Database {
     }
 
     /// Executes a DELETE FROM statement: removes the points its WHERE
-    /// selects.
+    /// selects. The statement gate has decided that selection, and joined its
+    /// scope to the WHERE (`read_authorization`): under a scope, `id = N`
+    /// removes the row only when the scope keeps it.
     ///
     /// # Errors
     ///
@@ -46,10 +48,11 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation("DELETE", &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
-        // The shape first, then the parameters, bound once: `id = $id` names
-        // a point once `$id` is bound, and an unbound `$name` refuses the
-        // statement (VELES-038) before any row is read.
-        crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause))?;
+        // The shape was decided first (`velesql::ensure_runnable`), then the
+        // parameters are bound, once: `id = $id` names a point once `$id` is
+        // bound, and an unbound `$name` refuses the statement (VELES-038)
+        // before any row is read.
+        debug_assert!(crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause)).is_ok());
         let where_clause = crate::velesql::bind_condition(&stmt.where_clause, params)?;
         let ids = Self::delete_target_ids(&collection, &where_clause)?;
         collection.delete(&ids)?;
@@ -80,7 +83,8 @@ impl Database {
     /// Resolves the target collection (any type, see
     /// [`Self::resolve_edge_collection`]) and removes the edge by ID.
     /// Returns a single `SearchResult` with `deleted: true/false` so the
-    /// caller knows whether the edge actually existed.
+    /// caller knows whether the edge actually existed: a read of the edges,
+    /// which the statement gate has allowed.
     ///
     /// # Errors
     ///

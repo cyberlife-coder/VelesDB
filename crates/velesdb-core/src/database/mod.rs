@@ -30,6 +30,7 @@ mod dir_moves;
 mod dml_executor;
 mod gated_search;
 mod graph_ops;
+mod handle_read;
 mod introspection_executor;
 mod join_pushdown;
 mod match_query;
@@ -37,6 +38,7 @@ mod metadata_ops;
 mod name_locks;
 mod open_dirs;
 mod persistence;
+mod plan_cache;
 mod query_engine;
 mod query_engine_agg;
 mod query_engine_dml;
@@ -83,6 +85,8 @@ mod name_lock_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod one_directory_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod plan_cache_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod query_compound_aggregate_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_engine_tests;
@@ -108,6 +112,7 @@ mod whole_create_tests;
 mod whole_delete_tests;
 
 pub use gated_search::GatedRead;
+pub use handle_read::HandleRead;
 pub use match_query::MatchScoring;
 
 /// Database instance managing collections and storage.
@@ -164,8 +169,8 @@ pub struct Database {
     /// An entry is valid only while its `(schema_version, write_generation)`
     /// stamp matches the live counters, so any mutation — or a drop/recreate
     /// under the same name — forces a rebuild. Entries are also purged
-    /// eagerly on `delete_collection`. Collections carrying TTL points are
-    /// never cached (expiry does not bump `write_generation`).
+    /// eagerly on `delete_collection`. An entry holding expiring points is
+    /// valid until the first of them expires, which no counter tells.
     join_store_cache:
         parking_lot::RwLock<std::collections::HashMap<String, query_join::JoinStoreEntry>>,
     /// The live query guard-rails (EPIC-048): the single source every

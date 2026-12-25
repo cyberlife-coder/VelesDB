@@ -10,8 +10,8 @@ info:
     url: https://github.com/cyberlife-coder/VelesDB/blob/main/LICENSE
   version: 8.2.0
 servers:
-- url: /
-  description: Local server
+- url: /v1
+  description: Local server, versioned API (the unversioned routes are deprecated)
 paths:
   /aggregate:
     post:
@@ -411,6 +411,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -450,11 +452,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: An edge of that id exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/GraphEdgeConflict"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -501,11 +499,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: An edge of one of the ids exists (`VELES-019`), the collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/GraphEdgeConflict"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -546,6 +540,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -582,11 +578,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: The collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: Internal server error
           content:
@@ -625,6 +617,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -670,6 +664,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -731,6 +727,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -776,6 +774,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
           content:
@@ -817,11 +817,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: The collection is not a graph collection, or it was deleted since it was looked up (`VELES-040`)
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotAGraphCollection"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -867,6 +863,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -912,6 +910,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -957,6 +957,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/NotAGraphCollection"
         "422":
           $ref: "#/components/responses/MalformedBody"
         "500":
@@ -1036,11 +1038,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Collection exists but is not a graph collection
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotAGraphCollection"
   "/collections/{name}/index/rebuild":
     post:
       tags:
@@ -1084,7 +1082,8 @@ paths:
     get:
       tags:
       - indexes
-      summary: List all indexes on a collection.
+      summary: List all indexes on a vector collection.
+      description: "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist."
       operationId: list_indexes
       parameters:
       - name: name
@@ -1101,7 +1100,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ListIndexesResponse"
         "404":
-          description: Collection not found
+          description: Collection not found, or not a vector collection
           content:
             application/json:
               schema:
@@ -1109,7 +1108,8 @@ paths:
     post:
       tags:
       - indexes
-      summary: Create a property index on a graph collection.
+      summary: Create a property index on a vector collection.
+      description: "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist."
       operationId: create_index
       parameters:
       - name: name
@@ -1138,7 +1138,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: Collection not found
+          description: Collection not found, or not a vector collection
           content:
             application/json:
               schema:
@@ -1155,7 +1155,8 @@ paths:
     delete:
       tags:
       - indexes
-      summary: Delete a property index.
+      summary: Delete a property index of a vector collection.
+      description: "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist."
       operationId: delete_index
       parameters:
       - name: name
@@ -1184,7 +1185,7 @@ paths:
               schema:
                 type: object
         "404":
-          description: Index or collection not found
+          description: Index or collection not found, or the collection is not a vector collection
           content:
             application/json:
               schema:
@@ -2563,7 +2564,7 @@ paths:
       tags:
       - query
       summary: Explain a VelesQL query, optionally executing it with instrumentation.
-      description: "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics."
+      description: "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics.\n\nA read is planned: a SELECT, a MATCH, a SELECT EDGES, or the read an\n`EXPLAIN` statement carries. A write is refused (`422`), with `analyze`\ntoo, so it never runs; so are `DESCRIBE` and `SHOW`, which have nothing\nto plan."
       operationId: explain
       requestBody:
         content:
@@ -2658,7 +2659,7 @@ components:
           type:
           - string
           - "null"
-          description: "Filter strategy the executor actually ran, recorded at the dispatch\nsite (see `FilterStrategy::as_str`). Present for single SELECTs that\nwent through the filtered vector-search dispatch; absent for MATCH,\ncompound queries, and arms where pre/post-filter does not apply."
+          description: "Filter strategy the executor actually ran (`FilterStrategy::as_str`).\nWhen it is present is the rule of `executed_filter_strategy` in\n`docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), stated once."
         loops:
           type: integer
           format: int64
@@ -4656,12 +4657,24 @@ components:
           $ref: "#/components/schemas/VelesqlErrorDetail"
           description: Error details.
   responses:
+    GraphEdgeConflict:
+      description: A collection of this name exists but is not a graph collection, an edge of this id is already stored (VELES-019 EdgeExists), or the collection was deleted since it was looked up (VELES-040).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     MalformedBody:
       description: "A body the server cannot deserialise: a field of the wrong type, or JSON that does not match the request schema."
       content:
         text/plain:
           schema:
             type: string
+    NotAGraphCollection:
+      description: "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`. Or, for a write, it was deleted since it was looked up (VELES-040)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
   securitySchemes:
     bearer_auth:
       type: http

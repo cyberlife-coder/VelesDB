@@ -181,8 +181,10 @@ for `qdrant`, `pinecone`, `weaviate`, `milvus`, `chromadb` and `supabase`.
 ## API / commands
 
 Six subcommands: `wizard`, `run`, `validate`, `schema`, `init`, `detect`.
-`--dry-run`, `--verbose` and `--batch-size` are **global** flags and must come
-before the subcommand (`velesdb-migrate --dry-run run --config file.yaml`).
+`--dry-run`, `--verbose` and `--batch-size` are read on either side of the
+subcommand (`velesdb-migrate run --config file.yaml --dry-run`). `--dry-run` and
+`--batch-size` are honoured by `run`, `wizard` and the bare `--config` form;
+`validate`, `schema`, `init` and `detect` run no migration and refuse them.
 Full command surface: [CLI reference](../../docs/guides/MIGRATE_CLI.md).
 
 Library API (`Pipeline`, `MigrationConfig`, `SourceConnector`, `Transformer`):
@@ -225,7 +227,7 @@ client to be compatible with. Supported platforms:
 | `Configuration error: URL 'http://localhost:6333' targets reserved hostname 'localhost' ...` | Anti-SSRF policy refuses local hosts | `export VELESDB_MIGRATE_ALLOW_PRIVATE_NETWORKS=1` |
 | `Schema mismatch: Source dimension 4 != destination dimension 8` | `destination.dimension` differs from the source | Run `velesdb-migrate schema --config <file>` and use the reported dimension |
 | `destination: missing field 'dimension' at line N` | `dimension` has no default value | Add `dimension: <N>` under `destination` |
-| `error: unexpected argument '--dry-run' found` | Global flag placed after the subcommand | `velesdb-migrate --dry-run run --config <file>` |
+| ``error: `--dry-run` applies to a migration run; `init` runs none and does not read it`` | `--dry-run` / `--batch-size` given to a command that runs no migration | Drop the flag there; pass it to `run`, `wizard` or the bare `--config` form |
 | `Unknown source type: json_file` | `init` ships templates for six sources only | Copy a config from the [source reference](../../docs/guides/MIGRATE_SOURCES.md) |
 
 More symptoms, retry behaviour and resume instructions:

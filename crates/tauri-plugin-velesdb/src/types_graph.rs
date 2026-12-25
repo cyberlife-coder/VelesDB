@@ -15,12 +15,14 @@ use velesdb_core::api_types::serde_id;
 // Default value functions (graph-specific)
 // ============================================================================
 
+/// Core's traversal defaults: a request that leaves `maxDepth` or `limit`
+/// out runs with what `TraversalConfig::default()` would use.
 pub(crate) fn default_max_depth() -> u32 {
-    3
+    velesdb_core::collection::graph::DEFAULT_MAX_DEPTH
 }
 
 pub(crate) fn default_traverse_limit() -> usize {
-    100
+    velesdb_core::collection::graph::DEFAULT_TRAVERSAL_LIMIT
 }
 
 pub(crate) fn default_algorithm() -> String {

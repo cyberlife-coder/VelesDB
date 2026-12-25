@@ -129,8 +129,9 @@ fn dispatch_parsed_query(
         }
     };
 
-    // BUG-1 FIX: Detect aggregation queries and route to execute_aggregate
-    if parsed.select.is_aggregation_query() {
+    // Core's routing rule (`Query::is_aggregation`), which every surface
+    // shares: a MATCH, whatever its RETURN, is no aggregation here.
+    if parsed.is_aggregation() {
         return execute_aggregation_query(state, &collection_name, parsed, &params, start);
     }
 

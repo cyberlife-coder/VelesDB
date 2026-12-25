@@ -36,6 +36,8 @@ pub(crate) use row_scores::IndexRowScores;
 mod brute_force;
 mod constructors;
 mod rerank;
+#[cfg(test)]
+pub(crate) use rerank::RERANK_PASSES;
 mod search;
 #[cfg(feature = "internal-bench")]
 pub(crate) mod swap_count;

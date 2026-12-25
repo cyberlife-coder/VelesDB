@@ -55,9 +55,9 @@ export interface TraverseRequest {
   source: GraphNodeId;
   /** Traversal strategy: 'bfs' or 'dfs' */
   strategy?: 'bfs' | 'dfs';
-  /** Maximum traversal depth */
+  /** Maximum traversal depth (omitted: core's default, applied by the server) */
   maxDepth?: number;
-  /** Maximum number of results to return */
+  /** Maximum number of results to return (omitted: core's default) */
   limit?: number;
   /** Filter by relationship types (empty = all types) */
   relTypes?: string[];
@@ -67,9 +67,9 @@ export interface TraverseRequest {
 export interface TraverseParallelRequest {
   /** Source node IDs to start traversal from */
   sources: GraphNodeId[];
-  /** Maximum traversal depth */
+  /** Maximum traversal depth (omitted: core's default, applied by the server) */
   maxDepth?: number;
-  /** Maximum number of results to return */
+  /** Maximum number of results to return (omitted: core's default) */
   limit?: number;
   /** Filter by relationship types (empty = all types) */
   relTypes?: string[];

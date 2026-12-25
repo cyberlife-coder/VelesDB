@@ -207,9 +207,10 @@ fn query_invalid_collection_param_is_a_parameter_error() {
 // HybridResult wire shape
 // ===========================================================================
 
-/// What the webview receives: `columnData` is one object for an ungrouped
-/// aggregate and an array of row objects under GROUP BY, and every absent
-/// optional field arrives as `null`, never omitted.
+/// What the webview receives: an aggregate answers as every binding answers
+/// it — one row per group of a GROUP BY, else one row — each carrying its
+/// object in `columnData`; every absent optional field arrives as `null`,
+/// never omitted. A GROUP BY answered one row holding an array of groups.
 #[test]
 fn hybrid_result_wire_shape_for_grouped_and_ungrouped_aggregates() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -218,15 +219,30 @@ fn hybrid_result_wire_shape_for_grouped_and_ungrouped_aggregates() {
 
     let wire = |sql: &str| {
         let resp = run_query(&app, serde_json::json!({ "query": sql })).expect("aggregate");
-        serde_json::to_value(&resp).expect("serialize response")["results"][0].clone()
+        let results = serde_json::to_value(&resp).expect("serialize response")["results"].clone();
+        results.as_array().cloned().expect("results is an array")
     };
 
-    let ungrouped = wire("SELECT COUNT(*) FROM docs");
-    assert!(ungrouped["columnData"].is_object(), "{ungrouped}");
-    let grouped = wire("SELECT category, COUNT(*) FROM docs GROUP BY category");
-    assert!(grouped["columnData"].is_array(), "{grouped}");
+    let ungrouped = wire("SELECT COUNT(*) AS n FROM docs");
+    assert_eq!(ungrouped.len(), 1, "{ungrouped:?}");
+    assert_eq!(ungrouped[0]["columnData"]["n"], 3, "{ungrouped:?}");
+    let grouped = wire("SELECT category, COUNT(*) AS n FROM docs GROUP BY category");
+    assert_eq!(grouped.len(), 2, "one row per group: {grouped:?}");
+    let mut groups: Vec<(String, u64)> = grouped
+        .iter()
+        .map(|row| {
+            let group = &row["columnData"];
+            assert!(group.is_object(), "{row}");
+            (
+                group["category"].as_str().expect("category").to_string(),
+                group["n"].as_u64().expect("count"),
+            )
+        })
+        .collect();
+    groups.sort();
+    assert_eq!(groups, [("a".to_string(), 2), ("b".to_string(), 1)]);
 
-    for row in [&ungrouped, &grouped] {
+    for row in ungrouped.iter().chain(&grouped) {
         for field in ["vectorScore", "graphScore", "bindings"] {
             assert!(
                 row[field].is_null(),
@@ -239,7 +255,7 @@ fn hybrid_result_wire_shape_for_grouped_and_ungrouped_aggregates() {
         }
     }
 
-    let search = wire("SELECT * FROM docs LIMIT 1");
+    let search = &wire("SELECT * FROM docs LIMIT 1")[0];
     assert!(search["columnData"].is_null() && search.get("columnData").is_some());
     assert!(search["graphScore"].is_null() && search.get("graphScore").is_some());
 }

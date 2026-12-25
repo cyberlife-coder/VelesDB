@@ -154,13 +154,12 @@ impl ParsedQuery {
 
     /// Whether this statement takes the aggregation path: aggregate functions
     /// (`COUNT`, `SUM`, …) with or without `GROUP BY`, but not a vector-search
-    /// `NEAR … GROUP BY`. Core's `SelectStatement::is_aggregation_query`, the
-    /// predicate the server's `/query` handler and the CLI route by — read
-    /// from the AST, so a keyword inside a string literal or a comment does
-    /// not count.
+    /// `NEAR … GROUP BY`. Core's `Query::is_aggregation`, the predicate every
+    /// surface routes a statement by — read from the AST, so a keyword inside
+    /// a string literal or a comment does not count.
     #[wasm_bindgen(getter, js_name = isAggregation)]
     pub fn is_aggregation(&self) -> bool {
-        self.inner.select.is_aggregation_query()
+        self.inner.is_aggregation()
     }
 
     /// Check if the query has JOINs.
@@ -235,10 +234,30 @@ impl ParsedQuery {
         self.inner.is_ddl_query()
     }
 
-    /// Check if this is a DML mutation (INSERT/UPDATE/DELETE/INSERT EDGE/DELETE EDGE).
+    /// Check if this is a DML mutation (INSERT/UPSERT/UPDATE/DELETE/INSERT
+    /// EDGE/DELETE EDGE/INSERT NODE). `SELECT EDGES` reads: it is not one.
     #[wasm_bindgen(getter, js_name = isDml)]
     pub fn is_dml(&self) -> bool {
-        self.inner.is_dml_query()
+        self.inner.is_dml_write()
+    }
+
+    /// Check if this is a `SELECT EDGES` statement: a read of a graph's
+    /// edges, which `isDml` is false for (core's
+    /// `Query::is_select_edges_query`).
+    #[wasm_bindgen(getter, js_name = isSelectEdges)]
+    pub fn is_select_edges(&self) -> bool {
+        self.inner.is_select_edges_query()
+    }
+
+    /// Every collection the statement reads rows from, on the engine's own
+    /// parse (core's `Query::read_collections`): the `FROM` of the statement
+    /// and of every compound operand, each `JOIN`'s table, every scalar
+    /// subquery's `FROM` in any clause, every MATCH node's `@collection`,
+    /// the collection of `SELECT EDGES`, and what an `EXPLAIN` carries; in
+    /// order of first appearance, each once.
+    #[wasm_bindgen(getter, js_name = readCollections)]
+    pub fn read_collections(&self) -> Vec<String> {
+        self.inner.read_collections()
     }
 
     /// Check if this is a DELETE statement (DELETE FROM or DELETE EDGE).

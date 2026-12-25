@@ -524,3 +524,72 @@ fn test_wizard_rendered_output_never_contains_secret() {
         assert!(!out.contains("hunter2"), "leaked: {out}");
     }
 }
+
+// ==================== Run overrides ====================
+
+fn wizard_config_for_overrides() -> (WizardConfig, SourceSchema) {
+    let config = WizardConfig {
+        source_type: SourceType::Qdrant,
+        url: "http://localhost:6333".to_string(),
+        collection: "docs".to_string(),
+        dest_path: "./velesdb_data".to_string(),
+        use_sq8: false,
+    };
+    let schema = SourceSchema {
+        source_type: "qdrant".to_string(),
+        collection: "docs".to_string(),
+        dimension: 4,
+        total_count: Some(10),
+        fields: vec![],
+        vector_column: None,
+        id_column: None,
+        metric: None,
+    };
+    (config, schema)
+}
+
+#[test]
+fn test_wizard_migration_honours_dry_run_and_batch_size() {
+    let (config, schema) = wizard_config_for_overrides();
+    let wizard = Wizard::new().with_overrides(crate::RunOverrides {
+        dry_run: true,
+        batch_size: Some(25),
+    });
+
+    let built = wizard
+        .build_migration_config(&config, &schema, None)
+        .expect("test: the wizard config builds");
+
+    assert!(built.options.dry_run, "--dry-run must reach the pipeline");
+    assert_eq!(built.options.batch_size, 25);
+}
+
+#[test]
+fn test_wizard_without_overrides_keeps_its_own_options() {
+    let (config, schema) = wizard_config_for_overrides();
+
+    let built = Wizard::new()
+        .build_migration_config(&config, &schema, None)
+        .expect("test: the wizard config builds");
+
+    assert!(!built.options.dry_run);
+    assert_eq!(built.options.batch_size, 1000);
+}
+
+/// The wizard validates the configuration it built, as `run` validates the
+/// one it loaded: a batch size of 0 reaching it by the library's
+/// `RunOverrides` is refused before any pipeline starts.
+#[test]
+fn test_the_wizard_validates_the_configuration_it_builds() {
+    let (config, schema) = wizard_config_for_overrides();
+    let wizard = Wizard::new().with_overrides(crate::RunOverrides {
+        dry_run: false,
+        batch_size: Some(0),
+    });
+
+    let err = wizard
+        .build_migration_config(&config, &schema, None)
+        .expect_err("a batch size of 0 must be refused");
+
+    assert!(err.to_string().contains("batch_size"), "{err}");
+}

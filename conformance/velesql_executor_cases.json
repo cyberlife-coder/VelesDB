@@ -1,6 +1,6 @@
 {
-  "version": "2.8.0",
-  "description": "Executor-level VelesQL conformance: asserts result ROWS / COUNTS / ORDERING, not just that a query parses. Golden ids are derived from velesdb-core (the source of truth); other executors (WASM, CLI) must reproduce the same result set for the same dataset+query. Shared read-only dataset; ordering is on unique payload fields so results are deterministic. `cases` must pass; `known_bugs` carry the expected result for a former core bug that is now FIXED — the regression-lock test (test_velesql_executor_known_bugs) runs un-ignored and must keep passing. Since v2.0.0 (issue #1544) the fixture also carries `extra_collections` + `join_cases` (JOIN ON/USING, core+WASM only — the CLI harness is intentionally untouched, see below), `aggregate_cases` (GROUP BY/HAVING via `execute_aggregate`, core+WASM only), `setops_cases` (UNION/INTERSECT/EXCEPT, core+WASM only, ids in order since D003 was resolved), `match_cases` (1-2 hop MATCH, core+WASM only, per-executor query text — see D004 for why), and `documented_divergences` (informational: known, accepted core/WASM behavioural gaps, not pass/fail cases). `cases`/`dataset`/`known_bugs` are byte-for-byte compatible with v1.0.0 so the existing CLI conformance suite (which only reads those three keys) keeps running unmodified against the original 10 cases plus the new scalar-expression cases X011-X014, which use the same single-collection `docs` dataset and are safe for CLI's strict-order comparison. v2.1.0 adds LIKE/ILIKE/OFFSET (X015-X020) and NEAR under OR, alone and inside an AND (X021-X022), to `cases`, so the CLI runs them too, and, core+WASM only, the statement families the WASM executor implements on its own: `query_params` (the vectors every case below may bind), `near_cases` (NEAR ranking, hybrid NEAR + metadata, similarity() thresholds; ids in order plus `expect_scores`, compared within 1e-5), `fusion_cases` (NEAR_FUSED rrf/average/maximum and a trailing USING FUSION), `rejected_cases` (queries both engines must refuse), `dml_cases` (UPDATE/DELETE `statements` run on a fresh copy of the dataset, then `query` is asserted) and `projection_cases` (DISTINCT and named-column projection, compared as projected JSON rows). Also core+WASM only: `vector_group_cases` run a vector GROUP BY (NEAR + GROUP BY) and compare the order of its groups by `group_column`, and every `rejected_cases` entry names the `expected_code` both engines must refuse it with. v2.8.0 adds R033 (V020, a vector GROUP BY with a RIGHT or FULL JOIN). v2.7.0 adds R032 (V019, an aggregation as a compound operand). v2.6.0 adds the `nums` extra collection and `number_cases` (plain SELECT, core+WASM, ids in order): numbers compare by exact value, `-0.0` equal to `0`, `0.3` not `0.30000000000000004`, an integer past 2^53 not the float it rounds to, an IN list the same at any length; core also runs them through a secondary index and the payload mirror. It adds G022-G025 (GROUP BY, MIN/MAX and HAVING over those numbers) and P006-P007 (DISTINCT `id`, PARTITION BY a number), and runs `projection_cases` over the extra collections too. v2.5.0 adds the `tickets` extra collection, whose payloads carry an `id` of their own, with O003 and G021 (`id` is the point id in WHERE, ORDER BY and aggregates). v2.4.0 adds G016-G020 (FIRST and tie order independent of scan order, `score` as a SQL GROUP BY alias, HAVING precedence) and R014-R015 (V018). v2.3.0 adds `null_order_cases` (plain SELECT over the extra collections, ids in order) and runs `aggregate_cases` over the extra collections too, pinning where a NULL sort key lands. v2.2.0 adds the Euclidean `docs_l2` extra collection and the `e` query vector for vector GROUP BY cases, which may also pin each group's row (`expect_rows`), id (`expect_ids`) and score (`expect_scores`, within 1e-5).",
+  "version": "2.12.0",
+  "description": "Executor-level VelesQL conformance: asserts result ROWS / COUNTS / ORDERING, not just that a query parses. Golden ids are derived from velesdb-core (the source of truth); other executors (WASM, CLI) must reproduce the same result set for the same dataset+query. Shared read-only dataset; ordering is on unique payload fields so results are deterministic. `cases` must pass; `known_bugs` carry the expected result for a former core bug that is now FIXED — the regression-lock test (test_velesql_executor_known_bugs) runs un-ignored and must keep passing. Since v2.0.0 (issue #1544) the fixture also carries `extra_collections` + `join_cases` (JOIN ON/USING, core+WASM only — the CLI harness is intentionally untouched, see below), `aggregate_cases` (GROUP BY/HAVING via `execute_aggregate`, core+WASM only), `setops_cases` (UNION/INTERSECT/EXCEPT, core+WASM only, ids in order since D003 was resolved), `match_cases` (1-2 hop MATCH, core+WASM only, per-executor query text — see D004 for why), and `documented_divergences` (informational: known, accepted core/WASM behavioural gaps, not pass/fail cases). `cases`/`dataset`/`known_bugs` are byte-for-byte compatible with v1.0.0 so the existing CLI conformance suite (which only reads those three keys) keeps running unmodified against the original 10 cases plus the new scalar-expression cases X011-X014, which use the same single-collection `docs` dataset and are safe for CLI's strict-order comparison. v2.1.0 adds LIKE/ILIKE/OFFSET (X015-X020) and NEAR under OR, alone and inside an AND (X021-X022), to `cases`, so the CLI runs them too, and, core+WASM only, the statement families the WASM executor implements on its own: `query_params` (the vectors every case below may bind), `near_cases` (NEAR ranking, hybrid NEAR + metadata, similarity() thresholds; ids in order plus `expect_scores`, compared within 1e-5), `fusion_cases` (NEAR_FUSED rrf/average/maximum and a trailing USING FUSION), `rejected_cases` (queries both engines must refuse), `dml_cases` (UPDATE/DELETE `statements` run on a fresh copy of the dataset, then `query` is asserted) and `projection_cases` (DISTINCT and named-column projection, compared as projected JSON rows). Also core+WASM only: `vector_group_cases` run a vector GROUP BY (NEAR + GROUP BY) and compare the order of its groups by `group_column`, and every `rejected_cases` entry names the `expected_code` both engines must refuse it with. v2.7.0 adds R032 (V019, an aggregation as a compound operand). v2.6.0 adds the `nums` extra collection and `number_cases` (plain SELECT, core+WASM, ids in order): numbers compare by exact value, `-0.0` equal to `0`, `0.3` not `0.30000000000000004`, an integer past 2^53 not the float it rounds to, an IN list the same at any length; core also runs them through a secondary index and the payload mirror. It adds G022-G025 (GROUP BY, MIN/MAX and HAVING over those numbers) and P006-P007 (DISTINCT `id`, PARTITION BY a number), and runs `projection_cases` over the extra collections too. v2.5.0 adds the `tickets` extra collection, whose payloads carry an `id` of their own, with O003 and G021 (`id` is the point id in WHERE, ORDER BY and aggregates). v2.4.0 adds G016-G020 (FIRST and tie order independent of scan order, `score` as a SQL GROUP BY alias, HAVING precedence) and R014-R015 (V018). v2.3.0 adds `null_order_cases` (plain SELECT over the extra collections, ids in order) and runs `aggregate_cases` over the extra collections too, pinning where a NULL sort key lands. v2.2.0 adds the Euclidean `docs_l2` extra collection and the `e` query vector for vector GROUP BY cases, which may also pin each group's row (`expect_rows`), id (`expect_ids`) and score (`expect_scores`, within 1e-5).",
   "dataset": {
     "collection": "docs",
     "dimension": 4,
@@ -145,6 +145,12 @@
       "query": "SELECT * FROM docs WHERE (vector NEAR [0.8, 0.4, 0.2, 0.1] OR category = 'other') AND year >= 2021 LIMIT 5",
       "expect_ids": [2, 3, 4],
       "note": "NEAR under OR inside an AND: with the NEAR leaf read as TRUE the WHERE reduces to year >= 2021, which filters the NEAR ranking"
+    },
+    {
+      "id": "X023",
+      "query": "SELECT * FROM docs WHERE NOT (id <= 'a') AND NOT (year > 'a') ORDER BY year ASC",
+      "expect_ids": [5, 1, 3, 2, 4],
+      "note": "a value of another type is known different, so an ordering against it is false and its NOT true: WASM rewrote NOT (id <= 'a') as id > 'a', false as well"
     }
   ],
   "known_bugs": [
@@ -348,6 +354,42 @@
         {"id": 1, "vector": [1, 0], "payload": {"id": [1, 0], "b": [0, 1]}},
         {"id": 2, "vector": [1, 0], "payload": {"b": [0, 1]}}
       ]
+    },
+    {
+      "collection": "named_base", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 1, "vector": [1, 0], "payload": {"k": 1, "v": 1, "n": "base n"}},
+        {"id": 2, "vector": [1, 0], "payload": {"k": 2, "v": 2}}
+      ]
+    },
+    {
+      "collection": "named_next", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 7, "vector": [1, 0], "payload": {"k": 1, "v": 5, "b": "next b"}},
+        {"id": 8, "vector": [1, 0], "payload": {"k": 9, "v": 6, "b": "next alone"}}
+      ]
+    },
+    {
+      "collection": "named_last", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 70, "vector": [1, 0], "payload": {"k": 1, "b": "last b", "n": "last n"}}
+      ]
+    },
+    {
+      "collection": "shuffled_base", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 1, "vector": [1, 0], "payload": {"k": 1}}
+      ]
+    },
+    {
+      "collection": "shuffled_side", "dimension": 2, "metric": "cosine",
+      "points": [
+        {"id": 50, "vector": [1, 0], "payload": {"k": 2}},
+        {"id": 30, "vector": [1, 0], "payload": {"k": 1}},
+        {"id": 10, "vector": [1, 0], "payload": {"k": 1}},
+        {"id": 5, "vector": [1, 0], "payload": {"k": 2}},
+        {"id": 20, "vector": [1, 0], "payload": {"k": 1}}
+      ]
     }
   ],
   "join_cases": [
@@ -458,6 +500,32 @@
       "query": "SELECT * FROM left_rj RIGHT JOIN right_rj ON left_rj.k = right_rj.k JOIN customers ON left_rj.id = customers.id ORDER BY id ASC",
       "expect_ids": [],
       "note": "a join after a RIGHT JOIN reads the base id as the row carries it: the unmatched point 10 has a NULL left_rj.id, and core's id lookup joined it to customer 10 by the row's own id"
+    },
+    {
+      "id": "J019",
+      "query": "SELECT * FROM orders JOIN customers ON orders.customer_id = customers.id ORDER BY orders.id ASC",
+      "expect_ids": [1, 2, 3],
+      "expect_scores": [1.0, 1.0, 1.0],
+      "note": "a joined row carries its base row's score, a metadata match: 1. The WASM JOIN scan gave its base rows 0"
+    },
+    {
+      "id": "J020",
+      "query": "SELECT * FROM left_rj RIGHT JOIN right_rj ON left_rj.k = right_rj.k",
+      "expect_ids": [2, 10],
+      "expect_scores": [1.0, 0.0],
+      "note": "a matched base row scores 1 and a row the right side alone supplies scores 0, on both engines: in WASM the two tied at 0"
+    },
+    {
+      "id": "J021",
+      "query": "SELECT * FROM left_rj RIGHT JOIN right_rj ON left_rj.k = right_rj.k WHERE k = 'z'",
+      "expect_ids": [],
+      "note": "a bare column of the WHERE is the FROM side's own under every type of join: the row of the unmatched right point 10, whose k is 'z', has no base row. It was read flat on the joined row, right_rj's k"
+    },
+    {
+      "id": "J022",
+      "query": "SELECT * FROM left_rj l FULL JOIN right_rj r ON l.k = r.k WHERE k IS NULL OR l.k = 'x'",
+      "expect_ids": [1, 10],
+      "note": "the same bare k beside a qualified one, in an OR: the base row 1 by l.k, and the unmatched right point 10, whose base k is NULL"
     }
   ],
   "aggregate_cases": [
@@ -694,6 +762,42 @@
       "query": "SELECT orders.customer_id, COUNT(*) AS n, SUM(orders.amount) AS total FROM orders LEFT JOIN customers ON orders.customer_id = customers.id WHERE customers.id IS NULL GROUP BY orders.customer_id",
       "expect_groups": [{"orders.customer_id": 99, "n": 1, "total": 300.0}],
       "note": "a LEFT JOIN row without a match carries its alias with a null id, so WHERE customers.id IS NULL finds order 4, whose customer 99 does not exist"
+    },
+    {
+      "id": "G028",
+      "query": "SELECT d.category, COUNT(d.year), MAX(d.year) AS last FROM docs d GROUP BY d.category HAVING MAX(d.year) > 2021 ORDER BY d.category",
+      "expect_groups": [{"d.category": "tech", "count_d.year": 3, "last": 2023}],
+      "note": "GROUP BY, HAVING, the aggregates and ORDER BY read the row's own columns, and the group is output under the names the statement writes"
+    },
+    {
+      "id": "G029",
+      "query": "SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY year ORDER BY n",
+      "expect_groups": [{"year": 2019, "n": 1}],
+      "note": "DISTINCT applies to the groups, keyed by the selected fields: five groups of one row are one, the first by GROUP BY key. Both engines ignored it"
+    },
+    {
+      "id": "G030",
+      "query": "SELECT COUNT(*) AS n FROM docs LIMIT 0",
+      "expect_groups": [],
+      "note": "LIMIT bounds the rows an aggregate returns, one without a GROUP BY included. Core returned the row"
+    },
+    {
+      "id": "G031",
+      "query": "SELECT COUNT(*) AS n, MAX(year) AS last FROM docs WHERE category = 'tech' LIMIT 5 OFFSET 1",
+      "expect_groups": [],
+      "note": "OFFSET 1 skips the one row of an aggregate without a GROUP BY"
+    },
+    {
+      "id": "G032",
+      "query": "SELECT COUNT(*) AS n FROM orders JOIN customers ON orders.customer_id = customers.id OFFSET 1",
+      "expect_groups": [],
+      "note": "the same over a JOIN's rows"
+    },
+    {
+      "id": "G033",
+      "query": "SELECT COUNT(*) AS n, ROW_NUMBER() OVER (ORDER BY n) AS r FROM docs LIMIT 0",
+      "expect_groups": [],
+      "note": "the same beside a window function"
     }
   ],
   "setops_cases": [
@@ -795,6 +899,56 @@
       "binding": "a",
       "expect_ids": [3, 2, 1],
       "note": "an arithmetic MATCH ORDER BY reads the row's target (b = 4, 3, 2 here), through core's ScoreContext in both engines (WASM refused arithmetic)"
+    }
+  ],
+  "match_near_cases": [
+    {
+      "id": "MN001",
+      "query": "MATCH (d) WHERE vector NEAR $a RETURN d LIMIT 3",
+      "params": {"_collection": "docs"},
+      "expect_ids": [4, 3, 5],
+      "expect_scores": [0.730297, 0.547723, 0.387298],
+      "note": "a vector NEAR the WHERE AND-requires ranks the nodes a one-node pattern matches by their own vector, best first: the ids and scores of N001's first three rows. Before V021 the NEAR read TRUE and the rows came in scan order [1, 2, 3]"
+    },
+    {
+      "id": "MN002",
+      "query": "MATCH (d) WHERE vector NEAR $a AND d.category = 'tech' RETURN d",
+      "params": {"_collection": "docs"},
+      "expect_ids": [4, 2, 1],
+      "expect_scores": [0.730297, 0.365148, 0.182574],
+      "note": "the rest of the WHERE filters the rows the NEAR ranks"
+    },
+    {
+      "id": "MN003",
+      "query": "MATCH () WHERE vector NEAR $a RETURN * LIMIT 2",
+      "params": {"_collection": "docs"},
+      "expect_ids": [4, 3],
+      "expect_scores": [0.730297, 0.547723],
+      "note": "an unnamed node: a pattern without a relationship has one row per matching node, named or not (the WASM executor kept one row for all of them)"
+    },
+    {
+      "id": "MN004",
+      "query": "MATCH (d) WHERE vector NEAR $b RETURN d LIMIT 2",
+      "params": {"_collection": "docs"},
+      "expect_ids": [5, 2],
+      "expect_scores": [0.92582, 0.872872],
+      "note": "MN001's statement with another vector: nothing but the NEAR decides which rows come first"
+    },
+    {
+      "id": "MN005",
+      "query": "MATCH (d) WHERE vector NEAR $a RETURN d ORDER BY d.year DESC LIMIT 2",
+      "params": {"_collection": "docs"},
+      "expect_ids": [4, 2],
+      "expect_scores": [0.730297, 0.365148],
+      "note": "a RETURN ORDER BY overrides the score order; each row keeps the NEAR's score"
+    },
+    {
+      "id": "MN006",
+      "query": "MATCH (d) WHERE vector NEAR $f RETURN d LIMIT 3",
+      "params": {"_collection": "docs_l2"},
+      "expect_ids": [22, 23, 21],
+      "expect_scores": [1.077033, 1.16619, 1.886796],
+      "note": "under a distance metric the closest node comes first and the score is the distance"
     }
   ],
   "query_params": {
@@ -1314,10 +1468,167 @@
       "note": "an aggregation is no operand of a compound: core's aggregate path answered for the first operand alone and dropped the others"
     },
     {
-      "id": "R033",
-      "expected_code": "V020",
-      "query": "SELECT d.category, COUNT(*) AS n FROM docs d FULL JOIN docs t ON d.id = t.id WHERE vector NEAR $v GROUP BY d.category",
-      "note": "a vector group needs a scored base point for every joined row, even when the projection does not reference its score"
+      "id": "R034",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE vector NEAR $a OR d.category = 'tech' RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "a vector NEAR ranks the rows it is AND-ed with; under OR it has no row set to rank. Every V021 case here returned rows before the rule, the vector predicate read as TRUE"
+    },
+    {
+      "id": "R035",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE NOT (vector NEAR $a) RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "a ranking has no truth value to negate"
+    },
+    {
+      "id": "R036",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE vector NEAR $a AND vector NEAR $b RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "a MATCH ranks its rows by one vector NEAR"
+    },
+    {
+      "id": "R037",
+      "expected_code": "V021",
+      "query": "MATCH (x)-[:KNOWS]->(y) WHERE vector NEAR $a RETURN y",
+      "params": {"_collection": "docs"},
+      "note": "over a pattern with a relationship the NEAR does not say which node it ranks: similarity(alias.field, $q) names it"
+    },
+    {
+      "id": "R038",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE vector NEAR $a AND similarity(d.vector, $b) > 0.5 RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "a NEAR beside a similarity(): two scores for one row"
+    },
+    {
+      "id": "R039",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE vector NEAR_FUSED [$a, $b] USING FUSION 'rrf' RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "no MATCH runs a fused search"
+    },
+    {
+      "id": "R040",
+      "expected_code": "V021",
+      "query": "MATCH (d) WHERE vector SPARSE_NEAR $s RETURN d",
+      "params": {"_collection": "docs"},
+      "note": "no MATCH runs a sparse search"
+    },
+    {
+      "id": "R041",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3",
+      "note": "a statement ranks by one NEAR: the second was read as TRUE and the rows answered for $a alone. Several vectors are one NEAR_FUSED"
+    },
+    {
+      "id": "R042",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3 USING FUSION (strategy = 'rrf')",
+      "note": "two NEAR do not make a fusion: the refusal is the second NEAR's (V023), not the fusion clause's (V012). Core used to rank by $a and ignore the clause, the browser engine fused the two"
+    },
+    {
+      "id": "R044",
+      "expected_code": "V023",
+      "query": "SELECT * FROM docs WHERE NOT (vector NEAR $a) LIMIT 3",
+      "note": "a NEAR ranks rows and has no truth value to negate: core returned no row, the browser engine every row"
+    },
+    {
+      "id": "R045",
+      "expected_code": "V023",
+      "query": "EXPLAIN SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 3",
+      "note": "the statement an EXPLAIN carries is validated as the statement it is: a plan used to be shown for a statement that is refused when run"
+    },
+    {
+      "id": "R043",
+      "expected_code": "V022",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a LIMIT 3 WITH (quantization = 'dual')",
+      "note": "a WITH option no statement reads: `quantization` (like `oversampling`, or a misspelt key) was accepted and ignored"
+    },
+    {
+      "id": "R046",
+      "expected_code": "V022",
+      "query": "SELECT * FROM docs WHERE category = 'tech' LIMIT 3 WITH (ef_search = 64)",
+      "note": "an option of another statement shape: a recall hint on a SELECT that runs no vector search"
+    },
+    {
+      "id": "R047",
+      "expected_code": "V022",
+      "query": "SELECT * FROM docs WHERE vector NEAR_FUSED [$a, $b] LIMIT 3 WITH (mode = 'fast')",
+      "note": "a NEAR_FUSED runs its branches at the configured quality: a mode there was accepted and dropped"
+    },
+    {
+      "id": "R048",
+      "expected_code": "V022",
+      "query": "SELECT category, COUNT(*) AS n FROM docs GROUP BY category WITH (max_groups = 0)",
+      "note": "a group budget is at least 1: 0 was read as 1"
+    },
+    {
+      "id": "R049",
+      "expected_code": "V013",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a LIMIT 3 WITH (mode = 'warp')",
+      "note": "a mode's value is checked by every engine: the rule was compiled only with core's `persistence` feature, so the browser build ran this at its default"
+    },
+    {
+      "id": "R050",
+      "expected_code": "VELES-010",
+      "query": "MATCH (a) RETURN a",
+      "note": "a MATCH that names no collection: no `_collection` param, and no default `graph` store in WASM. Core refuses it by name; WASM answered VELES-002, collection 'graph' not found, for a name the caller never wrote"
+    },
+    {
+      "id": "R051",
+      "expected_code": "VELES-010",
+      "query": "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE zz.bio MATCH 'rust' RETURN a",
+      "note": "a text MATCH reads the indexed text of the node its qualifier names, and zz names none: it read the row's node, as an unqualified one does"
+    },
+    {
+      "id": "R052",
+      "expected_code": "VELES-010",
+      "query": "MATCH (a:Person)-[r:KNOWS]->(b:Person) WHERE similarity(r.vector, $a) > 0.5 RETURN a",
+      "note": "a similarity() threshold compares a node's own vector, and r is a relationship: it scored the row's node b"
+    },
+    {
+      "id": "R053",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs d JOIN docs t ON d.id = t.id ORDER BY similarity(t.vector, $a) DESC",
+      "note": "a joined side's own vector: a joined row carries that side's payload, not its vector, so every row had a NULL key"
+    },
+    {
+      "id": "R054",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs JOIN docs ON docs.year = docs.id",
+      "note": "two sides under one name: a column it qualifies would be either side's"
+    },
+    {
+      "id": "R055",
+      "expected_code": "VELES-010",
+      "query": "SELECT COUNT(*) AS n FROM docs d LEFT JOIN docs_l2 d ON d.id = d.id",
+      "note": "the same under one alias, in an aggregation"
+    },
+    {
+      "id": "R056",
+      "expected_code": "VELES-010",
+      "query": "EXPLAIN SELECT * FROM docs d JOIN docs_l2 ON d.id = docs_l2.id JOIN docs docs_l2 ON d.id = docs_l2.id",
+      "note": "the same in a chain, explained"
+    },
+    {
+      "id": "R057",
+      "expected_code": "V011",
+      "query": "SELECT * FROM docs d JOIN docs_l2 o ON d.id = o.id WHERE MATCH (o)-[:R]->(x)",
+      "note": "a graph predicate anchored on a joined side: it walks the graph of the FROM collection"
+    },
+    {
+      "id": "R058",
+      "expected_code": "V011",
+      "query": "EXPLAIN SELECT * FROM docs d LEFT JOIN docs ON d.year = docs.id WHERE NOT MATCH (docs)-[:R]->(x)",
+      "note": "the same on a joined side its table names, in a self-join, explained"
+    },
+    {
+      "id": "R059",
+      "expected_code": "VELES-010",
+      "query": "SELECT * FROM docs JOIN docs AS o ON docs.year = docs.id",
+      "note": "an ON that names the FROM side twice and no column of the joined side"
     }
   ],
   "dml_cases": [
@@ -1409,6 +1720,38 @@
       "query": "SELECT * FROM docs ORDER BY year ASC",
       "expect_ids": [1, 3, 4],
       "note": "DELETE binds every `$name` of an `id IN (...)` list before it reads the ids"
+    },
+    {
+      "id": "W013",
+      "statements": ["DELETE FROM docs WHERE docs.year IS NULL"],
+      "query": "SELECT * FROM docs ORDER BY year ASC",
+      "expect_ids": [5, 1, 3, 2, 4],
+      "note": "the table's name qualifies the row's own column, as in a SELECT: read as a nested field no row holds, it removed every row"
+    },
+    {
+      "id": "W014",
+      "statements": ["UPDATE docs SET category = 'x' WHERE docs.year > 2021 OR docs.id = 1"],
+      "query": "SELECT * FROM docs WHERE category = 'x' ORDER BY year ASC",
+      "expect_ids": [1, 2, 4],
+      "note": "the same in an UPDATE, the point id included"
+    },
+    {
+      "id": "W015",
+      "statements": ["DELETE FROM docs WHERE docs.id IN ($i, 5)"],
+      "params": { "i": 2 },
+      "query": "SELECT * FROM docs ORDER BY year ASC",
+      "expect_ids": [1, 3, 4],
+      "note": "a DELETE by qualified ids names them as a bare `id` does"
+    },
+    {
+      "id": "W016",
+      "statements": [
+        "UPDATE docs SET docs = 1 WHERE id = 2",
+        "DELETE FROM docs WHERE docs.docs IS NOT NULL"
+      ],
+      "query": "SELECT * FROM docs ORDER BY year ASC",
+      "expect_ids": [5, 1, 3, 4],
+      "note": "the qualifier is read once: docs.docs is the row's field `docs`"
     }
   ],
   "projection_cases": [
@@ -1927,6 +2270,92 @@
       "query": "SELECT v1 AS picked, RANK() OVER (ORDER BY id) AS v1 FROM set_vectors WHERE id=41 UNION SELECT id AS other, RANK() OVER (ORDER BY id) AS s FROM set_vectors WHERE id=41",
       "expect_rows": [{"picked": 1, "v1": 1}, {"picked": 41, "v1": 1}],
       "note": "The first operand's rank does not overwrite the second operand's projected point ID."
+    },
+    {
+      "id": "P087",
+      "query": "SELECT d.category, d.year FROM docs d ORDER BY d.year DESC LIMIT 2",
+      "expect_rows": [{"d.category": "tech", "d.year": 2023}, {"d.category": "tech", "d.year": 2022}],
+      "note": "the FROM side's qualifier names the row's own column in the select list and in ORDER BY, and the output keeps the name the statement writes. Both read a payload path `d.*`: nulls, in scan order"
+    },
+    {
+      "id": "P088",
+      "query": "SELECT DISTINCT docs.category AS c FROM docs ORDER BY docs.category",
+      "expect_rows": [{"c": "other"}, {"c": "tech"}],
+      "note": "an unaliased table's own name qualifies too, in DISTINCT as elsewhere"
+    },
+    {
+      "id": "P089",
+      "query": "SELECT d.year AS y, ROW_NUMBER() OVER (PARTITION BY d.category ORDER BY d.year) AS n FROM docs d WHERE d.year > 2019 ORDER BY y, d.year",
+      "expect_rows": [{"y": 2020, "n": 1}, {"y": 2021, "n": 1}, {"y": 2022, "n": 2}, {"y": 2023, "n": 3}],
+      "note": "a window partitions and orders by the row's own columns"
+    },
+    {
+      "id": "P090",
+      "query": "SELECT d.year FROM docs d WHERE d.category = 'tech' UNION SELECT e.year FROM docs e WHERE e.category = 'other' ORDER BY d.year DESC LIMIT 2",
+      "expect_rows": [{"d.year": 2023}, {"d.year": 2022}],
+      "note": "each operand reads its own qualifier, and the compound's ORDER BY the first operand's columns"
+    },
+    {
+      "id": "P091",
+      "query": "SELECT b.id, b.v, b.n, n.v, n.b FROM named_base b JOIN named_next n ON b.k = n.k",
+      "expect_rows": [{"b.id": 1, "b.v": 1, "b.n": "base n", "n.v": 5, "n.b": "next b"}],
+      "note": "a side's name names that side: the joined side's field `b` and the FROM side's field `n` are read under their own side. The flat copy of `b` took the FROM side's place, and b.id read null"
+    },
+    {
+      "id": "P092",
+      "query": "SELECT b.id, b.k, n.id, n.b FROM named_base b LEFT JOIN named_next n ON b.k = n.k ORDER BY b.id",
+      "expect_rows": [
+        {"b.id": 1, "b.k": 1, "n.id": 7, "n.b": "next b"},
+        {"b.id": 2, "b.k": 2, "n.id": null, "n.b": null}
+      ],
+      "note": "nor does the null copy of `b` in a LEFT row without a match take that place"
+    },
+    {
+      "id": "P093",
+      "query": "SELECT b.id, n.id, n.b FROM named_base b FULL JOIN named_next n ON b.k = n.k ORDER BY n.id",
+      "expect_rows": [
+        {"b.id": 1, "n.id": 7, "n.b": "next b"},
+        {"b.id": null, "n.id": 8, "n.b": "next alone"},
+        {"b.id": 2, "n.id": null, "n.b": null}
+      ],
+      "note": "the row of a joined point no FROM row matched keeps its own `b`, and the FROM side's name keeps its null id"
+    },
+    {
+      "id": "P094",
+      "query": "SELECT b.id, n.id, l.id, l.b, l.n FROM named_base b JOIN named_next n ON b.k = n.k JOIN named_last l ON b.k = l.k",
+      "expect_rows": [{"b.id": 1, "n.id": 7, "l.id": 70, "l.b": "last b", "l.n": "last n"}],
+      "note": "a later join reads its key on the side its ON names, which an earlier side's field `b` had replaced"
+    },
+    {
+      "id": "P095",
+      "query": "SELECT * FROM named_base b JOIN named_next n ON b.k = n.k",
+      "expect_rows": [{
+        "id": 1, "k": 1, "v": 5,
+        "b": {"id": 1, "k": 1, "v": 1, "n": "base n"},
+        "n": {"id": 7, "k": 1, "v": 5, "b": "next b"}
+      }],
+      "note": "SELECT * returns each side under its name, and a field flat unless it bears one"
+    },
+    {
+      "id": "P096",
+      "query": "SELECT s.id FROM shuffled_base b JOIN shuffled_side s ON b.k = s.k",
+      "expect_rows": [{"s.id": 10}, {"s.id": 20}, {"s.id": 30}],
+      "note": "a row's matches come by ascending point id, whatever order the joined points were written or are stored in"
+    },
+    {
+      "id": "P097",
+      "query": "SELECT s.id FROM shuffled_base b LEFT JOIN shuffled_side s ON b.k = s.k LIMIT 2",
+      "expect_rows": [{"s.id": 10}, {"s.id": 20}],
+      "note": "so a LIMIT keeps the first ids"
+    },
+    {
+      "id": "P098",
+      "query": "SELECT b.id, s.id FROM shuffled_base b FULL JOIN shuffled_side s ON b.k = s.k",
+      "expect_rows": [
+        {"b.id": 1, "s.id": 10}, {"b.id": 1, "s.id": 20}, {"b.id": 1, "s.id": 30},
+        {"b.id": null, "s.id": 5}, {"b.id": null, "s.id": 50}
+      ],
+      "note": "then the joined points no row matched, by ascending id too"
     }
   ],
   "vector_group_cases": [
@@ -2008,6 +2437,13 @@
       "group_column": "grp",
       "expect_order": [null, "y", "x"],
       "note": "and first in DESC"
+    },
+    {
+      "id": "V011",
+      "query": "SELECT d.grp, COUNT(*) AS n FROM docs_l2 d WHERE vector NEAR $e GROUP BY d.grp ORDER BY d.grp ASC",
+      "group_column": "d.grp",
+      "expect_order": ["x", "y", null],
+      "note": "a vector GROUP BY reads the FROM side's qualifier as V009 reads the bare column"
     }
   ],
   "null_order_cases": [
@@ -2261,11 +2697,11 @@
     },
     {
       "id": "D013",
-      "area": "USING FUSION weight-sensitive strategies (WASM only)",
-      "core_behavior": "`USING FUSION (strategy='weighted'|'weighted_rrf'|'rsf')` executes over real scored branches (BM25 text MATCH, SPARSE_NEAR, graph) once core's QueryValidator counts two fusable branches",
-      "wasm_behavior": "NEAR + SPARSE_NEAR runs core's dense + sparse fusion (velesql_sparse.rs), every strategy included, with core's strategy mapping (FusionClause::dense_sparse_strategy) and branch directions; velesql_sparse_parity_tests.rs pins ids and scores against a core Database. Beside a NEAR without a SPARSE_NEAR, a weight-sensitive strategy is refused outright by reject_single_branch_weighted_fusion (velesql_select.rs): WASM's only second branch there is a synthetic constant-1.0 id-equality hit set, so a weight-sensitive fusion would rank noise; 'rrf'/'average'/'maximum' still execute over that synthetic branch as a hard-filtered no-op (demo parity). No core-answer/wasm-refuse pair is reachable in practice: the one other branch type that would make the strategies meaningful (MATCH BM25) is unsupported in WASM WHERE evaluation and fails earlier. `multi_query_search` (the JS API, store_search.rs) DOES accept weighted_rrf via its `weights` argument — this refusal is VelesQL-surface only",
-      "status": "accepted — the refusal is the designed guard, not a missing feature (#2095 A3 residual audit, 2026-11-07)",
-      "evidence": "crates/velesdb-wasm/src/velesql_sparse.rs (NEAR + SPARSE_NEAR fusion); crates/velesdb-wasm/src/velesql_select.rs: reject_single_branch_weighted_fusion(); crates/velesdb-wasm/src/velesql_fusion.rs (synthetic payload branch); crates/velesdb-wasm/src/velesql_where.rs (MATCH BM25 unsupported); crates/velesdb-wasm/src/store_search.rs (weighted_rrf accepted on multi_query_search)"
+      "area": "USING FUSION beside a single NEAR (WASM only)",
+      "core_behavior": "`USING FUSION` beside one `NEAR` executes once core's QueryValidator counts a second fusable branch: a SPARSE_NEAR, or a BM25 text MATCH. A lone NEAR is refused (V012), a second NEAR too (V023, rejected_cases R041/R042)",
+      "wasm_behavior": "NEAR + SPARSE_NEAR runs core's dense + sparse fusion (velesql_sparse.rs), every strategy included, with core's strategy mapping (FusionClause::dense_sparse_strategy) and branch directions; velesql_sparse_parity_tests.rs pins ids and scores against a core Database. NEAR + text MATCH under USING FUSION is refused by name (refuse_fusion_beside_a_near, velesql_select.rs): the browser engine runs no BM25 text search, with or without the clause. It no longer fuses a NEAR with a synthetic constant-1.0 metadata branch, nor two NEAR with each other: the validator both engines run refuses those statements. `multi_query_search` (the JS API, store_search.rs) fuses several query vectors, weighted_rrf included — as `vector NEAR_FUSED` does in VelesQL",
+      "status": "accepted — the refusal is the missing BM25 branch (D-series text MATCH), not a fusion rule of its own",
+      "evidence": "crates/velesdb-wasm/src/velesql_sparse.rs (NEAR + SPARSE_NEAR fusion); crates/velesdb-wasm/src/velesql_select.rs: refuse_fusion_beside_a_near(); crates/velesdb-wasm/src/velesql_where.rs (MATCH BM25 unsupported); crates/velesdb-core/src/velesql/validation_near.rs (V023); crates/velesdb-wasm/src/store_search.rs (weighted_rrf accepted on multi_query_search)"
     },
     {
       "id": "D014",

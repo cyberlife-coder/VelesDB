@@ -12,6 +12,7 @@
 #![allow(clippy::cast_precision_loss)]
 #![allow(clippy::cast_possible_truncation)]
 
+use crate::velesql::condition_tree::top_level_conjuncts;
 use crate::velesql::{CompareOp, Condition, MatchClause, OrderByExpr, SimilarityCondition};
 use serde::{Deserialize, Serialize};
 
@@ -253,18 +254,6 @@ fn orders_most_similar_first(return_clause: &crate::velesql::ReturnClause) -> bo
             .iter()
             .all(|item| matches!(item.expr, OrderByExpr::SimilarityBare) && item.descending)
     })
-}
-
-/// The conjuncts of `condition`: the leaves and subtrees joined to it by
-/// `AND`, through groups.
-fn top_level_conjuncts(condition: &Condition) -> Box<dyn Iterator<Item = &Condition> + '_> {
-    match condition {
-        Condition::And(left, right) => {
-            Box::new(top_level_conjuncts(left).chain(top_level_conjuncts(right)))
-        }
-        Condition::Group(inner) => top_level_conjuncts(inner),
-        other => Box::new(std::iter::once(other)),
-    }
 }
 
 /// The first `similarity()` leaf of a WHERE tree, left to right: the leaf

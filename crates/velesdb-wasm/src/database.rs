@@ -41,7 +41,8 @@ pub(crate) struct DatabaseInner {
     ///
     /// Created lazily the first time any graph statement targets a given
     /// name. JS callers do not need to `CREATE COLLECTION` before running
-    /// `INSERT EDGE` — the executor handles the auto-provision.
+    /// `INSERT NODE` — the executor handles the auto-provision; an `INSERT
+    /// EDGE` then joins two of its nodes (`VELES-022` otherwise).
     graphs: HashMap<String, SharedGraph>,
     /// Optional read-path control-plane hook (audit F-5.4, #1392).
     ///
@@ -95,6 +96,27 @@ impl DatabaseInner {
         operation: WasmQueryOperationKind,
     ) -> Result<(), velesdb_core::Error> {
         gate(self.observer.as_ref(), collection, operation)
+    }
+
+    /// Read-path gate for a whole VelesQL statement
+    /// ([`crate::observer::gate_statement`]): every read core's walk lists,
+    /// asked before any collection is looked up.
+    ///
+    /// # Errors
+    ///
+    /// Core's `Error::AccessDenied` (`VELES-037`) carrying the observer's
+    /// denial message.
+    pub(crate) fn check_statement_access(
+        &self,
+        query: &velesdb_core::velesql::Query,
+        params: &crate::velesql_value::Params,
+    ) -> Result<(), velesdb_core::Error> {
+        crate::observer::gate_statement(
+            self.observer.as_ref(),
+            query,
+            params,
+            crate::velesql_match::DEFAULT_GRAPH,
+        )
     }
 
     /// Returns a shared handle to the named graph store, creating it lazily
@@ -561,6 +583,39 @@ impl WasmDatabase {
         serde_json::to_string(&rows).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Runs a VelesQL `MATCH` on collection `name` alone, as REST
+    /// `POST /collections/{name}/match` does: `executeMatch`'s rows, with
+    /// core's collection-handle rule in front
+    /// (`velesdb_core::velesql::scope_to_collection`). The MATCH walks
+    /// `name` whatever a `_collection` parameter says, and a node
+    /// `@collection` naming another collection is refused before anything is
+    /// read — a collection's MATCH never answers with another's rows.
+    ///
+    /// # Errors
+    /// `executeMatch`'s errors, and an `Error` whose `code` is `VELES-010`
+    /// for a MATCH that reads another collection.
+    #[wasm_bindgen(js_name = executeCollectionMatch)]
+    pub fn execute_collection_match(
+        &mut self,
+        name: &str,
+        sql: &str,
+        params_json: Option<String>,
+        vector: Option<Vec<f32>>,
+        threshold: Option<f32>,
+    ) -> Result<String, JsValue> {
+        let scoring = crate::velesql_match_core::MatchScoring::from_request(vector, threshold)
+            .map_err(ExecError::into_js_value)?;
+        let rows = crate::velesql_match_core::execute_collection_match_rows(
+            &mut self.inner,
+            name,
+            sql,
+            params_json.as_deref(),
+            scoring,
+        )
+        .map_err(ExecError::into_js_value)?;
+        serde_json::to_string(&rows).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Adds an edge to collection `name` and returns its id (a decimal
     /// string, as `getEdges` lists it), as REST
     /// `POST /collections/{name}/graph/edges` does. `edge_json` is a JSON
@@ -670,8 +725,8 @@ impl WasmDatabase {
 pub struct WasmCollectionHandle {
     inner: SharedStore,
     /// Observer snapshotted from the database at [`WasmDatabase::get_collection`]
-    /// time. `None` (the common case) makes the gate of [`Self::search`] and
-    /// [`Self::len`] a no-op.
+    /// time. `None` (the common case) makes the gate of every read
+    /// ([`Self::read`]) a no-op.
     observer: Option<Rc<dyn WasmObserver>>,
     /// Collection name, carried for the read-path gate context.
     name: String,
@@ -716,14 +771,10 @@ impl WasmCollectionHandle {
     /// Returns an error if the query dimension does not match the collection,
     /// or if the read-path observer denies the query.
     pub fn search(&self, query: &[f32], k: usize) -> Result<JsValue, JsValue> {
-        gate(
-            self.observer.as_ref(),
-            &self.name,
-            WasmQueryOperationKind::VectorSearch,
-        )
-        .map_err(core_error_to_js)?;
-        let store = self.inner.borrow();
-        store.search(query, k)
+        self.read(WasmQueryOperationKind::VectorSearch, |store| {
+            store.search(query, k)
+        })
+        .map_err(core_error_to_js)?
     }
 
     /// Removes a vector by ID. Returns `true` if found.
@@ -742,35 +793,52 @@ impl WasmCollectionHandle {
     /// observer's denial message.
     #[wasm_bindgen(getter)]
     pub fn len(&self) -> Result<usize, JsValue> {
-        gate(
-            self.observer.as_ref(),
-            &self.name,
-            WasmQueryOperationKind::Select,
-        )
-        .map_err(core_error_to_js)?;
-        Ok(self.inner.borrow().len())
+        self.read(WasmQueryOperationKind::Select, StoreState::len)
+            .map_err(core_error_to_js)
     }
 
     /// Returns `true` if the collection has no vectors.
     ///
-    /// Emptiness derives from the count — gated like [`Self::len`].
+    /// Emptiness is the count's — gated like [`Self::len`].
     ///
     /// # Errors
     /// Throws an `Error` whose `code` is `VELES-037`, carrying the
     /// observer's denial message.
     #[wasm_bindgen(getter)]
     pub fn is_empty(&self) -> Result<bool, JsValue> {
-        Ok(self.len()? == 0)
+        self.read(WasmQueryOperationKind::Select, StoreState::is_empty)
+            .map_err(core_error_to_js)
     }
 
     /// Returns the vector dimensionality.
+    ///
+    /// The collection's metadata, as `DESCRIBE COLLECTION` reads it: gated
+    /// like it, and like [`Self::len`].
+    ///
+    /// # Errors
+    /// Throws an `Error` whose `code` is `VELES-037`, carrying the
+    /// observer's denial message.
     #[wasm_bindgen(getter)]
-    pub fn dimension(&self) -> usize {
-        self.inner.borrow().dimension()
+    pub fn dimension(&self) -> Result<usize, JsValue> {
+        self.read(WasmQueryOperationKind::Select, StoreState::dimension)
+            .map_err(core_error_to_js)
     }
 }
 
 impl WasmCollectionHandle {
+    /// Every read the handle answers, through one door: the read gate asked
+    /// about this collection and `operation` first — a denial is core's
+    /// `AccessDenied` (`VELES-037`), and the store is never borrowed — then
+    /// `answer` from the store.
+    pub(crate) fn read<T>(
+        &self,
+        operation: WasmQueryOperationKind,
+        answer: impl FnOnce(&StoreState) -> T,
+    ) -> Result<T, velesdb_core::Error> {
+        gate(self.observer.as_ref(), &self.name, operation)?;
+        Ok(answer(&self.inner.borrow()))
+    }
+
     /// Test-only: whether this handle snapshotted a read-path observer at
     /// hand-out time. Used to assert the [`WasmDatabase::get_collection`]
     /// observer-snapshot wiring without touching the `JsValue`-returning
@@ -788,3 +856,7 @@ impl WasmCollectionHandle {
 #[cfg(test)]
 #[path = "database_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "handle_gate_tests.rs"]
+mod handle_gate_tests;

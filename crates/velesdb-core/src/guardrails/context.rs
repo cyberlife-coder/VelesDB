@@ -42,7 +42,9 @@ pub struct QueryContext {
     current_cardinality: AtomicUsize,
     /// A JOIN charges its page after matching and windowing the base SELECT's rows.
     join_input: bool,
-    pub(crate) window_rank_inputs: Vec<String>,
+    /// The rank inputs a set operand keeps for its compound, which publishes
+    /// the `LET` bindings too; `None` for a statement of its own.
+    pub(crate) window_rank_inputs: Option<Vec<String>>,
     /// Estimated memory usage in bytes.
     memory_used: AtomicUsize,
     /// Graph nodes visited during MATCH traversal (for EXPLAIN ANALYZE).
@@ -85,6 +87,7 @@ impl ExecutedStrategyCell {
             F::PreFilter => 1,
             F::PreFilterExact => 2,
             F::PostFilter => 3,
+            F::FilterFirstExact => 4,
         };
         self.0.store(raw, Ordering::Relaxed);
     }
@@ -96,6 +99,7 @@ impl ExecutedStrategyCell {
             1 => Some(F::PreFilter),
             2 => Some(F::PreFilterExact),
             3 => Some(F::PostFilter),
+            4 => Some(F::FilterFirstExact),
             _ => None,
         }
     }
@@ -144,7 +148,7 @@ impl QueryContext {
             current_depth: AtomicU64::new(0),
             current_cardinality: AtomicUsize::new(0),
             join_input: false,
-            window_rank_inputs: Vec::new(),
+            window_rank_inputs: None,
             memory_used: AtomicUsize::new(0),
             traversal_nodes_visited: AtomicU64::new(0),
             traversal_edges_traversed: AtomicU64::new(0),

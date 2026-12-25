@@ -244,6 +244,19 @@ export interface WasmVelesQLDatabase {
    */
   executeMatch?(sql: string, params_json: string | null, vector?: Float32Array, threshold?: number): string;
   /**
+   * Run a `MATCH` on collection `name` alone, as REST's
+   * `POST /collections/{name}/match`: `executeMatch`'s rows, refusing
+   * (`VELES-010`) a node `@collection` naming another collection. Declared
+   * by hand and optional: bindings before it do not have it.
+   */
+  executeCollectionMatch?(
+    name: string,
+    sql: string,
+    params_json: string | null,
+    vector?: Float32Array,
+    threshold?: number
+  ): string;
+  /**
    * Add an edge given as JSON `{ id?, source, target, label, properties? }`
    * (ids as decimal strings or numbers); returns its id as a decimal string.
    */

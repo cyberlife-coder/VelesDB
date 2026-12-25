@@ -10,6 +10,7 @@
 //! - `maximum` / `average` / `rsf` -> score-level fusion of the raw vector
 //!   similarity and BM25 score streams via [`FusionStrategy`].
 
+use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::search::text::{anchored_depth, rrf_depth, HybridQuery};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
@@ -24,13 +25,14 @@ impl Collection {
     /// Routes a dense-NEAR + text-MATCH hybrid through the requested fusion
     /// strategy (#6). Falls back to plain weighted RRF when no FUSION clause
     /// is present or the strategy is `rrf`. Each branch admits its rows by
-    /// `filter` ([`Collection::hybrid_streams`]).
+    /// `filter` ([`Collection::hybrid_streams`]); the vector branch reads the
+    /// index as `opts` say.
     pub(crate) fn hybrid_search_with_clause(
         &self,
         vector_query: &[f32],
         text_query: &str,
         k: usize,
-        fusion: Option<&FusionClause>,
+        opts: &QuerySearchOptions,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<Vec<SearchResult>> {
         let query = |depth| HybridQuery {
@@ -39,12 +41,13 @@ impl Collection {
             depth,
             filter,
             anchors: None,
+            opts,
         };
         self.hybrid_by_clause(
             &query(rrf_depth(k)),
             &query(crate::fusion::dense_sparse_candidate_k(k)),
             k,
-            fusion,
+            opts.fusion_clause.as_ref(),
         )
     }
 
@@ -63,7 +66,7 @@ impl Collection {
         vector_query: &[f32],
         text_query: &str,
         k: usize,
-        fusion: Option<&FusionClause>,
+        opts: &QuerySearchOptions,
         anchor_ids: &std::collections::HashSet<u64>,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<Vec<SearchResult>> {
@@ -73,8 +76,9 @@ impl Collection {
             depth: anchored_depth(k),
             filter,
             anchors: Some(anchor_ids),
+            opts,
         };
-        self.hybrid_by_clause(&query, &query, k, fusion)
+        self.hybrid_by_clause(&query, &query, k, opts.fusion_clause.as_ref())
     }
 
     /// Fuses a hybrid's branches by `fusion`: weighted RRF over `ranked`

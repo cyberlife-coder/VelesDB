@@ -9,12 +9,13 @@
 
 mod templates;
 
-use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use clap::{CommandFactory, Parser, Subcommand};
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
-use velesdb_migrate::{MigrationConfig, Pipeline, Wizard};
+use velesdb_migrate::{MigrationConfig, Pipeline, RunOverrides, Wizard};
 
 #[derive(Parser)]
 #[command(name = "velesdb-migrate")]
@@ -25,21 +26,121 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Configuration file path
+    /// Configuration file of the form without a subcommand, which runs it; a
+    /// subcommand takes its own `--config` after its name
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Dry run mode (don't write to destination)
-    #[arg(long)]
+    /// Dry run mode (don't write to destination); read by `run`, `wizard`
+    /// and the bare `--config` form
+    #[arg(long, global = true)]
     dry_run: bool,
 
     /// Verbose output
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     verbose: bool,
 
-    /// Batch size override
-    #[arg(long)]
-    batch_size: Option<usize>,
+    /// Batch size override, 1 or more; read by `run`, `wizard` and the bare
+    /// `--config` form
+    #[arg(long, global = true)]
+    batch_size: Option<NonZeroUsize>,
+}
+
+impl Cli {
+    /// What the command line asks of the migration this invocation runs.
+    fn overrides(&self) -> RunOverrides {
+        RunOverrides {
+            dry_run: self.dry_run,
+            batch_size: self.batch_size.map(NonZeroUsize::get),
+        }
+    }
+
+    /// Refuses a flag the command does not read: a root `--config` beside a
+    /// subcommand, which reads its own or none, and `--dry-run` /
+    /// `--batch-size` on a command that runs no migration. A flag is honoured
+    /// or refused, never accepted and ignored (`init --dry-run` used to write
+    /// its file all the same).
+    fn refuse_unread_flags(&self) -> Result<(), String> {
+        let Some(command) = self.command.as_ref() else {
+            return Ok(());
+        };
+        if self.config.is_some() {
+            return Err(format!(
+                "the `--config` before the subcommand belongs to the form without one; \
+                 `{}` does not read it (give `run`, `validate` or `schema` their own \
+                 `--config` after the name)",
+                command.name()
+            ));
+        }
+        let Some(command) = command.name_if_no_migration() else {
+            return Ok(());
+        };
+        let flag = if self.dry_run {
+            "--dry-run"
+        } else if self.batch_size.is_some() {
+            "--batch-size"
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "`{flag}` applies to a migration run; `{command}` runs none and does not read it \
+             (use it with `run`, `wizard`, or `--config <FILE>` alone)"
+        ))
+    }
+}
+
+impl Commands {
+    /// The command's name, as typed.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Wizard => "wizard",
+            Self::Run { .. } => "run",
+            Self::Validate { .. } => "validate",
+            Self::Schema { .. } => "schema",
+            Self::Init { .. } => "init",
+            Self::Detect { .. } => "detect",
+        }
+    }
+
+    /// The command's name when it runs no migration, hence reads neither
+    /// `--dry-run` nor `--batch-size`.
+    fn name_if_no_migration(&self) -> Option<&'static str> {
+        match self {
+            Self::Wizard | Self::Run { .. } => None,
+            other => Some(other.name()),
+        }
+    }
+}
+
+/// The two `run` invocations `detect` prints as next steps, as argument
+/// lists: the dry run first, then the real one. They are printed from here so
+/// that what the tool tells a user to type is what its own parser accepts.
+fn next_step_commands(output: &Path) -> [Vec<String>; 2] {
+    let run = |dry_run: bool| {
+        let mut args = vec![
+            "velesdb-migrate".to_string(),
+            "run".to_string(),
+            "--config".to_string(),
+            output.display().to_string(),
+        ];
+        if dry_run {
+            args.push("--dry-run".to_string());
+        }
+        args
+    };
+    [run(true), run(false)]
+}
+
+/// One of [`next_step_commands`] as a line to copy: the path is quoted, the
+/// way the tool has always shown it.
+fn printable(args: &[String]) -> String {
+    let mut line = args[..3].join(" ");
+    line.push_str(&format!(" {:?}", args[3]));
+    for flag in &args[4..] {
+        line.push(' ');
+        line.push_str(flag);
+    }
+    line
 }
 
 #[derive(Subcommand)]
@@ -110,35 +211,47 @@ enum Commands {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Err(message) = cli.refuse_unread_flags() {
+        Cli::command()
+            .error(clap::error::ErrorKind::ArgumentConflict, message)
+            .exit();
+    }
+    init_logging(cli.verbose)?;
 
-    // Setup logging
-    let level = if cli.verbose {
-        Level::DEBUG
-    } else {
-        Level::INFO
-    };
+    let overrides = cli.overrides();
+    match cli.command {
+        Some(command) => run_command(command, overrides).await,
+        None => run_bare_config(cli.config, overrides).await,
+    }
+}
+
+/// Installs the global log subscriber: `DEBUG` under `--verbose`, else `INFO`.
+fn init_logging(verbose: bool) -> anyhow::Result<()> {
+    let level = if verbose { Level::DEBUG } else { Level::INFO };
     let subscriber = FmtSubscriber::builder()
         .with_max_level(level)
         .with_target(false)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
+    Ok(())
+}
 
-    match cli.command {
-        Some(Commands::Wizard) => run_wizard().await?,
-        Some(Commands::Run { config }) => {
-            run_migration(&config, cli.dry_run, cli.batch_size).await?;
-        }
-        Some(Commands::Validate { config }) => validate_config(&config)?,
-        Some(Commands::Schema { config }) => show_schema(&config).await?,
-        Some(Commands::Init { source, output }) => generate_config(&source, &output)?,
-        Some(Commands::Detect {
+/// Runs one subcommand.
+async fn run_command(command: Commands, overrides: RunOverrides) -> anyhow::Result<()> {
+    match command {
+        Commands::Wizard => run_wizard(overrides).await,
+        Commands::Run { config } => run_migration(&config, overrides).await,
+        Commands::Validate { config } => validate_config(&config),
+        Commands::Schema { config } => show_schema(&config).await,
+        Commands::Init { source, output } => generate_config(&source, &output),
+        Commands::Detect {
             source,
             url,
             collection,
             api_key,
             output,
             dest_path,
-        }) => {
+        } => {
             auto_detect_and_generate(
                 &source,
                 &url,
@@ -147,43 +260,31 @@ async fn main() -> anyhow::Result<()> {
                 &output,
                 &dest_path,
             )
-            .await?;
-        }
-        None => {
-            if let Some(config) = cli.config {
-                run_migration(&config, cli.dry_run, cli.batch_size).await?;
-            } else {
-                eprintln!("Usage: velesdb-migrate --config <FILE> or velesdb-migrate <COMMAND>");
-                eprintln!("Try 'velesdb-migrate --help' for more information.");
-                std::process::exit(1);
-            }
+            .await
         }
     }
-
-    Ok(())
 }
 
-async fn run_wizard() -> anyhow::Result<()> {
-    let wizard = Wizard::new();
+/// The form without a subcommand: `--config <FILE>` runs that migration.
+async fn run_bare_config(config: Option<PathBuf>, overrides: RunOverrides) -> anyhow::Result<()> {
+    let Some(config) = config else {
+        eprintln!("Usage: velesdb-migrate --config <FILE> or velesdb-migrate <COMMAND>");
+        eprintln!("Try 'velesdb-migrate --help' for more information.");
+        std::process::exit(1);
+    };
+    run_migration(&config, overrides).await
+}
+
+async fn run_wizard(overrides: RunOverrides) -> anyhow::Result<()> {
+    let wizard = Wizard::new().with_overrides(overrides);
     wizard.run().await.map_err(|e| anyhow::anyhow!("{}", e))
 }
 
-async fn run_migration(
-    config_path: &PathBuf,
-    dry_run: bool,
-    batch_size: Option<usize>,
-) -> anyhow::Result<()> {
+async fn run_migration(config_path: &PathBuf, overrides: RunOverrides) -> anyhow::Result<()> {
     info!("Loading configuration from {:?}", config_path);
 
     let mut config = MigrationConfig::from_file(config_path)?;
-
-    if dry_run {
-        config.options.dry_run = true;
-    }
-
-    if let Some(bs) = batch_size {
-        config.options.batch_size = bs;
-    }
+    overrides.apply(&mut config.options);
 
     config.validate()?;
 
@@ -313,11 +414,9 @@ async fn auto_detect_and_generate(
     println!("\n💡 Next steps:");
     println!("   1. Review and edit the config file");
     println!("   2. Verify column names (vector_column, id_column, payload_columns)");
-    println!(
-        "   3. Run: velesdb-migrate run --config {:?} --dry-run",
-        output
-    );
-    println!("   4. Run: velesdb-migrate run --config {:?}", output);
+    let [dry_run, real_run] = next_step_commands(output);
+    println!("   3. Run: {}", printable(&dry_run));
+    println!("   4. Run: {}", printable(&real_run));
 
     Ok(())
 }
@@ -346,3 +445,7 @@ fn build_source_config(
 
     source_config_builder::build_source_config(&params).map_err(|e| anyhow::anyhow!("{e}"))
 }
+
+#[cfg(test)]
+#[path = "main_tests.rs"]
+mod tests;

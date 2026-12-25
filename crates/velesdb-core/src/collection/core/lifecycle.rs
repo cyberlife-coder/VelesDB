@@ -115,11 +115,7 @@ impl Collection {
                 edge_wal_lock,
             ),
             query: Self::build_query_state(parts.sparse_indexes, sparse_wal),
-            generations: crate::collection::types::GenerationCounters {
-                write_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                analyze_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                inserts_since_last_hnsw_save: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            },
+            generations: crate::collection::types::GenerationCounters::default(),
             streaming: crate::collection::types::StreamingState {
                 #[cfg(feature = "persistence")]
                 stream_ingester: Arc::new(RwLock::new(None)),

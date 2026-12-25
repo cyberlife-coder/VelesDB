@@ -271,11 +271,49 @@ fn test_describe_with_quoted_identifier() {
     );
 }
 
+/// `EXPLAIN` admits every read the engine runs: a MATCH and a SELECT
+/// EDGES parse as the statement they are, inside the EXPLAIN.
 #[test]
-fn test_explain_match_is_rejected() {
-    let result = Parser::parse("EXPLAIN MATCH (a)-[:REL]->(b) RETURN a");
-    assert!(
-        result.is_err(),
-        "EXPLAIN MATCH should fail (only compound_query supported)"
-    );
+fn test_explain_parses_every_read() {
+    for (sql, direct) in [
+        (
+            "EXPLAIN MATCH (a)-[:REL]->(b) RETURN a",
+            "MATCH (a)-[:REL]->(b) RETURN a",
+        ),
+        (
+            "EXPLAIN SELECT EDGES FROM g WHERE source = 1 LIMIT 3",
+            "SELECT EDGES FROM g WHERE source = 1 LIMIT 3",
+        ),
+        (
+            "EXPLAIN SELECT * FROM a UNION SELECT * FROM b",
+            "SELECT * FROM a UNION SELECT * FROM b",
+        ),
+    ] {
+        let query = Parser::parse(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let Some(IntrospectionStatement::Explain(inner)) = query.introspection else {
+            panic!("{sql}: not an EXPLAIN");
+        };
+        assert_eq!(
+            *inner,
+            Parser::parse(direct).expect("test: direct"),
+            "{sql}"
+        );
+    }
+}
+
+/// What has no read plan does not parse after `EXPLAIN`: a write, a
+/// `DESCRIBE`, a `SHOW`, `EXPLAIN` itself.
+#[test]
+fn test_explain_refuses_what_is_no_read() {
+    for sql in [
+        "EXPLAIN EXPLAIN SELECT * FROM a",
+        "EXPLAIN DESCRIBE COLLECTION a",
+        "EXPLAIN SHOW COLLECTIONS",
+        "EXPLAIN INSERT INTO a (id) VALUES (1)",
+        "EXPLAIN DELETE FROM a WHERE id = 1",
+        "EXPLAIN INSERT EDGE INTO g (source = 1, target = 2, label = 'R')",
+        "EXPLAIN DROP COLLECTION a",
+    ] {
+        assert!(Parser::parse(sql).is_err(), "{sql} parsed");
+    }
 }
