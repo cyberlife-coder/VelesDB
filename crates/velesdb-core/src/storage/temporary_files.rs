@@ -105,20 +105,22 @@ pub(super) fn create(dir: &Path, final_path: &Path) -> io::Result<(std::fs::File
 
 /// Creates `path`, empty, to replace `final_path`, with the mode the
 /// replacement is to have: for a replacement under a name its own recovery
-/// knows, which no sweep removes (`compaction`).
+/// knows, which no sweep removes (`compaction`). What is there already, a
+/// link included, is removed, not written to: it may be another's.
 ///
 /// # Errors
 ///
-/// As [`create`].
+/// As [`create`], or that of the removal.
 pub(super) fn create_named(path: &Path, final_path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     let replaced = mode::of(final_path)?;
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode::to_create(replaced));
     #[cfg(not(unix))]
     let _ = final_path;
+    super::presence::present(std::fs::remove_file(path))?;
     let file = options.open(path)?;
     #[cfg(unix)]
     mode::keep(&file, replaced, mode::give_to_group)?;

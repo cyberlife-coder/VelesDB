@@ -101,7 +101,7 @@ mod rights {
     use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
-    use super::super::{create, mode};
+    use super::super::{create, create_named, mode};
 
     /// A file of `dir` with the mode `mode`.
     fn file(dir: &Path, mode: u32) -> PathBuf {
@@ -181,5 +181,20 @@ mod rights {
 
         let found = written.metadata().expect("test: metadata");
         assert_eq!((found.gid(), mode_of(&found)), (54321, 0o640));
+    }
+
+    /// Under a name of its own or not, whatever the process's umask takes.
+    #[test]
+    fn a_replacement_has_every_right_of_the_file_it_replaces() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let path = file(dir.path(), 0o666);
+
+        let named = create_named(&dir.path().join("named"), &path).expect("test: create");
+        let (unnamed, _temporary) = create(dir.path(), &path).expect("test: create");
+
+        for written in [named, unnamed] {
+            let found = written.metadata().expect("test: metadata");
+            assert_eq!(mode_of(&found), 0o666);
+        }
     }
 }

@@ -982,3 +982,27 @@ fn a_compaction_opens_the_vectors_to_no_one() {
         assert_eq!(found.permissions().mode() & 0o777, 0o600, "{file:?}");
     }
 }
+
+/// What is in the way of a compaction's new file is not written through: a
+/// link there leads to a file that is not the collection's.
+#[cfg(unix)]
+#[test]
+fn a_compaction_writes_through_no_link() {
+    let dir = tempdir().expect("tempdir");
+    let mut storage = storage_with_vectors(dir.path(), 4, &[1, 2, 3]);
+    storage.flush_full().expect("test: its index too");
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"another's").expect("test: file");
+    for name in ["vectors.dat.tmp", "vectors.idx.tmp"] {
+        std::os::unix::fs::symlink(&other, dir.path().join(name)).expect("test: link");
+    }
+    storage.delete(1).expect("delete");
+
+    assert!(storage.compact().expect("compact") > 0);
+
+    assert_eq!(std::fs::read(&other).expect("test: there"), b"another's");
+    for name in ["vectors.dat", "vectors.idx"] {
+        let found = std::fs::symlink_metadata(dir.path().join(name)).expect("test: there");
+        assert!(found.is_file(), "{name} is a link");
+    }
+}
