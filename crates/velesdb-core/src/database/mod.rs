@@ -305,14 +305,18 @@ impl Database {
 
         std::fs::create_dir_all(&path)?;
         // Resolved once: a link on the way that comes to lead elsewhere, or a
-        // process that changes directory, moves no file of this database.
-        let data_dir = std::fs::canonicalize(&path)?;
+        // process that changes directory, moves no file of this database. A
+        // relative one is kept below a directory the process may not search.
+        let data_dir = crate::index::dir_life::resolved(path.as_ref().to_path_buf());
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
         let lock_file = std::fs::File::create(&lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock_file)
             .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
+
+        // Before a link led its path here, a handle kept was elsewhere.
+        crate::index::wal_appender::forget_led_elsewhere();
 
         // What a delete moved aside and a crash, or a failed removal, left
         // in the data directory goes before any collection is loaded.

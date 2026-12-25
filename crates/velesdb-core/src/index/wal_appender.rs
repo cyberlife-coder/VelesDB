@@ -106,18 +106,34 @@ pub(crate) fn forget_dir_after<T>(
 ) -> std::io::Result<T> {
     let dir = dir_life::canonical(dir);
     let lives = dir_life::registered(&dir);
-    let ending: Vec<_> = lives.iter().map(|life| life.end()).collect();
+    let ending = lives.iter().map(|life| life.end()).collect();
     let done = step()?;
+    forget_ended(&lives, ending, |held| held == dir);
+    Ok(done)
+}
+
+/// Ends, as [`forget_dir`] does, every life whose path leads elsewhere than
+/// its directory since a link was put on the way
+/// ([`dir_life::led_elsewhere`]). For the open of a database, whose
+/// directory, or one it makes a collection in, may be where they lead.
+pub(crate) fn forget_led_elsewhere() {
+    let lives = dir_life::led_elsewhere();
+    let ending = lives.iter().map(|life| life.end()).collect();
+    forget_ended(&lives, ending, |_| false);
+}
+
+/// Forgets `lives`, which are `ending`, and their appenders, with those of
+/// the directories `also` knows.
+fn forget_ended(lives: &[Arc<DirLife>], ending: Vec<Ending>, also: impl Fn(&Path) -> bool) {
     // In one step for [`appender_for`]: no new appender takes an ended life.
     let mut registry = REGISTRY.lock();
-    dir_life::forget(&lives);
+    dir_life::forget(lives);
     // An appender is filed under the name its directory had.
     registry.retain(|(held, _), appender| {
-        *held != dir && !lives.iter().any(|ended| appender.is_of(ended))
+        !also(held) && !lives.iter().any(|ended| appender.is_of(ended))
     });
     drop(registry);
     ending.into_iter().for_each(Ending::confirm);
-    Ok(done)
 }
 
 /// The number of appenders registered for the canonical directory `dir`.

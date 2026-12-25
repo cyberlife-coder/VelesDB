@@ -127,16 +127,7 @@ impl Collection {
         // points unreachable (#2246). The save waits for a drain that links.
         if steps.run("async index builder", self.drain_async_index_builder()) {
             // Always save HNSW on full flush and reset the counter.
-            let saved = self
-                .storage
-                .index
-                .save_in(&self.storage.path)
-                .map_err(Error::from);
-            if steps.run("HNSW index", saved) {
-                self.generations
-                    .inserts_since_last_hnsw_save
-                    .store(0, std::sync::atomic::Ordering::Relaxed);
-            }
+            steps.run("HNSW index", self.save_hnsw());
         }
         steps.run("PQ codebook", self.flush_pq_codebook());
         steps.run("RaBitQ quantizer", self.flush_rabitq_quantizer());
@@ -273,11 +264,19 @@ impl Collection {
             .inserts_since_last_hnsw_save
             .load(std::sync::atomic::Ordering::Relaxed);
         if count > Self::HNSW_SAVE_THRESHOLD {
-            self.storage.index.save_in(&self.storage.path)?;
-            self.generations
-                .inserts_since_last_hnsw_save
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+            self.save_hnsw()?;
         }
+        Ok(())
+    }
+
+    /// Saves the HNSW index in the collection's directory, which is not made
+    /// again if it is gone, and resets the insert counter: the one way a
+    /// collection that is open saves it.
+    pub(super) fn save_hnsw(&self) -> Result<()> {
+        self.storage.index.save_in(&self.storage.path)?;
+        self.generations
+            .inserts_since_last_hnsw_save
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
@@ -603,10 +602,7 @@ impl Collection {
         // re-indexes only unmapped ids, so after a crash they would stay
         // stored and unreachable by graph search (#2246).
         self.drain_async_index_builder()?;
-        self.storage.index.save_in(&self.storage.path)?;
-        self.generations
-            .inserts_since_last_hnsw_save
-            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.save_hnsw()?;
         Ok(reclaimed)
     }
 }

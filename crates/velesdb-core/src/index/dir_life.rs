@@ -135,8 +135,23 @@ pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
     of_dir
 }
 
-/// Forgets `ended`, lives [`registered`] gave: the next writer of their
-/// directory gets a new one. They are ended by the caller
+/// The lives, of those something holds, whose path leads now to another
+/// directory than theirs, or to one still to come elsewhere: a link was put
+/// on the way since. What a handle that holds one opens or creates by its
+/// path is another's.
+#[must_use]
+pub(crate) fn led_elsewhere() -> Vec<Arc<DirLife>> {
+    let elsewhere = |path: &Path, known| identity(path) != known && canonical(path) != *path;
+    let lives = LIVES.lock().clone();
+    lives
+        .into_iter()
+        .filter(|(path, (_, known))| elsewhere(path, *known))
+        .map(|(_, (life, _))| life)
+        .collect()
+}
+
+/// Forgets `ended`, lives [`registered`] or [`led_elsewhere`] gave: the next
+/// writer of their directory gets a new one. They are ended by the caller
 /// ([`DirLife::end`]).
 pub(crate) fn forget(ended: &[Arc<DirLife>]) {
     LIVES

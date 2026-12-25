@@ -1049,7 +1049,11 @@ reads is not to be relied on: the files change under it. A directory renamed
 while a handle is kept is known by its device and inode. A path is resolved
 once, by the open: a link on the way that leads elsewhere since takes no write
 of the handle with it (`a_handle_writes_in_the_directory_it_was_opened_in`), and
-a flush does not make the directory of a collection again. A create ends the life
+no save of the index makes the directory of a collection again. Where a link was
+put in the place of a directory itself, that path leads into another one: the
+next open of a database ends every life it does so for
+(`a_handle_kept_where_a_link_was_put_writes_nothing`). A link put there while the
+database it leads to is open is known to the next open only. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path

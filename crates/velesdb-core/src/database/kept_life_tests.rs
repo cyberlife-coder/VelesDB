@@ -216,9 +216,15 @@ fn a_data_directory_is_known_by_its_canonical_path() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let data = dir.path().join("data");
 
-    let db = Database::open(data.join("..").join("data")).expect("test: database");
+    let given = data.join("..").join("data");
+    std::fs::create_dir(&data).expect("test: directory");
+    let db = Database::open(&given).expect("test: database");
 
     assert_eq!(db.data_dir(), data.canonicalize().expect("test: there"));
+    let Err(Error::DatabaseLocked(named)) = Database::open(&given) else {
+        panic!("it is open");
+    };
+    assert_eq!(named, given.display().to_string(), "as the caller knows it");
 }
 
 /// The directory of a collection was removed: a handle kept on it does not
@@ -237,7 +243,9 @@ fn a_handle_kept_on_a_removed_directory_leaves_the_name_free() {
     let db = Database::open(&data).expect("test: another");
 
     kept.flush_full().expect_err("there is no directory");
-
+    assert!(!data.join("v").exists());
+    kept.reorder_for_locality()
+        .expect_err("nor for a new order");
     assert!(!data.join("v").exists());
     db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
         .expect("the name is free");
@@ -266,4 +274,97 @@ fn a_create_that_fails_leaves_a_kept_handle_its_collection() {
         .expect_err("the name is taken");
 
     kept.upsert([with_payload(2)]).expect("its own files");
+}
+
+/// A directory moved away, and a link to another put in its place: a handle
+/// kept on it would write into that one by the paths it knows, and writes
+/// nothing once a database is open, on the other or on one still to be made.
+#[cfg(unix)]
+#[test]
+fn a_handle_kept_where_a_link_was_put_writes_nothing() {
+    for (moved, made) in [("data", true), ("data/v", true), ("data", false)] {
+        let root = tempfile::tempdir().expect("test: tempdir");
+        let [data, other, place] = ["data", "other", moved].map(|name| root.path().join(name));
+        let db = Database::open(&data).expect("test: database");
+        create_v(&db);
+        let kept = v(&db);
+        kept.upsert([with_payload(1)]).expect("test: written");
+        drop(db);
+        let db = Database::open(&other).expect("test: another");
+        if made {
+            create_v(&db);
+            v(&db).upsert([with_payload(10)]).expect("test: written");
+        }
+        drop(db);
+        std::fs::rename(&place, root.path().join("aside")).expect("test: moved");
+        let to = if moved == "data" {
+            other
+        } else {
+            other.join("v")
+        };
+        std::os::unix::fs::symlink(to, &place).expect("test: link");
+
+        let db = Database::open(&data).expect("test: database");
+        if !made {
+            create_v(&db);
+            v(&db).upsert([with_payload(10)]).expect("test: written");
+        }
+
+        for refused in [kept.upsert([with_payload(2)]), kept.flush_full()] {
+            let refused = refused.expect_err("the files are another's");
+            assert!(matches!(refused, Error::CollectionDropped(_)), "{refused}");
+        }
+        drop((kept, db));
+        let db = Database::open(&data).expect("test: reopen");
+        assert_eq!(ids(&v(&db)), [10], "{moved}, made before: {made}");
+    }
+}
+
+/// A data directory moved, and a link to where it is put in its place: what
+/// is written by its first path is still written in it, and a database
+/// opened elsewhere ends nothing.
+#[cfg(unix)]
+#[test]
+fn a_database_moved_behind_a_link_goes_on() {
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let [data, big, other] = ["data", "big", "other"].map(|name| root.path().join(name));
+    let db = Database::open(&data).expect("test: database");
+    create_v(&db);
+    std::fs::rename(&data, &big).expect("test: moved");
+    std::os::unix::fs::symlink(&big, &data).expect("test: link");
+
+    drop(Database::open(&other).expect("test: another"));
+
+    v(&db).upsert([with_payload(1)]).expect("its own files");
+    v(&db).flush_full().expect("its own files");
+    drop(db);
+    let db = Database::open(&big).expect("test: reopen");
+    assert_eq!(ids(&v(&db)), [1]);
+}
+
+/// A collection made by a path that goes through a link stays where it was
+/// made, as one opened does.
+#[cfg(unix)]
+#[test]
+fn a_collection_made_through_a_link_stays_where_it_was_made() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let [a, b, link] = ["a", "b", "link"].map(|name| root.path().join(name));
+    for dir in [&a, &b] {
+        std::fs::create_dir(dir).expect("test: directory");
+    }
+    symlink(&a, &link).expect("test: link");
+    let (metric, mode) = (DistanceMetric::Euclidean, crate::StorageMode::Full);
+    let kept = VectorCollection::create(link.join("v"), "v", 2, metric, mode).expect("made");
+    std::fs::remove_file(&link).expect("test: unlinked");
+    symlink(&b, &link).expect("test: linked elsewhere");
+
+    kept.upsert([with_payload(1)]).expect("its own files");
+    kept.flush_full().expect("its own files");
+
+    drop(kept);
+    let there = std::fs::read_dir(&b).expect("test: read").count();
+    assert_eq!(there, 0, "another directory");
+    let there = VectorCollection::open(a.join("v")).expect("test: reopen");
+    assert_eq!(ids(&there), [1]);
 }

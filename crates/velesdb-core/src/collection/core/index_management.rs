@@ -780,7 +780,6 @@ impl Collection {
         // cover them.
         self.drain_async_index_builder()?;
         self.storage.index.reorder_for_locality()?;
-        self.storage.index.save(&self.storage.path)?;
-        Ok(())
+        self.save_hnsw()
     }
 }
