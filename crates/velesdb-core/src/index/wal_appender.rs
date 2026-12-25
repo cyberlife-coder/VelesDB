@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::dir_life::{self, Alive, DirLife};
+use super::dir_life::{self, Alive, DirLife, Ending};
 use crate::error::Result;
 use crate::lock_audit::{Mutex, MutexGuard};
 
@@ -106,14 +106,12 @@ pub(crate) fn forget_dir_after<T>(
     step: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     let dir = dir_life::canonical(dir);
-    let life = dir_life::registered(&dir);
-    let ending = life.as_deref().map(DirLife::end);
+    let lives = dir_life::registered(&dir);
+    let ending: Vec<_> = lives.iter().map(|life| life.end()).collect();
     let done = step()?;
-    dir_life::forget(&dir);
+    dir_life::forget(&lives);
     REGISTRY.lock().retain(|(held, _), _| *held != dir);
-    if let Some(ending) = ending {
-        ending.confirm();
-    }
+    ending.into_iter().for_each(Ending::confirm);
     Ok(done)
 }
 

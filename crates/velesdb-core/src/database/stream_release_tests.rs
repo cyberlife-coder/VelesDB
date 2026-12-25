@@ -271,3 +271,57 @@ fn a_stream_enabled_again_keeps_the_points_that_wait() {
         assert!(!holds_files(dir.path()), "closed by the delete");
     });
 }
+
+/// Opens the database of the write it hears of, and remembers whether that
+/// was refused.
+struct Opens(std::path::PathBuf, parking_lot::Mutex<Vec<bool>>);
+
+impl crate::DatabaseObserver for Opens {
+    fn on_upsert(&self, _collection: &str, _count: usize) {
+        let refused = matches!(
+            Database::open(&self.0),
+            Err(crate::Error::DatabaseLocked(_))
+        );
+        self.1.lock().push(refused);
+    }
+}
+
+/// A database that is dropped writes what its streams still hold, and is
+/// locked until it has: none opened meanwhile, in this process or another,
+/// writes the same files, or ends the life the points are written in.
+#[test]
+fn a_dropped_database_is_locked_until_its_streams_are_written() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let runtime = runtime();
+    let _in = runtime.enter();
+    let opens = std::sync::Arc::new(Opens(
+        dir.path().to_path_buf(),
+        parking_lot::Mutex::default(),
+    ));
+    let db = Database::open_with_observer(dir.path(), opens.clone()).expect("test: database");
+    drop(streaming(&db, 5));
+    opens.1.lock().clear();
+
+    drop(db);
+
+    assert_eq!(*opens.1.lock(), [true], "one batch, the database locked");
+    assert_all_there(dir.path(), 5);
+}
+
+/// A full queue is written though a batch is longer than it.
+#[test]
+fn a_full_queue_is_written_whatever_a_batch_is() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let runtime = tokio::runtime::Runtime::new().expect("test: runtime");
+    let _in = runtime.enter();
+    let db = Database::open(dir.path()).expect("test: database");
+    let v = db_with_batches_of(&db, 1000);
+    for id in 0..16 {
+        v.stream_insert(point(id)).expect("test: queued");
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while v.len() < 17 {
+        assert!(std::time::Instant::now() < deadline, "{} written", v.len());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

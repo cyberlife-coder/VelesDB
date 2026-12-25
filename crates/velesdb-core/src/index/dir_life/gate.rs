@@ -79,6 +79,27 @@ impl DirLife {
         Ok(Alive::of(self))
     }
 
+    /// Enters the directory to close a store opened in it: for the bytes the
+    /// store still holds, owes or has to take back. `None` once the life
+    /// ended, when the files are another's or gone: the store writes nothing.
+    ///
+    /// It never waits, as a store is closed under any lock, and by the thread
+    /// that ends the life too: whoever holds the life waits for it instead,
+    /// before it ends ([`Ending::confirm`]).
+    pub(crate) fn enter_to_close(&self) -> Option<Alive<'_>> {
+        let me = current().id();
+        let mut state = self.state.lock();
+        if !state.alive {
+            return None;
+        }
+        match state.writers.iter_mut().find(|(id, _)| *id == me) {
+            Some(entry) => entry.1 += 1,
+            None => state.writers.push((me, 1)),
+        }
+        drop(state);
+        Some(Alive::of(self))
+    }
+
     /// Whether the life has not ended.
     #[cfg(test)]
     pub(crate) fn is_alive(&self) -> bool {
@@ -134,9 +155,13 @@ impl DirLife {
         }
     }
 
-    /// Ends or gives back the life a delete held.
+    /// Ends or gives back the life a delete held. It ends once no store is
+    /// being closed in it.
     fn settle(&self, ended: bool) {
         let mut state = self.state.lock();
+        while ended && !state.writers.is_empty() {
+            self.changed.wait(&mut state);
+        }
         state.ending = false;
         state.alive &= !ended;
         drop(state);
@@ -171,7 +196,8 @@ impl Drop for Alive<'_> {
     }
 }
 
-/// A life a delete holds: no write is in, and none enters, until this is
+/// A life a delete holds: no write is in, and none enters but to close a
+/// store ([`DirLife::enter_to_close`]), until this is
 /// confirmed — the life ends — or dropped — the life goes on.
 #[must_use = "the life is given back, alive, when this is dropped unconfirmed"]
 #[derive(Debug)]

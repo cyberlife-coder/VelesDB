@@ -160,6 +160,7 @@ fn train_beside_a_delete(pool: &rayon::ThreadPool, db: &Arc<crate::Database>) {
     let life = crate::index::dir_life::registered(&crate::index::dir_life::canonical(
         docs.inner.data_path(),
     ))
+    .pop()
     .expect("test: the life of an open collection");
     let (deleted_tx, deleted_rx) = mpsc::channel();
     std::thread::scope(|scope| {

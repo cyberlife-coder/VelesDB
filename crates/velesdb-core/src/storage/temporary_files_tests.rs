@@ -124,6 +124,7 @@ mod rights {
             (0o640, 0o600),
             (0o660, 0o600),
             (0o644, 0o644),
+            (0o604, 0o600),
         ];
         for (kept, at_most) in modes {
             let dir = tempfile::tempdir().expect("test: tempdir");
@@ -145,6 +146,7 @@ mod rights {
             (0o664, 0o644),
             (0o666, 0o666),
             (0o600, 0o600),
+            (0o604, 0o600),
         ] {
             let dir = tempfile::tempdir().expect("test: tempdir");
             let path = file(dir.path(), kept);

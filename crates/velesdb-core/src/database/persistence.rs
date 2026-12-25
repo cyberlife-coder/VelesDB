@@ -10,8 +10,8 @@ use super::Database;
 /// the collection there: it holds `velesdb.lock`, and no handle on it.
 ///
 /// The directory's life ends (`index::dir_life`): a handle kept from a
-/// database closed since reads on what it holds, and every write through it
-/// is refused from here on. Nothing is writing there then, and what a crash
+/// database closed since writes nothing more: every write through it is
+/// refused from here on, and its drop leaves the files as they are. Nothing is writing there then, and what a crash
 /// left of a file being replaced is removed.
 pub(super) fn take_over(dir: &std::path::Path) {
     crate::index::wal_appender::forget_dir(dir);

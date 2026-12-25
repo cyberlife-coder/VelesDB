@@ -19,7 +19,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::wal_cursor::WalWatermarkRegistry;
@@ -29,9 +28,18 @@ use crate::index::dir_life::canonical;
 #[derive(Debug)]
 pub(super) struct LogReaders {
     consumers: WalWatermarkRegistry,
+    open: parking_lot::Mutex<Open>,
+}
+
+/// The log as its stores have it open.
+#[derive(Debug)]
+struct Open {
+    /// How many do: a handle kept after its collection was opened again keeps
+    /// one, whose drop closes the log for itself alone.
+    stores: usize,
     /// Where the accepted records of the log end; past any file while no
     /// store has it open, and all it holds is what a store left there.
-    accepted: AtomicU64,
+    accepted: u64,
 }
 
 /// No store has the log open.
@@ -54,7 +62,10 @@ pub(super) fn readers_of(log: &Path) -> Arc<LogReaders> {
     let readers = Arc::clone(all.entry(key).or_insert_with(|| {
         Arc::new(LogReaders {
             consumers: WalWatermarkRegistry::new(),
-            accepted: AtomicU64::new(NOT_OPEN),
+            open: parking_lot::Mutex::new(Open {
+                stores: 0,
+                accepted: NOT_OPEN,
+            }),
         })
     }));
     drop(all);
@@ -75,17 +86,28 @@ impl LogReaders {
 
     /// Where the accepted records end: nothing behind it is to be read.
     pub(super) fn accepted(&self) -> u64 {
-        self.accepted.load(Ordering::Acquire)
+        self.open.lock().accepted
+    }
+
+    /// A store opened the log, whose records end at `end`.
+    pub(super) fn opened(&self, end: u64) {
+        let mut open = self.open.lock();
+        open.stores += 1;
+        open.accepted = end;
     }
 
     /// The accepted records of the open log end at `end`.
     pub(super) fn accept(&self, end: u64) {
-        self.accepted.store(end, Ordering::Release);
+        self.open.lock().accepted = end;
     }
 
-    /// The store closed the log.
+    /// A store closed the log.
     pub(super) fn closed(&self) {
-        self.accept(NOT_OPEN);
+        let mut open = self.open.lock();
+        open.stores -= 1;
+        if open.stores == 0 {
+            open.accepted = NOT_OPEN;
+        }
     }
 }
 

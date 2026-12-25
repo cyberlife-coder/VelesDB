@@ -652,9 +652,14 @@ impl MmapStorage {
         self.try_flush_mmap();
     }
 
-    /// Best-effort WAL flush: skips if lock is contended.
+    /// Best-effort WAL flush: skips if lock is contended, and once the file is
+    /// another store's (`AppendLog`).
     fn try_flush_wal(&self) {
         if let Some(mut wal) = self.wal.try_write() {
+            let life = wal.life();
+            let Some(_alive) = life.enter_to_close() else {
+                return;
+            };
             if let Err(e) = wal.barrier(Barrier::Synced) {
                 error!(?e, "Failed to sync WAL in MmapStorage shutdown path");
             }

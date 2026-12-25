@@ -155,3 +155,58 @@ fn a_cut_follows_the_open_file_after_its_path_is_replaced() {
     assert_eq!(bytes(&moved), b"goodnext");
     assert_eq!(bytes(&path), b"replacement");
 }
+
+/// The directory was given to another store since: what the log holds, owes
+/// or has to cut is not written into the file, by a read or by its drop.
+#[test]
+fn a_log_whose_directory_was_given_away_writes_nothing() {
+    let leaves: [fn(&mut AppendLog); 3] = [
+        |log| {
+            log.append(b"held", Barrier::Held).expect("test: held");
+        },
+        |log| {
+            let _faults = (fault::fail_rollbacks(LOG), fault::fail_next_fsync(LOG));
+            log.append(b"uncut", Barrier::Synced)
+                .expect_err("test: refused");
+        },
+        |log| {
+            let _fault = fault::fail_next_write(LOG);
+            log.append_or_owe(b"owed", Barrier::Synced)
+                .expect_err("test: refused");
+        },
+    ];
+    for (n, leave) in leaves.iter().enumerate() {
+        let (dir, path, mut log) = log();
+        log.append(b"old", Barrier::Synced).expect("test");
+        leave(&mut log);
+        crate::index::wal_appender::forget_dir(dir.path());
+        let mut new = AppendLog::open(&path, LOG).expect("test: open");
+        new.append(b"new", Barrier::Synced).expect("test");
+        let before = bytes(&path);
+
+        assert_eq!(
+            log.expose().is_err(),
+            n == 0,
+            "{n}: what it holds is not there"
+        );
+        drop(log);
+
+        assert_eq!(bytes(&path), before, "{n}");
+        assert_eq!(
+            new.readers().accepted(),
+            before.len() as u64,
+            "{n}: open still"
+        );
+    }
+}
+
+/// Closed while its directory is its own, a log writes what it holds.
+#[test]
+fn a_log_closed_writes_what_it_holds() {
+    let (_dir, path, mut log) = log();
+    log.append(b"held", Barrier::Held).expect("test: held");
+    let readers = log.readers();
+    drop(log);
+    assert_eq!(bytes(&path), b"held");
+    assert_eq!(readers.accepted(), u64::MAX, "no store has it open");
+}

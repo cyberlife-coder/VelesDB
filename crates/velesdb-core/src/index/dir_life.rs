@@ -24,6 +24,10 @@
 //! alive ([`Ending`](gate::Ending) dropped unconfirmed): the collection takes writes as
 //! before.
 //!
+//! A store kept with its handle still has a file open when the life ended,
+//! and maybe bytes to write to it or to cut off it. It asks the life before
+//! it does ([`DirLife::enter_to_close`]): the file is another store's.
+//!
 //! # Lock order
 //!
 //! The gate comes before every lock of the collection: a write enters it
@@ -42,7 +46,7 @@ mod gate;
 #[cfg(all(test, loom))]
 mod gate_loom_tests;
 
-pub(crate) use gate::{Alive, DirLife};
+pub(crate) use gate::{Alive, DirLife, Ending};
 
 /// What the gate waits with, and tells its threads apart by.
 mod sync {
@@ -50,11 +54,32 @@ mod sync {
     pub(super) use std::thread::{current, ThreadId};
 }
 
+/// A directory's life, and what tells the directory once it was renamed
+/// ([`identity`]).
+type Known = (Arc<DirLife>, Option<(u64, u64)>);
+
 /// The life of every canonical directory in use. An entry goes once
 /// nothing holds its life but this map ([`life_for`]), or its directory is
 /// forgotten ([`forget`]).
-static LIVES: parking_lot::Mutex<BTreeMap<PathBuf, Arc<DirLife>>> =
+static LIVES: parking_lot::Mutex<BTreeMap<PathBuf, Known>> =
     parking_lot::Mutex::new(BTreeMap::new());
+
+/// What tells the directory `dir` from every other whatever it is called:
+/// its device and its inode. `None` when it is not there, and on a system
+/// that has none to give; Windows renames no directory with a file open.
+fn identity(dir: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let found = std::fs::metadata(dir).ok()?;
+        Some((found.dev(), found.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
 
 /// `dir`, canonicalized; as given when it cannot be (it is not there).
 #[must_use]
@@ -69,28 +94,38 @@ pub(crate) fn canonical(dir: &Path) -> PathBuf {
 pub(crate) fn life_for(dir: &Path) -> Arc<DirLife> {
     let dir = canonical(dir);
     let mut lives = LIVES.lock();
-    lives.retain(|_, life| Arc::strong_count(life) > 1);
-    let life = Arc::clone(
-        lives
-            .entry(dir)
-            .or_insert_with_key(|dir| Arc::new(DirLife::new(name_of(dir)))),
-    );
+    lives.retain(|_, (life, _)| Arc::strong_count(life) > 1);
+    let (life, _) = lives
+        .entry(dir)
+        .or_insert_with_key(|dir| (Arc::new(DirLife::new(name_of(dir))), identity(dir)));
+    let life = Arc::clone(life);
     drop(lives);
     life
 }
 
-/// The life registered for the canonical directory `dir`, if something
-/// holds one.
+/// The lives registered for the canonical directory `dir`, of those
+/// something holds: the one of its path, and the one it had under another
+/// name if it was renamed since.
 #[must_use]
-pub(crate) fn registered(dir: &Path) -> Option<Arc<DirLife>> {
-    LIVES.lock().get(dir).cloned()
+pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
+    let id = identity(dir);
+    let lives = LIVES.lock();
+    let of_dir = lives
+        .iter()
+        .filter(|(path, (_, known))| *path == dir || id.is_some() && *known == id)
+        .map(|(_, (life, _))| Arc::clone(life))
+        .collect();
+    drop(lives);
+    of_dir
 }
 
-/// Forgets the life of the canonical directory `dir`: the next writer of
-/// the directory gets a new one. The life itself is ended by the caller
+/// Forgets `ended`, lives [`registered`] gave: the next writer of their
+/// directory gets a new one. They are ended by the caller
 /// ([`DirLife::end`]).
-pub(crate) fn forget(dir: &Path) {
-    LIVES.lock().remove(dir);
+pub(crate) fn forget(ended: &[Arc<DirLife>]) {
+    LIVES
+        .lock()
+        .retain(|_, (life, _)| !ended.iter().any(|ended| Arc::ptr_eq(ended, life)));
 }
 
 /// The name a refusal gives a collection: its directory's.

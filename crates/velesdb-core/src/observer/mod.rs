@@ -70,6 +70,10 @@ pub trait DatabaseObserver: Send + Sync {
     /// registered, whatever surface made it, with the number of points the
     /// write carried — a batch repeating an id counts each entry, though the
     /// last one wins in storage. A failed or empty write is not reported.
+    ///
+    /// The points a stream still holds when the database, or the last handle
+    /// on the collection, is dropped are written by that drop, which calls
+    /// this on its thread: do not drop either under a lock this takes.
     fn on_upsert(&self, _collection: &str, _point_count: usize) {}
 
     /// Called once after each completed delete from a collection the

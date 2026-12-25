@@ -25,6 +25,13 @@
 //! where the disk refuses that, the log owes it: it writes it before it
 //! takes anything more, at the next barrier, and when it is closed.
 //!
+//! A log is closed with its store, which a kept handle may keep after the
+//! directory was given to another: a collection created there again, or the
+//! same one opened by the next database. The file is then not the log's to
+//! write or to cut, whatever it still holds: where no write that entered the
+//! directory asks — when it is closed, or read — the log asks its directory's
+//! life (`index::dir_life`).
+//!
 //! The logs of the indexes (`index/wal_framing.rs`) keep the same rule over
 //! files they open for each append. This one keeps its file open and holds
 //! records back in a writer until a barrier.
@@ -39,6 +46,7 @@ use super::log_payload::DurabilityMode;
 use super::log_readers::{readers_of, LogReaders};
 #[cfg(all(test, unix))]
 use super::power_cut_hooks as power_cut;
+use crate::index::dir_life::{life_for, DirLife};
 #[cfg(test)]
 use crate::index::wal_framing::fault;
 
@@ -87,6 +95,8 @@ pub(super) struct AppendLog {
     end: u64,
     /// Who reads the log, told of [`Self::end`].
     readers: Arc<LogReaders>,
+    /// The life of the log's directory, as it was when the log was opened.
+    life: Arc<DirLife>,
     /// See [`LogPlace`].
     emptied: u64,
     /// Nothing before this is cut off: something on the disk counts on it.
@@ -121,12 +131,13 @@ impl AppendLog {
         // Nothing says that whoever wrote the file synced it.
         let on_disk = end == 0 || file.sync_all().is_ok();
         let readers = readers_of(path);
-        readers.accept(end);
+        readers.opened(end);
         Ok(Self {
             name,
             writer: BufWriter::new(Arc::new(file)),
             end,
             readers,
+            life: life_for(path.parent().unwrap_or(path)),
             emptied: 0,
             kept: 0,
             owed: Vec::new(),
@@ -140,6 +151,11 @@ impl AppendLog {
     /// Where the accepted records end, and the next one starts.
     pub(super) fn end(&self) -> u64 {
         self.end
+    }
+
+    /// The life of the log's directory, as it was when the log was opened.
+    pub(super) fn life(&self) -> Arc<DirLife> {
+        Arc::clone(&self.life)
     }
 
     /// Who reads the log from outside its store.
@@ -252,9 +268,47 @@ impl AppendLog {
     ///
     /// # Errors
     ///
-    /// The I/O error of the flush.
+    /// The I/O error of the flush, or that the file is another store's while
+    /// records are still in the writer.
     pub(super) fn expose(&mut self) -> io::Result<()> {
+        if self.writer.buffer().is_empty() {
+            return Ok(());
+        }
+        let life = Arc::clone(&self.life);
+        let Some(_alive) = life.enter_to_close() else {
+            return Err(io::Error::other(
+                "the record was not written before the collection was dropped",
+            ));
+        };
         self.reach(Barrier::Flushed, self.end)
+    }
+
+    /// Brings the log to the disk, if it can be, before it is closed; nothing
+    /// is written to the file of another store.
+    pub(super) fn close(&mut self) {
+        let life = Arc::clone(&self.life);
+        if let Some(_alive) = life.enter_to_close() {
+            if let Err(error) = self.settle().and_then(|()| self.writer.flush()) {
+                tracing::error!(
+                    %error,
+                    "{}: the next open may replay a refused write, or miss one that was not synced",
+                    self.name
+                );
+            }
+        }
+        // What is left in the writer would be written by its drop.
+        self.empty_writer();
+        (self.uncut, self.doubted) = (false, false);
+        self.owed.clear();
+    }
+
+    /// Takes what the writer holds out of it.
+    fn empty_writer(&mut self) -> Vec<u8> {
+        let file = Arc::clone(self.writer.get_ref());
+        let empty = BufWriter::with_capacity(self.writer.capacity(), file);
+        // Taken apart, not dropped: a drop would write what the writer holds.
+        let (_, held) = std::mem::replace(&mut self.writer, empty).into_parts();
+        held.unwrap_or_else(io::WriterPanicked::into_inner)
     }
 
     /// Shortens the log to `len` bytes, durably: its records from there on
@@ -335,15 +389,11 @@ impl AppendLog {
     /// Drops everything behind [`Self::end`]: from the writer first, then
     /// from the file. The cut is not synced.
     fn cut_back(&mut self) -> io::Result<()> {
-        let file = Arc::clone(self.writer.get_ref());
-        let len = file.metadata()?.len();
-        let empty = BufWriter::with_capacity(self.writer.capacity(), Arc::clone(&file));
-        // Taken apart, not dropped: a drop would write what the writer holds.
-        let (_, held) = std::mem::replace(&mut self.writer, empty).into_parts();
+        let len = self.writer.get_ref().metadata()?.len();
+        let held = self.empty_writer();
         if len < self.end {
             // A flush that stopped before the refused batch: the file holds
             // none of it, and the writer the rest of the records before it.
-            let held = held.unwrap_or_else(io::WriterPanicked::into_inner);
             let accepted = usize::try_from(self.end - len).unwrap_or(usize::MAX);
             return self.writer.write_all(&held[..accepted.min(held.len())]);
         }
@@ -418,11 +468,8 @@ impl AppendLog {
 }
 
 impl Drop for AppendLog {
-    /// A log is closed as [`AppendLog::barrier`] leaves it, if it can be.
     fn drop(&mut self) {
-        if let Err(error) = self.settle() {
-            tracing::error!(%error, "the next open may replay a refused write");
-        }
+        self.close();
         self.readers.closed();
     }
 }

@@ -149,12 +149,58 @@ fn a_directory_has_one_life_until_it_is_forgotten() {
     let again = life_for(&dir.path().join("."));
     assert!(Arc::ptr_eq(&first, &again));
     let canonical = canonical(dir.path());
-    assert!(registered(&canonical).is_some_and(|life| Arc::ptr_eq(&life, &first)));
+    let known = registered(&canonical);
+    assert!(matches!(&known[..], [life] if Arc::ptr_eq(life, &first)));
 
     first.end().confirm();
-    forget(&canonical);
+    forget(&known);
 
     let next = life_for(dir.path());
     assert!(!Arc::ptr_eq(&first, &next));
     assert!(next.is_alive());
+}
+
+/// The directory was renamed since the life began: it ends all the same.
+#[cfg(unix)]
+#[test]
+fn a_renamed_directory_keeps_its_life() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let [was, is, other] = ["was", "is", "other"].map(|name| dir.path().join(name));
+    for made in [&was, &other] {
+        std::fs::create_dir(made).expect("test: a directory");
+    }
+    let [life, beside] = [&was, &other].map(|dir| life_for(dir));
+    std::fs::rename(&was, &is).expect("test: renamed");
+
+    crate::index::wal_appender::forget_dir(&is);
+
+    assert!(!life.is_alive());
+    assert!(beside.is_alive());
+    assert!(life_for(&is).is_alive(), "a new one");
+}
+
+/// A store closes in the life it was opened in, or not at all: beside a
+/// delete it does not wait, the delete does; nothing closes once it ended.
+#[test]
+fn a_store_closes_beside_a_delete_and_not_behind_it() {
+    let life = life();
+    let ending = life.end();
+    drop(life.enter_to_close().expect("on the thread that deletes"));
+    let closing = {
+        let (life, (tell, told)) = (Arc::clone(&life), std::sync::mpsc::channel());
+        let thread = std::thread::spawn(move || {
+            let closing = life.enter_to_close().expect("not ended yet");
+            tell.send(()).expect("test: told");
+            std::thread::sleep(SETTLE);
+            assert!(life.is_alive(), "the delete waits");
+            drop(closing);
+        });
+        told.recv().expect("test: in");
+        thread
+    };
+
+    ending.confirm();
+
+    closing.join().expect("test: closed");
+    assert!(life.enter_to_close().is_none(), "ended");
 }

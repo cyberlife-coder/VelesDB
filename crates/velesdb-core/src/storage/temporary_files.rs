@@ -119,9 +119,11 @@ mod mode {
         group: u32,
     }
 
-    /// `mode`, its group given no right that others have not.
+    /// `mode` for a file of another group: its group and others are given the
+    /// rights both have, as who was in the one may be in the other now.
     pub(super) fn without_group(mode: u32) -> u32 {
-        mode & (!0o070 | mode << 3)
+        let both = mode >> 3 & mode & 0o007;
+        mode & !0o077 | both << 3 | both
     }
 
     /// The rights of the file `final_path` leads to, `None` when there is

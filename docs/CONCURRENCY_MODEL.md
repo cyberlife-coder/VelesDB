@@ -23,8 +23,9 @@ Everything below this section describes concurrency *inside one process* —
 because one process is all there can be. `Database::open_impl`
 (`crates/velesdb-core/src/database/mod.rs`) takes an **exclusive `flock` on
 `<data_dir>/velesdb.lock` at open** and holds it for the `Database`'s entire
-lifetime (the RAII `_lock_file` field releases it on drop, including on
-crash, via the OS). A second process — another daemon, an embedded binding,
+lifetime, its drop included: the RAII `_lock_file` field is the last one
+dropped, once the streams of its collections have written what they hold. On a
+crash the OS releases it. A second process — another daemon, an embedded binding,
 a CLI pointed at the same directory — fails at `open` with
 `Error::DatabaseLocked` **before it can reach any read, write, or
 read-modify-write**. The daemon surfaces this as actionable stderr guidance
@@ -1038,8 +1039,14 @@ and touches no file. A database ends the life of a directory before it
 opens the collection there (`database/persistence.rs`, `take_over`), the
 same way, and gets a new one: it holds `velesdb.lock` and no handle on the
 collection, so a handle that is kept is one of a database closed since. It
-reads on what it holds and is refused every write
-(`a_handle_kept_over_a_reopen_writes_nothing`). `Collection::open` by path
+is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
+stores, when they are closed or have to flush a record to read it, ask the life
+first (`DirLife::enter_to_close`): they write nothing to the files, and cut
+nothing off them, once it ended
+(`a_kept_handle_dropped_cuts_nothing_off_the_logs`). Closing never waits for a
+delete; the delete waits for it before it ends the life. What such a handle
+reads is not to be relied on: the files change under it. A directory renamed
+while a handle is kept is known by its device and inode. `Collection::open` by path
 ends no life: it holds no lock that says it is alone. And a life is known in
 its process only: a database that another process opens while a handle is
 kept after its `Database` was dropped is written through that handle.

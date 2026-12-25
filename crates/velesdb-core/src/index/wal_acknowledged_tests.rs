@@ -48,15 +48,12 @@ fn check_every_bit(entries: &[Vec<u8>], shows: &[&str], open: TryOpen) {
             end += entry.len();
             bit / 8 < end
         });
-        let Ok((shown, _)) = open(&altered) else {
+        let Ok((read, _)) = open(&altered) else {
             continue;
         };
         for (n, one) in shows.iter().enumerate() {
-            let is_shown = shown.iter().any(|shown| shown.starts_with(one));
-            assert!(
-                is_shown || Some(n) == hit,
-                "bit {bit}: {shown:?}, not {one}"
-            );
+            let is_shown = read.iter().any(|entry| entry.starts_with(one));
+            assert!(is_shown || Some(n) == hit, "bit {bit}: {read:?}, not {one}");
         }
     }
 }

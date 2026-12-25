@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use loom::sync::atomic::{AtomicBool, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use loom::thread::{spawn, JoinHandle};
 
 use gate::DirLife;
@@ -83,6 +83,10 @@ mod sync {
 struct Dir {
     life: DirLife,
     there: AtomicBool,
+    /// Whether something else may be in its place.
+    given_away: AtomicBool,
+    /// How many writes are in it, those that close a store left out.
+    writes: AtomicUsize,
 }
 
 impl Dir {
@@ -90,6 +94,8 @@ impl Dir {
         Arc::new(Self {
             life: DirLife::new("docs".to_string()),
             there: AtomicBool::new(true),
+            given_away: AtomicBool::new(false),
+            writes: AtomicUsize::new(0),
         })
     }
 
@@ -98,10 +104,12 @@ impl Dir {
     fn write(&self) {
         match self.life.enter() {
             Ok(_alive) => {
+                self.writes.fetch_add(1, Ordering::Relaxed);
                 assert!(self.there.load(Ordering::Relaxed), "in a removed directory");
                 let nested = self.life.enter().expect("a thread in enters again");
                 assert!(self.there.load(Ordering::Relaxed));
                 drop(nested);
+                self.writes.fetch_sub(1, Ordering::Relaxed);
             }
             Err(refused) => {
                 assert!(matches!(&refused, Error::CollectionDropped(name) if name == "docs"));
@@ -113,14 +121,24 @@ impl Dir {
         }
     }
 
+    /// A store that is closed: it writes in the directory, or not at all once
+    /// a delete removed it, and waits for none.
+    fn close(&self) {
+        if let Some(_closing) = self.life.enter_to_close() {
+            assert!(!self.given_away.load(Ordering::Relaxed), "another's");
+        }
+    }
+
     /// A delete; `removed` is whether it could move the directory.
     fn delete(&self, removed: bool) {
         let ending = self.life.end();
-        assert_eq!(self.life.writers(), 0, "a delete works alone");
+        assert_eq!(self.writes.load(Ordering::Relaxed), 0, "a write is in");
         assert!(self.life.is_ending());
         if removed {
             self.there.store(false, Ordering::Relaxed);
             ending.confirm();
+            assert_eq!(self.life.writers(), 0, "a store is being closed");
+            self.given_away.store(true, Ordering::Relaxed);
         }
     }
 
@@ -140,6 +158,24 @@ fn model(removed: bool, write: fn(&Dir)) {
             thread.join().expect("test: a thread of the model");
         }
         assert_eq!(Awaited::held(), 0, "every write left");
+    });
+}
+
+/// The delete closes a store of its own while it holds the life, too.
+#[test]
+fn a_store_that_closes_beside_a_delete_writes_before_it_ends() {
+    model(true, |dir| {
+        dir.close();
+        dir.write();
+    });
+    loom::model(|| {
+        let dir = Dir::new();
+        let closing = dir.on_a_thread(Dir::close);
+        let ending = dir.life.end();
+        dir.close();
+        ending.confirm();
+        dir.given_away.store(true, Ordering::Relaxed);
+        closing.join().expect("test: a thread of the model");
     });
 }
 

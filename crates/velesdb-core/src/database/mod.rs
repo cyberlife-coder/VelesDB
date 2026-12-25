@@ -126,11 +126,6 @@ pub use match_query::MatchScoring;
 pub struct Database {
     /// Path to the data directory
     data_dir: std::path::PathBuf,
-    /// Exclusive file lock preventing multi-process corruption.
-    ///
-    /// The lock is held for the lifetime of the `Database` and released on `Drop`.
-    /// The `_` prefix signals this field is kept for its RAII side effect.
-    _lock_file: std::fs::File,
     /// Root configuration applied to every subsystem.
     ///
     /// Stored as an `Arc` so `Database::config()` can hand out cheap,
@@ -208,6 +203,13 @@ pub struct Database {
     /// The collection directories that are open, each under the name that
     /// claimed it, and the ones whose open failed (`open_dirs`).
     open_dirs: open_dirs::OpenDirs,
+    /// Exclusive file lock preventing multi-process corruption, held for its
+    /// drop alone.
+    ///
+    /// The last field, so the last dropped: the drop of the registries writes
+    /// what the streams still hold, and a database opened by then would write
+    /// the same files.
+    _lock_file: std::fs::File,
 }
 
 #[cfg(feature = "persistence")]

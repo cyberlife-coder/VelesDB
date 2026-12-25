@@ -44,9 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and went on writing into the files after another `Database` was opened on
   the directory in the same process: two writers, each unaware of the other,
   whose rows were lost or changed at the next open. After: `Database::open`
-  ends the life of every collection it opens; a handle kept from before
-  reads on what it holds, and every write through it is refused with
-  `Error::CollectionDropped` (`VELES-040`). Migration: get the collection
+  ends the life of every collection it opens; every write through a handle
+  kept from before is refused with `Error::CollectionDropped`
+  (`VELES-040`), and its drop leaves the files as they are. Its reads go on,
+  over files the new database changes: what it answers for a row written
+  since may be part old, part new, as before. Migration: get the collection
   again from the new database. A handle whose database was dropped still
   writes while no other one is open on the directory, and a database opened
   by another process then is not known to it: drop the handles with their
@@ -3219,10 +3221,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself writes the points still queued before it returns: the files are
   closed then, a database opened at once finds every point, and a runtime
   that was shut down meanwhile, which lost them, no longer does. The thread
-  that drops the last handle does that work. `enable_streaming` on a
+  that drops the last handle, or the database, does that work, for as long as
+  the writes take, and a `DatabaseObserver` hears of them on it (`on_upsert`):
+  a drop under a lock the observer takes waits for itself. `velesdb.lock` is
+  released once all is written. `enable_streaming` on a
   collection that streams already keeps the points still queued, which it
-  dropped, and `buffer_size` counts every point not yet written, the
-  micro-batch being gathered included: a full queue is written whatever
+  dropped, and `buffer_size` counts every point that waits, the
+  micro-batch being gathered included, not the one being written: a full queue is written whatever
   `batch_size` is.
 
 - **`TRAIN QUANTIZER` from a rayon job no longer waits for a delete it runs
