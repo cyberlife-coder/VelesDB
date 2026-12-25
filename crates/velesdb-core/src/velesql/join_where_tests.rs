@@ -1,3 +1,6 @@
+//! The tests of what the joined rows answer need `persistence`, as the
+//! fields of [`JoinWhere`] they read do.
+
 use super::*;
 use crate::velesql::Parser;
 
@@ -55,6 +58,7 @@ fn the_base_read_keeps_nothing_the_joined_rows_answer() {
 /// A search on the base side and a text `MATCH` on it are the base read's
 /// under every join, and need a base row; column predicates beside them keep
 /// their own side.
+#[cfg(feature = "persistence")]
 #[test]
 fn a_base_search_is_the_base_reads_under_every_join() {
     for (written, searched, others) in [
@@ -97,9 +101,8 @@ fn a_base_search_is_the_base_reads_under_every_join() {
     }
 }
 
-/// A threshold on a joined side's field reads the joined row, and is not
-/// pushed below the join, where no evaluator scores it.
 /// A search a missing base row would satisfy, ANDed with one it cannot.
+#[cfg(feature = "persistence")]
 #[test]
 fn one_search_that_rejects_a_missing_base_row_is_enough() {
     for kind in ["RIGHT", "FULL"] {
@@ -112,6 +115,9 @@ fn one_search_that_rejects_a_missing_base_row_is_enough() {
     }
 }
 
+/// A threshold on a joined side's field reads the joined row, and is not
+/// pushed below the join, where no evaluator scores it.
+#[cfg(feature = "persistence")]
 #[test]
 fn a_joined_sides_similarity_holds_on_the_joined_row() {
     for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
