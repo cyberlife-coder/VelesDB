@@ -44,3 +44,29 @@ fn a_configured_memory_dimension_reaches_the_handle() {
         4
     );
 }
+
+/// The snapshots of the memory go with the database that is open, wherever
+/// a link its path goes through leads since.
+#[cfg(unix)]
+#[test]
+fn the_snapshots_stay_with_the_open_database() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().expect("test: temp dir");
+    let [first, second, link] = ["first", "second", "link"].map(|name| root.path().join(name));
+    for dir in [&first, &second] {
+        std::fs::create_dir(dir).expect("test: directory");
+    }
+    symlink(&first, &link).expect("test: link");
+    let state = VelesDbState::new(link.clone()).with_memory_dimension(4);
+    state.open().expect("test: open");
+    std::fs::remove_file(&link).expect("test: unlinked");
+    symlink(&second, &link).expect("test: linked elsewhere");
+
+    state
+        .with_memory(|mem| Ok(mem.snapshot()?))
+        .expect("test: snapshot");
+
+    assert!(first.join(MEMORY_SNAPSHOT_DIR).is_dir());
+    let elsewhere = std::fs::read_dir(&second).expect("test: read").count();
+    assert_eq!(elsewhere, 0);
+}

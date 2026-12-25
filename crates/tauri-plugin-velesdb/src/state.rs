@@ -115,7 +115,7 @@ impl StateInner {
             return Ok(existing);
         }
         let db = self.db_handle()?;
-        let snapshot_dir = self.path.join(MEMORY_SNAPSHOT_DIR);
+        let snapshot_dir = db.data_dir().join(MEMORY_SNAPSHOT_DIR);
         let mut guard = self.memory.write();
         if let Some(existing) = guard.clone() {
             return Ok(existing);
@@ -141,7 +141,7 @@ impl StateInner {
             return Ok(cached);
         }
         let db = self.db_handle()?;
-        let snapshot_dir = self.path.join(MEMORY_SNAPSHOT_DIR);
+        let snapshot_dir = db.data_dir().join(MEMORY_SNAPSHOT_DIR);
         let mut guard = self.memory.write();
         if guard.is_some() {
             return Ok(guard.clone());
