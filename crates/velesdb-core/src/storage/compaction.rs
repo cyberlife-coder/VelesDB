@@ -333,15 +333,25 @@ pub fn recover_compaction_artifacts(data_path: &Path) -> io::Result<()> {
 fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
     let new_path = data_path.with_extension("dat.tmp");
     let idx_tmp_path = data_path.with_file_name("vectors.idx.tmp");
+    settle_stage(
+        &new_path,
+        &idx_tmp_path,
+        &data_path.with_file_name("vectors.idx"),
+    )
+}
 
-    if is_there(&new_path)? {
-        return discard_uncommitted_stage(&new_path, &idx_tmp_path);
+/// Leaves nothing of the compaction before: what it staged goes, or, its data
+/// swapped, its index takes the place of `index`. The one reading of what a
+/// compaction left, for the next open and for the next compaction.
+fn settle_stage(data_stage: &Path, index_stage: &Path, index: &Path) -> io::Result<()> {
+    if is_there(data_stage)? {
+        return discard_uncommitted_stage(data_stage, index_stage);
     }
-    if is_there(&idx_tmp_path)? {
+    if is_there(index_stage)? {
         // The data swap consumed its stage but the index was not promoted.
         // Leave the WAL for normal replay: stores carry their full values and
         // deletes replay in order.
-        return promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"));
+        return promote_index_sidecar(index_stage, index);
     }
     Ok(())
 }
@@ -352,22 +362,21 @@ fn discard_uncommitted_stage(data_stage: &Path, index_stage: &Path) -> io::Resul
         std::fs::remove_file(index_stage)?;
     }
     // Repeat the barrier even if the previous recovery removed the index and
-    // failed to sync. This storage has not mapped the data stage during open.
+    // failed to sync. Nothing maps the data stage, at an open or before a
+    // compaction makes its own.
     durable_rename_barrier(data_stage.parent(), &[data_stage])?;
     std::fs::remove_file(data_stage)
 }
 
 /// Preserve the last committed layout before a new data stage can make
 /// recovery interpret an index sidecar as belonging to an uncommitted swap.
-fn settle_index_before_staging(
+pub(super) fn settle_index_before_staging(
     dir: &Path,
     data_stage: &Path,
     index_stage: &Path,
 ) -> io::Result<()> {
     let index = dir.join("vectors.idx");
-    if !is_there(data_stage)? && is_there(index_stage)? {
-        promote_index_sidecar(index_stage, &index)?;
-    }
+    settle_stage(data_stage, index_stage, &index)?;
     // A previous promotion may have renamed the sidecar and then failed its
     // durability barrier. This is indistinguishable after reopening from an
     // ordinary index. Keep the WAL: writes since that swap still need it.

@@ -6,7 +6,7 @@
 //! `fragmentation_ratio()`, and atomicity guarantees.
 
 use super::append_log::{AppendLog, VECTOR_LOG};
-use super::compaction::{punch_hole, CompactionContext};
+use super::compaction::{punch_hole, settle_index_before_staging, CompactionContext};
 use super::sharded_index::ShardedIndex;
 use super::traits::VectorStorage;
 use super::wal_cursor::WalWatermarkRegistry;
@@ -14,6 +14,7 @@ use super::MmapStorage;
 
 use memmap2::MmapMut;
 use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1005,4 +1006,29 @@ fn a_compaction_writes_through_no_link() {
         let found = std::fs::symlink_metadata(dir.path().join(name)).expect("test: there");
         assert!(found.is_file(), "{name} is a link");
     }
+}
+
+/// A compaction that failed left both its files. The next one takes the
+/// index away before the data file: a process that stops in between leaves
+/// no index alone, which the next open would take for a compaction's that
+/// was done.
+#[test]
+fn a_compaction_tried_again_leaves_no_index_of_the_one_that_failed() {
+    let dir = tempdir().expect("tempdir");
+    let ids = [1, 2, 3];
+    drop(storage_with_vectors(dir.path(), 4, &ids));
+    let mut storage = MmapStorage::new(dir.path(), 4).expect("test: its index is written");
+    storage.flush_full().expect("test: nothing left in the log");
+    drop(storage);
+    let [data, index] = ["vectors.dat.tmp", "vectors.idx.tmp"].map(|name| dir.path().join(name));
+    std::fs::write(&data, b"half-built").expect("test: data stage");
+    let staged = postcard::to_allocvec(&FxHashMap::<u64, usize>::default()).expect("test: index");
+    std::fs::write(&index, staged).expect("test: index stage");
+
+    settle_index_before_staging(dir.path(), &data, &index).expect("settled");
+
+    // It stops where the data file of the first one is gone.
+    crate::storage::presence::present(std::fs::remove_file(&data)).expect("test: gone");
+    let storage = MmapStorage::new(dir.path(), 4).expect("reopen");
+    assert_eq!(storage.len(), ids.len());
 }
