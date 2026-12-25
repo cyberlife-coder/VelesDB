@@ -335,13 +335,13 @@ jobs:
         if: needs.code-changed.outputs.relevant == 'true'
         run: cargo test -p velesdb-core --no-default-features --test velesql_with_rules_every_build
 
-      # Neither step above compiles core's unit tests without `persistence`:
-      # Quality Deep runs Miri on that very build, once a week and on
-      # `develop` alone, so a test that reads an item of the feature turned
-      # it red only after its merge. Pinned as the step above is.
-      - name: Compile velesdb-core's unit tests without persistence
+      # Neither step above compiles core's tests without `persistence`:
+      # Quality Deep runs that very build under Miri and cargo-careful, once
+      # a week and on `develop` alone, so a test that reads an item of the
+      # feature broke them only after its merge. Pinned as the step above.
+      - name: Compile velesdb-core's tests without persistence
         if: needs.code-changed.outputs.relevant == 'true'
-        run: cargo check -p velesdb-core --no-default-features --lib --profile test
+        run: cargo check -p velesdb-core --no-default-features --lib --tests
 
       # The workspace check above unifies features across crates, so a feature
       # that only compiles because a SIBLING feature happens to be on still

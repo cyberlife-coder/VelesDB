@@ -117,6 +117,12 @@ def ci_job(text: str, name: str) -> str:
     return text[start.end() : end.start() if end else len(text)]
 
 
+def commands(text: str, job: str) -> str:
+    """The lines of a job without its comments, each command on one line."""
+    lines = [line for line in ci_job(text, job).splitlines() if not line.lstrip().startswith("#")]
+    return " ".join(" ".join(lines).replace("\\", " ").split())
+
+
 def ci_success_needs(text: str) -> list[str]:
     """The jobs the merge gate waits for."""
     match = re.search(r"^  ci-success:$.*?^    needs:\s*\[([^\]]*)\]", text, re.MULTILINE | re.DOTALL)
@@ -147,13 +153,17 @@ class WithRulesEveryBuildTests(unittest.TestCase):
             (REPO / "crates" / "velesdb-core" / "tests" / "velesql_with_rules_every_build.rs").is_file()
         )
 
-    def test_the_lint_job_compiles_the_unit_tests_miri_runs(self) -> None:
+    def test_the_lint_job_compiles_the_tests_quality_deep_runs(self) -> None:
         # Quality Deep runs them without `persistence`, after the merge only.
         text = CI_WORKFLOW.read_text(encoding="utf-8")
-        step = "cargo check -p velesdb-core --no-default-features --lib --profile test"
+        step = "cargo check -p velesdb-core --no-default-features --lib --tests"
         self.assertIn(f"run: {step}\n", ci_job(text, "lint"))
-        miri = CI_WORKFLOW.with_name("quality-deep.yml").read_text(encoding="utf-8")
-        self.assertIn("--no-default-features -p velesdb-core --lib", ci_job(miri, "miri"))
+        deep = CI_WORKFLOW.with_name("quality-deep.yml").read_text(encoding="utf-8")
+        self.assertIn("--no-default-features -p velesdb-core --lib", commands(deep, "miri"))
+        self.assertIn(
+            "careful test -p velesdb-core --no-default-features --lib --tests",
+            commands(deep, "careful"),
+        )
 
     def test_the_wasm_gate_reaches_every_web_suite(self) -> None:
         # `wasm-pack test` runs every test target of the crate unless the

@@ -6,6 +6,7 @@
 //! deserializes that field as a core [`GraphSchema`]; this test proves every
 //! case does, yields the mode it stands for, and accepts and refuses the node
 //! types and edges the fixture states.
+#![cfg(feature = "persistence")]
 
 use serde::Deserialize;
 use serde_json::Value;
