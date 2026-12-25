@@ -5,7 +5,7 @@
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
 >
-> **Inventory today**: **35 production files** hold `unsafe`, in the crates
+> **Inventory today**: **36 production files** hold `unsafe`, in the crates
 > `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
 > [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
 > derives that list from the tree and fails when one of those files is not
@@ -43,7 +43,7 @@ VelesDB uses `unsafe` code in the following categories:
 | **Prefetch (ARM64)** | Inline ASM `prfm` instructions | `simd_neon_prefetch.rs` |
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
-| **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
+| **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs`, `storage/fallocate.rs` |
 | **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
@@ -779,19 +779,32 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 ### Module: `crates/velesdb-core/src/storage/compaction.rs`
 
 **Platform-Specific Operations**:
-- `punch_hole_linux()` - `fallocate` with `FALLOC_FL_PUNCH_HOLE`
-- `punch_hole_windows()` - `FSCTL_SET_ZERO_DATA`
+- `punch_hole_windows()` - `DeviceIoControl` with `FSCTL_SET_ZERO_DATA`
+- `CompactionContext::compact()` - `MmapMut::map_mut` on the file the
+  compacted vectors are copied to
 
 **Invariants**:
-1. File descriptor/handle is valid (from `std::fs::File`)
-2. Syscall parameters are bounds-checked
-3. Fallback exists if filesystem doesn't support operation
+1. The handle is that of an open `std::fs::File`, borrowed for the call
+2. The arguments of the call are on the stack for as long as it lasts
+3. The mapped file was sized first, and the compaction holds the storage
+   exclusively: nothing else writes or shortens it
 
-**Why It's Sound**:
-```rust
-// SAFETY: fallocate is a valid syscall, fd is a valid file descriptor
-let ret = unsafe { libc::fallocate(fd, mode, offset as libc::off_t, len as libc::off_t) };
-```
+### Module: `crates/velesdb-core/src/storage/fallocate.rs`
+
+**Operation**: `fallocate(2)`, the one call of it: it punches the hole a
+deleted vector leaves (`punch_hole_linux()`) and reserves the blocks of a file
+that is to be mapped (`reserve_blocks()`).
+
+**Invariants**:
+1. The descriptor is that of an open `std::fs::File`, borrowed for the call
+2. The offset and the length are converted to `off_t`; one that does not fit
+   is refused before the call
+
+**Why It's Sound**: the call takes no pointer. What it can do is change the
+file: a hole is punched only in the range of a vector the index no longer
+names, and a reservation keeps every byte. Where the file system supports
+neither, the caller writes zeros in place of the hole, and goes on without the
+reservation.
 
 ---
 
