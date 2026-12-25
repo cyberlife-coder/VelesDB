@@ -120,7 +120,6 @@ impl StateInner {
         if let Some(existing) = guard.clone() {
             return Ok(existing);
         }
-        let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
         let memory = Arc::new(
             AgentMemory::with_dimension(db, dimension)?
                 .with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX),
@@ -149,7 +148,6 @@ impl StateInner {
         let Some(memory) = AgentMemory::open_existing(db, dimension)? else {
             return Ok(None);
         };
-        let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
         let memory = Arc::new(memory.with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX));
         *guard = Some(Arc::clone(&memory));
         Ok(Some(memory))

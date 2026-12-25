@@ -161,7 +161,11 @@ impl AgentMemory {
     /// * `snapshot_dir` - Directory path for storing snapshots
     /// * `max_snapshots` - Maximum number of snapshots to retain
     #[must_use]
-    pub fn with_snapshots(mut self, snapshot_dir: &str, max_snapshots: usize) -> Self {
+    pub fn with_snapshots(
+        mut self,
+        snapshot_dir: impl AsRef<std::path::Path>,
+        max_snapshots: usize,
+    ) -> Self {
         self.snapshot_manager = Some(SnapshotManager::new(snapshot_dir, max_snapshots));
         self
     }

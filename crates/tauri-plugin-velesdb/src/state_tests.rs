@@ -70,3 +70,21 @@ fn the_snapshots_stay_with_the_open_database() {
     let elsewhere = std::fs::read_dir(&second).expect("test: read").count();
     assert_eq!(elsewhere, 0);
 }
+
+/// A directory whose name is not UTF-8 holds the snapshots of its database.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_snapshots_are_in_a_directory_whose_name_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempdir().expect("test: temp dir");
+    let name = std::ffi::OsStr::from_bytes(b"data\xe9");
+    let state = VelesDbState::new(root.path().join(name)).with_memory_dimension(4);
+
+    state
+        .with_memory(|mem| Ok(mem.snapshot()?))
+        .expect("test: snapshot");
+
+    assert!(root.path().join(name).join(MEMORY_SNAPSHOT_DIR).is_dir());
+    let there = std::fs::read_dir(root.path()).expect("test: read").count();
+    assert_eq!(there, 1, "and nowhere else");
+}

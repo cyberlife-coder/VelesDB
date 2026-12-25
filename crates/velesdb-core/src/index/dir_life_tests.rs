@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
-use super::{canonical, forget, life_for, registered, DirLife};
+use super::{canonical, forget, life_for, registered, resolved, DirLife};
 use crate::Error;
 
 fn life() -> Arc<DirLife> {
@@ -237,4 +237,16 @@ fn a_directory_to_come_is_known_by_the_path_it_will_have() {
     std::fs::create_dir(dir.path().join("new")).expect("test: made");
 
     assert_eq!(to_come, canonical(&link.join("new")));
+}
+
+/// A path the system does not resolve is made absolute: a relative one would
+/// be another directory once the process changes its own, and some of its
+/// files could be made where others could not.
+#[test]
+fn a_path_that_is_not_resolved_is_absolute() {
+    let here = std::env::current_dir().expect("test: a directory");
+
+    let path = resolved("no-such-directory/v").expect("a path");
+
+    assert_eq!(path, here.join("no-such-directory/v"));
 }

@@ -227,6 +227,22 @@ fn a_data_directory_is_known_by_its_canonical_path() {
     assert_eq!(named, given.display().to_string(), "as the caller knows it");
 }
 
+/// An open that is refused says which file it could not make: a data
+/// directory the process may not write in, or not reach, is told by it.
+#[test]
+fn an_open_that_cannot_make_its_lock_file_names_it() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let lock = dir.path().join("velesdb.lock");
+    std::fs::create_dir(&lock).expect("test: in the way");
+
+    let Err(refused) = Database::open(dir.path()) else {
+        panic!("there is no lock file");
+    };
+
+    assert!(matches!(refused, Error::Io(_)), "{refused}");
+    assert!(refused.to_string().contains("velesdb.lock"), "{refused}");
+}
+
 /// The directory of a collection was removed: a handle kept on it does not
 /// make it again, half a collection that would hold the name.
 #[cfg(unix)]
@@ -282,7 +298,13 @@ fn a_create_that_fails_leaves_a_kept_handle_its_collection() {
 #[cfg(unix)]
 #[test]
 fn a_handle_kept_where_a_link_was_put_writes_nothing() {
-    for (moved, made) in [("data", true), ("data/v", true), ("data", false)] {
+    let cases = [
+        ("data", true),
+        ("data/v", true),
+        ("data", false),
+        ("data/v", false),
+    ];
+    for (moved, made) in cases {
         let root = tempfile::tempdir().expect("test: tempdir");
         let [data, other, place] = ["data", "other", moved].map(|name| root.path().join(name));
         let db = Database::open(&data).expect("test: database");
@@ -298,13 +320,13 @@ fn a_handle_kept_where_a_link_was_put_writes_nothing() {
         drop(db);
         std::fs::rename(&place, root.path().join("aside")).expect("test: moved");
         let to = if moved == "data" {
-            other
+            other.clone()
         } else {
             other.join("v")
         };
         std::os::unix::fs::symlink(to, &place).expect("test: link");
 
-        let db = Database::open(&data).expect("test: database");
+        let db = Database::open(if made { &data } else { &other }).expect("test: database");
         if !made {
             create_v(&db);
             v(&db).upsert([with_payload(10)]).expect("test: written");

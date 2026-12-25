@@ -97,10 +97,16 @@ pub(crate) fn canonical(dir: &Path) -> PathBuf {
         .unwrap_or_else(|| dir.to_path_buf())
 }
 
-/// `dir`, canonicalized; one that is not there, as it is.
-#[must_use]
-pub(crate) fn resolved(dir: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&dir).unwrap_or(dir)
+/// The path the files of `dir` are made by, always absolute: `dir`
+/// canonicalized, or, where the system does not resolve it — it is not
+/// there, it is below a directory the process may not search, some virtual
+/// drives of Windows —, from the current directory.
+///
+/// # Errors
+///
+/// That there is no current directory, for a relative path.
+pub(crate) fn resolved(dir: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(&dir).or_else(|_| std::path::absolute(&dir))
 }
 
 /// The life of the collection directory `dir`: the one every handle and
@@ -141,7 +147,9 @@ pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
 /// path is another's.
 #[must_use]
 pub(crate) fn led_elsewhere() -> Vec<Arc<DirLife>> {
-    let elsewhere = |path: &Path, known| identity(path) != known && canonical(path) != *path;
+    // A canonical path that is a link now leads elsewhere, there or to come.
+    let led = |path: &Path| path.is_symlink() || canonical(path) != *path;
+    let elsewhere = |path: &Path, known| identity(path) != known && led(path);
     let lives = LIVES.lock().clone();
     lives
         .into_iter()

@@ -305,13 +305,13 @@ impl Database {
 
         std::fs::create_dir_all(&path)?;
         // Resolved once: a link on the way that comes to lead elsewhere, or a
-        // process that changes directory, moves no file of this database. A
-        // relative one is kept below a directory the process may not search.
-        let data_dir = crate::index::dir_life::resolved(path.as_ref().to_path_buf());
+        // process that changes directory, moves no file of this database.
+        let data_dir = crate::index::dir_life::resolved(&path)?;
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
-        let lock_file = std::fs::File::create(&lock_path)?;
+        let lock_file = std::fs::File::create(&lock_path)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", lock_path.display())))?;
         fs2::FileExt::try_lock_exclusive(&lock_file)
             .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
 
@@ -395,8 +395,9 @@ impl Database {
         std::sync::Arc::clone(&self.config)
     }
 
-    /// Returns the canonical path of the data directory, as it was when the
-    /// database was opened.
+    /// Returns the path of the data directory, as it was when the database
+    /// was opened: the canonical one, or, where the system resolves none, an
+    /// absolute one.
     #[must_use]
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir

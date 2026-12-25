@@ -54,7 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were written by the path as given, so once a link on the way to it led
   elsewhere, they went into another collection, and the memory snapshots of
   the Tauri plugin out of the open database; `Database::data_dir` answers
-  the canonical path, or the one given where the system resolves none. Migration: get the collection
+  the canonical path, or an absolute one where the system resolves none, and
+  a relative path below a directory the process may not search is refused:
+  8.2.0 opened it, and failed every flush. Migration: get the collection
   again from the new database. A handle whose database was dropped still
   writes while no other one is open on the directory, and a database opened
   by another process then is not known to it: drop the handles with their

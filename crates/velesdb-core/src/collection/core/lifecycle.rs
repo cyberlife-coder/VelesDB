@@ -385,7 +385,7 @@ impl Collection {
     pub fn open(path: PathBuf) -> Result<Self> {
         // The collection writes in the directory `path` leads to now,
         // whatever a link on the way leads to later.
-        let path = crate::index::dir_life::resolved(path);
+        let path = crate::index::dir_life::resolved(path)?;
         let mut config = super::recovery::load_config(&path)?;
 
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;

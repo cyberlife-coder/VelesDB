@@ -1053,7 +1053,10 @@ no save of the index makes the directory of a collection again. Where a link was
 put in the place of a directory itself, that path leads into another one: the
 next open of a database ends every life it does so for
 (`a_handle_kept_where_a_link_was_put_writes_nothing`). A link put there while the
-database it leads to is open is known to the next open only. A create ends the life
+database it leads to is open is known to the next open only. That is said of
+handles: a `Database` creates and deletes by the path it was opened by, so one
+that is open while its data directory is moved and another put in its place does
+so in that other one. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path
