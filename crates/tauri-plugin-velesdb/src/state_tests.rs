@@ -78,13 +78,18 @@ fn the_snapshots_are_in_a_directory_whose_name_is_not_utf8() {
     use std::os::unix::ffi::OsStrExt;
     let root = tempdir().expect("test: temp dir");
     let name = std::ffi::OsStr::from_bytes(b"data\xe9");
-    let state = VelesDbState::new(root.path().join(name)).with_memory_dimension(4);
+    let opened = || VelesDbState::new(root.path().join(name)).with_memory_dimension(4);
 
-    state
+    opened()
         .with_memory(|mem| Ok(mem.snapshot()?))
         .expect("test: snapshot");
 
     assert!(root.path().join(name).join(MEMORY_SNAPSHOT_DIR).is_dir());
+    let state = opened();
+    state.open().expect("test: open");
+    let memory = state.inner.existing_memory_handle(4).expect("test: opened");
+    let versions = memory.expect("it is there").list_snapshot_versions();
+    assert_eq!(versions.expect("test: listed").len(), 1, "for a read too");
     let there = std::fs::read_dir(root.path()).expect("test: read").count();
     assert_eq!(there, 1, "and nowhere else");
 }

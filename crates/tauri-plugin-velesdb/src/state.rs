@@ -122,7 +122,7 @@ impl StateInner {
         }
         let memory = Arc::new(
             AgentMemory::with_dimension(db, dimension)?
-                .with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX),
+                .with_snapshots_in(&snapshot_dir, MEMORY_SNAPSHOT_MAX),
         );
         *guard = Some(Arc::clone(&memory));
         Ok(memory)
@@ -148,7 +148,7 @@ impl StateInner {
         let Some(memory) = AgentMemory::open_existing(db, dimension)? else {
             return Ok(None);
         };
-        let memory = Arc::new(memory.with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX));
+        let memory = Arc::new(memory.with_snapshots_in(&snapshot_dir, MEMORY_SNAPSHOT_MAX));
         *guard = Some(Arc::clone(&memory));
         Ok(Some(memory))
     }

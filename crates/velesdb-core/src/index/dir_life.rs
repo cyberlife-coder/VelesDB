@@ -109,6 +109,17 @@ pub(crate) fn resolved(dir: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(&dir).or_else(|_| std::path::absolute(&dir))
 }
 
+/// Makes the directory `dir` where there is none; the path its files are
+/// made by ([`resolved`]).
+///
+/// # Errors
+///
+/// The I/O error of the directory's creation, or that of [`resolved`].
+pub(crate) fn made(dir: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(&dir)?;
+    resolved(dir)
+}
+
 /// The life of the collection directory `dir`: the one every handle and
 /// WAL appender opened on it holds, made alive for the directory's first
 /// writer, or its first after it was forgotten.
@@ -142,14 +153,13 @@ pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
 }
 
 /// The lives, of those something holds, whose path leads now to another
-/// directory than theirs, or to one still to come elsewhere: a link was put
-/// on the way since. What a handle that holds one opens or creates by its
-/// path is another's.
+/// directory than theirs, or, their parent being another, to one still to
+/// come there: a link was put on the way since. What a handle that holds one
+/// opens or creates by its path is another's. A path that is itself a link to
+/// nothing is not one: the directory may be on its way there.
 #[must_use]
 pub(crate) fn led_elsewhere() -> Vec<Arc<DirLife>> {
-    // A canonical path that is a link now leads elsewhere, there or to come.
-    let led = |path: &Path| path.is_symlink() || canonical(path) != *path;
-    let elsewhere = |path: &Path, known| identity(path) != known && led(path);
+    let elsewhere = |path: &Path, known| identity(path) != known && canonical(path) != *path;
     let lives = LIVES.lock().clone();
     lives
         .into_iter()

@@ -78,10 +78,9 @@ impl Collection {
         if !skip_dimension_check {
             validate_dimension(config.dimension)?;
         }
-        std::fs::create_dir_all(&path)?;
         // As an open does: the directory stays the collection's whatever a
         // link on the way leads to later.
-        let path = crate::index::dir_life::resolved(path)?;
+        let path = crate::index::dir_life::made(path)?;
 
         let collection = Self::assemble(Self::init_collection_parts(path, config, hnsw_params)?);
         collection.save_config()?;

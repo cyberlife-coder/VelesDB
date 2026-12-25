@@ -1053,7 +1053,8 @@ no save of the index makes the directory of a collection again. Where a link was
 put in the place of a directory itself, that path leads into another one: the
 next open of a database ends every life it does so for
 (`a_handle_kept_where_a_link_was_put_writes_nothing`). A link put there while the
-database it leads to is open is known to the next open only. That is said of
+database it leads to is open, or before the collection it leads to is made, is
+known to the next open only. That is said of
 handles: a `Database` creates and deletes by the path it was opened by, so one
 that is open while its data directory is moved and another put in its place does
 so in that other one. A create ends the life

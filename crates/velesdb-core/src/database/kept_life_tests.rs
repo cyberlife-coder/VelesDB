@@ -235,11 +235,12 @@ fn an_open_that_cannot_make_its_lock_file_names_it() {
     let lock = dir.path().join("velesdb.lock");
     std::fs::create_dir(&lock).expect("test: in the way");
 
-    let Err(refused) = Database::open(dir.path()) else {
+    let Err(Error::Io(refused)) = Database::open(dir.path()) else {
         panic!("there is no lock file");
     };
 
-    assert!(matches!(refused, Error::Io(_)), "{refused}");
+    let why = std::fs::File::create(&lock).expect_err("in the way");
+    assert_eq!(refused.kind(), why.kind());
     assert!(refused.to_string().contains("velesdb.lock"), "{refused}");
 }
 
@@ -298,13 +299,7 @@ fn a_create_that_fails_leaves_a_kept_handle_its_collection() {
 #[cfg(unix)]
 #[test]
 fn a_handle_kept_where_a_link_was_put_writes_nothing() {
-    let cases = [
-        ("data", true),
-        ("data/v", true),
-        ("data", false),
-        ("data/v", false),
-    ];
-    for (moved, made) in cases {
+    for (moved, made) in [("data", true), ("data/v", true), ("data", false)] {
         let root = tempfile::tempdir().expect("test: tempdir");
         let [data, other, place] = ["data", "other", moved].map(|name| root.path().join(name));
         let db = Database::open(&data).expect("test: database");
@@ -320,13 +315,13 @@ fn a_handle_kept_where_a_link_was_put_writes_nothing() {
         drop(db);
         std::fs::rename(&place, root.path().join("aside")).expect("test: moved");
         let to = if moved == "data" {
-            other.clone()
+            other
         } else {
             other.join("v")
         };
         std::os::unix::fs::symlink(to, &place).expect("test: link");
 
-        let db = Database::open(if made { &data } else { &other }).expect("test: database");
+        let db = Database::open(&data).expect("test: database");
         if !made {
             create_v(&db);
             v(&db).upsert([with_payload(10)]).expect("test: written");
@@ -361,6 +356,30 @@ fn a_database_moved_behind_a_link_goes_on() {
     v(&db).flush_full().expect("its own files");
     drop(db);
     let db = Database::open(&big).expect("test: reopen");
+    assert_eq!(ids(&v(&db)), [1]);
+}
+
+/// A link is put in the place of a collection's directory before the
+/// directory is where it leads, and another database is opened then: the
+/// collection is in use, and goes on.
+#[cfg(unix)]
+#[test]
+fn a_collection_in_use_goes_on_while_it_is_moved_behind_a_link() {
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let [data, aside, big, other] =
+        ["data", "aside", "big", "other"].map(|name| root.path().join(name));
+    let db = Database::open(&data).expect("test: database");
+    create_v(&db);
+    std::fs::rename(data.join("v"), &aside).expect("test: moved");
+    std::os::unix::fs::symlink(&big, data.join("v")).expect("test: link");
+
+    drop(Database::open(&other).expect("test: another"));
+    std::fs::rename(&aside, &big).expect("test: where the link leads");
+
+    v(&db).upsert([with_payload(1)]).expect("its own files");
+    v(&db).flush_full().expect("its own files");
+    drop(db);
+    let db = Database::open(&data).expect("test: reopen");
     assert_eq!(ids(&v(&db)), [1]);
 }
 

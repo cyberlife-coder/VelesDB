@@ -386,6 +386,11 @@ impl Collection {
         // The collection writes in the directory `path` leads to now,
         // whatever a link on the way leads to later.
         let path = crate::index::dir_life::resolved(path)?;
+        Self::assemble(Self::load_parts(path)?).restored_from_config()
+    }
+
+    /// The parts of the collection in the directory `path`, read from it.
+    fn load_parts(path: PathBuf) -> Result<CollectionParts> {
         let mut config = super::recovery::load_config(&path)?;
 
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
@@ -408,7 +413,7 @@ impl Collection {
 
         let index = Self::recover_index_state(&path, &config, &vector_storage, index)?;
 
-        Self::assemble(CollectionParts {
+        Ok(CollectionParts {
             path,
             config,
             vector_storage,
@@ -422,7 +427,6 @@ impl Collection {
             edge_store,
             sparse_indexes,
         })
-        .restored_from_config()
     }
 
     /// What an open does once the collection is assembled: restores what

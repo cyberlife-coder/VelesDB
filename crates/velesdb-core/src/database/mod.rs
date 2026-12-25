@@ -303,10 +303,9 @@ impl Database {
             .validate()
             .map_err(|e| Error::Config(e.to_string()))?;
 
-        std::fs::create_dir_all(&path)?;
         // Resolved once: a link on the way that comes to lead elsewhere, or a
         // process that changes directory, moves no file of this database.
-        let data_dir = crate::index::dir_life::resolved(&path)?;
+        let data_dir = crate::index::dir_life::made(&path)?;
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
