@@ -2,6 +2,7 @@
 //! it: a handle kept from the database before writes nothing into the files
 //! the new one owns, its drop included.
 
+use super::open_hooks::{run_once_at, At};
 use super::Database;
 use crate::index::wal_framing::fault;
 use crate::storage::{PAYLOAD_LOG, VECTOR_LOG};
@@ -142,4 +143,127 @@ fn a_collection_made_in_the_place_of_another_is_its_own() {
         let found = v(&db).text_search("blue", 9).expect("test: searched");
         assert_eq!(found.len(), 2, "{was:?}");
     }
+}
+
+#[cfg(unix)]
+fn create_v(db: &Database) {
+    db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
+        .expect("test: create");
+}
+
+/// A handle kept on the collection `v` found by the data directory `opened`,
+/// whose files are in the one at `first`, writes there, and nothing into the
+/// collection made behind the same path once `relink` changed where it leads.
+#[cfg(unix)]
+fn check_relinked(opened: &std::path::Path, first: &std::path::Path, relink: impl FnOnce()) {
+    let edge = |id, of| crate::GraphEdge::new(id, of, of, "REL").expect("test: edge");
+    let db = Database::open(opened).expect("test: database");
+    let kept = v(&db);
+    kept.upsert([with_payload(1)]).expect("test: written");
+    drop(db);
+    relink();
+    let db = Database::open(opened).expect("test: another");
+    create_v(&db);
+    v(&db).upsert([with_payload(10)]).expect("test: written");
+    v(&db).add_edge(edge(10, 10)).expect("test: written");
+
+    kept.upsert([with_payload(2)]).expect("its own files");
+    kept.add_edge(edge(2, 1)).expect("its own files");
+    kept.flush_full().expect("its own files");
+
+    drop((kept, db));
+    for (data, rows, edges) in [
+        (opened, &[10][..], [false, true]),
+        (first, &[1, 2], [true, false]),
+    ] {
+        let db = Database::open(data).expect("test: reopen");
+        assert_eq!(ids(&v(&db)), rows, "{}", data.display());
+        assert_eq!([2, 10].map(|id| v(&db).edge_exists(id)), edges);
+    }
+}
+
+/// A link on the way to a collection that comes to lead elsewhere takes no
+/// write of a handle kept from before with it: that to the data directory, to
+/// its parent, or to the collection.
+#[cfg(unix)]
+#[test]
+fn a_handle_writes_in_the_directory_it_was_opened_in() {
+    use std::os::unix::fs::symlink;
+    for below in ["", "data"] {
+        let root = tempfile::tempdir().expect("test: tempdir");
+        let [a, b, link] = ["a", "b", "link"].map(|name| root.path().join(name));
+        create_v(&Database::open(a.join(below)).expect("test: database"));
+        std::fs::create_dir(&b).expect("test: directory");
+        symlink(&a, &link).expect("test: link");
+        check_relinked(&link.join(below), &a.join(below), || {
+            std::fs::remove_file(&link).expect("test: unlinked");
+            symlink(&b, &link).expect("test: linked elsewhere");
+        });
+    }
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let [a, data] = ["a", "data"].map(|name| root.path().join(name));
+    create_v(&Database::open(&a).expect("test: database"));
+    std::fs::create_dir(&data).expect("test: directory");
+    symlink(a.join("v"), data.join("v")).expect("test: link");
+    check_relinked(&data, &a, || {
+        std::fs::remove_file(data.join("v")).expect("test: unlinked");
+    });
+}
+
+/// The path a database was opened by may be relative: the process may move.
+#[test]
+fn a_data_directory_is_known_by_its_canonical_path() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let data = dir.path().join("data");
+
+    let db = Database::open(data.join("..").join("data")).expect("test: database");
+
+    assert_eq!(db.data_dir(), data.canonicalize().expect("test: there"));
+}
+
+/// The directory of a collection was removed: a handle kept on it does not
+/// make it again, half a collection that would hold the name.
+#[cfg(unix)]
+#[test]
+fn a_handle_kept_on_a_removed_directory_leaves_the_name_free() {
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let data = root.path().join("data");
+    let db = Database::open(&data).expect("test: database");
+    create_v(&db);
+    let kept = v(&db);
+    kept.upsert([with_payload(1)]).expect("test: written");
+    drop(db);
+    std::fs::remove_dir_all(&data).expect("test: removed");
+    let db = Database::open(&data).expect("test: another");
+
+    kept.flush_full().expect_err("there is no directory");
+
+    assert!(!data.join("v").exists());
+    db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
+        .expect("the name is free");
+}
+
+/// A create that fails ends no life: what is under the name is still the
+/// collection of the handle kept on it.
+#[cfg(unix)]
+#[test]
+fn a_create_that_fails_leaves_a_kept_handle_its_collection() {
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let [data, aside] = ["data", "aside"].map(|name| root.path().join(name));
+    let db = Database::open(&data).expect("test: database");
+    create_v(&db);
+    let kept = v(&db);
+    kept.upsert([with_payload(1)]).expect("test: written");
+    drop(db);
+    let place = data.join("v");
+    std::fs::rename(&place, &aside).expect("test: moved");
+    let db = Database::open(&data).expect("test: another");
+    let _back = run_once_at(At::Built, move || {
+        std::fs::rename(&aside, &place).expect("test: moved back");
+    });
+
+    db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
+        .expect_err("the name is taken");
+
+    kept.upsert([with_payload(2)]).expect("its own files");
 }

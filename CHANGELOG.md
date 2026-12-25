@@ -49,7 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept from before is refused with `Error::CollectionDropped`
   (`VELES-040`), and its drop leaves the files as they are. Its reads go on,
   over files the new database changes: what it answers for a row written
-  since may be part old, part new, as before. Migration: get the collection
+  since may be part old, part new, as before. And a collection writes in the
+  directory it was opened in: `edges.wal`, and every file a flush replaces,
+  were written by the path as given, so once a link on the way to it led
+  elsewhere, they went into another collection; `Database::data_dir` answers
+  the canonical path. Migration: get the collection
   again from the new database. A handle whose database was dropped still
   writes while no other one is open on the directory, and a database opened
   by another process then is not known to it: drop the handles with their

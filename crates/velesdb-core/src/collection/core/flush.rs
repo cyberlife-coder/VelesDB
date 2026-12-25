@@ -130,7 +130,7 @@ impl Collection {
             let saved = self
                 .storage
                 .index
-                .save(&self.storage.path)
+                .save_in(&self.storage.path)
                 .map_err(Error::from);
             if steps.run("HNSW index", saved) {
                 self.generations
@@ -273,7 +273,7 @@ impl Collection {
             .inserts_since_last_hnsw_save
             .load(std::sync::atomic::Ordering::Relaxed);
         if count > Self::HNSW_SAVE_THRESHOLD {
-            self.storage.index.save(&self.storage.path)?;
+            self.storage.index.save_in(&self.storage.path)?;
             self.generations
                 .inserts_since_last_hnsw_save
                 .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -603,7 +603,7 @@ impl Collection {
         // re-indexes only unmapped ids, so after a crash they would stay
         // stored and unreachable by graph search (#2246).
         self.drain_async_index_builder()?;
-        self.storage.index.save(&self.storage.path)?;
+        self.storage.index.save_in(&self.storage.path)?;
         self.generations
             .inserts_since_last_hnsw_save
             .store(0, std::sync::atomic::Ordering::Relaxed);

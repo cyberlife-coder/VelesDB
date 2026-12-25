@@ -1046,7 +1046,10 @@ nothing off them, once it ended
 (`a_kept_handle_dropped_cuts_nothing_off_the_logs`). Closing never waits for a
 delete; the delete waits for it before it ends the life. What such a handle
 reads is not to be relied on: the files change under it. A directory renamed
-while a handle is kept is known by its device and inode. A create ends the life
+while a handle is kept is known by its device and inode. A path is resolved
+once, by the open: a link on the way that leads elsewhere since takes no write
+of the handle with it (`a_handle_writes_in_the_directory_it_was_opened_in`), and
+a flush does not make the directory of a collection again. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path

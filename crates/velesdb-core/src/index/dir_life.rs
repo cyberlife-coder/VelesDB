@@ -97,6 +97,12 @@ pub(crate) fn canonical(dir: &Path) -> PathBuf {
         .unwrap_or_else(|| dir.to_path_buf())
 }
 
+/// `dir`, canonicalized; one that is not there, as it is.
+#[must_use]
+pub(crate) fn resolved(dir: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
 /// The life of the collection directory `dir`: the one every handle and
 /// WAL appender opened on it holds, made alive for the directory's first
 /// writer, or its first after it was forgotten.

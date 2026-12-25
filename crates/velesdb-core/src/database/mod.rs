@@ -303,14 +303,16 @@ impl Database {
             .validate()
             .map_err(|e| Error::Config(e.to_string()))?;
 
-        let data_dir = path.as_ref().to_path_buf();
-        std::fs::create_dir_all(&data_dir)?;
+        std::fs::create_dir_all(&path)?;
+        // Resolved once: a link on the way that comes to lead elsewhere, or a
+        // process that changes directory, moves no file of this database.
+        let data_dir = std::fs::canonicalize(&path)?;
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
         let lock_file = std::fs::File::create(&lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock_file)
-            .map_err(|_| Error::DatabaseLocked(data_dir.display().to_string()))?;
+            .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
 
         // What a delete moved aside and a crash, or a failed removal, left
         // in the data directory goes before any collection is loaded.
@@ -389,7 +391,8 @@ impl Database {
         std::sync::Arc::clone(&self.config)
     }
 
-    /// Returns the path to the data directory.
+    /// Returns the canonical path of the data directory, as it was when the
+    /// database was opened.
     #[must_use]
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir

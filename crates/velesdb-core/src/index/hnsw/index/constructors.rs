@@ -441,12 +441,17 @@ impl HnswIndex {
     ///
     /// Returns an error if the write fails.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> std::result::Result<(), std::io::Error> {
+        std::fs::create_dir_all(&path)?;
+        self.save_in(path.as_ref())
+    }
+
+    /// [`Self::save`] into the directory `path`, which it does not make: the
+    /// one of a collection that is gone does not come back.
+    pub(crate) fn save_in(&self, path: &Path) -> std::result::Result<(), std::io::Error> {
         use crate::index::hnsw::persistence::{self, HnswMeta};
 
         // Held to the end: see `saving`.
         let _saving = self.saving.lock();
-        let path = path.as_ref();
-        std::fs::create_dir_all(path)?;
 
         // #617: stamp every on-disk artefact with the same monotonic generation
         // so that a crash between any two renames (graph, mappings, vectors,
