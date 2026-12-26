@@ -64,7 +64,7 @@ impl Collection {
                         %error,
                         "a refused row write is not taken back whole yet: until its log \
                          accepts a write, a flush or its close, an open may show a \
-                         part of it; until the next open, an index may"
+                         part of it"
                     );
                 }
             })
@@ -123,7 +123,7 @@ impl Collection {
     /// secondary, label and range indexes, under its guard, as a write of
     /// payloads updates them. The store is put back even where a payload
     /// cannot be read: that id's entries stay as the write made them until
-    /// the next open, which builds these indexes again, and the error says so.
+    /// the next open, which builds these indexes again, and the log says so.
     fn take_payloads_back(
         &self,
         stores: &RowStores<'_>,
@@ -132,11 +132,16 @@ impl Collection {
     ) -> Result<()> {
         let ids: Vec<u64> = before.payloads.iter().map(|&(id, _)| id).collect();
         stores.payloads(&ids, StoreEffect::StoresOrRemoves, |store| {
-            let mut unread = Ok(());
-            let mut read = |store: &LogPayloadStorage| {
+            let read = |store: &LogPayloadStorage| {
                 let payload = |&id: &u64| {
                     payload_to_index(store, id).unwrap_or_else(|error| {
-                        unread = Err(error);
+                        tracing::error!(
+                            id,
+                            %error,
+                            "a payload cannot be read to index it again once a write of it \
+                             was refused: until the next open, an index may answer for the \
+                             refused one"
+                        );
                         None
                     })
                 };
@@ -147,7 +152,7 @@ impl Collection {
             let held = read(store);
             let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
             self.index_payload_writes(writes, &written);
-            Ok(put_back.and(unread)?)
+            Ok(put_back?)
         })
     }
 }

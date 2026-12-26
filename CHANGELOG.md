@@ -4461,8 +4461,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it had replaced are there again, on a disk that is full and stays full
   too. A replaced payload is put back as its bytes were stored, without
   reading what they say: one that is damaged still cannot be read, and the
-  other rows are put back all the same. One case is left, where the disk
-  refuses that as well: it neither cuts nor syncs a log, or another write is
+  other rows are put back all the same. One the disk cannot read at that
+  moment reads as damaged from the next open on, and the log names it. One
+  case is left, where the disk refuses the undoing as well: it neither cuts nor syncs a log, or another write is
   behind the failed one in it and what undoes the failed one cannot be
   appended. No read shows the failed
   write; the log refuses writes and flushes until it could be put right,
