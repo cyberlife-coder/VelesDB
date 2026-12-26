@@ -327,6 +327,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
   in place of `usize`.
 
+- **BREAKING (REST, core types): the structured settings of a collection
+  creation are read with the request** (REST, 2026-12-26). `POST /collections`
+  took `deferred_indexing`, `async_index_builder` and `graph_schema` as any
+  JSON and read them a second time: one of the wrong shape answered `400`
+  where every other field of the body answers `422`, one the collection type
+  does not use was ignored whatever it held, and `docs/openapi.json` did not
+  say what they hold. After: they are typed fields of
+  `api_types::CreateCollectionRequest`. One of the wrong shape answers the
+  `422` of a malformed body, in plain text naming the field, for every
+  collection type, and nothing is created. The OpenAPI document describes
+  `DeferredIndexerConfig`, `AsyncIndexBuilderConfig` and `GraphSchema` with
+  its node, edge and value types. A valid request is answered as before,
+  except that a key repeated inside one of the three objects is refused, as
+  one repeated in the body is.
+  Migration: a client that read the `400` JSON error of a malformed setting
+  reads the `422` as it does for any other field; Rust code that builds a
+  `CreateCollectionRequest` gives the config types in place of a
+  `serde_json::Value`, and has the three fields under the `persistence`
+  feature.
+
 - **BREAKING (core, REST, Python, WASM): a VelesQL statement that selects
   what it writes reads its target, and a write returns its rows only to a
   caller who may read them** (core, every surface, 2026-12-22). No read gate

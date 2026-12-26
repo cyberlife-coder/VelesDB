@@ -223,3 +223,51 @@ fn test_or_with_unknown_goes_to_post_join() {
     assert!(analysis.column_store_filters.is_empty());
     assert_eq!(analysis.post_join_filters.len(), 1);
 }
+
+/// Where the one predicate of `WHERE <predicate>` is decided, `t` being a
+/// joined side: `(on the side, on the collection, after the join)`.
+fn bucket_of(predicate: &str) -> (usize, usize, usize) {
+    let sql = format!("SELECT * FROM docs WHERE {predicate} LIMIT 5");
+    let query = crate::velesql::Parser::parse(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let where_clause = query.select.where_clause.expect("test: a WHERE");
+    let sides: HashSet<String> = std::iter::once("t".to_string()).collect();
+    let found = analyze_for_pushdown(&where_clause, &HashSet::new(), &sides);
+    (
+        found.column_store_filters.len(),
+        found.graph_filters.len(),
+        found.post_join_filters.len(),
+    )
+}
+
+#[test]
+fn every_predicate_on_a_joined_column_goes_to_its_side() {
+    for predicate in [
+        "t.a = 1",
+        "t.a IN (1, 2)",
+        "t.a BETWEEN 1 AND 2",
+        "t.a LIKE 'x%'",
+        "t.a IS NULL",
+        "t.a MATCH 'x'",
+        "t.a CONTAINS 'x'",
+        "t.a CONTAINS_TEXT 'x'",
+        "GEO_DISTANCE(t.a, 1.0, 2.0) < 3.0",
+        "GEO_BBOX(t.a, 1.0, 2.0, 3.0, 4.0)",
+    ] {
+        assert_eq!(bucket_of(predicate), (1, 0, 0), "{predicate}");
+        let own = predicate.replace("t.a", "a");
+        assert_eq!(bucket_of(&own), (0, 1, 0), "{own}");
+    }
+}
+
+#[test]
+fn a_search_is_the_collections_whatever_name_its_vector_goes_by() {
+    for predicate in [
+        "vector NEAR $v",
+        "vector SPARSE_NEAR $v",
+        "similarity(vector, $v) > 0.5",
+        "similarity(t.a, $v) > 0.5",
+        "MATCH (a)-[:R]->(b)",
+    ] {
+        assert_eq!(bucket_of(predicate), (0, 1, 0), "{predicate}");
+    }
+}

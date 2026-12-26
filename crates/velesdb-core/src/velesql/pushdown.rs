@@ -4,6 +4,7 @@
 //! data source, enabling filters to be pushed down before JOIN operations
 //! for significant performance improvements.
 
+use super::condition_tree::leaf_column;
 use crate::velesql::{Condition, JoinClause};
 use std::collections::HashSet;
 
@@ -162,46 +163,22 @@ fn get_condition_source(
     join_tables: &HashSet<String>,
 ) -> Source {
     match condition {
-        Condition::Comparison(cmp) => classify_column(&cmp.column, graph_vars, join_tables),
-
-        Condition::In(inc) => classify_column(&inc.column, graph_vars, join_tables),
-
-        Condition::Between(btw) => classify_column(&btw.column, graph_vars, join_tables),
-
-        Condition::Like(like) => classify_column(&like.column, graph_vars, join_tables),
-
-        Condition::IsNull(is_null) => classify_column(&is_null.column, graph_vars, join_tables),
-
-        Condition::Match(m) => {
-            // MATCH uses column for full-text search
-            classify_column(&m.column, graph_vars, join_tables)
-        }
-
-        Condition::Contains(cc) => classify_column(&cc.column, graph_vars, join_tables),
-
-        Condition::ContainsText(ct) => classify_column(&ct.column, graph_vars, join_tables),
-
-        Condition::GeoDistance(gd) => classify_column(&gd.column, graph_vars, join_tables),
-
-        Condition::GeoBbox(gb) => classify_column(&gb.column, graph_vars, join_tables),
-
-        // Graph pattern predicates and vector conditions are classified as Graph
-        // because VelesDB stores embeddings in the collection/graph layer.
-        Condition::GraphMatch(_)
-        | Condition::VectorSearch(_)
-        | Condition::VectorFusedSearch(_)
-        | Condition::SparseVectorSearch(_)
-        | Condition::Similarity(_) => Source::Graph,
-
         Condition::And(left, right) | Condition::Or(left, right) => {
             let left_source = get_condition_source(left, graph_vars, join_tables);
             let right_source = get_condition_source(right, graph_vars, join_tables);
             combine_sources(left_source, right_source)
         }
-
         Condition::Not(inner) | Condition::Group(inner) => {
             get_condition_source(inner, graph_vars, join_tables)
         }
+        // The embeddings are the collection's own, whatever name the vector
+        // field goes by.
+        Condition::Similarity(_) => Source::Graph,
+        // A leaf that names no column is a vector search or a graph pattern,
+        // which the collection answers.
+        leaf => leaf_column(leaf).map_or(Source::Graph, |column| {
+            classify_column(column, graph_vars, join_tables)
+        }),
     }
 }
 

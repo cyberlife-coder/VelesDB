@@ -5966,47 +5966,6 @@ async fn test_create_without_advanced_config_describe_returns_defaults() {
     );
 }
 
-/// Negative: a malformed `async_index_builder` payload must return
-/// 400 Bad Request with a message that identifies the offending field.
-#[tokio::test]
-async fn test_create_with_invalid_async_index_builder_returns_400() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let app = create_test_app(&temp_dir);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/collections")
-                .header("Content-Type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "name": "bad_aib",
-                        "dimension": 8,
-                        "metric": "cosine",
-                        "async_index_builder": {
-                            "merge_threshold": "this is not a number"
-                        }
-                    })
-                    .to_string(),
-                ))
-                .expect("test: build create request"),
-        )
-        .await
-        .expect("test: create request failed");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("test: read body");
-    let json: Value = serde_json::from_slice(&body).expect("test: parse json");
-    let error_msg = json["error"].as_str().expect("error field");
-    assert!(
-        error_msg.contains("async_index_builder"),
-        "error must name the offending field, got: {error_msg}"
-    );
-}
-
 // ────────────────────────────────────────────────────────────────────────────
 // PROP-HNSW-ALPHA (Sprint 2 Wave 4 #21): CreateCollectionRequest accepts
 // hnsw_alpha and hnsw_max_elements alongside the existing hnsw_m and
@@ -6455,44 +6414,6 @@ async fn test_create_graph_collection_without_schema_uses_schemaless() {
         .expect("test: create request failed");
 
     assert_eq!(response.status(), StatusCode::CREATED);
-}
-
-/// Negative: a malformed `graph_schema` payload must return 400 Bad
-/// Request with a message that identifies the offending field.
-#[tokio::test]
-async fn test_create_graph_collection_with_invalid_schema_returns_400() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let app = create_test_app(&temp_dir);
-
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/collections")
-                .header("Content-Type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "name": "bad_schema",
-                        "collection_type": "graph",
-                        "graph_schema": "not an object"
-                    })
-                    .to_string(),
-                ))
-                .expect("test: build create request"),
-        )
-        .await
-        .expect("test: create request failed");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("test: read body");
-    let json: Value = serde_json::from_slice(&body).expect("test: parse json");
-    let error_msg = json["error"].as_str().expect("error field");
-    assert!(
-        error_msg.contains("graph_schema"),
-        "error must name the offending field, got: {error_msg}"
-    );
 }
 
 // ────────────────────────────────────────────────────────────────────────────

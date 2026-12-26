@@ -202,6 +202,9 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
     components(
         schemas(
             CreateCollectionRequest,
+            velesdb_core::GraphSchema,
+            velesdb_core::collection::streaming::DeferredIndexerConfig,
+            velesdb_core::collection::streaming::AsyncIndexBuilderConfig,
             CollectionResponse,
             UpsertPointsRequest,
             PointRequest,

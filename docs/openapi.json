@@ -4407,6 +4407,25 @@
           }
         }
       },
+      "AsyncIndexBuilderConfig": {
+        "type": "object",
+        "description": "Configuration for the async index builder.",
+        "properties": {
+          "merge_threshold": {
+            "type": "integer",
+            "description": "Number of buffered vectors that triggers a build (default: 10000).",
+            "minimum": 0
+          },
+          "segment_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Reserved: accepted and kept, and changes nothing.",
+            "minimum": 0
+          }
+        }
+      },
       "BatchSearchRequest": {
         "type": "object",
         "description": "Request for batch vector search.",
@@ -4768,7 +4787,15 @@
         ],
         "properties": {
           "async_index_builder": {
-            "description": "Async index builder configuration (Issue `#488` — Bulk Insert V2).\n\nWhen present, enables the `AsyncIndexBuilder` for deferred HNSW\ninsertion during bulk import. Accepted as a free-form JSON object\nmatching\n`velesdb_core::collection::streaming::AsyncIndexBuilderConfig`."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AsyncIndexBuilderConfig",
+                "description": "Async index builder: when present, a bulk import stores its vectors\nfirst and indexes them in batches, whenever `merge_threshold` of them\nwait."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "collection_type": {
             "type": "string",
@@ -4776,7 +4803,15 @@
             "example": "vector"
           },
           "deferred_indexing": {
-            "description": "Deferred indexing configuration (`US-366`).\n\nWhen present, inserts are buffered in memory and batch-merged\ninto the HNSW index when the buffer reaches `merge_threshold`.\nAccepted as a free-form JSON object matching\n`velesdb_core::collection::streaming::DeferredIndexerConfig`."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeferredIndexerConfig",
+                "description": "Deferred indexing: with `enabled: true`, inserts are buffered in\nmemory and merged into the HNSW index in batches, when the buffer\nreaches `merge_threshold`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "dimension": {
             "type": [
@@ -4788,7 +4823,15 @@
             "minimum": 0
           },
           "graph_schema": {
-            "description": "Graph schema (only for `collection_type = \"graph\"`).\n\nAccepted as a free-form JSON object matching\n`velesdb_core::GraphSchema`. `GraphSchema::schemaless()` is\nused when the field is absent."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GraphSchema",
+                "description": "Graph schema (only for `collection_type = \"graph\"`).\n\nThe graph is schemaless when the field is absent."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "hnsw_alpha": {
             "type": [
@@ -4878,6 +4921,27 @@
           }
         }
       },
+      "DeferredIndexerConfig": {
+        "type": "object",
+        "description": "Whether vectors are buffered before they are indexed, how many, and for how long.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether deferred indexing is enabled (default: `false`)."
+          },
+          "max_buffer_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum age (milliseconds) of the oldest buffered vector before a\ntime-based merge is triggered (default: 5000).\n\nThe age is checked when a vector is written: there is no background\ntimer, so an expired buffer merges on the next write, not by itself.\n`0` makes every write trigger a merge.",
+            "minimum": 0
+          },
+          "merge_threshold": {
+            "type": "integer",
+            "description": "Number of buffered vectors that triggers a merge into HNSW (default:\n1024).",
+            "minimum": 0
+          }
+        }
+      },
       "DegreeResponse": {
         "type": "object",
         "description": "Response for node degree query.",
@@ -4941,6 +5005,39 @@
           "target": {
             "type": "string",
             "description": "Target node ID."
+          }
+        }
+      },
+      "EdgeType": {
+        "type": "object",
+        "description": "Definition of an edge type in the graph schema.",
+        "required": [
+          "name",
+          "from_type",
+          "to_type"
+        ],
+        "properties": {
+          "from_type": {
+            "type": "string",
+            "description": "The type of the nodes its edges start from."
+          },
+          "name": {
+            "type": "string",
+            "description": "The label of its edges."
+          },
+          "properties": {
+            "type": "object",
+            "description": "The type of each property, by name. Absent means none declared, the\nsame as `{}`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValueType"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "to_type": {
+            "type": "string",
+            "description": "The type of the nodes its edges end at."
           }
         }
       },
@@ -5328,6 +5425,33 @@
             "type": "string",
             "description": "Fusion strategy: \"rrf\", \"`weighted_rrf`\", \"rsf\" (alias\n\"`relative_score`\"), \"average\" (alias \"avg\"), \"maximum\" (alias\n\"max\"), or \"weighted\", case-insensitive — the grammar of\n`FusionStrategy::from_name`.",
             "example": "rrf"
+          }
+        }
+      },
+      "GraphSchema": {
+        "type": "object",
+        "description": "Schema for a graph collection.\n\nSupports two modes:\n- **Strict mode**: Only predefined node/edge types are allowed.\n- **Schemaless mode**: Any node/edge type is accepted.",
+        "required": [
+          "schemaless"
+        ],
+        "properties": {
+          "edge_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EdgeType"
+            },
+            "description": "The types an edge may have. Absent means none declared, as for\n`node_types`."
+          },
+          "node_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeType"
+            },
+            "description": "The types a node may have. Absent means none declared, so `{\"schemaless\": true}` is a whole\nschema; a strict schema with no node types still admits none."
+          },
+          "schemaless": {
+            "type": "boolean",
+            "description": "Whether nodes and edges of any type are accepted."
           }
         }
       },
@@ -6034,6 +6158,29 @@
           "node_label": {
             "type": "string",
             "description": "Node label (e.g. `VectorSearch`, `Filter`, `Limit`)."
+          }
+        }
+      },
+      "NodeType": {
+        "type": "object",
+        "description": "Definition of a node type in the graph schema.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "properties": {
+            "type": "object",
+            "description": "The type of each property, by name. Absent means none declared, the\nsame as `{}`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValueType"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -6982,6 +7129,17 @@
             "description": "Points to upsert."
           }
         }
+      },
+      "ValueType": {
+        "type": "string",
+        "description": "Value types supported for node and edge properties.",
+        "enum": [
+          "string",
+          "integer",
+          "float",
+          "boolean",
+          "vector"
+        ]
       },
       "VelesqlErrorDetail": {
         "type": "object",
