@@ -1,6 +1,6 @@
 //! A compound statement whose first operand is a JOIN sorts by the column its
-//! `ORDER BY` names: with an operand that adds no row, it returns the rows of
-//! that JOIN sorted alone, in the same order.
+//! `ORDER BY` names: whether the other operand adds no row or a half of them,
+//! it returns the rows of the whole JOIN sorted alone, in the same order.
 #![cfg(feature = "persistence")]
 
 use std::collections::HashMap;
@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use velesdb_core::velesql::Parser;
 use velesdb_core::{Database, DistanceMetric, Point};
 
-/// `a` and `b` joined by id, whose `x` sort the rows in opposite orders.
+/// `a` and `b` joined by id, whose `x`, and whose vectors by their distance to
+/// [`NEAREST`], sort the rows in opposite orders.
 fn fixture() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: open");
@@ -19,17 +20,21 @@ fn fixture() -> (tempfile::TempDir, Database) {
         let collection = db.get_vector_collection(name).expect("test: registered");
         let rows = (1_u64..).zip(x).map(|(id, x)| {
             let payload = json!({ "x": x, "k": id });
-            Point::new(id, vec![1.0, 0.0], Some(payload))
+            let place = f32::from(u8::try_from(x).expect("test: small"));
+            Point::new(id, vec![place, 0.0], Some(payload))
         });
         collection.upsert(rows).expect("test: rows");
     }
     (dir, db)
 }
 
+const NEAREST: [f32; 2] = [0.0, 0.0];
+
 /// The rows of `sql`, as their ids and payloads.
 fn rows(db: &Database, sql: &str) -> Result<Vec<(u64, Option<Value>)>, String> {
     let query = Parser::parse(sql).map_err(|e| format!("parse: {e}"))?;
-    let found = db.execute_query(&query, &HashMap::new());
+    let params = HashMap::from([("v".to_owned(), json!(NEAREST))]);
+    let found = db.execute_query(&query, &params);
     let found = found.map_err(|e| e.to_string())?;
     Ok(found
         .into_iter()
@@ -37,16 +42,17 @@ fn rows(db: &Database, sql: &str) -> Result<Vec<(u64, Option<Value>)>, String> {
         .collect())
 }
 
-/// The rows a compound of `first` and an operand that adds none returns under
-/// `sort`, when they are not those `first` returns alone.
-fn differs(db: &Database, first: &str, none: &str, sort: &str) -> Option<String> {
-    let alone = rows(db, &format!("{first} {sort}"));
-    let sql = format!("{first} UNION ALL {none} {sort}");
-    let compound = rows(db, &sql);
-    (alone != compound).then(|| format!("{sql}\n  alone    {alone:?}\n  compound {compound:?}"))
+/// The rows `compound` returns under `sort`, when they are not those `alone`
+/// does, or when `alone` returns none.
+fn differs(db: &Database, alone: &str, compound: &str, sort: &str) -> Option<String> {
+    let expected = rows(db, &format!("{alone} {sort}"));
+    let sql = format!("{compound} {sort}");
+    let found = rows(db, &sql);
+    let same = expected == found && expected.as_ref().is_ok_and(|rows| rows.len() == 3);
+    (!same).then(|| format!("{sql}\n  alone    {expected:?}\n  compound {found:?}"))
 }
 
-const KEYS: [&str; 5] = ["d.x", "o.x", "x", "mine", "theirs"];
+const KEYS: [&str; 4] = ["d.x", "o.x", "x", "similarity(d.vector, $v)"];
 
 /// Each of [`KEYS`], both ways, over a page shorter than the rows.
 fn sorts() -> impl Iterator<Item = String> {
@@ -69,8 +75,10 @@ fn a_compound_sorts_a_joins_rows_by_the_side_its_order_by_names() {
         "o.x",
     ] {
         let first = format!("SELECT {columns} FROM a d JOIN b o USING (id)");
-        let none = format!("{first} WHERE d.x > 100");
-        wrong.extend(sorts().filter_map(|sort| differs(&db, &first, &none, &sort)));
+        for (one, other) in [("d.k > 0", "d.k > 100"), ("d.k < 3", "d.k >= 3")] {
+            let compound = format!("{first} WHERE {one} UNION ALL {first} WHERE {other}");
+            wrong.extend(sorts().filter_map(|sort| differs(&db, &first, &compound, &sort)));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -89,7 +97,8 @@ fn so_it_does_when_the_other_operand_is_one_table() {
             "SELECT k, x FROM b WHERE x > 100",
         ),
     ] {
-        wrong.extend(sorts().filter_map(|sort| differs(&db, first, none, &sort)));
+        let compound = format!("{first} UNION ALL {none}");
+        wrong.extend(sorts().filter_map(|sort| differs(&db, first, &compound, &sort)));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
