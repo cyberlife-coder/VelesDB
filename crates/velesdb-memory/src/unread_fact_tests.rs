@@ -104,3 +104,27 @@ fn no_walk_enumerates_a_fact_it_cannot_read_as_one_without_a_payload() {
         );
     }
 }
+
+/// The id of a fact that cannot be read is taken: nothing is written over it,
+/// and what it holds is not answered to be `null`.
+#[test]
+fn a_fact_is_not_put_back_over_one_that_cannot_be_read() {
+    let dir = three_facts();
+    let db = velesdb_core::Database::open(dir.path()).expect("test: open");
+    let (facts, _) =
+        crate::migration::scroll_page(&db, "_semantic_memory", None, 10).expect("test: facts");
+    let fact = facts
+        .iter()
+        .find(|fact| fact.id == 2)
+        .expect("test: fact 2");
+    damage(dir.path(), "fact number 2");
+
+    let refused = crate::migration::reinsert(&db, "_semantic_memory", fact, &fact.source_vector)
+        .expect_err("fact 2 cannot be read")
+        .to_string();
+
+    assert!(
+        refused.contains("fact 2 of `_semantic_memory`"),
+        "{refused}"
+    );
+}

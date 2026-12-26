@@ -77,10 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an online migration that had to copy one again deleted the copy it had. After:
   both stop with an error that names the fact, the store being migrated is as
   it was and stays the one in use, and the copy keeps what it holds. `forget`
-  the fact, or store it again, and run the migration again. A fact that has no
-  payload is migrated as before. `migration::{scroll_page, enumerate_page,
-  enumerate_collection, enumerate_by_cursor, reinsert}` and `diagnose` return
-  that error too, where they answered `null`.
+  the fact, or store it again, and run the migration again; one that had been
+  interrupted is started afresh, by a new diagnosis, since the store changed.
+  A fact that has no payload is migrated as before.
+  `migration::{scroll_page, enumerate_page, enumerate_collection,
+  enumerate_by_cursor, reinsert}` and `diagnose` return that error too, where
+  they answered `null`.
 - **`export` does not pass a fact it cannot read for an empty one.** It wrote
   the fact with no content and no metadata, and answered success. It now writes
   every fact that reads, then fails, naming the others. `list_memories` still
@@ -91,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one just saved. Loading or listing now returns the error that says the
   stored payload cannot be read, and the next save rebuilds the list from
   those of the sessions' own facts that can be.
+- **A context source that cannot be read is stored again.** Its handle
+  resolved to nothing (`UnknownHandle`), and compiling the same text again
+  handed the handle out without storing the text, for ever.
 
   A limit is left in the three: a store whose damaged fact is skipped when it
   is opened, its checksum being wrong, reads that fact as it was before its

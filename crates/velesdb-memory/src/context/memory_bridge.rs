@@ -486,12 +486,16 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
     /// payload, which none is stored with: it cannot be read, and what it was
     /// is not known to be nothing.
     fn slot_is_marked(&self, slot: u64, field: &str) -> Result<bool, MemoryError> {
-        let payloads = self.store.get_metadata_batch(&[slot])?;
-        if let Some(meta) = payloads.into_iter().next().flatten() {
-            return Ok(is_marked(&meta, field));
-        }
-        if self.store.get(slot)?.is_none() {
-            return Ok(false);
+        // Twice: a fact saved between the two reads of the first pass has its
+        // payload in the second.
+        for _ in 0..2 {
+            let payloads = self.store.get_metadata_batch(&[slot])?;
+            if let Some(meta) = payloads.into_iter().next().flatten() {
+                return Ok(is_marked(&meta, field));
+            }
+            if self.store.get(slot)?.is_none() {
+                return Ok(false);
+            }
         }
         Err(MemoryError::WorkingContextCodec {
             detail: format!("the payload of fact {slot} is stored and cannot be read"),

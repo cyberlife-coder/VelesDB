@@ -7,15 +7,15 @@
 //! (#1959), so the budget seam and the facet seam coincide.
 
 use super::{
-    fragment_handle_hash, meta_u64, now_nanos, now_unix_secs, payload_confidence, positive_ttl,
-    provenance, stable_id, system_meta, BTreeMap, CompilePolicy, CompileRequest, CompiledContext,
-    ContextCompiler, ContextDecision, ContextFragment, ContextSavings, ContextSource, Embedder,
-    FactStore, FusionOptions, GraphStore, ImportanceWeights, Map, MediaRef, MemoryCandidate,
-    MemoryError, MemoryScope, MemoryService, Metadata, Number, Ordering, PulledMemory, RecallStore,
-    Value, CTX_AT_FIELD, CTX_COST_FIELD, CTX_CURRENCY_FIELD, CTX_EVENT_FIELD, CTX_MODEL_FIELD,
-    CTX_PROJECT_FIELD, CTX_SOURCE_FIELD, CTX_SOURCE_MEDIA_FIELD, CTX_TOKENS_IN_FIELD,
-    CTX_TOKENS_OUT_FIELD, CTX_TOKENS_SAVED_FIELD, DEFAULT_MEMORY_K, EVENT_ANCHOR, EVENT_ID_SALT,
-    EVENT_SEQ, EXPIRES_AT_FIELD, NEUTRAL_CONFIDENCE, SOURCE_ID_SALT,
+    fragment_handle_hash, is_marked, meta_u64, now_nanos, now_unix_secs, payload_confidence,
+    positive_ttl, provenance, stable_id, system_meta, BTreeMap, CompilePolicy, CompileRequest,
+    CompiledContext, ContextCompiler, ContextDecision, ContextFragment, ContextSavings,
+    ContextSource, Embedder, FactStore, FusionOptions, GraphStore, ImportanceWeights, Map,
+    MediaRef, MemoryCandidate, MemoryError, MemoryScope, MemoryService, Metadata, Number, Ordering,
+    PulledMemory, RecallStore, Value, CTX_AT_FIELD, CTX_COST_FIELD, CTX_CURRENCY_FIELD,
+    CTX_EVENT_FIELD, CTX_MODEL_FIELD, CTX_PROJECT_FIELD, CTX_SOURCE_FIELD, CTX_SOURCE_MEDIA_FIELD,
+    CTX_TOKENS_IN_FIELD, CTX_TOKENS_OUT_FIELD, CTX_TOKENS_SAVED_FIELD, DEFAULT_MEMORY_K,
+    EVENT_ANCHOR, EVENT_ID_SALT, EVENT_SEQ, EXPIRES_AT_FIELD, NEUTRAL_CONFIDENCE, SOURCE_ID_SALT,
 };
 use crate::service::embeddable_prefix;
 
@@ -422,8 +422,10 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
     /// this compile's requested (already [`positive_ttl`]-normalized —
     /// `None` means permanent) TTL.
     ///
-    /// - Not marked as ours (absent, or a caller fact squatting the salt
-    ///   preimage): store only if the slot is genuinely empty.
+    /// - No payload there (an empty slot, or a fact whose payload cannot be
+    ///   read, which its handle does not resolve to): store it.
+    /// - Not marked as ours (a caller fact squatting the salt preimage): leave
+    ///   it.
     /// - Marked as ours: never re-embed or change content (content-addressed);
     ///   only [`Self::should_upgrade_ttl`] decides whether durability changes.
     pub(super) fn should_store_source(
@@ -431,10 +433,13 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
         slot: u64,
         requested_ttl: Option<u64>,
     ) -> Result<bool, MemoryError> {
-        match self.context_source_metadata(slot)? {
-            Some(existing) => Ok(Self::should_upgrade_ttl(&existing, requested_ttl)),
-            None => Ok(self.store.get(slot)?.is_none()),
-        }
+        let payloads = self.store.get_metadata_batch(&[slot])?;
+        Ok(match payloads.into_iter().next().flatten() {
+            Some(held) => {
+                is_marked(&held, CTX_SOURCE_FIELD) && Self::should_upgrade_ttl(&held, requested_ttl)
+            }
+            None => true,
+        })
     }
 
     /// Never-downgrade TTL upgrade rule for an already-stored source: permanent
@@ -485,7 +490,7 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
             .into_iter()
             .next()
             .flatten()
-            .filter(|meta| meta.get(CTX_SOURCE_FIELD) == Some(&Value::Bool(true))))
+            .filter(|meta| is_marked(meta, CTX_SOURCE_FIELD)))
     }
 
     /// The original content — and media, when the fragment carried one —

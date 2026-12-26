@@ -805,6 +805,7 @@ macro_rules! delegate_untouched_store_methods {
         }
     };
 }
+pub(super) use delegate_untouched_store_methods;
 
 impl FactStore for IndexRaceStore {
     delegate_untouched_store_methods!();
