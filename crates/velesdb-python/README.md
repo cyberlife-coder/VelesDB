@@ -192,6 +192,7 @@ so your IDE and mypy/pyright are the reference. Task-oriented guides:
 - **`SearchOptions` knobs apply to one path each.** `ef_search` and `quality` tune a dense-only search and `fusion` a hybrid one (both `vector` and `sparse_vector`); `search_request` raises `ValueError` for a knob the request's path does not take instead of ignoring it.
 - **Read-gate refusals.** An observer *deny* or *veto* raises `PermissionError` (core's `VELES-037`, `AccessDenied`); so does a scope on an ids-only read (`all_ids`, `all_point_ids`, `search_ids`, `count`), which cannot be applied to bare ids.
 - **A collection's query methods run reads only.** `query`, `query_ids` and `explain_analyze` on a `Collection` or `GraphCollection` raise `ValueError` for DDL and DML (a write names its own target collection); run those through `Database.execute_query`.
+- **`explain(sql, params=None)` plans a read without running it**, on a `Collection`, a `GraphCollection` or a `Database`: `collection.explain("SELECT * FROM docs WHERE vector NEAR $v LIMIT 5", params={"v": query})`. On a collection the statement is planned as one on that collection. `params` may be passed as to `query`; a plan binds none of them.
 - **`add_edge(source, target, label, id=n)`** takes the positional value as the source; `id=` together with `source=` raises `ValueError`.
 - **Graph persistence** goes through `Database.create_graph_collection()`; `Collection.get_graph_store()` (a standalone in-memory graph) was removed in 8.0.0.
 

@@ -30,12 +30,7 @@ impl Database {
         ddl: &DdlStatement,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        // RBAC hook — allows premium extensions to reject DDL.
-        if let Some(ref observer) = self.observer {
-            let (operation, name) = ddl_operation_info(ddl);
-            observer.on_ddl_request(operation, &name)?;
-        }
-
+        self.authorize_ddl(ddl)?;
         match ddl {
             DdlStatement::CreateCollection(stmt) => self.execute_create_collection(stmt),
             DdlStatement::DropCollection(stmt) => self.execute_drop_collection(stmt),
@@ -45,6 +40,19 @@ impl Database {
             DdlStatement::Truncate(stmt) => self.execute_truncate(stmt, decisions),
             DdlStatement::AlterCollection(stmt) => self.execute_alter_collection(stmt),
         }
+    }
+
+    /// Asks the observer, when there is one, whether `ddl` may run.
+    ///
+    /// # Errors
+    ///
+    /// The observer's refusal.
+    fn authorize_ddl(&self, ddl: &DdlStatement) -> Result<()> {
+        let Some(observer) = &self.observer else {
+            return Ok(());
+        };
+        let (operation, name) = ddl_operation_info(ddl);
+        observer.on_ddl_request(operation, &name)
     }
 
     /// Executes a CREATE COLLECTION statement.

@@ -22,8 +22,8 @@
 use std::collections::HashMap;
 
 use crate::velesql::{
-    Condition, DmlStatement, HavingClause, Query, SelectColumns, SelectStatement, Subquery,
-    UpdateStatement, Value,
+    check_runnable, Condition, DmlStatement, HavingClause, Query, SelectColumns, SelectStatement,
+    Subquery, UpdateStatement, Value,
 };
 use crate::{Error, Result};
 
@@ -40,10 +40,15 @@ impl Database {
     /// Correlated subqueries are intentionally left in place so the validator
     /// rejects them with the canonical V010 message; they are not resolvable.
     ///
+    /// The rewrite is a statement of its own, so whether it can run is asked
+    /// again: a value a subquery returned can make a HAVING no threshold
+    /// compares with.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Query`] if a subquery violates the one-row/one-column
-    /// cardinality contract or its inner SELECT fails.
+    /// cardinality contract or its inner SELECT fails; the refusals of
+    /// [`check_runnable`] for the rewrite.
     pub(super) fn resolve_subqueries(
         &self,
         query: &Query,
@@ -51,8 +56,11 @@ impl Database {
         decisions: &GateDecisions,
     ) -> Result<Option<Query>> {
         let mut rewritten = query.clone();
-        let resolved = self.rewrite_query_subqueries(&mut rewritten, params, decisions)?;
-        Ok(resolved.then_some(rewritten))
+        if !self.rewrite_query_subqueries(&mut rewritten, params, decisions)? {
+            return Ok(None);
+        }
+        check_runnable(&rewritten)?;
+        Ok(Some(rewritten))
     }
 
     /// Rewrites all subquery leaves of `query` in place: its SELECT,

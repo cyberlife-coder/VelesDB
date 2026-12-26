@@ -513,12 +513,7 @@ impl Database {
         let query = &*crate::velesql::runnable(query)?;
         let resolved = self.resolve_subqueries(query, params, decisions)?;
         let (query, caching) = match &resolved {
-            Some(resolved) => {
-                // Asked of the resolved statement too: a value a subquery
-                // returned can make a HAVING no threshold compares with.
-                crate::velesql::check_runnable(resolved)?;
-                (resolved, PlanCaching::Skip)
-            }
+            Some(resolved) => (resolved, PlanCaching::Skip),
             None => (query, caching),
         };
         let authorized = self.admit_statement(query, params, decisions)?;
