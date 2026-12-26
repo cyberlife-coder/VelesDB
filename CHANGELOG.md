@@ -4101,13 +4101,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{"x": 1}`. A `DELETE` whose `WHERE` names no id decided it on such a row
   as on one without a payload, so `WHERE tag IS NULL` removed a row that has
   a `tag`. After: the statement fails with the error of the read
-  (`VELES-011`, HTTP 500 on REST), and none of its rows is changed, those
+  (`VELES-011`, HTTP 500 on REST) before any of its rows is written, those
   that could be read included. A statement that names its ids reads those
   only. A row whose bytes are damaged now refuses every `UPDATE`, and every
   `DELETE` that names no id, that has to read it, whether its `WHERE` would
   have kept the row or not: the log names the row, and `DELETE … WHERE id =
   …` or an `UPSERT` of it is the way out. `SELECT`, `get` and the other
-  plain reads answer as before.
+  plain reads answer as before. For a caller an observer narrows with a
+  scope's filter, such a row cannot be shown to be theirs, so it is not
+  there: their `UPDATE` or `DELETE`, by id or not, goes on without it, does
+  not count it and answers as for an id that does not exist, and only the
+  log says so. A limit is left, as in 8.2.0: damage that is there when the
+  collection is opened can go unseen. An open skips a payload whose checksum
+  is wrong and logs a warning; the row then reads with the payload it had
+  before that one, or with none, and an `UPDATE` or a `DELETE` takes that for
+  what the row holds.
 
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as

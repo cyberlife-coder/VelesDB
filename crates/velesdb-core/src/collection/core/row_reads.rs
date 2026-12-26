@@ -15,7 +15,8 @@
 //! - [`Collection::try_get`] returns every error: what a caller reads to
 //!   write it back is the whole row. [`Collection::rows_to_write`] selects
 //!   the rows of an `UPDATE` or a `DELETE` by it: on a payload taken for
-//!   absent, `x IS NULL` holds of a field the row has.
+//!   absent, `x IS NULL` holds of a field the row has. For a statement under
+//!   a row scope a row that cannot be read is not there ([`UnreadRow`]).
 //! - [`Collection::get`] answers a reader, and has no error to give: a row
 //!   whose payload cannot be read reads without one. So does
 //!   [`Collection::rows_where`], the rows a JOIN side reads.
@@ -46,7 +47,7 @@ use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
 /// The I/O error of a payload the system cannot read. It may be whole, and
 /// an index built without it would be saved without it.
 pub(crate) fn payload_to_index(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
-    match stored(payloads, id) {
+    match payloads.retrieve(id) {
         Err(error) if !is_system_failure(&error) => {
             tracing::warn!(id, %error, "a payload that cannot be read is in no index");
             Ok(None)
@@ -99,16 +100,38 @@ pub(super) fn old_payloads(
 ///
 /// The storage error of a payload that is there and cannot be read.
 fn payload_to_write(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
-    stored(payloads, id).inspect_err(|error| {
+    payloads.retrieve(id).inspect_err(|error| {
         tracing::warn!(id, %error, "a payload that cannot be read is not written back");
     })
 }
 
-/// The payload of `id`, or why it cannot be read.
-fn stored(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
-    #[cfg(test)]
-    crate::storage::presence::fault::refused(std::path::Path::new("a payload"))?;
-    payloads.retrieve(id)
+/// The payload of `id`, for a scope to be decided on. A caller is not told of
+/// one that cannot be read: the log is.
+///
+/// # Errors
+///
+/// As [`payload_to_write`].
+fn payload_in_scope(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
+    payloads.retrieve(id).inspect_err(|error| {
+        tracing::warn!(
+            id,
+            %error,
+            "a row whose payload cannot be read is left out of a statement under a row scope"
+        );
+    })
+}
+
+/// What a row whose payload cannot be read is to a statement that writes the
+/// rows it selects. The caller's scope decides, and only the read gate knows
+/// it (`Database::unread_written_row`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnreadRow {
+    /// One of the statement's rows, which cannot be written back whole: the
+    /// statement fails.
+    Fails,
+    /// No row of the caller's: a scope cannot be shown to keep it. The
+    /// statement does not see it, and the log names it.
+    IsAbsent,
 }
 
 impl Collection {
@@ -142,7 +165,7 @@ impl Collection {
     /// cannot be read reads as none.
     fn readable_rows(&self, ids: &[u64], rows: RowUniverse) -> Vec<Option<Point>> {
         let Ok(rows) = self.rows_by(ids, rows, |payloads, id| {
-            Ok::<_, Infallible>(stored(payloads, id).ok().flatten())
+            Ok::<_, Infallible>(payloads.retrieve(id).ok().flatten())
         });
         rows
     }
@@ -160,6 +183,27 @@ impl Collection {
             self.row_universe(),
             payload_to_write,
         )?))
+    }
+
+    /// The rows [`Self::try_get`] reads, one whose payload cannot be read
+    /// being what `unread` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_get`], under [`UnreadRow::Fails`].
+    pub(super) fn rows_or_unread(
+        &self,
+        ids: &[u64],
+        unread: UnreadRow,
+    ) -> Result<Vec<Option<Point>>> {
+        if unread == UnreadRow::Fails {
+            return self.try_get(ids);
+        }
+        let read: Vec<io::Result<Option<Point>>> =
+            self.read_rows(ids, self.row_universe(), payload_in_scope);
+        Ok(live(
+            read.into_iter().map(|row| row.ok().flatten()).collect(),
+        ))
     }
 
     /// The rows [`Self::get_raw`] reads, for a caller that writes them down:
@@ -209,6 +253,16 @@ impl Collection {
         }
     }
 
+    /// The rows [`Self::read_rows`] reads, or the first error of a payload.
+    fn rows_by<E>(
+        &self,
+        ids: &[u64],
+        rows: RowUniverse,
+        payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
+    ) -> std::result::Result<Vec<Option<Point>>, E> {
+        self.read_rows(ids, rows, payload_of)
+    }
+
     /// Reads `ids` as `rows` says which of them are rows, each payload by
     /// `payload_of`.
     ///
@@ -217,12 +271,12 @@ impl Collection {
     /// with a writer queued on either, wait for each other for ever
     /// (`tests/tokio_blocking_lock_contention_repro.rs`). A metadata
     /// collection's rows need no vector guard.
-    fn rows_by<E>(
+    fn read_rows<E, C: FromIterator<std::result::Result<Option<Point>, E>>>(
         &self,
         ids: &[u64],
         rows: RowUniverse,
         payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
-    ) -> std::result::Result<Vec<Option<Point>>, E> {
+    ) -> C {
         let vectors = (rows != RowUniverse::Payloads).then(|| self.storage.vector_storage.read());
         let payloads = self.storage.payload_storage.read();
         ids.iter()

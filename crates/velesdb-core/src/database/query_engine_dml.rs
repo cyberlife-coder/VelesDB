@@ -56,13 +56,15 @@ impl Database {
     ///
     /// The rows are all read, then all written by one write, whole or not at
     /// all: refused at either step, the statement leaves none of its rows
-    /// changed.
+    /// changed. A crash before it returns can leave a part of them
+    /// (`docs/CONCURRENCY_MODEL.md`, "What a row write is after a crash").
     ///
     /// # Errors
     ///
     /// Among others, the storage error of a payload that is there and cannot
     /// be read, of any row the WHERE is decided on: rewritten without it, the
-    /// row would lose every field the `SET` list does not name.
+    /// row would lose every field the `SET` list does not name. Under a row
+    /// scope such a row is not there instead ([`Self::unread_written_row`]).
     pub(super) fn execute_update(
         &self,
         stmt: &crate::velesql::UpdateStatement,
@@ -75,22 +77,39 @@ impl Database {
         debug_assert!(
             crate::velesql::check_dml_where("UPDATE", stmt.where_clause.as_ref()).is_ok()
         );
-        let assignments = crate::velesql::bind_update_assignments(&stmt.assignments, params)?;
-        let filter = Self::update_filter(stmt, params)?;
+        let updated_points = self.updated_rows(&collection, stmt, params, decisions)?;
         let readable = self.readable_unscoped(&stmt.table, decisions)?;
-        let config = collection.config();
-        let column = config.vector_column();
-        let updated_points = collection
-            .rows_to_write(filter.as_ref())?
-            .iter()
-            .map(|point| assignments.apply(point, column))
-            .collect::<Result<Vec<_>>>()?;
         // The rows were read, and a read returns no sparse vectors: written
         // back, they keep the ones they store (`Collection::write_back`),
         // where an upsert would drop them.
         Self::write_and_read(&collection, updated_points, readable, |rows| {
             collection.write_back(rows)
         })
+    }
+
+    /// The rows an UPDATE's WHERE selects, as its `SET` list leaves them;
+    /// nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_update`].
+    fn updated_rows(
+        &self,
+        collection: &crate::collection::Collection,
+        stmt: &crate::velesql::UpdateStatement,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
+    ) -> Result<Vec<crate::Point>> {
+        let assignments = crate::velesql::bind_update_assignments(&stmt.assignments, params)?;
+        let filter = Self::update_filter(stmt, params)?;
+        let unread = self.unread_written_row(&stmt.table, decisions)?;
+        let config = collection.config();
+        let column = config.vector_column();
+        collection
+            .rows_to_write(filter.as_ref(), unread)?
+            .iter()
+            .map(|point| assignments.apply(point, column))
+            .collect()
     }
 
     /// The filter of an UPDATE's WHERE, bound to `params`; `None` without one.

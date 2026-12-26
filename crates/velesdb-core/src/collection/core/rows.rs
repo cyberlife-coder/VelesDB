@@ -23,6 +23,7 @@
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use super::graph_api_node_payload::{empty_payload, NodePayloads};
+use super::row_reads::UnreadRow;
 use super::size::RowStores;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -69,13 +70,21 @@ impl Collection {
     /// removes. All of them are read before one is returned, so a statement
     /// refused here has written none.
     ///
+    /// A candidate whose payload is there and cannot be read is what `unread`
+    /// says, whether the filter would have kept it or not: that is what its
+    /// payload says. A payload an open could not replay is not there: its row
+    /// reads as the older payload of its id, or as none.
+    ///
     /// # Errors
     ///
-    /// The storage error of a candidate whose payload is there and cannot be
-    /// read ([`Self::try_get`]), whether the filter would have kept it or
-    /// not: that is what its payload says.
-    pub(crate) fn rows_to_write(&self, filter: Option<&Filter>) -> Result<Vec<Point>> {
-        Ok(kept_by(filter, self.try_get(&self.candidate_ids(filter))?))
+    /// The storage error of such a candidate, under [`UnreadRow::Fails`].
+    pub(crate) fn rows_to_write(
+        &self,
+        filter: Option<&Filter>,
+        unread: UnreadRow,
+    ) -> Result<Vec<Point>> {
+        let rows = self.rows_or_unread(&self.candidate_ids(filter), unread)?;
+        Ok(kept_by(filter, rows))
     }
 
     /// The ids of the rows `filter` may keep: those it narrows its matches to

@@ -15,7 +15,7 @@ use crate::storage::presence::fault;
 use crate::{DistanceMetric, Point, SearchResult};
 
 /// One collection of each kind.
-const KINDS: [&str; 3] = ["docs", "kg", "items"];
+pub(super) const KINDS: [&str; 3] = ["docs", "kg", "items"];
 
 fn payload(id: u64) -> Value {
     json!({ "tag": format!("old{id}"), "keep": id })
@@ -24,6 +24,13 @@ fn payload(id: u64) -> Value {
 /// Rows 1 to 3 in each of [`KINDS`].
 fn database(dir: &Path) -> Database {
     let db = Database::open(dir).expect("test: database");
+    fill(&db, payload);
+    db
+}
+
+/// Rows 1 to 3 in each of [`KINDS`], created in `db`, `payload` those of
+/// their ids.
+pub(super) fn fill(db: &Database, payload: impl Fn(u64) -> Value) {
     db.create_vector_collection("docs", 2, DistanceMetric::Cosine)
         .expect("test: docs");
     db.create_graph_collection("kg", GraphSchema::schemaless())
@@ -40,15 +47,14 @@ fn database(dir: &Path) -> Database {
             .upsert((1..=3).map(|id| Point::new(id, vector.clone(), Some(payload(id)))))
             .expect("test: rows");
     }
-    db
 }
 
-fn run(db: &Database, sql: &str) -> Result<Vec<SearchResult>> {
+pub(super) fn run(db: &Database, sql: &str) -> Result<Vec<SearchResult>> {
     let query = crate::velesql::Parser::parse(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
     db.execute_query(&query, &HashMap::new())
 }
 
-fn payloads(db: &Database, name: &str) -> Vec<Option<Value>> {
+pub(super) fn payloads(db: &Database, name: &str) -> Vec<Option<Value>> {
     db.resolve_collection(name)
         .expect("test: registered")
         .get(&[1, 2, 3])
@@ -71,13 +77,13 @@ fn assert_refused(answer: Result<Vec<SearchResult>>, what: &str) {
 
 /// The first byte of the tag of a row in its payload log, made one no JSON
 /// text holds: the payload is there, and does not decode.
-struct Damaged {
+pub(super) struct Damaged {
     log: PathBuf,
     at: u64,
 }
 
 impl Damaged {
-    fn row(dir: &Path, name: &str, id: u64) -> Self {
+    pub(super) fn row(dir: &Path, name: &str, id: u64) -> Self {
         let log = dir.join(name).join("payloads.log");
         let mut bytes = Vec::new();
         std::fs::File::open(&log)
@@ -94,7 +100,7 @@ impl Damaged {
     }
 
     /// Makes the payload whole again, where it is.
-    fn repair(self) {
+    pub(super) fn repair(self) {
         self.write(b"o");
     }
 

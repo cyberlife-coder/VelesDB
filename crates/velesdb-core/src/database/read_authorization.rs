@@ -31,8 +31,9 @@
 //! A write that selects the rows it writes reads them, so the same gate
 //! decides it before anything is written: a denial refuses an `UPDATE` or a
 //! `DELETE`, and a scope joins its `WHERE`, so a row outside it is neither
-//! written nor counted — to the caller it is not there. The edge a `DELETE
-//! EDGE` removes is a graph read, decided as `SELECT EDGES` is. A write that
+//! written nor counted — to the caller it is not there. Nor is a row whose
+//! payload cannot be read, which no scope can be shown to keep
+//! ([`Database::unread_written_row`]). The edge a `DELETE EDGE` removes is a graph read, decided as `SELECT EDGES` is. A write that
 //! states its rows selects none; what it returns of them is decided by
 //! [`Database::readable_unscoped`].
 //!
@@ -57,6 +58,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::collection::UnreadRow;
 use crate::observer::{AccessScope, QueryOperationKind};
 use crate::velesql::{CompoundQuery, Condition, DmlStatement, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
@@ -344,6 +346,26 @@ impl Database {
             RawGateOutcome::Scope(scope) => scope.filter.is_none(),
             RawGateOutcome::Deny(_) => false,
         })
+    }
+
+    /// What a row of `table` whose payload cannot be read is to the `UPDATE`
+    /// or the `DELETE` that selects it: the answer to the read its gate
+    /// decided says. Under a scope the row cannot be shown to be one of the
+    /// caller's, so it is not there for them, and an error would tell them of
+    /// it. A caller of every row is told: it is theirs.
+    ///
+    /// # Errors
+    ///
+    /// The observer's, as [`Self::scope_filter`]: none once the gate has
+    /// decided the statement.
+    pub(super) fn unread_written_row(
+        &self,
+        table: &str,
+        decisions: &GateDecisions,
+    ) -> Result<UnreadRow> {
+        let operation = site_operation_kind(&ReadSite::WrittenRows(table));
+        let scope = self.scope_filter(table, operation, decisions)?;
+        Ok(scope.map_or(UnreadRow::Fails, |_| UnreadRow::IsAbsent))
     }
 
     /// A `MATCH` traverses its target with no row filter a scope could

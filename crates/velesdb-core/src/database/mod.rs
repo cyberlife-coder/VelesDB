@@ -107,6 +107,8 @@ mod tombstone_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod training_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod unread_row_scope_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod unread_row_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod whole_create_tests;
