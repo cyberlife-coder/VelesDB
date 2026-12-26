@@ -299,9 +299,10 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
     ///
     /// # Errors
     /// Returns [`MemoryError::WorkingContextCodec`] if the stored payload
-    /// does not parse, or if the slot is marked but its body is gone (a torn
-    /// fact is corruption — reporting it as "nothing saved" would tell the
-    /// caller the one thing that is certainly false), or a storage error.
+    /// does not parse, if it cannot be read, or if the slot is marked but its
+    /// body is gone (a torn fact is corruption — reporting it as "nothing
+    /// saved" would tell the caller the one thing that is certainly false),
+    /// or a storage error.
     pub fn load_working_context(
         &self,
         project: &str,
@@ -317,13 +318,7 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
         session: &str,
     ) -> Result<Option<WorkingContext>, MemoryError> {
         let slot = working_id(project, session);
-        let payloads = self.store.get_metadata_batch(&[slot])?;
-        let marked = payloads
-            .into_iter()
-            .next()
-            .flatten()
-            .is_some_and(|meta| meta.get(CTX_WORKING_FIELD) == Some(&Value::Bool(true)));
-        if !marked {
+        if !self.slot_is_marked(slot, CTX_WORKING_FIELD)? {
             // The squatter/never-saved guard documented above: silent by
             // design, and the branch a `forget` lands on (deleting a fact
             // removes its metadata with it).
@@ -468,15 +463,40 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
                 source: None,
             });
         }
-        Ok(sessions
-            .into_iter()
-            .zip(payloads)
-            .filter(|(_, meta)| {
-                meta.as_ref()
-                    .is_some_and(|meta| meta.get(CTX_WORKING_FIELD) == Some(&Value::Bool(true)))
-            })
-            .map(|(entry, _)| entry)
-            .collect())
+        let mut live = Vec::with_capacity(sessions.len());
+        for ((entry, id), meta) in sessions.into_iter().zip(ids).zip(payloads) {
+            let is_live = match meta {
+                Some(meta) => is_marked(&meta, CTX_WORKING_FIELD),
+                // Forgotten; or there, with a payload that cannot be read.
+                None => self.store.get(id)?.is_some(),
+            };
+            if is_live {
+                live.push(entry);
+            }
+        }
+        Ok(live)
+    }
+
+    /// Whether the fact at `slot` carries the reserved marker `field`: `false`
+    /// for one that does not, and for a slot that is empty.
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryError::WorkingContextCodec`] for a fact that is there without a
+    /// payload, which none is stored with: it cannot be read, and what it was
+    /// is not known to be nothing.
+    fn slot_is_marked(&self, slot: u64, field: &str) -> Result<bool, MemoryError> {
+        let payloads = self.store.get_metadata_batch(&[slot])?;
+        if let Some(meta) = payloads.into_iter().next().flatten() {
+            return Ok(is_marked(&meta, field));
+        }
+        if self.store.get(slot)?.is_none() {
+            return Ok(false);
+        }
+        Err(MemoryError::WorkingContextCodec {
+            detail: format!("the payload of fact {slot} is stored and cannot be read"),
+            source: None,
+        })
     }
 
     /// Reconstruct `project`'s session list by walking the store for its
@@ -592,13 +612,7 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
     /// a problem a human could fix.
     fn working_index(&self, project: &str) -> Result<Option<WorkingContextIndex>, MemoryError> {
         let slot = working_index_id(project);
-        let payloads = self.store.get_metadata_batch(&[slot])?;
-        let marked = payloads
-            .into_iter()
-            .next()
-            .flatten()
-            .is_some_and(|meta| meta.get(CTX_WORKING_INDEX_FIELD) == Some(&Value::Bool(true)));
-        if !marked {
+        if !self.slot_is_marked(slot, CTX_WORKING_INDEX_FIELD)? {
             return Ok(None);
         }
         match self.store.get(slot)? {
@@ -865,6 +879,11 @@ fn system_meta(extra: &[(&str, Value)]) -> Metadata {
     meta
 }
 
+/// Whether `meta` carries the reserved marker `field`.
+fn is_marked(meta: &Metadata, field: &str) -> bool {
+    meta.get(field) == Some(&Value::Bool(true))
+}
+
 /// A `u64` metadata field, `0` when absent or non-numeric.
 fn meta_u64(meta: &Metadata, key: &str) -> u64 {
     meta.get(key).and_then(Value::as_u64).unwrap_or(0)
@@ -896,3 +915,6 @@ fn working_index_id(project: &str) -> u64 {
 #[cfg(all(test, feature = "persistence"))]
 #[path = "memory_bridge_tests.rs"]
 mod tests;
+#[cfg(all(test, feature = "persistence"))]
+#[path = "memory_bridge_unread_tests.rs"]
+mod unread_tests;

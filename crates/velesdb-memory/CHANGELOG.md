@@ -71,6 +71,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the edge. `relate`, `unrelate`, `remember`'s links and the autograph now
   validate and write the canonical label; a whitespace-only label is refused.
 
+- **A fact whose stored payload cannot be read is not migrated as `null`, nor
+  deleted by a migration.** Before: a migration that reuses the vectors wrote
+  such a fact at the destination with the payload `null`, then switched to it;
+  an online migration that had to copy one again deleted the copy it had. After:
+  both stop with an error that names the fact, the store being migrated is as
+  it was and stays the one in use, and the copy keeps what it holds. `forget`
+  the fact, or store it again, and run the migration again. A fact that has no
+  payload is migrated as before. `migration::{scroll_page, enumerate_page,
+  enumerate_collection, enumerate_by_cursor, reinsert}` and `diagnose` return
+  that error too, where they answered `null`.
+- **`export` does not pass a fact it cannot read for an empty one.** It wrote
+  the fact with no content and no metadata, and answered success. It now writes
+  every fact that reads, then fails, naming the others. `list_memories` still
+  lists such a fact, without its content.
+- **A working context that cannot be read is not one that was never saved.**
+  `load_working_context` answered that nothing was saved, and a save that
+  could not read the list of the project's sessions replaced it with a list of
+  the one just saved. Loading or listing now returns the error that says the
+  stored payload cannot be read, and the next save rebuilds the list from
+  those of the sessions' own facts that can be.
+
+  A limit is left in the three: a store whose damaged fact is skipped when it
+  is opened, its checksum being wrong, reads that fact as it was before its
+  last change, or as one without a payload, and nothing here can tell. The
+  engine logs a warning at that open.
+
 ## [0.18.0] - 2026-11-11
 
 ### Added

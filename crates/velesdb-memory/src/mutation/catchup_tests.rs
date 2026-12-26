@@ -12,6 +12,8 @@ mod base;
 mod faults;
 #[path = "catchup_tests/replay_tests.rs"]
 mod replay;
+#[path = "catchup_tests/unread_tests.rs"]
+mod unread;
 
 pub(super) struct FixedEmbedder {
     vector: Vec<f32>,
@@ -33,7 +35,7 @@ pub(super) struct TestRig {
     pub(super) target: FixedEmbedder,
     pub(super) journal: Arc<DirtyJournal>,
     pub(super) config: CatchUpConfig,
-    _root: tempfile::TempDir,
+    pub(super) root: tempfile::TempDir,
 }
 
 impl TestRig {
@@ -66,7 +68,7 @@ impl TestRig {
                 replay_batch: 8,
                 edge_cap: 8,
             },
-            _root: root,
+            root,
         }
     }
 

@@ -77,6 +77,7 @@ pub use enumeration::{
     enumerate_by_cursor, enumerate_collection, enumerate_page, reinsert, reinsert_batch,
     scroll_page, BatchReinsertion, RawFact, Reinsertion, AGENT_COLLECTIONS,
 };
+pub(crate) use enumeration::{raw_fact, scroll_points, whole_fact, whole_point};
 pub use error::MigrationError;
 pub(crate) use execute::journal_workspace;
 pub(crate) use execute::target_embedder_witness;

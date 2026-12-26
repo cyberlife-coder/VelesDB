@@ -14,14 +14,26 @@ impl NativeStore {
         crate::migration::scroll_page(&self.db, self.collection_name(), cursor, limit)
     }
 
+    /// The payload of a live fact, `None` when the fact is not there, has
+    /// expired, or carries none.
+    ///
+    /// # Errors
+    ///
+    /// Naming the fact, when its payload is stored and cannot be read: a
+    /// caller deletes at the destination what is not there.
     pub(crate) fn migration_payload(
         &self,
         id: u64,
     ) -> Result<Option<crate::Metadata>, MemoryError> {
-        self.memory
-            .semantic()
-            .get_metadata(id)
-            .map_err(MemoryError::from)
+        // Whether it is there and live, whatever its payload.
+        if self.memory.semantic().get(id)?.is_none() {
+            return Ok(None);
+        }
+        let any = self.migration_collection()?;
+        let point = crate::migration::whole_point(&any, self.collection_name(), id)?;
+        Ok(point
+            .and_then(|point| point.payload)
+            .and_then(|payload| payload.as_object().cloned()))
     }
 
     pub(crate) fn migration_contains(&self, id: u64) -> Result<bool, MemoryError> {

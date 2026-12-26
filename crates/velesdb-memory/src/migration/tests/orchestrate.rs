@@ -13,6 +13,8 @@ use super::execute::{root_with_source, NEW_DIM, SEEDED};
 use super::switchover::journal_phase;
 use super::*;
 use crate::embedder::HashEmbedder;
+use crate::storage::NativeStore;
+use crate::FactStore;
 
 fn migrate(root: &std::path::Path) -> Result<super::super::MigrateOutcome, crate::MemoryError> {
     let embedder = HashEmbedder::new(NEW_DIM);
@@ -142,4 +144,65 @@ fn reuse_migrates_end_to_end_without_ever_calling_the_embedder() {
         SEEDED,
         "every fact crossed, no embedder involved"
     );
+}
+
+/// `migrate` of a store whose payload of fact 2 is damaged, under reuse, which
+/// asks nothing of a content.
+fn migrate_damaged(root: &std::path::Path) -> Result<super::super::MigrateOutcome, String> {
+    let store = root.join("store");
+    crate::embedding_provenance::write(
+        &store,
+        &crate::embedding_provenance::EmbeddingProvenance::new("hash", DIM),
+    )
+    .expect("record provenance matching the target");
+    crate::unread_fact_tests::damage(&store, "fact number 2");
+    super::super::migrate(
+        &store,
+        root,
+        &TargetContract::automatic("hash", DIM),
+        &root.join("rebuilt"),
+        &PanickingEmbedder(DIM),
+        1024,
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_fact_that_cannot_be_read_stops_the_migration_before_the_switch() {
+    let root = root_with_source();
+    let store = root.path().join("store");
+    crate::unread_fact_tests::take_snapshot(&store);
+
+    let refused = migrate_damaged(root.path()).expect_err("fact 2 was migrated as null");
+
+    assert!(
+        refused.contains("fact 2 of `_semantic_memory`"),
+        "it names the fact: {refused}"
+    );
+    assert!(
+        !root.path().join("store.archive").exists(),
+        "the source was not switched away"
+    );
+    let store = NativeStore::open(&store, DIM).expect("the source still opens");
+    let kept = |id| store.get(id).expect("read").map(|(content, _)| content);
+    assert_eq!(kept(1).as_deref(), Some("fact number 1"));
+    assert_eq!(kept(2).as_deref(), Some(""), "there, and still unreadable");
+}
+
+/// A fact that has no payload is migrated as before.
+#[test]
+fn a_fact_without_a_payload_is_enumerated_as_null() {
+    let root = root_with_source();
+    let db = velesdb_core::Database::open(root.path().join("store")).expect("open");
+    let facts = db
+        .get_vector_collection("_semantic_memory")
+        .expect("collection");
+    facts
+        .upsert([velesdb_core::Point::new(9, EMBEDDING.to_vec(), None)])
+        .expect("a fact without a payload");
+
+    let (page, _) = super::super::scroll_page(&db, "_semantic_memory", Some(8), 10).expect("walk");
+
+    let read: Vec<_> = page.iter().map(|f| (f.id, f.payload.as_str())).collect();
+    assert_eq!(read, [(9, "null")]);
 }

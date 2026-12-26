@@ -556,15 +556,13 @@ impl FactStore for NativeStore {
         // The migration module's cursor walk, reused verbatim: id-keyed,
         // ascending, exclusive, and it skips TTL-expired points — exactly
         // the audit contract (#1762 built it to enumerate a store with full
-        // fidelity, which is what an audit is).
-        let (facts, next) = crate::migration::scroll_page(
-            &self.db,
-            self.memory.semantic().collection_name(),
-            cursor,
-            limit,
-        )?;
-        let listed = facts.iter().map(RawListedFact::from_raw).collect();
-        Ok((listed, next))
+        // fidelity, which is what an audit is). One damaged fact is listed
+        // without its payload: refused, it would end every walk at itself.
+        let name = self.memory.semantic().collection_name();
+        let page = crate::migration::scroll_points(&self.db, name, cursor, limit)?;
+        let facts = page.points.into_iter().map(crate::migration::raw_fact);
+        let listed = facts.map(|fact| RawListedFact::from_raw(&fact)).collect();
+        Ok((listed, page.next_cursor))
     }
 }
 

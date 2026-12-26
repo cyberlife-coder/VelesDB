@@ -23,6 +23,9 @@ use crate::storage::{is_internal_scaffolding, strip_reserved_keys};
 /// scoring — so the only tradeoff is memory per page.
 const EXPORT_BATCH: usize = 512;
 
+/// The collection of the store's facts.
+const FACTS: &str = "_semantic_memory";
+
 /// Write every live fact of the store at `store_dir` to `out`, one JSON
 /// object per line: `{"id", "id_str", "content", "metadata"}`. Returns how
 /// many lines were written.
@@ -36,9 +39,10 @@ const EXPORT_BATCH: usize = 512;
 /// matches — your data stays yours even mid-misconfiguration.
 ///
 /// # Errors
-/// Returns [`MemoryError`] when the store cannot be opened or walked, and
-/// I/O errors from `out` wrapped as [`MemoryError::InvalidFilter`]-free
-/// storage errors.
+/// Returns [`MemoryError`] when the store cannot be opened or walked; naming
+/// them, when facts have a stored payload that cannot be read, once every
+/// other fact is written; and I/O errors from `out`, as those of the
+/// environment.
 pub fn export_jsonl<W: Write>(
     store_dir: &Path,
     out: &mut W,
@@ -56,17 +60,42 @@ pub fn export_jsonl<W: Write>(
     }
     let db = velesdb_core::Database::open(store_dir)?;
     let mut written = 0_u64;
+    let mut unread: Vec<String> = Vec::new();
     let mut cursor: Option<u64> = None;
     loop {
-        let (facts, next) =
-            crate::migration::scroll_page(&db, "_semantic_memory", cursor, EXPORT_BATCH)?;
+        let (facts, next) = read_page(&db, cursor, &mut unread)?;
         written += write_page(out, &facts, include_internal)?;
         match next {
             Some(id) => cursor = Some(id),
             None => break,
         }
     }
-    Ok(written)
+    if unread.is_empty() {
+        return Ok(written);
+    }
+    Err(crate::migration::environment(format!(
+        "the export is not whole: it holds the {written} facts that could be read, and not {}: {}",
+        unread.len(),
+        unread.join("; ")
+    )))
+}
+
+/// One page of the walk: the facts that read, and the cursor to the next page.
+/// Why each of the others does not is added to `unread`.
+fn read_page(
+    db: &velesdb_core::Database,
+    cursor: Option<u64>,
+    unread: &mut Vec<String>,
+) -> Result<(Vec<crate::migration::RawFact>, Option<u64>), MemoryError> {
+    let page = crate::migration::scroll_points(db, FACTS, cursor, EXPORT_BATCH)?;
+    let mut facts = Vec::with_capacity(page.points.len());
+    for point in page.points {
+        match crate::migration::whole_fact(&page.any, FACTS, point) {
+            Ok(fact) => facts.push(fact),
+            Err(error) => unread.push(error.to_string()),
+        }
+    }
+    Ok((facts, page.next_cursor))
 }
 
 /// Write one page of the walk, returning how many lines it produced. Split

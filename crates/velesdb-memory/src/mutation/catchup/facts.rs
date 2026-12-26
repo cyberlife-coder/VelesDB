@@ -19,6 +19,13 @@ pub(super) fn copy_page(
     destination.migration_upsert(points)
 }
 
+/// Brings the destination's copy of fact `id` in line with the source's: the
+/// same payload, or no fact when the source has none.
+///
+/// # Errors
+///
+/// Among others, that the source's payload is stored and cannot be read: the
+/// destination keeps what it has.
 pub(super) fn sync(
     source: &NativeStore,
     destination: &NativeStore,

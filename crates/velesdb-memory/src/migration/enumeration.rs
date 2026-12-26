@@ -1,5 +1,6 @@
 use crate::migration::{integrity, not_found, precondition};
 use serde_json::Value;
+use velesdb_core::{AnyCollection, Point};
 
 /// Collections `AgentMemory` opens, all at the same dimension — so any one of
 /// them refusing the new dimension makes the whole store unopenable, and an
@@ -59,7 +60,8 @@ pub struct RawFact {
 /// `100_000` facts, so it is not the one to migrate a real store with.
 ///
 /// # Errors
-/// Returns [`crate::MemoryError`] if the scan cannot be parsed or executed.
+/// Returns [`crate::MemoryError`] if the scan cannot be parsed or executed, or,
+/// naming the fact, if a stored payload cannot be read.
 pub fn enumerate_collection(
     db: &velesdb_core::Database,
     collection: &str,
@@ -87,7 +89,8 @@ pub fn enumerate_collection(
 /// all-or-nothing.
 ///
 /// # Errors
-/// Returns [`crate::MemoryError`] if the scan cannot be parsed or executed.
+/// Returns [`crate::MemoryError`] if the scan cannot be parsed or executed, or,
+/// naming the fact, if a stored payload cannot be read.
 pub fn enumerate_page(
     db: &velesdb_core::Database,
     collection: &str,
@@ -98,18 +101,10 @@ pub fn enumerate_page(
     let query =
         velesdb_core::velesql::Parser::parse(&sql).map_err(|e| precondition(e.to_string()))?;
     let hits = db.execute_query(&query, &std::collections::HashMap::new())?;
-    Ok(hits
-        .into_iter()
-        .map(|hit| RawFact {
-            id: hit.point.id,
-            payload: hit
-                .point
-                .payload
-                .as_ref()
-                .map_or_else(|| Value::Null.to_string(), std::string::ToString::to_string),
-            source_vector: hit.point.vector,
-        })
-        .collect())
+    let any = present(db, collection)?;
+    hits.into_iter()
+        .map(|hit| whole_fact(&any, collection, hit.point))
+        .collect()
 }
 
 /// One batch of `collection`, starting strictly after `cursor`, with the cursor
@@ -133,39 +128,127 @@ pub fn enumerate_page(
 ///
 /// # Errors
 /// Returns [`crate::MemoryError`] if the collection is absent, is of a kind
-/// that does not scroll, or if the scroll itself fails.
+/// that does not scroll, if the scroll itself fails, or, naming the fact, if a
+/// stored payload cannot be read.
 pub fn scroll_page(
     db: &velesdb_core::Database,
     collection: &str,
     cursor: Option<u64>,
     batch: usize,
 ) -> Result<(Vec<RawFact>, Option<u64>), crate::MemoryError> {
-    let any = db
-        .get_any_collection(collection)
-        .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
+    let page = scroll_points(db, collection, cursor, batch)?;
+    let facts = page.points.into_iter();
+    let facts: Result<_, _> = facts
+        .map(|point| whole_fact(&page.any, collection, point))
+        .collect();
+    Ok((facts?, page.next_cursor))
+}
+
+/// One batch of a collection as its scroll answers a reader: a point whose
+/// stored payload cannot be read is there without one.
+pub(crate) struct ScrolledPoints {
+    /// The collection the points are of.
+    pub(crate) any: AnyCollection,
+    pub(crate) points: Vec<Point>,
+    /// The cursor to pass next, `None` once the collection is exhausted.
+    pub(crate) next_cursor: Option<u64>,
+}
+
+/// The walk of [`scroll_page`], for a caller that says itself what a point
+/// without a payload is: [`raw_fact`] to one that only shows it,
+/// [`whole_fact`] to one that writes it down.
+///
+/// # Errors
+/// Returns [`crate::MemoryError`] if the collection is absent, is of a kind
+/// that does not scroll, or if the scroll itself fails.
+pub(crate) fn scroll_points(
+    db: &velesdb_core::Database,
+    collection: &str,
+    cursor: Option<u64>,
+    batch: usize,
+) -> Result<ScrolledPoints, crate::MemoryError> {
+    let any = present(db, collection)?;
     let scrolled = match &any {
-        velesdb_core::AnyCollection::Vector(c) => c.scroll_batch(cursor, batch, None),
-        velesdb_core::AnyCollection::Graph(c) => c.scroll_batch(cursor, batch, None),
-        velesdb_core::AnyCollection::Metadata(c) => c.scroll_batch(cursor, batch, None),
+        AnyCollection::Vector(c) => c.scroll_batch(cursor, batch, None),
+        AnyCollection::Graph(c) => c.scroll_batch(cursor, batch, None),
+        AnyCollection::Metadata(c) => c.scroll_batch(cursor, batch, None),
         _ => {
             return Err(precondition(format!(
                 "collection `{collection}` is of a kind that does not scroll"
             )))
         }
     }?;
-    let facts = scrolled
-        .points
-        .into_iter()
-        .map(|point| RawFact {
-            id: point.id,
-            payload: point
-                .payload
-                .as_ref()
-                .map_or_else(|| Value::Null.to_string(), std::string::ToString::to_string),
-            source_vector: point.vector,
+    Ok(ScrolledPoints {
+        any,
+        points: scrolled.points,
+        next_cursor: scrolled.next_cursor,
+    })
+}
+
+/// The collection of that name.
+fn present(
+    db: &velesdb_core::Database,
+    collection: &str,
+) -> Result<AnyCollection, crate::MemoryError> {
+    db.get_any_collection(collection)
+        .ok_or_else(|| not_found(format!("collection `{collection}` not found")))
+}
+
+/// `point` as a fact, `null` for a payload it is without.
+pub(crate) fn raw_fact(point: Point) -> RawFact {
+    RawFact {
+        id: point.id,
+        payload: payload_text(&point),
+        source_vector: point.vector,
+    }
+}
+
+fn payload_text(point: &Point) -> String {
+    let payload = point.payload.as_ref();
+    payload.map_or_else(|| Value::Null.to_string(), ToString::to_string)
+}
+
+/// `point`, which a walk of `collection` read, as a fact that can be written
+/// down. A walk returns a point whose payload it could not read without one:
+/// a point without a payload is read again by the read that tells them apart.
+///
+/// # Errors
+/// As [`whole_point`]; or that the fact is gone since the walk read it.
+pub(crate) fn whole_fact(
+    any: &AnyCollection,
+    collection: &str,
+    point: Point,
+) -> Result<RawFact, crate::MemoryError> {
+    if point.payload.is_some() {
+        return Ok(raw_fact(point));
+    }
+    let id = point.id;
+    whole_point(any, collection, id)?
+        .map(raw_fact)
+        .ok_or_else(|| {
+            integrity(format!(
+                "fact {id} of `{collection}` left the store while it was read; run this again"
+            ))
         })
-        .collect();
-    Ok((facts, scrolled.next_cursor))
+}
+
+/// The point stored under `id`, `None` when there is none.
+///
+/// # Errors
+/// Returns [`crate::MemoryError`], naming the fact, when its payload is stored
+/// and cannot be read: written elsewhere without it, or taken for a deleted
+/// one, the fact would be lost.
+pub(crate) fn whole_point(
+    any: &AnyCollection,
+    collection: &str,
+    id: u64,
+) -> Result<Option<Point>, crate::MemoryError> {
+    let read = any.try_get(&[id]).map_err(|error| {
+        integrity(format!(
+            "fact {id} of `{collection}` has a stored payload that cannot be read: {error}"
+        ))
+    })?;
+    Ok(read.into_iter().next().flatten())
 }
 
 /// Read every fact of `collection` out of `db` by cursor, in batches of `batch`.
@@ -181,7 +264,7 @@ pub fn scroll_page(
 /// rebuild cannot resurrect them.
 ///
 /// # Errors
-/// Returns [`crate::MemoryError`] if any batch fails.
+/// Returns [`crate::MemoryError`] if any batch fails ([`scroll_page`]).
 pub fn enumerate_by_cursor(
     db: &velesdb_core::Database,
     collection: &str,
@@ -251,15 +334,10 @@ pub fn reinsert(
     fact: &RawFact,
     vector: &[f32],
 ) -> Result<Reinsertion, crate::MemoryError> {
-    let any = db
-        .get_any_collection(collection)
-        .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
-    if let Some(Some(existing)) = any.get(&[fact.id]).into_iter().next() {
+    let any = present(db, collection)?;
+    if let Some(existing) = whole_point(&any, collection, fact.id)? {
         return Ok(Reinsertion::Collision {
-            existing: existing
-                .payload
-                .as_ref()
-                .map_or_else(|| Value::Null.to_string(), std::string::ToString::to_string),
+            existing: payload_text(&existing),
         });
     }
     let payload: Value = serde_json::from_str(&fact.payload)
@@ -304,9 +382,7 @@ pub fn reinsert_batch(
     collection: &str,
     batch: &[(RawFact, Vec<f32>)],
 ) -> Result<BatchReinsertion, crate::MemoryError> {
-    let any = db
-        .get_any_collection(collection)
-        .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
+    let any = present(db, collection)?;
     let ids: Vec<u64> = batch.iter().map(|(fact, _)| fact.id).collect();
     let occupied: std::collections::HashSet<u64> = any
         .get(&ids)

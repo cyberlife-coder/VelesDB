@@ -190,6 +190,8 @@ pub mod storage;
 /// behind `http` since it exists only to serve that transport.
 #[cfg(feature = "http")]
 pub mod tls;
+#[cfg(all(test, feature = "persistence"))]
+mod unread_fact_tests;
 /// Shared defensive deserialization for non-string scalar and structured
 /// inputs whose client-side schema can degrade to untyped JSON.
 #[cfg(any(feature = "mcp", feature = "context"))]
