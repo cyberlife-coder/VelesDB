@@ -166,12 +166,35 @@ impl Collection {
         hnsw_params: crate::index::hnsw::HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<Self> {
-        let config = CollectionConfig {
-            pq_rescore_oversampling,
-            hnsw_params: Some(hnsw_params),
-            ..Self::base_config(Self::name_from_path(&path), dimension, metric, storage_mode)
-        };
-        Self::create_from_config(path, config, Some(hnsw_params))
+        Self::create_configured(path, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = Some(hnsw_params);
+            config.pq_rescore_oversampling = pq_rescore_oversampling;
+        })
+    }
+
+    /// Creates a new vector collection whose `config.json` is the default one
+    /// of its shape as `set` leaves it. `storage_mode` wins over the copy HNSW
+    /// parameters carry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory cannot be created or the config
+    /// cannot be saved.
+    pub fn create_configured(
+        path: PathBuf,
+        dimension: usize,
+        metric: DistanceMetric,
+        storage_mode: StorageMode,
+        set: impl FnOnce(&mut CollectionConfig),
+    ) -> Result<Self> {
+        let name = Self::name_from_path(&path);
+        let mut config = Self::base_config(name, dimension, metric, storage_mode);
+        set(&mut config);
+        if let Some(params) = config.hnsw_params.as_mut() {
+            params.storage_mode = storage_mode;
+        }
+        let hnsw_params = config.hnsw_params;
+        Self::create_from_config(path, config, hnsw_params)
     }
 
     /// Creates a new collection with `AsyncIndexBuilder` configuration.

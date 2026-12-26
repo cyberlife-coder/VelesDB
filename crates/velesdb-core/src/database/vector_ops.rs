@@ -1,10 +1,10 @@
 //! Vector collection creation and retrieval operations.
 
-use crate::collection::VectorCollection;
+use crate::collection::{Collection, CollectionConfig, VectorCollection};
 use crate::index::hnsw::{HnswOverrides, HnswParams};
 use crate::{CollectionType, DistanceMetric, Result, StorageMode};
 
-use super::Database;
+use super::{Database, VectorSettings};
 
 impl Database {
     /// Resolves the HNSW parameters for a collection about to be created.
@@ -120,28 +120,11 @@ impl Database {
         metric: DistanceMetric,
         storage_mode: StorageMode,
     ) -> Result<()> {
-        let mut reserved = self.reserve_collection_name(name)?;
-        self.enforce_vector_dimension_limit(dimension)?;
-        let path = reserved.directory()?;
         // #2087: no per-collection HNSW argument here, so the `[hnsw]` section
-        // is the strongest level that applies. An untouched section resolves
-        // to `None` and takes the original constructor, so this path is
-        // byte-for-byte unchanged for anyone who did not configure `[hnsw]` —
-        // including the `hnsw_params: None` it persists.
-        let coll = match self.resolve_hnsw_params(dimension, None, None) {
-            Some(params) => VectorCollection::create_with_hnsw_params(
-                path,
-                dimension,
-                metric,
-                storage_mode,
-                params,
-            )?,
-            None => VectorCollection::create(path, name, dimension, metric, storage_mode)?,
-        };
-        self.register_created(reserved, coll, || CollectionType::Vector {
-            dimension,
-            metric,
-            storage_mode,
+        // is the strongest level that applies; `None` is stored when it is
+        // untouched.
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = self.resolve_hnsw_params(dimension, None, None);
         })
     }
 
@@ -169,9 +152,6 @@ impl Database {
         m: Option<usize>,
         ef_construction: Option<usize>,
     ) -> Result<()> {
-        let mut reserved = self.reserve_collection_name(name)?;
-        self.enforce_vector_dimension_limit(dimension)?;
-        let path = reserved.directory()?;
         // #2087: each argument is resolved on its own — a caller that pins
         // only `m` still picks up `ef_construction` from `[hnsw]`.
         //
@@ -182,19 +162,14 @@ impl Database {
         let params = self
             .resolve_hnsw_params(dimension, m, ef_construction)
             .unwrap_or_else(|| HnswParams::auto(dimension));
-        let coll = VectorCollection::create_with_params(
-            path,
+        self.create_vector_collection_with_params(
+            name,
             dimension,
             metric,
             storage_mode,
             params,
             None,
-        )?;
-        self.register_created(reserved, coll, || CollectionType::Vector {
-            dimension,
-            metric,
-            storage_mode,
-        })
+        )
     }
 
     /// Creates a new vector collection with the HNSW parameters the caller
@@ -233,8 +208,7 @@ impl Database {
                 storage_mode,
             );
         }
-        let params = overrides.apply_to(HnswParams::from_config(dimension, &self.config.hnsw));
-        params.validate()?;
+        let params = self.pinned_hnsw_params(dimension, overrides)?;
         self.create_vector_collection_with_params(
             name,
             dimension,
@@ -287,21 +261,74 @@ impl Database {
         hnsw_params: HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<()> {
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = Some(hnsw_params);
+            config.pq_rescore_oversampling = pq_rescore_oversampling;
+        })
+    }
+
+    /// Creates a new vector collection with its settings, in one step: once
+    /// the collection can be seen, or is found after a crash, it has them all.
+    ///
+    /// HNSW parameters are resolved as
+    /// [`Self::create_vector_collection_with_overrides`] resolves them. With
+    /// no setting given, it is [`Self::create_vector_collection_with_options`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Config`] for an HNSW parameter out of
+    /// range before anything is created, or any error of
+    /// [`Self::create_vector_collection_with_options`].
+    pub fn create_vector_collection_with_settings(
+        &self,
+        name: &str,
+        dimension: usize,
+        metric: DistanceMetric,
+        storage_mode: StorageMode,
+        settings: VectorSettings,
+    ) -> Result<()> {
+        let pinned = if settings.hnsw.is_empty() {
+            None
+        } else {
+            Some(self.pinned_hnsw_params(dimension, settings.hnsw)?)
+        };
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            if pinned.is_some() {
+                config.pq_rescore_oversampling = None;
+            }
+            config.hnsw_params = pinned.or_else(|| self.resolve_hnsw_params(dimension, None, None));
+            settings.lay_over(config);
+        })
+    }
+
+    /// The parameters `overrides` pins, over those of the `[hnsw]` section
+    /// and the auto-tuning for `dimension`.
+    fn pinned_hnsw_params(&self, dimension: usize, overrides: HnswOverrides) -> Result<HnswParams> {
+        let params = overrides.apply_to(HnswParams::from_config(dimension, &self.config.hnsw));
+        params.validate()?;
+        Ok(params)
+    }
+
+    /// Creates the vector collection `name` whose `config.json` is the
+    /// default one of its shape as `set` leaves it.
+    fn create_vector(
+        &self,
+        name: &str,
+        dimension: usize,
+        metric: DistanceMetric,
+        storage_mode: StorageMode,
+        set: impl FnOnce(&mut CollectionConfig),
+    ) -> Result<()> {
         let mut reserved = self.reserve_collection_name(name)?;
         self.enforce_vector_dimension_limit(dimension)?;
         let path = reserved.directory()?;
-        let coll = VectorCollection::create_with_params(
-            path,
-            dimension,
-            metric,
-            storage_mode,
-            hnsw_params,
-            pq_rescore_oversampling,
-        )?;
-        self.register_created(reserved, coll, || CollectionType::Vector {
-            dimension,
-            metric,
-            storage_mode,
+        let inner = Collection::create_configured(path, dimension, metric, storage_mode, set)?;
+        self.register_created(reserved, VectorCollection { inner }, || {
+            CollectionType::Vector {
+                dimension,
+                metric,
+                storage_mode,
+            }
         })
     }
 

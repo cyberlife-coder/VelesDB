@@ -3550,6 +3550,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Database::create_vector_collection_with_settings`** (core, 2026-12-26)
+  creates a vector collection with its `VectorSettings` — the HNSW parameters
+  pinned, the PQ rescore factor, the deferred indexer and the async index
+  builder — in one step.
+
 - **`LET` runs beside every SELECT search** (core, REST, Python, CLI,
   2026-12-23). A `LET` beside a `SPARSE_NEAR`, a `NEAR_FUSED`, or a
   `similarity()` threshold under `OR` or `NOT` was refused with `VELES-010`,
@@ -4063,6 +4068,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **A `POST /collections` with advanced settings touches no other collection**
+  (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
+  and `async_index_builder` were stored in a second step, which looked the
+  collection up by its name. When another caller deleted it in between and
+  created one of its own, that one took the settings, or was deleted with its
+  points when they could not be stored; a crash in between left the
+  collection without its settings. After: they are stored with the creation.
 
 - **A consumer of the payload log keeps its place over a write that is
   refused** (core, 2026-12-24). A write that a later log refuses leaves the

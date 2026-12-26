@@ -28,11 +28,8 @@ impl Collection {
     /// Applies post-creation overrides to the advanced configuration
     /// fields and persists the updated `config.json` atomically.
     ///
-    /// Used by the server `POST /collections` handler to wire
-    /// `pq_rescore_oversampling`, `deferred_indexing`, and
-    /// `async_index_builder` from the REST payload after the collection
-    /// has been created with its base options (HNSW, storage mode), and by
-    /// the bindings' `apply_advanced_config`.
+    /// Used by the bindings' `apply_advanced_config`. A creation takes the
+    /// same settings itself (`Database::create_vector_collection_with_settings`).
     ///
     /// The `Option<Option<T>>` pattern encodes three states:
     /// `None` (leave unchanged), `Some(None)` (clear the field), and

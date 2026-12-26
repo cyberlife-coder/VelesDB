@@ -132,10 +132,11 @@ fn resolved<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
 }
 
 /// The operations that are no `GET` and never answer `VELES-040`: they write
-/// no collection, or tell the refusal otherwise — in the body of a `200`, or
+/// no collection, or the one they create, or tell the refusal otherwise — in the body of a `200`, or
 /// with the `422` `/query` answers every client error with.
 const NO_COLLECTION_WRITE: &[&str] = &[
     "put /guardrails",
+    "post /collections",
     "delete /collections/{name}",
     "post /collections/{name}/points/stream",
     "post /collections/{name}/graph/traverse",

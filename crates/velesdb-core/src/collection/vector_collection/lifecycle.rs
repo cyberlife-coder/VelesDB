@@ -111,14 +111,9 @@ impl VectorCollection {
         dimension: usize,
         metric: DistanceMetric,
         storage_mode: StorageMode,
-        mut hnsw_params: crate::index::hnsw::HnswParams,
+        hnsw_params: crate::index::hnsw::HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<Self> {
-        // Make sure the storage mode baked into the params matches the
-        // per-collection storage mode argument. If a caller passed
-        // mismatching values we deliberately let the function argument
-        // win — it is the more direct, less ambiguous source.
-        hnsw_params.storage_mode = storage_mode;
         Ok(Self {
             inner: Collection::create_with_full_config(
                 path,

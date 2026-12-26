@@ -102,8 +102,11 @@ List all collections.
 
 ### POST /collections
 
-Create a new collection. A name already taken is refused with `409` and
-`VELES-001` (`CollectionExists`); nothing is replaced.
+Create a new collection, with all its settings in one step. A name already
+taken is refused with `409` and `VELES-001` (`CollectionExists`), one whose
+directory cannot be opened as a collection with `409` and `VELES-039`
+([ERROR_CODES.md](ERROR_CODES.md#veles-039-collectionunopenable)); nothing is
+replaced.
 
 **Request Body:**
 
@@ -808,8 +811,10 @@ The graph endpoints answer a core error, and a read the access gate denied, the 
 | 200 | Success |
 | 201 | Created |
 | 400 | Bad Request (invalid input) |
+| 403 | Forbidden (the access policy or the origin guard refuses the request) |
 | 404 | Not Found |
 | 408 | Request Timeout (the request's own `timeout_ms` ran out) |
+| 409 | Conflict (what is created exists: a collection, `VELES-001` or `VELES-039`, or an edge, `VELES-019`; the collection of a write was deleted meanwhile, `VELES-040`; or a stream insert into a collection where streaming is not enabled) |
 | 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |

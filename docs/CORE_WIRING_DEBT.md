@@ -455,7 +455,7 @@ avoid implying a guarantee that does not exist. Community-scope.
 |---|---|---|---|---|
 | `WalBatchConfig` | Removed | Removed from the schema in 7.0.0 (#2174) | done | — |
 | `AutoReindexConfig` | Yes | Wired — persisted in schema v2 (W2) + restored on open | done | Community |
-| `deferred_indexing` / `async_index_builder` | REST + Python (apply_advanced_config); no TOML/create-time | RFC pending | Unscoped | Community (future sprint) |
+| `deferred_indexing` / `async_index_builder` | REST and Rust at creation (`VectorSettings`), Python and mobile after it (`apply_advanced_config`); no TOML | RFC pending | Unscoped | Community (future sprint) |
 | `SearchConfig` global defaults | Partial | Consolidation cleanup | 1-2 commits | Community (future sprint) |
 | `LimitsConfig` (5/5 fields) | Yes | Wired — all 5 fields enforced (creation + runtime ingest/search caps) 2026-06-14 | done | Community |
 | Binding API-parity gaps (6.1–6.11) | DONE | Closed via 4 PRs #1096/#1098/#1099 + consistency (6.11 = verified no-gap); see §6 | 4 PRs (embedded-ops / ops-observability / recall-gated / consistency) | Community |

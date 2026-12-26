@@ -532,9 +532,9 @@ impl Collection {
     /// Under the `test-fault-injection` cargo feature, checks a
     /// process-wide flag first and returns a synthetic `Error::Io`
     /// without touching the file system. This seam lets downstream
-    /// crates (velesdb-server tests in particular) exercise the
-    /// rollback path of `apply_advanced_config` without needing a
-    /// real disk-full or permission error. The check is a single
+    /// crates (velesdb-server tests in particular) refuse a create or
+    /// a change of the config without needing a real disk-full or
+    /// permission error. The check is a single
     /// atomic load and is optimised out entirely when the feature
     /// is disabled.
     pub(crate) fn save_config(&self) -> Result<()> {
