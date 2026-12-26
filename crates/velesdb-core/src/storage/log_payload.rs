@@ -23,7 +23,9 @@
 //! Snapshot format and I/O are handled by the [`super::snapshot`] module.
 
 use super::append_log::{AppendLog, Barrier, LogPlace, PAYLOAD_LOG};
-use super::log_payload_io::{push_store_record, push_tombstones};
+use super::log_payload_io::{
+    push_store_record, push_stored_copy, push_tombstones, read_exact_at, read_stored, StoredPayload,
+};
 use super::quarantine::keep_parts_beside;
 use super::snapshot;
 use super::traits::PayloadStorage;
@@ -350,7 +352,9 @@ impl LogPayloadStorage {
     ///
     /// The I/O error of the log: the ids hold what they held all the same,
     /// and so do they at the next open once the log could be cut or written
-    /// ([`AppendLog::append_or_owe`]).
+    /// ([`AppendLog::append_or_owe`]). Or that of reading a payload to write
+    /// behind the records: that id then has one that cannot be read, at the
+    /// next open as now, and every other id has what it had.
     pub(crate) fn put_back(
         &mut self,
         before: &[(u64, Option<u64>)],
@@ -372,25 +376,41 @@ impl LogPayloadStorage {
         if cut? {
             return Ok(());
         }
-        let records = self.records_of(before.iter().map(|&(id, _)| id))?;
+        let (records, read) = Self::records_of(&self.wal.read(), before);
         let barrier = self.durability.into();
         let written = self.wal.write().append_or_owe(&records, barrier);
         self.follow_the_log();
-        written
+        written.and(read)
     }
 
-    /// The records a replay makes `ids` hold what they hold now from.
-    fn records_of(&self, ids: impl Iterator<Item = u64>) -> io::Result<Vec<u8>> {
-        let mut records = Vec::new();
-        for id in ids {
-            match self.retrieve(id)? {
-                Some(payload) => {
-                    push_store_record(&mut records, id, &payload)?;
-                }
-                None => push_tombstones(&mut records, &[id]),
-            }
+    /// The records a replay makes the ids of `held` hold what is at their
+    /// positions in `log` from, and the last error of reading one.
+    ///
+    /// The payloads are copied as they are stored, not decoded: one that does
+    /// not decode is none the less what its id held. One the log cannot give
+    /// back is replaced by a payload of no bytes, which no read decodes: the
+    /// id does not end with the payload these records undo.
+    fn records_of(log: &AppendLog, held: &[(u64, Option<u64>)]) -> (Vec<u8>, io::Result<()>) {
+        let (mut records, mut read) = (Vec::new(), Ok(()));
+        for &(id, position) in held {
+            let Some(position) = position else {
+                push_tombstones(&mut records, &[id]);
+                continue;
+            };
+            let accepted = |buf: &mut [u8], at| log.read_accepted(buf, at);
+            let stored = read_stored(accepted, position, log.end()).unwrap_or_else(|error| {
+                tracing::error!(
+                    id,
+                    %error,
+                    "the payload a refused write replaced cannot be read from the log: \
+                     the row is kept with a payload that cannot be read"
+                );
+                read = Err(error);
+                StoredPayload::unreadable()
+            });
+            push_stored_copy(&mut records, id, &stored);
         }
-        Ok(records)
+        (records, read)
     }
 
     /// Brings `write_offset` to the end of the log.
@@ -602,7 +622,7 @@ impl PayloadStorage for LogPayloadStorage {
         // hydrations no longer serialize behind an exclusive write lock. The
         // guard is also released before `serde_json::from_slice` so deserialize
         // runs fully outside the lock.
-        let payload_bytes = {
+        let stored = {
             let reader = self.reader.read();
             // `write_offset` is the tracked WAL length: every append advances
             // it under the write path's lock and every entry lives strictly
@@ -610,10 +630,10 @@ impl PayloadStorage for LogPayloadStorage {
             // reads — without paying a `metadata()` (fstat) syscall on every
             // single payload hydration.
             let file_len = *self.write_offset.read();
-            read_length_prefixed_payload(&reader, offset, file_len)?
+            read_stored(|buf, at| read_exact_at(&reader, buf, at), offset, file_len)?
         };
 
-        let payload = serde_json::from_slice(&payload_bytes)
+        let payload = serde_json::from_slice(stored.payload())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         Ok(Some(payload))
@@ -630,69 +650,4 @@ impl PayloadStorage for LogPayloadStorage {
     fn ids(&self) -> Vec<u64> {
         self.index.read().keys().copied().collect()
     }
-}
-
-/// Reads `buf.len()` bytes from `file` starting at absolute `offset` without
-/// disturbing any shared file cursor.
-///
-/// Uses positional I/O (`pread` on Unix via [`std::os::unix::fs::FileExt`],
-/// overlapped `ReadFile` on Windows via [`std::os::windows::fs::FileExt`]), so
-/// the same `&File` can be read concurrently from many threads under a shared
-/// lock — the offset is passed to the syscall rather than seeked on the handle.
-///
-/// [`std::os::windows::fs::FileExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileExt.html
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(buf, offset)
-}
-
-/// Windows counterpart to [`read_exact_at`]. `seek_read` carries the offset in
-/// an `OVERLAPPED` structure (it does not rely on the shared cursor), so it is
-/// safe under concurrent shared-locked reads; it may return short, so loop
-/// until `buf` is filled.
-#[cfg(windows)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    let mut filled = 0usize;
-    while filled < buf.len() {
-        let read = file.seek_read(&mut buf[filled..], offset + filled as u64)?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "failed to fill whole buffer",
-            ));
-        }
-        filled += read;
-    }
-    Ok(())
-}
-
-/// Reads a length-prefixed payload at `offset`: a 4-byte LE length followed by
-/// that many payload bytes. The declared length is bounded by the bytes
-/// remaining after the prefix (OOM guard #897/#898) before allocating.
-///
-/// Uses positional reads on a borrowed `&File`, so callers only need a shared
-/// read lock — the file cursor is never mutated.
-fn read_length_prefixed_payload(file: &File, offset: u64, file_len: u64) -> io::Result<Vec<u8>> {
-    let mut len_bytes = [0u8; 4];
-    read_exact_at(file, &mut len_bytes, offset)?;
-    let declared = u64::from(u32::from_le_bytes(len_bytes));
-
-    // OOM guard (#897/#898): a corrupt length field must not drive an unbounded
-    // allocation. The payload cannot exceed the bytes remaining after the prefix.
-    let pos_after_len = offset.saturating_add(4);
-    let remaining = file_len.saturating_sub(pos_after_len);
-    if declared > remaining {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "payload length exceeds file size",
-        ));
-    }
-    let len = usize::try_from(declared)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "payload length overflow"))?;
-
-    let mut payload_bytes = vec![0u8; len];
-    read_exact_at(file, &mut payload_bytes, pos_after_len)?;
-    Ok(payload_bytes)
 }

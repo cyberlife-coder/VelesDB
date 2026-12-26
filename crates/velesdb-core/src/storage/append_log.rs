@@ -43,6 +43,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::log_payload::DurabilityMode;
+use super::log_payload_io::read_exact_at;
 use super::log_readers::{readers_of, LogReaders};
 #[cfg(all(test, unix))]
 use super::power_cut_hooks as power_cut;
@@ -281,6 +282,31 @@ impl AppendLog {
             ));
         };
         self.reach(Barrier::Flushed, self.end)
+    }
+
+    /// Fills `buf` with the accepted bytes from `at` on, wherever they are:
+    /// in the file, or in the writer, which holds those behind the end of the
+    /// file. Nothing is flushed, so a disk that takes no more changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the file, or `UnexpectedEof` past what was accepted.
+    pub(super) fn read_accepted(&self, buf: &mut [u8], at: u64) -> io::Result<()> {
+        let file_len = self.repair.metadata()?.len();
+        let in_file = usize::try_from(file_len.saturating_sub(at))
+            .map_or(buf.len(), |in_file| in_file.min(buf.len()));
+        let (from_file, from_writer) = buf.split_at_mut(in_file);
+        read_exact_at(&self.repair, from_file, at)?;
+        if from_writer.is_empty() {
+            return Ok(());
+        }
+        let skipped = usize::try_from(at.saturating_sub(file_len)).unwrap_or(usize::MAX);
+        let held = self.writer.buffer().get(skipped..).unwrap_or_default();
+        let held = held
+            .get(..from_writer.len())
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        from_writer.copy_from_slice(held);
+        Ok(())
     }
 
     /// Brings the log to the disk, if it can be, before it is closed; nothing

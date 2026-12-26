@@ -86,6 +86,8 @@ mod storage_reliability_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod unread_undo_tests;
+#[cfg(test)]
 mod wal_recovery_tests;
 
 // Re-export public types
