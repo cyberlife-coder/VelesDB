@@ -40,7 +40,8 @@ impl Database {
     ///
     /// Returns an error if the collection is not found or not writable, a
     /// named id is not a point id, or the WHERE holds a vector or graph
-    /// predicate (DML filters on metadata).
+    /// predicate (DML filters on metadata); the storage error of a payload
+    /// the WHERE is decided on and that cannot be read, with nothing removed.
     pub(super) fn execute_delete(
         &self,
         stmt: &crate::velesql::DeleteStatement,
@@ -62,7 +63,7 @@ impl Database {
     /// The ids a DELETE with the bound `where_clause` removes: those
     /// `id = N` / `id IN (...)` name, whatever they carry (a graph node
     /// without a vector included); for any other WHERE, the rows it selects,
-    /// as UPDATE selects them (`Collection::rows_where`).
+    /// as UPDATE selects them (`Collection::rows_to_write`).
     fn delete_target_ids(
         collection: &crate::collection::Collection,
         where_clause: &crate::velesql::Condition,
@@ -72,7 +73,7 @@ impl Database {
         }
         let filter = Self::build_dml_filter("DELETE", where_clause)?;
         Ok(collection
-            .rows_where(Some(&filter))
+            .rows_to_write(Some(&filter))?
             .iter()
             .map(|point| point.id)
             .collect())

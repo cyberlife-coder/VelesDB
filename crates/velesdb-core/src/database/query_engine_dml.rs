@@ -44,7 +44,7 @@ impl Database {
     }
 
     /// Executes an UPDATE statement: rewrites the rows its WHERE selects
-    /// (`Collection::rows_where`, the rows a SELECT with that WHERE reads).
+    /// (`Collection::rows_to_write`, the rows a SELECT with that WHERE reads).
     /// The statement gate has decided that selection and joined its scope to
     /// the WHERE (`read_authorization`): the rows here are the caller's to
     /// write and to count.
@@ -53,6 +53,16 @@ impl Database {
     /// `SET` list and the WHERE are bound — each once — before any row is
     /// read, so an unbound `$name` refuses the statement whatever its WHERE
     /// matches.
+    ///
+    /// The rows are all read, then all written by one write, whole or not at
+    /// all: refused at either step, the statement leaves none of its rows
+    /// changed.
+    ///
+    /// # Errors
+    ///
+    /// Among others, the storage error of a payload that is there and cannot
+    /// be read, of any row the WHERE is decided on: rewritten without it, the
+    /// row would lose every field the `SET` list does not name.
     pub(super) fn execute_update(
         &self,
         stmt: &crate::velesql::UpdateStatement,
@@ -71,7 +81,7 @@ impl Database {
         let config = collection.config();
         let column = config.vector_column();
         let updated_points = collection
-            .rows_where(filter.as_ref())
+            .rows_to_write(filter.as_ref())?
             .iter()
             .map(|point| assignments.apply(point, column))
             .collect::<Result<Vec<_>>>()?;

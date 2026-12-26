@@ -53,9 +53,13 @@ impl Collection {
             .map(|(untold, ())| untold)
     }
 
-    /// Writes back rows read from this collection ([`Self::get`], a query)
-    /// and changed since: [`Self::upsert`], except that the sparse vectors a
+    /// Writes back rows read from this collection ([`Self::try_get`]) and
+    /// changed since: [`Self::upsert`], except that the sparse vectors a
     /// row does not carry are left as they are, where an upsert drops them.
+    ///
+    /// The payload is replaced by the one the row carries. A row read by
+    /// [`Self::get`] or a query has none when its payload could not be read:
+    /// written back, it loses the one it stores.
     ///
     /// A read returns no sparse vectors, so upserting a row that was read
     /// loses the ones it stores — an upsert states what the point is. This

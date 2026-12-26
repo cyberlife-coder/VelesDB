@@ -54,29 +54,42 @@ impl Collection {
     }
 
     /// The rows a metadata `filter` keeps — every row without one — by
-    /// ascending id: the rows an `UPDATE` writes, a non-id `DELETE` removes
-    /// and a JOIN side reads, the same rows a SELECT with that filter sees.
+    /// ascending id, for a reader: the rows a JOIN side reads, the same rows
+    /// a SELECT with that filter sees. A row whose payload cannot be read is
+    /// filtered, and returned, as one without ([`Self::get`]).
     ///
-    /// The candidates are the ids the filter names (`id = n`, `id IN (...)`),
-    /// else the secondary-index bitmap it resolves to — a superset of its
-    /// matches, `None` for any predicate it cannot resolve completely — else
-    /// every row id; each is then hydrated as a row and checked against the
-    /// whole filter.
+    /// Each candidate ([`Self::candidate_ids`]) is hydrated as a row and
+    /// checked against the whole filter.
     pub(crate) fn rows_where(&self, filter: Option<&Filter>) -> Vec<Point> {
-        let ids = filter
+        kept_by(filter, self.get(&self.candidate_ids(filter)))
+    }
+
+    /// The rows [`Self::rows_where`] selects, for a statement that writes
+    /// them: those an `UPDATE` rewrites and a `DELETE` that names no id
+    /// removes. All of them are read before one is returned, so a statement
+    /// refused here has written none.
+    ///
+    /// # Errors
+    ///
+    /// The storage error of a candidate whose payload is there and cannot be
+    /// read ([`Self::try_get`]), whether the filter would have kept it or
+    /// not: that is what its payload says.
+    pub(crate) fn rows_to_write(&self, filter: Option<&Filter>) -> Result<Vec<Point>> {
+        Ok(kept_by(filter, self.try_get(&self.candidate_ids(filter))?))
+    }
+
+    /// The ids of the rows `filter` may keep: those it narrows its matches to
+    /// ([`Self::filter_candidate_ids`]), else every row id.
+    fn candidate_ids(&self, filter: Option<&Filter>) -> Vec<u64> {
+        filter
             .and_then(|f| self.filter_candidate_ids(f))
-            .unwrap_or_else(|| self.all_point_ids());
-        self.get(&ids)
-            .into_iter()
-            .flatten()
-            .filter(|point| {
-                filter.is_none_or(|f| f.matches_point(point.id, point.payload.as_ref()))
-            })
-            .collect()
+            .unwrap_or_else(|| self.all_point_ids())
     }
 
     /// The ids `filter` narrows its matches to without a scan, when it can:
-    /// the ids it names, else its secondary-index bitmap.
+    /// the ids it names (`id = n`, `id IN (...)`), else its secondary-index
+    /// bitmap — a superset of its matches, `None` for any predicate it cannot
+    /// resolve completely.
     fn filter_candidate_ids(&self, filter: &Filter) -> Option<Vec<u64>> {
         filter.condition.point_ids().or_else(|| {
             self.build_prefilter_bitmap(filter)
@@ -197,6 +210,14 @@ impl Collection {
             self.apply_sparse_batch_upsert(rows)
         }
     }
+}
+
+/// The rows among `rows` that `filter` keeps; every one without a filter.
+fn kept_by(filter: Option<&Filter>, rows: Vec<Option<Point>>) -> Vec<Point> {
+    rows.into_iter()
+        .flatten()
+        .filter(|point| filter.is_none_or(|f| f.matches_point(point.id, point.payload.as_ref())))
+        .collect()
 }
 
 /// Rows without a vector, as their write takes them.

@@ -3527,6 +3527,18 @@ with `VELES-010`, checked before any `$name` is bound — so such a `WHERE` is
 `VELES-010` even when its parameter is unbound, and an unbound parameter of a
 metadata `WHERE` is `VELES-038`.
 
+In core, a row whose payload is stored and cannot be read — the system fails
+the read, or its bytes are damaged — is not a row without a payload. An
+`UPDATE`, or a `DELETE` whose `WHERE` does not name ids, that has to read it
+fails with the error of the read (`VELES-011`). Every row is read before one is
+written, and the rows of a statement are written whole or not at all: a
+statement over several rows of which one cannot be read changes none of them.
+The rows it has to read are those `WHERE id = …` names, those a secondary index
+narrows the `WHERE` to, or else every row of the collection; a warning in the log
+names the one that failed. A row whose bytes are damaged can still be removed by
+`DELETE … WHERE id = …` or stated again by an `UPSERT`, which decide nothing on
+its payload. A `SELECT` still answers such a row, without its payload.
+
 Each row is written back by what it stores. The `vector` column is required in
 a vector collection (`VELES-010` without it) and refused in a metadata
 collection or a graph without embeddings (`VELES-014`, as the collection API

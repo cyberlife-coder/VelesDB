@@ -4092,6 +4092,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read: `get`, which returns no error, still returns such a row without a
   payload.
 
+- **An `UPDATE` or a `DELETE` does not take a payload it cannot read for an
+  absent one** (core, REST server, CLI, Python, Node, mobile, Tauri,
+  2026-12-26). Before, as in 8.2.0: an `UPDATE` over a row whose stored
+  payload could not be read — its bytes damaged, or one read the system
+  failed — applied its `SET` list to nothing, wrote the row back without its
+  other fields and answered success: `{"tag": "old", "keep": 7}` became
+  `{"x": 1}`. A `DELETE` whose `WHERE` names no id decided it on such a row
+  as on one without a payload, so `WHERE tag IS NULL` removed a row that has
+  a `tag`. After: the statement fails with the error of the read
+  (`VELES-011`, HTTP 500 on REST), and none of its rows is changed, those
+  that could be read included. A statement that names its ids reads those
+  only. A row whose bytes are damaged now refuses every `UPDATE`, and every
+  `DELETE` that names no id, that has to read it, whether its `WHERE` would
+  have kept the row or not: the log names the row, and `DELETE … WHERE id =
+  …` or an `UPSERT` of it is the way out. `SELECT`, `get` and the other
+  plain reads answer as before.
+
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
   in 8.2.0, on a collection with the async index builder: a flush that

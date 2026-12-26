@@ -13,9 +13,12 @@
 //!   anything. A payload whose bytes do not decode reads as absent there: no
 //!   index holds it, and it can still be overwritten and deleted.
 //! - [`Collection::try_get`] returns every error: what a caller reads to
-//!   write it back is the whole row.
+//!   write it back is the whole row. [`Collection::rows_to_write`] selects
+//!   the rows of an `UPDATE` or a `DELETE` by it: on a payload taken for
+//!   absent, `x IS NULL` holds of a field the row has.
 //! - [`Collection::get`] answers a reader, and has no error to give: a row
-//!   whose payload cannot be read reads without one.
+//!   whose payload cannot be read reads without one. So does
+//!   [`Collection::rows_where`], the rows a JOIN side reads.
 //!
 //! The rows of an id are what its collection's kind says ([`RowUniverse`]).
 
@@ -88,6 +91,19 @@ pub(super) fn old_payloads(
     .collect()
 }
 
+/// The payload of `id`, for a row to be written back or written down. The
+/// error does not name the row, and a caller may have asked for all of them:
+/// the log does.
+///
+/// # Errors
+///
+/// The storage error of a payload that is there and cannot be read.
+fn payload_to_write(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
+    stored(payloads, id).inspect_err(|error| {
+        tracing::warn!(id, %error, "a payload that cannot be read is not written back");
+    })
+}
+
 /// The payload of `id`, or why it cannot be read.
 fn stored(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
     #[cfg(test)]
@@ -126,7 +142,7 @@ impl Collection {
     /// cannot be read reads as none.
     fn readable_rows(&self, ids: &[u64], rows: RowUniverse) -> Vec<Option<Point>> {
         let Ok(rows) = self.rows_by(ids, rows, |payloads, id| {
-            Ok::<_, Infallible>(payloads.retrieve(id).ok().flatten())
+            Ok::<_, Infallible>(stored(payloads, id).ok().flatten())
         });
         rows
     }
@@ -139,7 +155,11 @@ impl Collection {
     ///
     /// The storage error of a payload that is there and cannot be read.
     pub fn try_get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(live(self.rows_by(ids, self.row_universe(), stored)?))
+        Ok(live(self.rows_by(
+            ids,
+            self.row_universe(),
+            payload_to_write,
+        )?))
     }
 
     /// The rows [`Self::get_raw`] reads, for a caller that writes them down:
@@ -150,7 +170,7 @@ impl Collection {
     ///
     /// As [`Self::try_get`].
     pub(crate) fn try_get_raw(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(self.rows_by(ids, self.raw_universe(), stored)?)
+        Ok(self.rows_by(ids, self.raw_universe(), payload_to_write)?)
     }
 
     /// The rows [`Self::get_raw`] reads, for something derived from their
