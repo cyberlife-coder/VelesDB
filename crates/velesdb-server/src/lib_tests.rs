@@ -122,6 +122,45 @@ fn test_openapi_ef_search_bounds_are_the_validators() {
     }
 }
 
+/// Every `$ref` of `value`, wherever it is.
+fn references(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::String(target)) = fields.get("$ref") {
+                found.push(target.clone());
+            }
+            fields.values().for_each(|field| references(field, found));
+        }
+        Value::Array(items) => items.iter().for_each(|item| references(item, found)),
+        _ => {}
+    }
+}
+
+/// The structured settings of a collection creation are documented as what
+/// they hold, not as any JSON, and the document defines all it refers to.
+#[test]
+fn test_openapi_describes_the_structured_settings_of_a_creation() {
+    let spec = openapi_json();
+    let schemas = &spec["components"]["schemas"];
+    for (field, holds) in [
+        ("deferred_indexing", "max_buffer_age_ms"),
+        ("async_index_builder", "merge_threshold"),
+        ("graph_schema", "node_types"),
+    ] {
+        let mut found = Vec::new();
+        let property = &schemas["CreateCollectionRequest"]["properties"][field];
+        references(property, &mut found);
+        let name = found.first().and_then(|target| target.rsplit('/').next());
+        let name = name.unwrap_or_else(|| panic!("{field} names no schema: {property}"));
+        let schema = &schemas[name]["properties"][holds];
+        assert!(schema.is_object(), "{field}: {name} has no {holds}");
+    }
+    let mut found = Vec::new();
+    references(&spec, &mut found);
+    found.retain(|target| spec.pointer(target.trim_start_matches('#')).is_none());
+    assert_eq!(found, Vec::<String>::new(), "references to nothing");
+}
+
 /// Every path taking a JSON body documents the `422` axum answers for one it
 /// cannot deserialise.
 ///

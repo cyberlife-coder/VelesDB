@@ -118,6 +118,14 @@ Create a new collection. A name already taken is refused with `409` and
 | hnsw_ef_construction | integer | No | Tuned HNSW: candidate list size during build |
 | hnsw_alpha | float | No | VAMANA neighbor-diversification factor (≥ 1.0) |
 | hnsw_max_elements | integer | No | Initial HNSW capacity (pre-size for bulk import) |
+| pq_rescore_oversampling | integer | No | Rescore oversampling factor of a quantized storage mode |
+| deferred_indexing | object | No | `enabled` (boolean), `merge_threshold` and `max_buffer_age_ms` (integers), each optional |
+| async_index_builder | object | No | `merge_threshold` and `segment_count` (integers), each optional |
+| graph_schema | object | No | The node and edge types of a `graph` collection (see the [REST tour](../guides/SERVER_REST_TOUR.md)); schemaless when left out |
+
+A field of the wrong type, those inside the three objects included, answers
+`422` with a plain-text body that names it, whatever the `collection_type`, and
+nothing is created.
 
 `storage_mode`, the `hnsw_*` fields and the advanced overrides apply to
 `vector` collections. A `graph` collection with `dimension` takes its node
@@ -802,7 +810,7 @@ The graph endpoints answer a core error, and a read the access gate denied, the 
 | 400 | Bad Request (invalid input) |
 | 404 | Not Found |
 | 408 | Request Timeout (the request's own `timeout_ms` ran out) |
-| 422 | Unprocessable Entity (a VelesQL statement the client got wrong) |
+| 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |
 | 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, the memory budget) |

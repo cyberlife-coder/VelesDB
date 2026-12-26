@@ -97,25 +97,22 @@ pub struct CreateCollectionRequest {
     ///
     /// When present, inserts are buffered in memory and batch-merged
     /// into the HNSW index when the buffer reaches `merge_threshold`.
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::collection::streaming::DeferredIndexerConfig`.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_indexing: Option<serde_json::Value>,
+    pub deferred_indexing: Option<crate::collection::streaming::DeferredIndexerConfig>,
     /// Async index builder configuration (Issue `#488` — Bulk Insert V2).
     ///
     /// When present, enables the `AsyncIndexBuilder` for deferred HNSW
-    /// insertion during bulk import. Accepted as a free-form JSON object
-    /// matching
-    /// `velesdb_core::collection::streaming::AsyncIndexBuilderConfig`.
+    /// insertion during bulk import.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub async_index_builder: Option<serde_json::Value>,
+    pub async_index_builder: Option<crate::collection::streaming::AsyncIndexBuilderConfig>,
     /// Graph schema (only for `collection_type = "graph"`).
     ///
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::GraphSchema`. `GraphSchema::schemaless()` is
-    /// used when the field is absent.
+    /// The graph is schemaless when the field is absent.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph_schema: Option<serde_json::Value>,
+    pub graph_schema: Option<crate::collection::graph::GraphSchema>,
 }
 
 // ============================================================================
