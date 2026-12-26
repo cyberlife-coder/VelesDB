@@ -1,9 +1,11 @@
 //! WAL record I/O helpers for log-structured payload storage.
 //!
-//! Contains WAL format markers, CRC computation, and record serialization.
+//! Contains WAL format markers, CRC computation, record serialization and the
+//! positional reads of a stored payload.
 //! Extracted from `log_payload.rs` to keep file NLOC within limits.
 
 use super::snapshot::crc32_hash;
+use std::fs::File;
 use std::io;
 
 // ---------------------------------------------------------------------------
@@ -95,4 +97,106 @@ pub(super) fn push_tombstones(records: &mut Vec<u8>, ids: &[u64]) {
         records.extend_from_slice(&id.to_le_bytes());
         records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
     }
+}
+
+/// Appends to `records` a store record of `id` whose payload is `stored`,
+/// byte for byte.
+pub(super) fn push_stored_copy(records: &mut Vec<u8>, id: u64, stored: &StoredPayload) {
+    let start = records.len();
+    records.push(CRC_STORE_MARKER);
+    records.extend_from_slice(&id.to_le_bytes());
+    records.extend_from_slice(&stored.0);
+    let crc = crc32_hash(&records[start..]);
+    records.extend_from_slice(&crc.to_le_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// Stored payload reading
+// ---------------------------------------------------------------------------
+
+/// How many bytes the length field of a store record takes.
+const LENGTH_FIELD: usize = 4;
+
+/// A payload as its record holds it: its length field, then its bytes. What
+/// the bytes are is not looked at.
+pub(super) struct StoredPayload(Vec<u8>);
+
+impl StoredPayload {
+    /// A payload of no bytes: no JSON, so an error of every read.
+    pub(super) fn unreadable() -> Self {
+        Self(vec![0; LENGTH_FIELD])
+    }
+
+    /// The bytes behind the length field.
+    pub(super) fn payload(&self) -> &[u8] {
+        &self.0[LENGTH_FIELD..]
+    }
+}
+
+/// Reads the stored payload whose length field is at `offset` of a log of
+/// `log_len` bytes, by `read_at`: it fills a buffer from a position of the
+/// log. The declared length is bounded by the bytes remaining after the
+/// field (OOM guard #897/#898) before anything is allocated.
+///
+/// # Errors
+///
+/// The error of `read_at`, or `InvalidData` for a length past `log_len`.
+pub(super) fn read_stored(
+    read_at: impl Fn(&mut [u8], u64) -> io::Result<()>,
+    offset: u64,
+    log_len: u64,
+) -> io::Result<StoredPayload> {
+    let mut length_field = [0u8; LENGTH_FIELD];
+    read_at(&mut length_field, offset)?;
+    let declared = u32::from_le_bytes(length_field);
+    let start = offset.saturating_add(LENGTH_FIELD as u64);
+    if u64::from(declared) > log_len.saturating_sub(start) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "payload length exceeds file size",
+        ));
+    }
+    let len = usize::try_from(declared)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "payload length overflow"))?;
+
+    let mut stored = vec![0u8; LENGTH_FIELD + len];
+    stored[..LENGTH_FIELD].copy_from_slice(&length_field);
+    read_at(&mut stored[LENGTH_FIELD..], start)?;
+    Ok(StoredPayload(stored))
+}
+
+/// Reads `buf.len()` bytes from `file` starting at absolute `offset` without
+/// disturbing any shared file cursor.
+///
+/// Uses positional I/O (`pread` on Unix via [`std::os::unix::fs::FileExt`],
+/// overlapped `ReadFile` on Windows via [`std::os::windows::fs::FileExt`]), so
+/// the same `&File` can be read concurrently from many threads under a shared
+/// lock — the offset is passed to the syscall rather than seeked on the handle.
+///
+/// [`std::os::windows::fs::FileExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileExt.html
+#[cfg(unix)]
+pub(super) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+/// Windows counterpart to [`read_exact_at`]. `seek_read` carries the offset in
+/// an `OVERLAPPED` structure (it does not rely on the shared cursor), so it is
+/// safe under concurrent shared-locked reads; it may return short, so loop
+/// until `buf` is filled.
+#[cfg(windows)]
+pub(super) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let read = file.seek_read(&mut buf[filled..], offset + filled as u64)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ));
+        }
+        filled += read;
+    }
+    Ok(())
 }

@@ -91,6 +91,8 @@ mod row_sparse_span_tests;
 mod row_undo;
 #[cfg(all(test, feature = "persistence"))]
 mod row_undo_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod row_undo_unread_tests;
 mod rows;
 #[cfg(all(test, feature = "persistence"))]
 mod rows_tests;
