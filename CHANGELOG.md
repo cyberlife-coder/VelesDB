@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `422` of a malformed body, in plain text naming the field, for every
   collection type, and nothing is created. The OpenAPI document describes
   `DeferredIndexerConfig`, `AsyncIndexBuilderConfig` and `GraphSchema` with
-  its node, edge and value types. A valid request is answered as before.
+  its node, edge and value types. A valid request is answered as before,
+  except that a key repeated inside one of the three objects is refused, as
+  one repeated in the body is.
   Migration: a client that read the `400` JSON error of a malformed setting
   reads the `422` as it does for any other field; Rust code that builds a
   `CreateCollectionRequest` gives the config types in place of a

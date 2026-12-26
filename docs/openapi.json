@@ -4610,7 +4610,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/AsyncIndexBuilderConfig",
-                "description": "Async index builder configuration (Issue `#488` — Bulk Insert V2).\n\nWhen present, enables the `AsyncIndexBuilder` for deferred HNSW\ninsertion during bulk import."
+                "description": "Async index builder: when present, a bulk import stores its vectors\nfirst and indexes them in batches, whenever `merge_threshold` of them\nwait."
               },
               {
                 "type": "null"
@@ -4626,7 +4626,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/DeferredIndexerConfig",
-                "description": "Deferred indexing configuration (`US-366`).\n\nWhen present, inserts are buffered in memory and batch-merged\ninto the HNSW index when the buffer reaches `merge_threshold`."
+                "description": "Deferred indexing: with `enabled: true`, inserts are buffered in\nmemory and merged into the HNSW index in batches, when the buffer\nreaches `merge_threshold`."
               },
               {
                 "type": "null"
