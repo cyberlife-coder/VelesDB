@@ -349,14 +349,7 @@ pub(crate) fn handle_graph_doctor(
     let col = open_graph(path, collection)?;
     let phantoms = graph_doctor::scan_phantom_edges(&col);
 
-    let mode = if purge {
-        DoctorMode::Purge
-    } else if stub {
-        DoctorMode::Stub
-    } else {
-        DoctorMode::Report
-    };
-
+    let mode = DoctorMode::from_flags(purge, stub);
     let fixed = match mode {
         DoctorMode::Purge => graph_doctor::purge_phantom_edges(&col, &phantoms)?,
         DoctorMode::Stub => graph_doctor::stub_phantom_edges(&col, &phantoms)?,

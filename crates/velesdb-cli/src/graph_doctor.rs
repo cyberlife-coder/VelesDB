@@ -46,6 +46,15 @@ pub(crate) enum DoctorMode {
 }
 
 impl DoctorMode {
+    /// The mode `--purge` and `--stub` ask for; they exclude each other.
+    pub(crate) fn from_flags(purge: bool, stub: bool) -> Self {
+        match (purge, stub) {
+            (true, _) => DoctorMode::Purge,
+            (false, true) => DoctorMode::Stub,
+            (false, false) => DoctorMode::Report,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             DoctorMode::Report => "report",

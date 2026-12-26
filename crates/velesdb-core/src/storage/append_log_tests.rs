@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
+use super::super::log_payload_io::read_accepted_payload;
 use super::*;
 
 const LOG: &str = "test WAL";
@@ -228,4 +229,25 @@ fn a_log_closed_unsettled_writes_what_it_accepted() {
     let _fault = fault::fail_next_truncate_sync(LOG);
     drop(log);
     assert_eq!(bytes(&path), b"held");
+}
+
+/// A damaged length is refused for what it is, before a buffer of that size
+/// is asked for: the length a payload may have ends where the log does, the
+/// records still in the writer included.
+#[test]
+fn a_payload_longer_than_the_log_is_refused_by_its_length() {
+    let (_dir, _path, mut log) = log();
+    log.append(&3u32.to_le_bytes(), Barrier::Synced)
+        .expect("test");
+    log.append(b"abc", Barrier::Held).expect("test");
+    let stored = read_accepted_payload(&log, 0).expect("the last payload of the log");
+    assert_eq!(stored.payload(), b"abc");
+
+    for declared in [1, u32::MAX] {
+        let (_dir, _path, mut log) = self::log();
+        log.append(&declared.to_le_bytes(), Barrier::Held)
+            .expect("test");
+        let refused = read_accepted_payload(&log, 0).err().expect("nothing there");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{declared}");
+    }
 }

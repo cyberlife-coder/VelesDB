@@ -24,7 +24,8 @@
 
 use super::append_log::{AppendLog, Barrier, LogPlace, PAYLOAD_LOG};
 use super::log_payload_io::{
-    push_store_record, push_stored_copy, push_tombstones, read_exact_at, read_stored, StoredPayload,
+    push_store_record, push_stored_copy, push_tombstones, read_accepted_payload, read_exact_at,
+    read_stored, StoredPayload,
 };
 use super::quarantine::keep_parts_beside;
 use super::snapshot;
@@ -397,8 +398,7 @@ impl LogPayloadStorage {
                 push_tombstones(&mut records, &[id]);
                 continue;
             };
-            let accepted = |buf: &mut [u8], at| log.read_accepted(buf, at);
-            let stored = read_stored(accepted, position, log.end()).unwrap_or_else(|error| {
+            let stored = read_accepted_payload(log, position).unwrap_or_else(|error| {
                 tracing::error!(
                     id,
                     %error,

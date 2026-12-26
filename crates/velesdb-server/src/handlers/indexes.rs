@@ -137,19 +137,20 @@ pub async fn list_indexes(
         Ok(indexes) => indexes,
         Err(resp) => return resp,
     };
-    let indexes: Vec<IndexResponse> = core_indexes
-        .into_iter()
-        .map(|i| IndexResponse {
-            label: i.label,
-            property: i.property,
-            index_type: i.index_type,
-            cardinality: i.cardinality,
-            memory_bytes: i.memory_bytes,
-        })
-        .collect();
+    let indexes: Vec<IndexResponse> = core_indexes.into_iter().map(index_response).collect();
     let total = indexes.len();
 
     Json(ListIndexesResponse { indexes, total }).into_response()
+}
+
+fn index_response(index: velesdb_core::IndexInfo) -> IndexResponse {
+    IndexResponse {
+        label: index.label,
+        property: index.property,
+        index_type: index.index_type,
+        cardinality: index.cardinality,
+        memory_bytes: index.memory_bytes,
+    }
 }
 
 /// Delete a property index of a vector collection.
