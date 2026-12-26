@@ -3538,11 +3538,13 @@ names the one that failed. A row whose bytes are damaged can still be removed by
 `DELETE … WHERE id = …` or stated again by an `UPSERT`, which decide nothing on
 its payload. A `SELECT` still answers such a row, without its payload.
 
-To a caller whose reads a scope's filter narrows, such a row is not there: its
-payload is what the scope is decided on, so it cannot be shown to be one of
-theirs. An `UPDATE` or a `DELETE`, whether its `WHERE` names the row's id or
-not, leaves it as it is, does not count it, and answers as for an id no row
-has. Only the log says that a row was left out.
+Where a scope's filter narrows what the caller reads, no `UPDATE` or `DELETE` of
+theirs takes such a row, not even under a scope that is decided on the id alone:
+whether its `WHERE` names the row's id or not, the statement leaves the row as
+it is, does not count it, and answers as for an id no row has. Only the log says
+that a row was left out. A `SELECT` decides the scope on the row without its
+payload: `tenant IS NULL` and `id < 4` can hold for it, `tenant = 'a'` and
+`NOT (tenant = 'a')` cannot.
 
 Two things a statement cannot promise. Damage that is there when a collection is
 opened can go unseen: the open skips a payload whose checksum is wrong, with a
