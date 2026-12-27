@@ -50,6 +50,7 @@ mod stats;
 mod subquery_resolver;
 mod training;
 mod vector_ops;
+mod vector_options;
 
 #[cfg(feature = "persistence")]
 mod database_helpers;
@@ -118,6 +119,7 @@ mod whole_delete_tests;
 pub use gated_search::GatedRead;
 pub use handle_read::HandleRead;
 pub use match_query::MatchScoring;
+pub use vector_options::VectorSettings;
 
 /// Database instance managing collections and storage.
 ///

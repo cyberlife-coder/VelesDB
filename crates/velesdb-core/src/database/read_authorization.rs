@@ -686,9 +686,8 @@ fn unscoped_read(
     site: &ReadSite<'_>,
     plan_only: bool,
 ) -> Option<(QueryOperationKind, &'static str)> {
-    let scoped = matches!(site, ReadSite::Operand(_) | ReadSite::Subquery { .. });
     unscoped_name(site)
-        .filter(|_| plan_only || !scoped)
+        .or_else(|| planned_name(site).filter(|_| plan_only))
         .map(|what| (site_operation_kind(site), what))
 }
 
@@ -696,8 +695,18 @@ fn unscoped_read(
 /// predicate of a `WHERE`.
 const MATCH_TRAVERSAL: &str = "MATCH queries";
 
-/// What a refusal calls a site read with no scope; `None` for one a scope
-/// always narrows.
+/// What a refusal calls a site that only a plan reads with no scope: the
+/// statement that runs narrows it by its own.
+const fn planned_name(site: &ReadSite<'_>) -> Option<&'static str> {
+    match site {
+        ReadSite::Operand(_) => Some("a set-operation operand"),
+        ReadSite::Subquery { .. } => Some("a plan-only EXPLAIN's subquery"),
+        _ => None,
+    }
+}
+
+/// What a refusal calls a site always read with no scope; `None` for one the
+/// statement that runs narrows.
 const fn unscoped_name(site: &ReadSite<'_>) -> Option<&'static str> {
     Some(match site {
         ReadSite::Join(_) => "a JOIN's secondary collection",
@@ -706,9 +715,10 @@ const fn unscoped_name(site: &ReadSite<'_>) -> Option<&'static str> {
         ReadSite::SelectEdges(_) => "SELECT EDGES",
         ReadSite::RemovedEdge(_) => "DELETE EDGE",
         ReadSite::Describe(_) => "DESCRIBE COLLECTION",
-        ReadSite::Operand(_) => "a set-operation operand",
-        ReadSite::Subquery { .. } => "a plan-only EXPLAIN's subquery",
-        ReadSite::Target(_) | ReadSite::WrittenRows(_) => return None,
+        ReadSite::Target(_)
+        | ReadSite::WrittenRows(_)
+        | ReadSite::Operand(_)
+        | ReadSite::Subquery { .. } => return None,
     })
 }
 

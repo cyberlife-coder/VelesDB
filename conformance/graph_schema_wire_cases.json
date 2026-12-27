@@ -1,5 +1,5 @@
 {
-  "description": "The `graph_schema` value the TypeScript SDK's createGraphCollection sends in POST /collections for a given GraphCollectionConfig (`sdk_config`). velesdb-server deserializes it as velesdb_core::GraphSchema (crates/velesdb-server/src/handlers/collections.rs, parse_graph_schema). crates/velesdb-core/tests/graph_schema_wire_conformance.rs proves each case parses, yields the stated mode and accepts/refuses the stated node types and edges; sdks/typescript/tests/graph-backend.test.ts proves the SDK sends exactly `graph_schema` for `sdk_config`.",
+  "description": "The `graph_schema` value the TypeScript SDK's createGraphCollection sends in POST /collections for a given GraphCollectionConfig (`sdk_config`). velesdb-server reads it as velesdb_core::GraphSchema (the graph_schema field of velesdb_core::api_types::CreateCollectionRequest). crates/velesdb-core/tests/graph_schema_wire_conformance.rs proves each case parses, yields the stated mode and accepts/refuses the stated node types and edges; sdks/typescript/tests/graph-backend.test.ts proves the SDK sends exactly `graph_schema` for `sdk_config`.",
   "cases": [
     {
       "id": "default_schemaless",

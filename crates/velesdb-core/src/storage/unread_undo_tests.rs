@@ -106,8 +106,9 @@ fn a_write_is_undone_beside_a_payload_that_does_not_decode() {
     }
 }
 
-/// The bytes of one payload cannot be had: the caller is told, and that row
-/// is unreadable at the next open as it is now, not the refused write's.
+/// The bytes of one payload cannot be had: the write is undone, which is what
+/// the caller asked, and that row is unreadable at the next open as it is now,
+/// not the refused write's.
 /// Behind a snapshot, whose open does not read the damaged record: one that
 /// does stops there.
 #[test]
@@ -116,7 +117,7 @@ fn a_write_is_undone_beside_a_payload_the_log_cannot_give_back() {
     let mut store = rows(dir.path(), DurabilityMode::Fsync, Some(OUT_OF_REACH));
     let undone = refuse(&mut store, SNAPSHOT);
     same_after_an_open(store, dir.path(), true, "a snapshot");
-    undone.expect_err("one payload was not copied");
+    undone.expect("the write is undone all the same");
 }
 
 /// The disk is full as well: what undoes the write is owed, and written

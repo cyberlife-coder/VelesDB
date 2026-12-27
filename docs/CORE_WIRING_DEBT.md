@@ -128,15 +128,12 @@ design — see entry 2 history and `notify_auto_reindex_after_bulk`).
 - The V2 bulk path in `crud_bulk.rs::upsert_bulk_v2_path` uses
   `async_index_builder` when configured.
 
-**What is missing** (re-verified 2026-06-12):
-- No way to **configure** either subsystem via `VelesConfig` (TOML). The
-  REST `POST /collections` request now accepts `deferred_indexing` and
-  `async_index_builder` objects (applied via `apply_advanced_config`), so
-  the gap is the embedded/TOML surface, not the server API.
-- Python configures both per-collection at runtime via
-  `collection.apply_advanced_config({"deferred_indexing": {...}, "async_index_builder": {...}})`
-  (see Section 6 PR-3); the remaining gap is the embedded/TOML `VelesConfig`
-  surface and a create-time dataclass, not post-creation configuration.
+**What is missing** (re-verified 2026-12-27):
+- `VelesConfig` (TOML) configures neither. A creation takes both, through REST
+  `POST /collections` or, in Rust,
+  `Database::create_vector_collection_with_settings`.
+- Python and mobile configure both on an existing collection
+  (`apply_advanced_config`, see Section 6 PR-3), not at its creation.
 
 **Why wiring is non-trivial**:
 - Both subsystems have subtle interactions with crash recovery: if
@@ -455,7 +452,7 @@ avoid implying a guarantee that does not exist. Community-scope.
 |---|---|---|---|---|
 | `WalBatchConfig` | Removed | Removed from the schema in 7.0.0 (#2174) | done | — |
 | `AutoReindexConfig` | Yes | Wired — persisted in schema v2 (W2) + restored on open | done | Community |
-| `deferred_indexing` / `async_index_builder` | REST + Python (apply_advanced_config); no TOML/create-time | RFC pending | Unscoped | Community (future sprint) |
+| `deferred_indexing` / `async_index_builder` | REST and Rust at creation (`VectorSettings`), Python and mobile after it (`apply_advanced_config`); no TOML | RFC pending | Unscoped | Community (future sprint) |
 | `SearchConfig` global defaults | Partial | Consolidation cleanup | 1-2 commits | Community (future sprint) |
 | `LimitsConfig` (5/5 fields) | Yes | Wired — all 5 fields enforced (creation + runtime ingest/search caps) 2026-06-14 | done | Community |
 | Binding API-parity gaps (6.1–6.11) | DONE | Closed via 4 PRs #1096/#1098/#1099 + consistency (6.11 = verified no-gap); see §6 | 4 PRs (embedded-ops / ops-observability / recall-gated / consistency) | Community |

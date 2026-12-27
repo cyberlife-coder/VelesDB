@@ -68,13 +68,25 @@ pub fn resolve_names(query: &Query) -> Cow<'_, Query> {
     if let Some((_, last)) = compound.operations.last_mut() {
         last.order_by = window;
         for item in last.order_by.iter_mut().flatten() {
-            resolve_order(item, &own_of(base_side(&resolved.select)));
-            if let OrderByExpr::Field(name) = &mut item.expr {
-                *name = output_of(&resolved.select, std::mem::take(name));
-            }
+            resolve_combined_order(item, &resolved.select);
         }
     }
     Cow::Owned(resolved)
+}
+
+/// Resolves `item` of the ORDER BY that sorts a compound's rows, which carry
+/// the columns of `first`, its resolved first operand, as its own ORDER BY
+/// would read them: a JOIN's by their sides, a table's at their root.
+fn resolve_combined_order(item: &mut SelectOrderBy, first: &SelectStatement) {
+    let base = base_side(first);
+    if !first.joins.is_empty() {
+        resolve_joined_order(item, base);
+        return;
+    }
+    resolve_order(item, &own_of(base));
+    if let OrderByExpr::Field(name) = &mut item.expr {
+        *name = output_of(first, std::mem::take(name));
+    }
 }
 
 /// `query`, no SELECT, with the WHERE its `UPDATE` or `DELETE` selects rows
@@ -105,10 +117,16 @@ fn own_of(side: &str) -> impl Fn(&str) -> Option<String> + '_ {
 }
 
 /// Each listed column of `select` whose output is its own name as the
-/// statement qualified it: the column a row holds, then that output.
+/// statement qualified it: the column a row holds, then that output. None of a
+/// JOIN: its rows hold a qualified column under that name.
 fn qualified_outputs(select: &SelectStatement) -> impl Iterator<Item = (&str, &str)> {
     let side = base_side(select);
     let (columns, _) = super::set_operation::select_fields(&select.columns);
+    let columns = if select.joins.is_empty() {
+        columns
+    } else {
+        &[]
+    };
     columns.iter().filter_map(move |column| {
         let output = column.alias.as_ref().unwrap_or(&column.name);
         let source = base_column(output, side)?;
@@ -170,10 +188,16 @@ fn resolve_join(select: &mut SelectStatement) {
     }
     let base = base_side(select).to_string();
     for item in select.order_by.iter_mut().flatten() {
-        if let OrderByExpr::Similarity(similarity) = &mut item.expr {
-            if base_column(&similarity.field, &base) == Some(PRIMARY_VECTOR_FIELD) {
-                similarity.field = PRIMARY_VECTOR_FIELD.to_string();
-            }
+        resolve_joined_order(item, &base);
+    }
+}
+
+/// The one name of a JOIN's ORDER BY that does not read as written: the vector
+/// of `base`, its FROM side, which a joined row carries as its own.
+fn resolve_joined_order(item: &mut SelectOrderBy, base: &str) {
+    if let OrderByExpr::Similarity(similarity) = &mut item.expr {
+        if base_column(&similarity.field, base) == Some(PRIMARY_VECTOR_FIELD) {
+            similarity.field = PRIMARY_VECTOR_FIELD.to_string();
         }
     }
 }

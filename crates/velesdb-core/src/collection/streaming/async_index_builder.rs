@@ -66,21 +66,20 @@ pub struct FlushOutcome {
 }
 
 /// Configuration for the async index builder.
-///
-/// Legacy configurations persisted with a `sync_mode` field are
-/// accepted transparently: serde ignores unknown fields by default,
-/// so the value is dropped silently on load.
+// A configuration persisted with the former `sync_mode` field still loads:
+// serde ignores a field it does not know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AsyncIndexBuilderConfig {
-    /// Number of buffered vectors that triggers a build.
+    /// Number of buffered vectors that triggers a build (default: 10000).
     #[serde(default = "default_merge_threshold")]
     pub merge_threshold: usize,
 
-    /// Reserved — parsed but not wired. Flushes connect nodes with no segment
-    /// notion: queued vectors through `HnswIndex::insert_batch_parallel` and
-    /// placed ids through `HnswIndex::link_placed`, both submitting to the one
-    /// dedicated pool those two share (`graph_pool`, \#2343) rather than the
-    /// global one; this knob changes nothing.
+    /// Reserved: accepted and kept, and changes nothing.
+    // Flushes connect nodes with no segment notion: queued vectors through
+    // `HnswIndex::insert_batch_parallel` and placed ids through
+    // `HnswIndex::link_placed`, both submitting to the one dedicated pool those
+    // two share (`graph_pool`, #2343) rather than the global one.
     #[serde(default)]
     pub segment_count: Option<usize>,
 }

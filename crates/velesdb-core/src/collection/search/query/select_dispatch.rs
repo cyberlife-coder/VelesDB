@@ -390,11 +390,7 @@ impl Collection {
                 vector,
                 &anchor_ids,
                 extracted.filter_condition.as_ref(),
-                if super::graph_prefilter::has_residual_graph_predicate(cond) {
-                    main_select_execution_limit(extracted, limit)
-                } else {
-                    limit
-                },
+                anchored_near_window(extracted, cond, limit),
                 search_opts,
             )?,
             None => self.fetch_anchor_candidates(&anchor_ids, cond, params, graph_cache, limit)?,
@@ -598,6 +594,64 @@ impl Collection {
     }
 }
 
+/// Whether the GraphFirst anchored fetch covers this query shape: graph
+/// predicates present, and no similarity() cascade or BM25 text-MATCH
+/// fusion (those keep their dedicated scoring pipelines).
+fn anchored_fetch_applies(
+    extracted: &ExtractedComponents,
+    cond: &crate::velesql::Condition,
+) -> bool {
+    !extracted.graph_match_predicates.is_empty()
+        && extracted.similarity_conditions.is_empty()
+        && Collection::extract_match_query(cond).is_none()
+}
+
+/// The window an anchored NEAR reads: the statement's, unless a graph predicate
+/// the anchors do not decide is still to drop some of the rows read.
+fn anchored_near_window(
+    extracted: &ExtractedComponents,
+    cond: &crate::velesql::Condition,
+    limit: usize,
+) -> usize {
+    if super::graph_prefilter::has_residual_graph_predicate(cond) {
+        main_select_execution_limit(extracted, limit)
+    } else {
+        limit
+    }
+}
+
+/// How the main SELECT fetches its candidates, decided before anything is
+/// read: the candidate window, whether a graph `OR` reads every candidate
+/// (so no metadata prefilter narrows them), and the cost-based strategy with
+/// its over-fetch.
+struct MainSelectFetch {
+    execution_limit: usize,
+    reads_all_candidates: bool,
+    strategy: crate::velesql::ExecutionStrategy,
+    over_fetch: usize,
+}
+
+/// Fetch window for the main SELECT path.
+///
+/// The bounded over-fetch window only makes sense when the fetch is RANKED
+/// (vector NEAR or similarity() threshold): "rows ranked beyond the window"
+/// is a meaningful trade-off there. The metadata/scan paths fetch in storage
+/// order — capping them would silently drop graph matches depending on
+/// insertion order, so they keep the exhaustive MAX_LIMIT window (sparse
+/// queries never reach here; they are dispatched by `try_early_return_path`).
+/// This window only applies when the GraphFirst anchored fetch declined
+/// (`try_anchored_fetch`).
+pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit: usize) -> usize {
+    let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
+    let has_ranked_fetch =
+        extracted.vector_search.is_some() || !extracted.similarity_conditions.is_empty();
+    match (has_graph_predicates, has_ranked_fetch) {
+        (true, true) => graph_overfetch_limit(limit),
+        (true, false) => MAX_LIMIT,
+        (false, _) => limit,
+    }
+}
+
 /// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
 /// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
 ///
@@ -615,50 +669,6 @@ impl Collection {
 /// storage order, so a capped window would silently drop graph matches based
 /// on insertion order (those paths keep `MAX_LIMIT`, the pre-existing
 /// behavior).
-/// Whether the GraphFirst anchored fetch covers this query shape: graph
-/// predicates present, and no similarity() cascade or BM25 text-MATCH
-/// fusion (those keep their dedicated scoring pipelines).
-fn anchored_fetch_applies(
-    extracted: &ExtractedComponents,
-    cond: &crate::velesql::Condition,
-) -> bool {
-    !extracted.graph_match_predicates.is_empty()
-        && extracted.similarity_conditions.is_empty()
-        && Collection::extract_match_query(cond).is_none()
-}
-
-/// Fetch window for the main SELECT path.
-///
-/// The bounded over-fetch window only makes sense when the fetch is RANKED
-/// (vector NEAR or similarity() threshold): "rows ranked beyond the window"
-/// is a meaningful trade-off there. The metadata/scan paths fetch in storage
-/// order — capping them would silently drop graph matches depending on
-/// insertion order, so they keep the exhaustive MAX_LIMIT window (sparse
-/// queries never reach here; they are dispatched by `try_early_return_path`).
-/// This window only applies when the GraphFirst anchored fetch declined
-/// (`try_anchored_fetch`).
-/// How the main SELECT fetches its candidates, decided before anything is
-/// read: the candidate window, whether a graph `OR` reads every candidate
-/// (so no metadata prefilter narrows them), and the cost-based strategy with
-/// its over-fetch.
-struct MainSelectFetch {
-    execution_limit: usize,
-    reads_all_candidates: bool,
-    strategy: crate::velesql::ExecutionStrategy,
-    over_fetch: usize,
-}
-
-pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit: usize) -> usize {
-    let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
-    let has_ranked_fetch =
-        extracted.vector_search.is_some() || !extracted.similarity_conditions.is_empty();
-    match (has_graph_predicates, has_ranked_fetch) {
-        (true, true) => graph_overfetch_limit(limit),
-        (true, false) => MAX_LIMIT,
-        (false, _) => limit,
-    }
-}
-
 fn graph_overfetch_limit(limit: usize) -> usize {
     const GRAPH_OVERFETCH_CAP: usize = 10_000;
     limit.max(limit.saturating_mul(10).min(GRAPH_OVERFETCH_CAP))

@@ -4,6 +4,7 @@
 //! positional reads of a stored payload.
 //! Extracted from `log_payload.rs` to keep file NLOC within limits.
 
+use super::append_log::AppendLog;
 use super::snapshot::crc32_hash;
 use std::fs::File;
 use std::io;
@@ -163,6 +164,16 @@ pub(super) fn read_stored(
     stored[..LENGTH_FIELD].copy_from_slice(&length_field);
     read_at(&mut stored[LENGTH_FIELD..], start)?;
     Ok(StoredPayload(stored))
+}
+
+/// Reads the stored payload whose length field is at `position` of what `log`
+/// accepted, whether its file has it yet or not.
+///
+/// # Errors
+///
+/// Those of [`read_stored`], for a log that ends where `log` does.
+pub(super) fn read_accepted_payload(log: &AppendLog, position: u64) -> io::Result<StoredPayload> {
+    read_stored(|buf, at| log.read_accepted(buf, at), position, log.end())
 }
 
 /// Reads `buf.len()` bytes from `file` starting at absolute `offset` without

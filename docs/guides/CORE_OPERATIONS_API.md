@@ -360,6 +360,20 @@ at most 1 024 distinct fields.
 
 ### Advanced configuration
 
+A collection gets its settings with its creation, in one step, from
+`Database::create_vector_collection_with_settings`, which the server's
+`POST /collections` calls:
+
+```rust
+use velesdb_core::{DistanceMetric, StorageMode, VectorSettings};
+
+let mut settings = VectorSettings::default(); // every setting the engine's
+settings.pq_rescore_oversampling = Some(8);
+db.create_vector_collection_with_settings(
+    "docs", 768, DistanceMetric::Cosine, StorageMode::ProductQuantization, settings,
+)?;
+```
+
 `VectorCollection::apply_advanced_config` overrides three fields of a
 collection's `config.json` after creation. Each argument is three-state:
 `None` leaves the field, `Some(None)` clears it, `Some(Some(v))` sets it.
@@ -382,8 +396,7 @@ docs.apply_advanced_config(
 the full-precision rescore of a Product Quantization collection) is read by
 the next search. A deferred indexer or an async index builder is installed at
 once into a collection that runs none, and every handle on the collection
-sees it — which covers setting either right after creation, as the server
-does from a `POST /collections` body. Changing or disabling one the collection
+sees it. Changing or disabling one the collection
 already runs is persisted but takes effect at the next open: a write uses the
 component without a lock spanning its use, so swapping it live could strand
 what a writer pushed into the old one. `pending_reopen()` names the settings

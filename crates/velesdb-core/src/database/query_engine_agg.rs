@@ -72,11 +72,6 @@ impl Database {
         let query = &*crate::velesql::runnable(query)?;
         crate::velesql::ensure_aggregated(query)?;
         let resolved = self.resolve_subqueries(query, params, decisions)?;
-        if let Some(resolved) = &resolved {
-            // Asked again: a subquery's value can make a HAVING no threshold
-            // compares with.
-            crate::velesql::check_runnable(resolved)?;
-        }
         let query = resolved.as_ref().unwrap_or(query);
         let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;

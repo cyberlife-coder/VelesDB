@@ -24,7 +24,8 @@
 
 use super::append_log::{AppendLog, Barrier, LogPlace, PAYLOAD_LOG};
 use super::log_payload_io::{
-    push_store_record, push_stored_copy, push_tombstones, read_exact_at, read_stored, StoredPayload,
+    push_store_record, push_stored_copy, push_tombstones, read_accepted_payload, read_exact_at,
+    read_stored, StoredPayload,
 };
 use super::quarantine::keep_parts_beside;
 use super::snapshot;
@@ -346,15 +347,15 @@ impl LogPayloadStorage {
     /// The records of the write leave the log while nothing was written
     /// behind them, which takes no room on a full disk; else the payloads the
     /// ids had, and the tombstones of those that had none, are written behind
-    /// them.
+    /// them. A payload the log cannot give back then is lost to the next open,
+    /// where its id has one that cannot be read; the write is undone none the
+    /// less, so the log says so and no error does.
     ///
     /// # Errors
     ///
     /// The I/O error of the log: the ids hold what they held all the same,
     /// and so do they at the next open once the log could be cut or written
-    /// ([`AppendLog::append_or_owe`]). Or that of reading a payload to write
-    /// behind the records: that id then has one that cannot be read, at the
-    /// next open as now, and every other id has what it had.
+    /// ([`AppendLog::append_or_owe`]).
     pub(crate) fn put_back(
         &mut self,
         before: &[(u64, Option<u64>)],
@@ -376,41 +377,39 @@ impl LogPayloadStorage {
         if cut? {
             return Ok(());
         }
-        let (records, read) = Self::records_of(&self.wal.read(), before);
+        let records = Self::records_of(&self.wal.read(), before);
         let barrier = self.durability.into();
         let written = self.wal.write().append_or_owe(&records, barrier);
         self.follow_the_log();
-        written.and(read)
+        written
     }
 
     /// The records a replay makes the ids of `held` hold what is at their
-    /// positions in `log` from, and the last error of reading one.
+    /// positions in `log` from.
     ///
     /// The payloads are copied as they are stored, not decoded: one that does
     /// not decode is none the less what its id held. One the log cannot give
     /// back is replaced by a payload of no bytes, which no read decodes: the
     /// id does not end with the payload these records undo.
-    fn records_of(log: &AppendLog, held: &[(u64, Option<u64>)]) -> (Vec<u8>, io::Result<()>) {
-        let (mut records, mut read) = (Vec::new(), Ok(()));
+    fn records_of(log: &AppendLog, held: &[(u64, Option<u64>)]) -> Vec<u8> {
+        let mut records = Vec::new();
         for &(id, position) in held {
             let Some(position) = position else {
                 push_tombstones(&mut records, &[id]);
                 continue;
             };
-            let accepted = |buf: &mut [u8], at| log.read_accepted(buf, at);
-            let stored = read_stored(accepted, position, log.end()).unwrap_or_else(|error| {
+            let stored = read_accepted_payload(log, position).unwrap_or_else(|error| {
                 tracing::error!(
                     id,
                     %error,
-                    "the payload a refused write replaced cannot be read from the log: \
-                     the row is kept with a payload that cannot be read"
+                    "the payload a refused write replaced cannot be read from the log to be \
+                     written again: from the next open on, the row has none that can be read"
                 );
-                read = Err(error);
                 StoredPayload::unreadable()
             });
             push_stored_copy(&mut records, id, &stored);
         }
-        (records, read)
+        records
     }
 
     /// Brings `write_offset` to the end of the log.
