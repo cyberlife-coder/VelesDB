@@ -18,6 +18,7 @@ use super::outcome::{
     build_search_response, read_refused, record_circuit_breaker, search_error_response,
 };
 use super::pipeline::validate_query_dimension;
+use crate::handlers::error_hint::FILTER_HINT;
 use crate::handlers::helpers::{
     apply_pre_check, extract_client_id, get_vector_collection_or_404, record_query_timing,
     scope_unsupported, worker_failure,
@@ -230,7 +231,7 @@ fn parse_batch_filters(
                         StatusCode::BAD_REQUEST,
                         Json(ErrorResponse {
                             error: format!(
-                                "Invalid filter at index {idx}: {e}. Hint: validate filter syntax and start with a broader query before reintroducing strict filters."
+                                "Invalid filter at index {idx}: {e}. Hint: {FILTER_HINT}."
                             ),
                             code: None,
                         }),

@@ -4753,7 +4753,7 @@ components:
           description: Optional additional details.
         hint:
           type: string
-          description: Actionable hint for developers.
+          description: What to change in the request; empty when the message says it all.
         message:
           type: string
           description: Human-readable error message.

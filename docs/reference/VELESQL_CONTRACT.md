@@ -262,7 +262,9 @@ place of the endpoint's own code, and names the parameter in
 parameter" from "fix the statement" without reading the message. Likewise a
 statement the validator refuses (`Error::InvalidQuery`, any `V0XX`) answers
 `422` with `VELESQL_VALIDATION_ERROR` on every endpoint, the validator's
-remedy in `hint`. `WITH
+remedy in `hint`. The `hint` is always present, and empty when the message
+is the whole answer: a refusal (the result ceiling, a guard-rail, the access
+policy) or an engine failure. `WITH
 (timeout_ms = N)` can shorten the server's limit, never lengthen it, and `0`
 keeps it.
 

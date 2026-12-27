@@ -7,6 +7,7 @@ use velesdb_core::collection::VectorCollection;
 use velesdb_core::index::sparse::DEFAULT_SPARSE_INDEX_NAME;
 
 use super::outcome::read_refused;
+use crate::handlers::error_hint::DIMENSION_HINT;
 use crate::handlers::helpers::{and_scope, scope_unsupported};
 use crate::types::{parse_search_mode, validate_ef_search, ErrorResponse, SearchRequest};
 use crate::AppState;
@@ -49,7 +50,7 @@ pub(crate) fn dimension_mismatch_error(
     let code = velesdb_core::Error::DimensionMismatch { expected, actual }.code();
     ErrorResponse {
         error: format!(
-            "Vector dimension mismatch for collection '{collection_name}': expected {expected}, got {actual}. Hint: use embeddings with the same dimension as the collection or create a new collection with the target dimension."
+            "Vector dimension mismatch for collection '{collection_name}': expected {expected}, got {actual}. Hint: {DIMENSION_HINT}."
         ),
         code: Some(code.to_string()),
     }

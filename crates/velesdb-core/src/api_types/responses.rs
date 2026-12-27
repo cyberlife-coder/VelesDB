@@ -278,7 +278,7 @@ pub struct VelesqlErrorDetail {
     pub code: String,
     /// Human-readable error message.
     pub message: String,
-    /// Actionable hint for developers.
+    /// What to change in the request; empty when the message says it all.
     pub hint: String,
     /// Optional additional details.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -121,6 +121,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a filter, by `id`, or scroll — or raise `search.max_results` (at most
   10,000).
 
+- **A REST error carries a hint only where the request has a fault to fix**
+  (REST server, 2026-12-27). In 8.2.0 a failed typed search ended with a hint
+  chosen by the words of its message, most often `if you get empty results,
+  retry without strict filters/thresholds`, on refusals and engine failures
+  too, and a VelesQL endpoint gave every failed statement the same `hint`.
+  After: a typed search hints at a vector of the wrong dimension and at a
+  batch filter that does not parse; `error.hint` of `/query`, `/aggregate` and
+  `/query/explain` is filled for a fault in the statement, and is `""` for a
+  refusal (the result ceiling, a guard-rail, a denied read) or an engine
+  failure. The shape, codes and statuses do not change.
+
 - **An `AgentMemory` read asks the read gate first, and once** (core,
   2026-12-27). In 8.2.0 `episodic().recall_similar` and `procedural().recall`
   refused a query of the wrong dimension before they asked the gate, so a

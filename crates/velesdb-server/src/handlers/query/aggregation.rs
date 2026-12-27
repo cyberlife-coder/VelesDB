@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use velesdb_core::velesql::Query;
 
+use crate::handlers::error_hint::StatementKind;
 use crate::handlers::helpers::record_query_timing;
 use crate::types::{
     AggregationResponse, QueryRequest, QueryResponseMeta, VELESQL_CONTRACT_VERSION,
@@ -47,7 +48,7 @@ pub(crate) fn execute_aggregation_query(
             return velesql_execution_error(
                 &e,
                 "VELESQL_AGGREGATION_ERROR",
-                "Verify GROUP BY/HAVING clauses and aggregate function arguments",
+                StatementKind::Aggregation,
             );
         }
     };

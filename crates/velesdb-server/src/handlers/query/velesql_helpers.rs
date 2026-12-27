@@ -3,6 +3,7 @@
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use velesdb_core::velesql;
 
+use crate::handlers::error_hint::{statement_hint, StatementKind};
 use crate::types::{
     QueryErrorDetail, QueryErrorResponse, VelesqlErrorDetail, VelesqlErrorResponse,
 };
@@ -82,18 +83,20 @@ pub(crate) fn velesql_execution_status(error: &velesdb_core::Error) -> StatusCod
 /// cannot take ([`velesdb_core::Error::QueryParameter`], `VELES-038`), is
 /// `VELESQL_PARAMETER_ERROR`, naming the parameter in `details`; a statement
 /// the validator refuses ([`velesdb_core::Error::InvalidQuery`], `V0xx`) is
-/// `VELESQL_VALIDATION_ERROR`, with the validator's message and remedy.
+/// `VELESQL_VALIDATION_ERROR`, with the validator's message and remedy. The
+/// hint is [`statement_hint`]'s: empty when the message says it all.
 pub(crate) fn velesql_execution_error(
     error: &velesdb_core::Error,
     code: &str,
-    hint: &str,
+    kind: StatementKind,
 ) -> axum::response::Response {
+    let hint = statement_hint(error, kind);
     if let velesdb_core::Error::QueryParameter { name, .. } = error {
         return velesql_error(
             velesql_execution_status(error),
             "VELESQL_PARAMETER_ERROR",
             &error.to_string(),
-            "Bind every `$name` the statement references in `params`, with a value its position takes",
+            hint,
             Some(serde_json::json!({ "parameter": name })),
         );
     }
@@ -102,7 +105,7 @@ pub(crate) fn velesql_execution_error(
             velesql_execution_status(error),
             "VELESQL_VALIDATION_ERROR",
             &refusal.to_string(),
-            &refusal.suggestion,
+            hint,
             None,
         );
     }

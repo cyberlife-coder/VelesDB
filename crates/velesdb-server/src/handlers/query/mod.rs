@@ -16,6 +16,7 @@ use velesdb_core::velesql::{DmlStatement, Query};
 use crate::types::{QueryRequest, QueryResponse, QueryResponseMeta, VELESQL_CONTRACT_VERSION};
 use crate::AppState;
 
+use crate::handlers::error_hint::StatementKind;
 use crate::handlers::helpers::run_blocking;
 use aggregation::execute_aggregation_query;
 use velesql_helpers::{
@@ -159,7 +160,7 @@ fn execute_mutation_query(
                 other => velesql_execution_error(
                     &other,
                     "VELESQL_MUTATION_ERROR",
-                    "Check statement syntax and target existence",
+                    StatementKind::Mutation,
                 ),
             }
         }
@@ -183,7 +184,13 @@ fn resolve_collection_name(
         Ok(Some(name)) => return Ok(name.to_string()),
         Ok(None) if !parsed.is_match_query() => return Ok(String::new()),
         Ok(None) => {}
-        Err(e) => return Err(velesql_execution_error(&e, "VELESQL_PARAMETER_ERROR", "")),
+        Err(e) => {
+            return Err(velesql_execution_error(
+                &e,
+                "VELESQL_PARAMETER_ERROR",
+                StatementKind::Standard,
+            ))
+        }
     }
     Err(velesql_error(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -208,11 +215,9 @@ fn execute_standard_query(
 ) -> Result<Vec<velesdb_core::SearchResult>, axum::response::Response> {
     state.db.execute_query(parsed, params).map_err(|e| match e {
         velesdb_core::Error::CollectionNotFound(name) => velesql_collection_not_found(&name),
-        other => velesql_execution_error(
-            &other,
-            "VELESQL_EXECUTION_ERROR",
-            "Validate query semantics and parameter types against the target collection",
-        ),
+        other => {
+            velesql_execution_error(&other, "VELESQL_EXECUTION_ERROR", StatementKind::Standard)
+        }
     })
 }
 

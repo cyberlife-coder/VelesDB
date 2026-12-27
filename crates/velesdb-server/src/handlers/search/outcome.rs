@@ -11,6 +11,7 @@
 use axum::{response::IntoResponse, Json};
 use velesdb_core::collection::VectorCollection;
 
+use crate::handlers::error_hint::search_hint;
 use crate::handlers::helpers::{http_status_for_error, record_query_timing};
 use crate::types::{
     ErrorResponse, IdScoreResult, SearchIdsResponse, SearchResponse, SearchResultResponse,
@@ -32,20 +33,13 @@ pub(crate) fn build_search_response(results: Vec<velesdb_core::SearchResult>) ->
 }
 
 /// The error body of a failed search: the core error with its `VELES-XXX`
-/// code and a hint at the likely fix.
+/// code, and a hint when the request can be fixed ([`search_hint`]).
 pub(crate) fn actionable_search_error(error: &velesdb_core::Error) -> ErrorResponse {
-    let base_error = error.to_string();
-    let lower = base_error.to_lowercase();
-    let hint = if lower.contains("dimension") {
-        " Hint: check that query vector dimension matches collection dimension."
-    } else if lower.contains("filter") {
-        " Hint: validate filter syntax and start with a broader query before reintroducing strict filters."
-    } else {
-        " Hint: if you get empty results, retry without strict filters/thresholds, then tighten progressively."
-    };
-
     ErrorResponse {
-        error: format!("{base_error}{hint}"),
+        error: match search_hint(error) {
+            Some(hint) => format!("{error}. Hint: {hint}."),
+            None => error.to_string(),
+        },
         code: Some(error.code().to_string()),
     }
 }

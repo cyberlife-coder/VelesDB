@@ -4,6 +4,7 @@ use axum::{extract::State, response::IntoResponse, Json};
 use std::sync::Arc;
 use velesdb_core::velesql::QueryPlan;
 
+use crate::handlers::error_hint::StatementKind;
 use crate::types::{
     ActualStatsResponse, ExplainCost, ExplainFeatures, ExplainRequest, ExplainResponse,
     ExplainStep, NodeStatsResponse,
@@ -87,7 +88,7 @@ fn plan_subject(
         Box::new(velesql_execution_error(
             e,
             "VELESQL_EXPLAIN_ERROR",
-            "The read gate refused the plan or the query failed plan-time checks",
+            StatementKind::Standard,
         ))
     };
     let planned =
@@ -169,7 +170,7 @@ fn run_plan_query(
         Err(e) => Err(Box::new(velesql_execution_error(
             &e,
             "VELESQL_EXPLAIN_ERROR",
-            "The read gate refused the plan or the query failed plan-time checks",
+            StatementKind::Standard,
         ))),
     }
 }
@@ -230,7 +231,7 @@ fn run_analyze_query(
         Err(e) => Err(Box::new(velesql_execution_error(
             &e,
             "VELESQL_EXPLAIN_ANALYZE_ERROR",
-            "Validate query semantics and parameter types against the target collection",
+            StatementKind::Standard,
         ))),
     }
 }
