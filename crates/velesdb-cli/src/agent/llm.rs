@@ -62,12 +62,14 @@ pub fn backend(endpoint: &LlmEndpoint) -> Result<Backend, String> {
 }
 
 /// A client that gives up after `timeout`; `http://` or `https://`, by the
-/// URL.
+/// URL. On a system that has no root certificates, as a minimal container has
+/// none, `http://` works and no `https://` server is trusted.
 fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
     crate::helpers::install_crypto_provider();
-    reqwest::Client::builder()
-        .timeout(timeout)
+    let builder = || reqwest::Client::builder().timeout(timeout);
+    builder()
         .build()
+        .or_else(|_| builder().tls_certs_only([]).build())
         .map_err(|e| format!("{e}"))
 }
 

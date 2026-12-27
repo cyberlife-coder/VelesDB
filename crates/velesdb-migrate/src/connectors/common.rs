@@ -16,21 +16,25 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
 /// Creates a configured HTTP client with timeout. `ring` becomes the
-/// program's rustls cryptography, unless the program installed one.
+/// program's rustls cryptography, unless the program installed one. On a
+/// system that has no root certificates, as a minimal container has none,
+/// `http://` sources are read and no `https://` server is trusted.
+///
+/// # Panics
+///
+/// The client cannot be built, whatever certificates it is given.
 #[must_use]
 pub fn create_http_client() -> Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
-        .timeout(DEFAULT_TIMEOUT)
-        .connect_timeout(Duration::from_secs(10))
+    let builder = || {
+        Client::builder()
+            .timeout(DEFAULT_TIMEOUT)
+            .connect_timeout(Duration::from_secs(10))
+    };
+    builder()
         .build()
-        .unwrap_or_else(|err| {
-            tracing::warn!(
-                error = %err,
-                "Failed to build HTTP client with timeouts; falling back to default (unbounded timeout)"
-            );
-            Client::new()
-        })
+        .or_else(|_| builder().tls_certs_only([]).build())
+        .expect("a client that has no certificates to load")
 }
 
 /// URL schemes accepted by migration connectors.
