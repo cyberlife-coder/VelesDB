@@ -15,9 +15,10 @@
 //! - a row found twice, at its old node and its new one, is kept once.
 //!
 //! The stores and the index name what changed in a log of bounded length
-//! ([`crate::storage::ChangeLog`]). A read during which more was written
-//! than a log keeps cannot tell, and asks the index again, at most
-//! [`RESTARTS`] times; then it scores on storage every row it found.
+//! ([`crate::storage::ChangeLog`]). A read during which more was stored than
+//! the log keeps scores on storage every row it found. One during which more
+//! was moved cannot tell what it misses: it asks the index again, at most
+//! [`RESTARTS`] times, then scans what it can match exactly (`live_exact.rs`).
 
 use std::sync::Arc;
 
@@ -28,8 +29,8 @@ use crate::collection::types::Collection;
 use crate::scored_result::ScoredResult;
 use crate::storage::MmapStorage;
 
-/// How many times a read asks the index again because more was written while
-/// it ran than the change logs keep.
+/// How many times a read starts over because more was written while it ran
+/// than a change log keeps.
 pub(super) const RESTARTS: u32 = 2;
 
 /// Where a read starts among the writes of the vector store and the index.
@@ -42,6 +43,16 @@ pub(crate) struct WritesSeen {
 }
 
 impl WritesSeen {
+    /// The ids the writes running then named, repeats included.
+    pub(super) fn storing_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.storing.iter().flat_map(|ids| ids.iter().copied())
+    }
+
+    /// Whether the log of `vectors` still names every id stored since.
+    pub(super) fn names_stored(&self, vectors: &MmapStorage) -> bool {
+        vectors.changes().changed_since(self.stored).is_some()
+    }
+
     /// Whether `vectors` stored an id since; it may have stored any when its
     /// log no longer names them all.
     pub(super) fn stored_since(&self, vectors: &MmapStorage) -> impl Fn(u64) -> bool {
@@ -67,9 +78,9 @@ impl Rewritten {
         self.storing.is_empty() && none(&self.stored) && none(&self.moved)
     }
 
-    /// Whether every change is named.
-    fn is_known(&self) -> bool {
-        self.stored.is_some() && self.moved.is_some()
+    /// Whether every id the index moved is named.
+    fn names_moved(&self) -> bool {
+        self.moved.is_some()
     }
 
     /// Whether the index may have scored `id` on another vector than the one
@@ -92,8 +103,8 @@ pub(super) enum Current {
     /// Each row has the score of the vector storage holds, and none the index
     /// moved is missing.
     Settled,
-    /// The same scores, but more was written than the logs name: a row the
-    /// index moved may be missing.
+    /// The same scores, but the index moved more rows than its log names: one
+    /// of them may be missing.
     MayLack,
 }
 
@@ -148,7 +159,7 @@ impl Collection {
         let missing: Vec<u64> = missing.collect();
         self.rescore(candidates, &rewritten, query, vectors);
         self.add_rows(candidates, &missing, query, vectors);
-        if rewritten.is_known() {
+        if rewritten.names_moved() {
             Current::Settled
         } else {
             Current::MayLack

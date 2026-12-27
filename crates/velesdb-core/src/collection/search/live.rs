@@ -470,7 +470,7 @@ impl Collection {
         finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
     ) -> Result<T> {
         let mut last: Option<ShortAnswer> = None;
-        let mut restarts = 0;
+        let mut restarts = 0..RESTARTS;
         while let Some(asked) = want.ask_after(last.as_ref()) {
             let mut candidates = nearest(asked)?;
             index_answered();
@@ -478,10 +478,12 @@ impl Collection {
             let payload_storage = self.storage.payload_storage.read();
             let admits = |id| want.reach.admits(id);
             let current = self.bring_current(&mut candidates, want.query, admits, &vector_storage);
-            if current == Current::MayLack && restarts < RESTARTS {
+            if current == Current::MayLack {
                 // The same ask again, of an index that holds what changed.
-                restarts += 1;
-                continue;
+                match restarts.next() {
+                    Some(_) => continue,
+                    None => break,
+                }
             }
             super::resolve::sort_scored_by_metric(
                 &mut candidates.rows,

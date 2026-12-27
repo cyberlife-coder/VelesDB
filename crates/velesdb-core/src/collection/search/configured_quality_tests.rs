@@ -4,7 +4,7 @@
 //! page short. `tests/search_config_defaults.rs` covers the other entry
 //! points through their answers.
 
-use super::{Merged, PendingRestriction};
+use super::Merged;
 use crate::collection::Collection;
 use crate::distance::DistanceMetric;
 use crate::point::Point;
@@ -83,13 +83,8 @@ fn search_ids_runs_at_the_configured_quality() {
 fn a_batch_asks_again_at_the_configured_quality() {
     let (_dir, collection) = configured_low();
     assert_configured(&collection, |query| {
-        let none = PendingRestriction::NONE;
-        let ask = collection.after_batch(
-            Merged::indexed(Vec::new()),
-            query,
-            DistanceMetric::Cosine,
-            none,
-        );
+        let ask =
+            collection.after_batch(Merged::indexed(Vec::new()), query, DistanceMetric::Cosine);
         let first = ask(K).expect("test: the batch's own candidates");
         assert!(
             first.rows.is_empty(),

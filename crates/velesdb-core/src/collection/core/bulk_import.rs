@@ -79,15 +79,14 @@ impl Collection {
         // The raw buffer carries no sparse vectors.
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(ids.iter().copied());
-        let (_, stored_at) = self.store_vectors_and_payloads(
+        self.store_vectors_and_payloads(
             &vector_refs,
             &payload_entries,
             &BTreeMap::new(),
             &NodeRows::of(&[]),
         )?;
 
-        let inserted = self.bulk_index_or_defer(&vector_refs);
-        self.settle_index(storing, stored_at);
+        let inserted = self.bulk_index_or_defer(&vector_refs, storing);
         self.invalidate_caches_and_bump_generation();
         Ok((Report::Upserted(inserted), inserted))
     }

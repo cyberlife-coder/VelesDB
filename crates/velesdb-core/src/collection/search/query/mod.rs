@@ -65,7 +65,6 @@ mod match_row_bound_tests;
 #[cfg(test)]
 mod match_row_universe_tests;
 mod metadata_query;
-mod multi_vector;
 #[cfg(test)]
 mod multi_vector_tests;
 #[cfg(test)]

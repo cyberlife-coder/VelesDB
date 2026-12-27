@@ -383,7 +383,7 @@ where
 {
     /// Whether `id` passes, read under the caller's storage guards. Whether
     /// it is a row is an index lookup, made before its payload is read.
-    fn admits(
+    pub(super) fn admits(
         &self,
         id: u64,
         vector_storage: &MmapStorage,
@@ -401,8 +401,8 @@ where
 #[cfg(test)]
 pub(crate) use super::ranked_hooks::on_guard_release;
 
-/// The walk released the storage guards: a test's hook runs here.
-fn guards_released() {
+/// A read released the storage guards: a test's hook runs here.
+pub(super) fn guards_released() {
     #[cfg(test)]
     super::ranked_hooks::guards_released();
 }

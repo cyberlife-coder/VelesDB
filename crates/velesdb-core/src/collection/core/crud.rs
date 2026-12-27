@@ -303,14 +303,14 @@ impl Collection {
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
-        let (old_payloads, written, stored_at) = self.write_rows_whole(&ids, sparse, |stores| {
+        let (old_payloads, written) = self.write_rows_whole(&ids, sparse, |stores| {
             let (old_payloads, written) = self.batch_store_all(stores, points, &nodes)?;
             self.write_row_sparse(rows(), absent)?;
             self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                 stores.change_text_index(adds, removes);
             });
             self.change_node_text(stores, &written);
-            Ok((old_payloads, written, stores.vectors_stored_at()))
+            Ok((old_payloads, written))
         })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
@@ -323,8 +323,7 @@ impl Collection {
         // Phase 3: Batch HNSW insert.
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
-        self.bulk_index_or_defer(&vector_refs);
-        self.settle_index(storing, stored_at);
+        self.bulk_index_or_defer(&vector_refs, storing);
         Ok(())
     }
 

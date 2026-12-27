@@ -47,7 +47,8 @@ impl Collection {
     /// Each leaf is recomputed against its own query vector and field, never
     /// read from the candidates' NEAR scores (BUG-2): `similarity(vector, $v)`
     /// reads the point's own vector, `similarity(field, $v)` the payload's
-    /// named vector. A candidate a leaf cannot score — no such named vector,
+    /// named vector, on the row as it was read: one written since is judged
+    /// on what is returned. A candidate a leaf cannot score — no such named vector,
     /// another dimension — is excluded rather than given a fabricated score
     /// (a fake 0.0 used to read as a perfect match for distance metrics).
     ///
@@ -90,7 +91,7 @@ impl Collection {
         {
             std::borrow::Cow::Borrowed(&r.point.vector)
         } else {
-            match self.get_vector_for_field(r.point.id, field) {
+            match crate::velesql::payload_vector(r.point.payload.as_ref()?, field) {
                 Ok(vector) => std::borrow::Cow::Owned(vector?),
                 Err(e) => {
                     tracing::warn!(

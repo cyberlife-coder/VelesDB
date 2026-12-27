@@ -970,25 +970,36 @@ before the pending ids (`Collection::writes_seen`,
   to another (`ShardedMappings::moved`), a mutex taken under the id's shard
   lock and held across the move, so a search sees a move done or finds it in
   the log after;
-- the ids of the writes running between their stores and their index
-  (`StoringRows`, `collection/core/storing.rs`), a mutex.
+- the ids of the writes and deletes running, from before their stores until
+  the index follows (`StoringRows`, `collection/core/storing.rs`), a mutex.
 
 Both mutexes are leaves: a search takes them one at a time, and no collection
 lock is taken under them. Under the storage guards the search takes its rows
 from, a row the index found that was stored since, or that a write was still
 storing, is scored on what storage holds, and an id moved since is added,
-scored the same way. A log keeps a bounded number of changes: a search during
-which more were made asks the index again, twice at most, then scores every
-row it found on storage. An exact scan scores before it judges its rows; it
-starts again when a row it kept was stored in between, twice at most, then
-keeps those rows, ranked on what storage holds.
+scored the same way. A log keeps a bounded number of changes. A search during
+which more rows were stored scores on storage every row it found. One during
+which the index moved more rows asks it again, twice at most, then scans the
+rows. A row stored by a write that has not indexed it yet is
+found where the index has it, if it does: at its new place once the write
+returns. An exact scan scores its rows, a chunk per hold, before it judges
+them. When a row it kept was stored in between, it scores them again, then
+takes the storage guards once: under them it scores the rows stored since,
+ranks and judges (`Collection::rank_under_one_hold`). A log that no longer
+names those rows makes it start again, twice at most, then score every row
+under that one hold, which a writer waits for.
 
 **Two writes of one row** store it one after the other under its node lock
 (1c), released before they index it: they can reach the index in the other
-order, and so can a write and a delete. Each write ends by looking at what was
-stored or deleted since its own store and hands those of its rows to
-`Collection::index_current` (`Collection::settle_index`), so the index ends
-with what storage holds whichever write reaches it last.
+order, and so can a write and a delete. `StoringRows` notes, as a write or a
+delete begins, the ids it shares with those already running, on both sides. A
+write ends by handing the ids it shared to `Collection::index_current`
+(`Collection::settle_index`), so the index ends with what storage holds
+whichever write reaches it last. A write that defers its rows does not: the
+merge reads storage. A delete does not either: it changes the index and the
+deferred buffer under the storage guards. A write that a log refuses puts the
+stores back, then brings the index to them for those of its ids the index
+holds, since another write or a merge may have indexed what it had stored.
 
 **The merge into the index** (`Collection::index_current`) reads the ids'
 vectors from storage and inserts them 256 at a time, holding the
@@ -1854,7 +1865,8 @@ When any pass mutated the index, `Collection::open()` re-saves it
 before returning: the vector WAL was truncated during replay, so
 without a fresh save the reconciled delta would be undetectable after
 the next crash. For the same reason, `compact_vector_storage()` (which
-also truncates the WAL) re-saves the HNSW index after compaction.
+also truncates the WAL) re-saves the HNSW index after compaction, once
+it holds the rows that were waiting to be indexed or being written.
 
 ### Gap Sources
 

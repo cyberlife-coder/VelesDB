@@ -388,12 +388,8 @@ impl Collection {
         // one settles the read, however short, and an exact scan scores them
         // alone.
         let (want, pending) = match anchors.bitmap {
-            Some(bitmap) => (
-                want.within(bitmap),
-                PendingRestriction::within(bitmap)
-                    .post_filtered_if(filter.metadata.is_some() || filter.judge.is_some()),
-            ),
-            None => (want, PendingRestriction::post_filtered()),
+            Some(bitmap) => (want.within(bitmap), PendingRestriction::within(bitmap)),
+            None => (want, PendingRestriction::NONE),
         };
         self.nearest_live_where(&want, accept, |n| {
             self.search_merging_pending(vector, n, metric, pending, |m| {

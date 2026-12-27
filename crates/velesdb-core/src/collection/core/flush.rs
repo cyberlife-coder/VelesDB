@@ -602,6 +602,8 @@ impl Collection {
         // re-indexes only unmapped ids, so after a crash they would stay
         // stored and unreachable by graph search (#2246).
         self.drain_async_index_builder()?;
+        // The rows a queue or a running write still holds left the log too.
+        self.index_unindexed();
         self.save_hnsw()?;
         Ok(reclaimed)
     }

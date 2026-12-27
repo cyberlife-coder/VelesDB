@@ -126,7 +126,7 @@ impl Collection {
         let nodes = NodeRows::of(beside);
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
-        let (created, stored_at) =
+        let created =
             self.store_vectors_and_payloads(&vector_refs, &entries, &sparse_batch, &nodes)?;
 
         // The V2 fast path writes vectors directly into the graph store and
@@ -142,11 +142,11 @@ impl Collection {
             .filter(|_| !self.storage.index.is_quantized_backend());
         let indexed = if let Some(aib) = builder {
             self.queue_bulk_rows(&aib, &vector_refs, points);
+            self.settle_index(storing);
             points.len()
         } else {
-            self.bulk_index_or_defer(&vector_refs)
+            self.bulk_index_or_defer(&vector_refs, storing)
         };
-        self.settle_index(storing, stored_at);
         self.note_written_rows(points, entries.len() == points.len());
         if !beside.is_empty() {
             self.note_written_rows(beside, nodes.carry_payloads());
@@ -240,8 +240,7 @@ impl Collection {
     /// durability barrier for the whole batch, then brings every index
     /// derived from the payloads in line with them; returns the ids of the
     /// rows without a vector it created, `nodes` being those written with
-    /// the batch, and the vector store's revision once it stored the vectors
-    /// ([`Self::settle_index`]). Shared by `upsert_bulk` and `upsert_bulk_from_raw`.
+    /// the batch. Shared by `upsert_bulk` and `upsert_bulk_from_raw`.
     ///
     /// The batch is stored whole or not at all, by the rule of every row
     /// write ([`Self::write_rows_whole`]), under the node locks of its ids:
@@ -266,14 +265,14 @@ impl Collection {
         entries: &[(u64, &serde_json::Value)],
         sparse_batch: &SparseBatch,
         nodes: &NodeRows<'_>,
-    ) -> Result<(Vec<u64>, u64)> {
+    ) -> Result<Vec<u64>> {
         let ids: Vec<u64> = vector_refs
             .iter()
             .map(|&(id, _)| id)
             .chain(nodes.ids())
             .collect();
         let writes = stored_writes(entries);
-        let (old_payloads, written, stored_at) =
+        let (old_payloads, written) =
             self.write_rows_whole(&ids, !sparse_batch.is_empty(), |stores| {
                 let old_payloads = self.store_payload_entries(stores, entries)?;
                 let written = nodes.store(self, stores)?;
@@ -285,12 +284,12 @@ impl Collection {
                     stores.change_text_index(adds, removes);
                 });
                 self.change_node_text(stores, &written);
-                Ok((old_payloads, written, stores.vectors_stored_at()))
+                Ok((old_payloads, written))
             })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
         self.apply_payload_histograms(&writes, &old_payloads);
-        Ok((self.finish_node_payloads(&written), stored_at))
+        Ok(self.finish_node_payloads(&written))
     }
 
     /// The `(id, payload)` of every point that carries a payload, in order.

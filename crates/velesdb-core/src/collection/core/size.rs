@@ -70,7 +70,7 @@
 //! `size_tests.rs` drives every write path of every kind of collection and
 //! compares the count with a recount.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -388,8 +388,6 @@ pub(crate) struct RowStores<'c> {
     /// The same for the vector log, an empty range where it has none: empty
     /// while the write changed no vector.
     vectors_appended: RefCell<Vec<Range<LogPlace>>>,
-    /// The vector store's revision once the write changed it.
-    vectors_stored_at: Cell<u64>,
     text_wal: super::crud_indexing::TextWalShared<'c>,
     _nodes: Vec<MutexGuard<'c, ()>>,
 }
@@ -414,13 +412,6 @@ impl RowStores<'_> {
     /// What each change of the vector store appended to its log, in order.
     pub(super) fn vectors_appended(&self) -> Vec<Range<LogPlace>> {
         self.vectors_appended.borrow().clone()
-    }
-
-    /// The vector store's revision once the write stored its vectors: a
-    /// change after it is another write's
-    /// ([`Collection::settle_index`]).
-    pub(super) fn vectors_stored_at(&self) -> u64 {
-        self.vectors_stored_at.get()
     }
 
     /// Runs `write` on the payload store as
@@ -463,7 +454,6 @@ impl RowStores<'_> {
         let write = |vectors: &mut MmapStorage| {
             let (before, start) = (vectors.changes().revision(), vectors.log_place());
             let written = write(vectors);
-            self.vectors_stored_at.set(vectors.changes().revision());
             if vectors.changes().revision() != before {
                 let appended = start..vectors.log_place();
                 self.vectors_appended.borrow_mut().push(appended);
@@ -533,7 +523,6 @@ impl Collection {
             rows,
             payloads_appended: RefCell::default(),
             vectors_appended: RefCell::default(),
-            vectors_stored_at: Cell::default(),
             text_wal,
             _nodes: nodes,
         })

@@ -48,7 +48,7 @@ fn test_production_dimension_validation_boundary() {
 
 #[test]
 fn test_f64_to_f32_normal_range() {
-    // Mirrors multi_vector.rs JSON -> Vec<f32> coercion: parse a serde_json
+    // Mirrors the JSON -> Vec<f32> coercion of `velesql::payload_vector`: parse a serde_json
     // number into f32 via the same as_f64().map(|f| f as f32) pattern.
     let v = serde_json::json!(3.14159);
     let as_f32 = v.as_f64().map(|f| f as f32);

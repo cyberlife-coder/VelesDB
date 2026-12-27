@@ -3,6 +3,7 @@
 //! Extracted from `crud.rs` to reduce NLOC.
 
 use super::graph_property_index_wiring::NodePayloadChange;
+use super::storing::Storing;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::sparse::persistence::BatchAppends;
@@ -481,8 +482,14 @@ impl Collection {
         merge.finish(&settled);
     }
 
-    /// Batch-inserts into HNSW or defers into the deferred indexer.
-    pub(super) fn bulk_index_or_defer(&self, vector_refs: &[(u64, &[f32])]) -> usize {
+    /// Batch-inserts into HNSW, then ends the write
+    /// ([`Self::settle_index`]), or defers into the deferred indexer: its
+    /// merge reads storage, so it needs no settling.
+    pub(super) fn bulk_index_or_defer(
+        &self,
+        vector_refs: &[(u64, &[f32])],
+        storing: Storing<'_>,
+    ) -> usize {
         let count = vector_refs.len();
         #[cfg(feature = "persistence")]
         if let Some(di) = self.streaming.deferred_indexer.load().as_ref() {
@@ -499,6 +506,7 @@ impl Collection {
             .storage
             .index
             .insert_batch_parallel(vector_refs.iter().copied());
+        self.settle_index(storing);
         #[allow(clippy::cast_possible_truncation)]
         self.generations
             .inserts_since_last_hnsw_save

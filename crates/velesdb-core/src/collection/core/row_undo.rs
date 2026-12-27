@@ -56,9 +56,13 @@ impl Collection {
         sparse: bool,
         write: impl FnOnce(&RowStores<'_>) -> Result<T>,
     ) -> Result<T> {
+        let mut put_back = Vec::new();
         let written = self.write_rows(self.row_universe(), ids, |stores| {
             let before = self.rows_before(&distinct(ids), sparse)?;
             write(stores).inspect_err(|_| {
+                if !stores.vectors_appended().is_empty() {
+                    put_back = distinct(ids);
+                }
                 if let Err(error) = self.take_back(stores, &before) {
                     tracing::error!(
                         %error,
@@ -70,6 +74,10 @@ impl Collection {
             })
         });
         if written.is_err() {
+            // Another write's end, or a merge, may have indexed what this one
+            // had stored: the index follows what was put back.
+            put_back.retain(|&id| self.storage.index.mappings.contains(id));
+            self.index_current(&put_back);
             // A read may have cached what the write had stored.
             self.invalidate_caches_and_bump_generation();
         }

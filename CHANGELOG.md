@@ -4397,15 +4397,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A search while rows are rewritten returns each row with its own score, and
-  leaves none out** (core, REST server, CLI, Tauri, Python, Node, mobile,
+- **A search while rows are rewritten returns each row with the score of its
+  vector** (core, REST server, CLI, Tauri, Python, Node, mobile,
   2026-12-27). A search reads the index, then the stored rows. In 8.2.0 a row
   rewritten in between came back with its new vector and payload beside the
   score and the rank of its old vector, or not at all when the index had moved
-  it to a new node during the walk. After: such a row is scored on the vector
-  returned with it and ranked by that score, on every vector search, `NEAR`
-  and `ORDER BY similarity()` page. The ranks of a hybrid or fused search are
-  still those of its component searches.
+  it to a new node during the walk. After, for a vector search and for a
+  `SELECT` with `NEAR` or `ORDER BY similarity()`: such a row is scored on the
+  vector returned with it and ranked by that score, and a row whose write has
+  returned is not missing for being written again. A row is found at its new
+  place once its write returns. The scores and ranks of a hybrid or fused
+  search are still those of its component searches, and a `MATCH` ranked by a
+  vector still reads its rows after it scored them.
+
+- **`NEAR` beside `similarity(field, $v)` on a named vector judges the row it
+  returns** (core, REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27).
+  In 8.2.0 the threshold was read on the payload stored at that moment: when
+  the row was written during the query, the row returned could fail the
+  `WHERE`, or be refused while it passed. After: it is read on the row
+  returned.
 
 - **Two writes of one point at the same time leave the index on the vector
   stored last** (core, REST server, CLI, Tauri, Python, Node, mobile,
@@ -4413,11 +4423,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whichever vector was stored: every later search scored the point on a vector
   it no longer had, until its next write or a rebuild of the index. A point
   deleted while it was being written could stay in the index the same way,
-  where searches skipped it. After: a write ends by bringing the index to what
-  is stored for the points another write changed meanwhile.
+  where searches skipped it. A write refused by a sparse vector log could
+  leave its vector there too. After: a write ends by bringing the index to
+  what is stored for the points another write shared with it, and a refused
+  write does so for its own.
+
+- **A point stored again while its delete ends is indexed** (core, REST server,
+  Python, mobile, 2026-12-27). With `deferred_indexing`, in 8.2.0 the delete
+  took the point out of the waiting rows after it had released the stores: a
+  write of the same point in between was stored, and no vector search found it.
+  After: the delete takes it out while it holds them.
+
+- **A stop after a compaction of the vectors leaves no row on its old vector**
+  (core, REST server, CLI, mobile, Tauri, 2026-12-27). Compaction
+  empties the vector log and saves the index. In 8.2.0 a row rewritten and
+  still waiting to be indexed, or being written, was in neither: after a crash,
+  searches scored it on its old vector until its next write. After: those rows
+  are indexed before the index is saved.
 
 - **A point rewritten twice while deferred indexing merges it is indexed as it
-  was written last** (core, 2026-12-27). A merge told the writes of a point
+  was written last** (core, REST server, Python, mobile, 2026-12-27). A merge told the writes of a point
   apart by their vectors, so A, then B, then A again could leave B in the
   index. The buffer now numbers its writes, and no longer keeps a second copy
   of each vector: the ones passed to `DeferredIndexer::push` and `extend` are
