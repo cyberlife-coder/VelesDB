@@ -42,11 +42,16 @@ fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Refuses the next `times` renames of a collection directory aside.
-fn keep_in_place(times: usize) {
-    for _ in 0..times {
-        fail_next(Step::MoveAside);
-    }
+/// Refuses the next rename of a collection directory aside.
+fn refuse_the_commit() {
+    fail_next(Step::MoveAside);
+}
+
+/// Refuses the next removal of a deleted directory: its rename aside, and
+/// the one tried once it is emptied.
+fn refuse_the_removal() {
+    fail_next(Step::MoveAside);
+    fail_next(Step::MoveAside);
 }
 
 /// A database whose delete of `v` could move its directory at no point —
@@ -54,7 +59,8 @@ fn keep_in_place(times: usize) {
 fn left_in_place(dir: &Path) -> (Database, VectorCollection) {
     let db = Database::open(dir).expect("test: database");
     let kept = collection(&db);
-    keep_in_place(2);
+    refuse_the_commit();
+    refuse_the_removal();
     db.delete_collection("v").expect("committed in place");
     (db, kept)
 }
@@ -93,7 +99,7 @@ fn a_create_removes_what_was_left_or_says_what_holds_it() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let (db, kept) = left_in_place(dir.path());
 
-    keep_in_place(1);
+    refuse_the_removal();
     let refused = create(&db).expect_err("its files are held");
 
     assert_eq!(refused.code(), "VELES-039", "{refused}");
@@ -121,7 +127,7 @@ fn the_next_open_removes_what_was_left() {
     db.create_metadata_collection("other").expect("test: other");
     drop((db, kept));
 
-    keep_in_place(1);
+    refuse_the_removal();
     let db = Database::open(dir.path()).expect("the open that cannot");
     assert_eq!(db.list_collections(), ["other"]);
     assert_eq!(entries(dir.path()), ["other", "v", "velesdb.lock"]);
@@ -151,7 +157,8 @@ fn a_directory_with_both_files_is_a_collection() {
     }
 
     let db = Database::open(dir.path()).expect("test: open");
-    keep_in_place(2);
+    refuse_the_commit();
+    refuse_the_removal();
     db.delete_collection("v").expect("deleted in place");
     assert_no_collection(&db);
 }
@@ -169,7 +176,7 @@ fn nothing_is_removed_before_the_delete_is_on_disk() {
         drop(collection(&db));
         let before = entries(&dir.path().join("v")).len();
         if in_place {
-            keep_in_place(1);
+            refuse_the_commit();
         }
 
         let unsynced = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);
@@ -212,7 +219,8 @@ fn a_collection_behind_a_link_is_deleted_in_place() {
     let db = Database::open(dir.path()).expect("test: open");
     assert_eq!(db.list_collections(), ["v"]);
 
-    keep_in_place(2);
+    refuse_the_commit();
+    refuse_the_removal();
     db.delete_collection("v").expect("the delete");
 
     assert_eq!(entries(&target), [TOMBSTONE]);
@@ -232,7 +240,7 @@ fn nothing_is_removed_before_the_tombstone_is_synced() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
     drop(collection(&db));
-    keep_in_place(1);
+    refuse_the_commit();
     {
         // The delete's own sync fails: it leaves the files where they are.
         let _unsynced = FaultGuard::inject(AtomicWriteBoundary::ParentDirectorySync);

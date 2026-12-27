@@ -409,18 +409,25 @@ impl Database {
         &self.data_dir
     }
 
-    /// Returns the on-disk directory for a validated collection `name`.
+    /// Returns the on-disk directory for a validated collection `name`
+    /// ([`dir_in`](Self::dir_in) the data directory).
+    pub(super) fn collection_dir(&self, name: &str) -> Result<std::path::PathBuf> {
+        Self::dir_in(&self.data_dir, name)
+    }
+
+    /// The directory of the collection `name` in `parent`: the data
+    /// directory, or a create's staging directory.
     ///
-    /// Every `data_dir.join(name)` in this module goes through here, so
+    /// Every join of a collection's name in this module is made here, so
     /// [`crate::validation::validate_collection_name`] sits at the join
     /// itself — no path reaches the filesystem on a caller's word that
     /// validation already ran upstream. The post-join parent comparison
     /// is the containment barrier the validation alone does not
     /// spell out.
-    pub(super) fn collection_dir(&self, name: &str) -> Result<std::path::PathBuf> {
+    pub(super) fn dir_in(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf> {
         crate::validation::validate_collection_name(name)?;
-        let candidate = self.data_dir.join(name);
-        if candidate.parent() != Some(self.data_dir.as_path()) {
+        let candidate = parent.join(name);
+        if candidate.parent() != Some(parent) {
             return Err(crate::error::Error::InvalidCollectionName {
                 name: name.to_string(),
                 reason: "resolves outside the database directory".to_string(),

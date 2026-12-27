@@ -207,6 +207,18 @@ fn backend_refuses_a_model_that_is_not_pulled() {
     assert!(why.contains("not pulled") && why.contains("ollama pull no-such-model:9b"));
 }
 
+/// An `https://` endpoint is asked as an `http://` one is: with nothing behind
+/// it, the cause is told.
+#[test]
+fn backend_asks_an_https_endpoint() {
+    let endpoint = llm::LlmEndpoint {
+        url: "https://127.0.0.1:1".to_string(),
+        model: "qwen3:4b".to_string(),
+    };
+    let why = llm::backend(&endpoint).err().expect("nothing answers");
+    assert!(why.contains("no LLM reachable at https://"), "{why}");
+}
+
 /// Asserts the run fell back to the offline router, still answered, and
 /// carries a fallback cause containing `cause`.
 fn assert_offline_fallback(report: &AgentReport, cause: &str) {

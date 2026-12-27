@@ -5,9 +5,11 @@
 //! level and never reaches the caller.
 
 use super::{ci::is_ci, config::UpdateCheckConfig, instance_id::install_hash};
+use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Delay between two heartbeats of a long-running process.
@@ -204,15 +206,27 @@ pub async fn check_for_updates_with(config: &UpdateCheckConfig, context: &Update
     run(config, context, Cadence::Once).await;
 }
 
+/// The client of the update check. Its TLS is `ring`'s, named here: a client
+/// left to find a provider panics when the program that embeds the database
+/// installed none.
+fn http_client() -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    let client = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(Duration::from_secs(5)) // Hard limit
+        .build()?;
+    Ok(client)
+}
+
 async fn send_update_check(
     endpoint: &str,
     payload: &UpdateCheckPayload,
-) -> Result<UpdateCheckResponse, reqwest::Error> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5)) // Hard limit
-        .build()?;
-
-    let response = client
+) -> Result<UpdateCheckResponse, Box<dyn std::error::Error + Send + Sync>> {
+    let response = http_client()?
         .post(endpoint)
         .json(payload)
         .send()

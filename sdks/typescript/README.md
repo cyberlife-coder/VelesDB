@@ -1336,6 +1336,35 @@ try {
 }
 ```
 
+An error core defines carries its `VELES-XXX` code and has a class of its own,
+exported from the package root. Two of them, both `409` over REST, say that the
+collection is not where the call expects it:
+
+- `CollectionUnopenableError` (`VELES-039`): a create or a delete is refused,
+  because what is on disk under the name cannot be opened, or is no collection.
+  The message names the directory and what to do. Repeating the call without
+  doing it gives the same error.
+- `CollectionDroppedError` (`VELES-040`): the collection was deleted while the
+  write was on its way, and nothing was written. If it was created again under
+  the name, a new call writes to that one.
+
+```typescript
+import { CollectionDroppedError, CollectionUnopenableError } from '@wiscale/velesdb-sdk';
+
+try {
+  await db.createCollection('documents', { dimension: 3, metric: 'cosine' });
+  await db.upsert('documents', { id: 1, vector: [0.1, 0.2, 0.3] });
+} catch (error) {
+  if (error instanceof CollectionUnopenableError) {
+    console.error('Not created:', error.message);
+  } else if (error instanceof CollectionDroppedError) {
+    console.error('Deleted by another client before the write');
+  } else {
+    throw error;
+  }
+}
+```
+
 **An answer that is not one** (REST backend): every method that returns what
 the server answered reads each field it returns (every field its return type
 declares required, nested ones included) with the type it has on the wire.

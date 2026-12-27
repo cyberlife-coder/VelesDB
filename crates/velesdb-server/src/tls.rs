@@ -31,7 +31,10 @@ fn load_private_key(key_path: &str) -> anyhow::Result<rustls::pki_types::Private
 
 /// Load TLS configuration from PEM certificate and private key files.
 ///
-/// Returns a [`TlsAcceptor`] ready for use with `tokio` TCP streams.
+/// Returns a [`TlsAcceptor`] ready for use with `tokio` TCP streams. The
+/// cryptography is `ring`'s, named here: `ServerConfig::builder()` takes the
+/// process's default, and panics when the features of the build link two
+/// providers and nobody installed one.
 ///
 /// # Errors
 ///
@@ -41,7 +44,9 @@ pub fn load_tls_config(cert_path: &str, key_path: &str) -> anyhow::Result<TlsAcc
     let certs = load_certs(cert_path)?;
     let key = load_private_key(key_path)?;
 
-    let config = TlsServerConfig::builder()
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = TlsServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| anyhow::anyhow!("invalid TLS configuration: {e}"))?;

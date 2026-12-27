@@ -4069,6 +4069,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`velesdb-server` starts with a certificate** (HTTPS, 2026-12-27). Before:
+  with `--tls-cert` and `--tls-key` the 8.2.0 server stopped at start-up,
+  "Could not automatically determine the process-level CryptoProvider": two
+  cryptography libraries were linked, `ring` and `aws-lc-rs`, and none was
+  named. Now: the server names `ring`. No certificate or option changes.
+- **The binaries link one cryptography library, `ring`** (2026-12-27).
+  Before: the update check and `velesdb agent` had `aws-lc-rs` for theirs, and
+  the rate limiter brought a gRPC stack the server does not use. Now: both
+  use `ring`, over HTTP/1.1, and the gRPC stack is gone.
 - **A `POST /collections` with advanced settings touches no other collection**
   (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
   and `async_index_builder` were stored in a second step, which looked the
@@ -4142,9 +4151,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapped file: the delete failed, with part of the files gone. After: where
   the collection's directory cannot be renamed, the delete is committed by
   renaming its `config.json` to `.velesdb-deleted` in it, and the files are
-  removed once the database has closed them. A file another handle keeps
-  open — a variable that holds the collection, a query in progress, a
-  stream's batch being written — stays, under a directory that is no collection, 8.2.0
+  removed once the database has closed them. A file Windows keeps because
+  another handle has it open or mapped — a variable that holds the
+  collection, a query in progress, a stream's batch being written, another
+  program — stays, under a directory that is no collection, 8.2.0
   included: the next create of the name removes it, or is refused with
   `VELES-039` (REST 409), which gives the I/O error of the removal and what
   makes one fail, and the next open of the database removes it. When neither rename is possible the delete fails, and

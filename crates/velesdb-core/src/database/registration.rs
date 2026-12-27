@@ -120,6 +120,8 @@ pub(super) struct Reservation<'a> {
 /// directory in it — the claim goes with the directory onto the name.
 struct Staged<'a> {
     staging: PathBuf,
+    /// The collection's directory in `staging`.
+    built_in: PathBuf,
     claim: DirClaim<'a>,
 }
 
@@ -153,17 +155,19 @@ impl<'a> Reservation<'a> {
     pub(super) fn directory(&mut self) -> Result<PathBuf> {
         let name = self.name();
         let staging = super::dir_moves::make_staging(&self.db.data_dir)?;
-        let path = staging.join(name);
-        match self.db.open_dirs.make_and_claim(name, &path) {
-            Ok(claim) => self.staged = Some(Staged { staging, claim }),
-            Err(e) => {
-                super::dir_moves::remove_or_log(&staging);
-                return Err(e.into());
-            }
-        }
+        let made = Database::dir_in(&staging, name).and_then(|built_in| {
+            let claim = self.db.open_dirs.make_and_claim(name, &built_in)?;
+            Ok((built_in, claim))
+        });
+        let (built_in, claim) = made.inspect_err(|_| super::dir_moves::remove_or_log(&staging))?;
+        self.staged = Some(Staged {
+            staging,
+            built_in: built_in.clone(),
+            claim,
+        });
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::DirectoryMade);
-        Ok(path)
+        Ok(built_in)
     }
 
     /// Puts the collection `built` in the staging directory onto the name,
@@ -189,12 +193,16 @@ impl<'a> Reservation<'a> {
     fn publish<C: Kind>(&mut self, built: C) -> Result<(C, DirClaim<'a>)> {
         let (db, name) = (self.db, self.name());
         let target = db.collection_dir(name)?;
-        let Some(Staged { staging, mut claim }) = self.staged.take() else {
+        let Some(Staged {
+            staging,
+            built_in,
+            mut claim,
+        }) = self.staged.take()
+        else {
             return Err(Error::Internal(format!(
                 "the create of '{name}' published before it made its directory"
             )));
         };
-        let built_in = staging.join(name);
         drop(built);
         crate::index::wal_appender::forget_dir(&built_in);
         // A handle may be kept on a collection that was there, in a directory
@@ -253,10 +261,15 @@ fn rename_onto(
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        if let Some(Staged { staging, claim }) = self.staged.take() {
+        if let Some(Staged {
+            staging,
+            built_in,
+            claim,
+        }) = self.staged.take()
+        {
             // Under the claim: no other name claims it meanwhile. What the
             // create opened in it is let go first.
-            crate::index::wal_appender::forget_dir(&staging.join(self.name()));
+            crate::index::wal_appender::forget_dir(&built_in);
             super::dir_moves::remove_or_log(&staging);
             drop(claim);
         }

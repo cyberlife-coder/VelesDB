@@ -247,3 +247,11 @@ fn test_heartbeat_repeats_with_one_payload_and_sleeps_between_pings() {
 fn test_heartbeat_interval_is_24_hours() {
     assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(86_400));
 }
+
+/// The client is built in a program that chose no cryptography, and chooses
+/// none for it.
+#[test]
+fn test_client_needs_no_process_wide_crypto_provider() {
+    super::http_client().expect("a client");
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+}

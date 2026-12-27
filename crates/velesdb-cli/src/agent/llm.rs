@@ -61,14 +61,22 @@ pub fn backend(endpoint: &LlmEndpoint) -> Result<Backend, String> {
     }
 }
 
+/// A client that gives up after `timeout`; `http://` or `https://`, by the
+/// URL. `ring` becomes the program's cryptography, unless it has one: the
+/// client is built with none of its own.
+fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("{e}"))
+}
+
 /// `GET {probe}` with the 400 ms budget; any failure is the cause string.
 fn probe_tags(probe: &str) -> Result<serde_json::Value, String> {
     let rt = runtime().ok_or_else(|| "agent runtime unavailable".to_string())?;
     rt.block_on(async move {
-        let resp = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(400))
-            .build()
-            .map_err(|e| format!("{e}"))?
+        let resp = http_client(std::time::Duration::from_millis(400))?
             .get(probe)
             .send()
             .await
@@ -182,11 +190,7 @@ fn step(b: &Backend, system: &str, transcript: &str) -> Result<String, String> {
     let url = format!("{}/api/generate", b.url);
     let rt = runtime().ok_or_else(|| "agent runtime unavailable".to_string())?;
     rt.block_on(async move {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(|e| format!("{e}"))?;
-        let resp = client
+        let resp = http_client(std::time::Duration::from_secs(60))?
             .post(&url)
             .json(&body)
             .send()

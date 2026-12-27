@@ -142,7 +142,10 @@ rustls = { version = "0.23.27", optional = true, default-features = false, featu
     "std",
     "tls12",
 ] }
-tokio-rustls = { version = "0.26", optional = true }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = [
+    "logging",
+    "tls12",
+] }
 rustls-pemfile = { version = "2", optional = true }
 # Manual TLS accept loop: `axum::serve` has no listener abstraction for a
 # pre-handshake `TlsAcceptor`, so an accepted TLS connection is served
@@ -166,8 +169,8 @@ optional = true
 [target.'cfg(unix)'.dependencies.libc]
 # O_NOFOLLOW for `mutation::atomic_file::open_regular_file`, so the symlink
 # check and the open of a state/journal file cannot be raced apart (#2404).
-# Pinned to the same floor as velesdb-core's own libc dependency: two
-# different floors for one package fail cargo's minimal-versions build.
+# The floor velesdb-core 8.2.0 asks for: two different floors for one package
+# fail cargo's minimal-versions build.
 version = "0.2.186"
 optional = true
 

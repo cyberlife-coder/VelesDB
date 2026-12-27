@@ -37,9 +37,9 @@ MIB = 1024 * 1024
 #: Mirrors `BINARIES` in the guard. Duplicated on purpose: a test that imports
 #: the ceilings it checks cannot notice one being raised.
 CEILINGS = {
-    "velesdb-server": int(15 * MIB),
-    "velesdb": int(12.75 * MIB),
-    "velesdb-migrate": int(10.25 * MIB),
+    "velesdb-server": int(14 * MIB),
+    "velesdb": int(11.5 * MIB),
+    "velesdb-migrate": int(7.75 * MIB),
 }
 
 REFUSED, ACCEPTED = 1, 0
@@ -87,16 +87,13 @@ class BinarySizeGateTests(unittest.TestCase):
         self.assertIn("FAILED", result.stdout)
         self.assertIn("velesdb-server", result.stdout)
 
-    def test_what_6_0_0_actually_measures_is_accepted(self) -> None:
-        """The release's own bytes, so a ceiling cannot drift under the build.
+    def test_what_was_measured_is_accepted(self) -> None:
+        """The bytes of a release build of 2026-12-27, x86_64-unknown-linux-gnu.
 
-        These are the sizes `cargo build --release` produced for 6.0.0 on
-        x86_64-unknown-linux-gnu. If a future edit lowers a ceiling below what
-        the project ships, this fails before CI spends 3 minutes building to
-        find out.
+        A ceiling put below them fails here, before CI builds to find out.
         """
         result = self.run_guard(
-            {"velesdb-server": 14345984, "velesdb": 11579160, "velesdb-migrate": 9037128}
+            {"velesdb-server": 13710136, "velesdb": 11251264, "velesdb-migrate": 7419376}
         )
         self.assertEqual(result.returncode, ACCEPTED, result.stdout + result.stderr)
 
