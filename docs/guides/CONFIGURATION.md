@@ -74,12 +74,13 @@ To point at a file anywhere else, pass it explicitly:
 > `VELES-027`, naming the ceiling, as is a statement without `LIMIT` that
 > would return more rows; nothing is cut. A collection opened without a
 > `Database` has no such ceiling.
-> Everything else
-> below is parsed and validated but **not** wired:
-> `search.query_timeout_ms`, `[quantization]`, `hnsw.max_layers` and
-> `storage.storage_mode` — each still pending its own decision. Setting any of
-> these away from its default logs a warning at load, naming exactly what is
-> inert. Query-time overrides (`WITH (ef_search = N)`) are a separate,
+> `search.query_timeout_ms` is the time a `VelesQL` query may take, read when
+> the database is opened; `0` sets no limit, and `WITH (timeout_ms = N)` can
+> only shorten it.
+> `[quantization]`, `hnsw.max_layers` and `storage.storage_mode` are parsed
+> and validated but **not** wired, each still pending its own decision. Setting
+> any of these away from its default logs a warning at load, naming exactly
+> what is inert. Query-time overrides (`WITH (ef_search = N)`) are a separate,
 > working mechanism, as are per-collection creation options.
 >
 > **Removed in 7.0.0.** One table and three `[storage]` fields that 6.x
@@ -577,7 +578,7 @@ it (see the note under "What the engine actually applies", #2303).
 | `default_mode` | string | `"balanced"` | Default search mode |
 | `ef_search` | int? | `null` | ef_search override (if null, uses mode value) |
 | `max_results` | int | `1000` | Most rows one request returns (1–10000); a request above it is refused |
-| `query_timeout_ms` | int | `30000` | Timeout in ms |
+| `query_timeout_ms` | int | `30000` | Most time one `VelesQL` query may take, in ms (`0`: no limit) |
 
 ### Section [hnsw]
 
