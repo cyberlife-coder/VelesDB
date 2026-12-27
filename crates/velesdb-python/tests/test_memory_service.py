@@ -179,9 +179,7 @@ def test_open_with_ollama_emits_no_degraded_hash_notice(tmp_path, monkeypatch):
     thread.start()
     try:
         host, port = server.server_address
-        # The constructor's blocking Ollama probe currently holds the PyO3 GIL.
-        # Use a child so this process's Python server thread can answer it, and
-        # so the binding's exact stderr stays isolated for the assertion.
+        # A child, so that the binding's stderr is alone in the assertion.
         script = f"""
 from velesdb import MemoryService
 
@@ -204,6 +202,27 @@ raise SystemExit(0 if memory.memory_status()["embedder"]["semantic"] else 1)
         )
         assert child.returncode == 0, child.stderr
         assert "NOT semantic" not in child.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_other_threads_run_while_a_remote_embedder_is_asked(tmp_path):
+    """The model server is a thread of this very process: it answers only if
+    the constructor gives the interpreter back while it waits."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _EmbeddingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        memory = MemoryService(
+            str(tmp_path / "store"),
+            embedder="ollama",
+            ollama_url=f"http://{host}:{port}",
+            ollama_model="model",
+        )
+        assert memory.memory_status()["embedder"]["semantic"]
     finally:
         server.shutdown()
         server.server_close()

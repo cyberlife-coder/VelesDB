@@ -120,8 +120,9 @@ impl PyMemoryService {
     ) -> PyResult<Self> {
         let quality =
             velesdb_memory::resolve_search_quality(search_quality).map_err(setting_error)?;
+        // A remote embedder is asked for its dimension over HTTP.
         let (emb, embedder_model, embedder_semantic) =
-            build_embedder(embedder, ollama_url, ollama_model)?;
+            py.detach(|| build_embedder(embedder, ollama_url, ollama_model))?;
         let embedder_dimension = emb.dimension();
         // The open reads the store, and waits for its lock when another holds it.
         let svc = py
