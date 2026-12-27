@@ -139,12 +139,43 @@ impl ParsedStatement {
         self.inner.is_ddl_query()
     }
 
-    /// Check if this is a DML statement (INSERT/UPDATE/DELETE).
+    /// Check if this is a DML statement that writes (INSERT, UPSERT,
+    /// UPDATE, DELETE, INSERT/DELETE EDGE, INSERT NODE).
+    ///
+    /// ``SELECT EDGES`` reads, so it is not one.
     ///
     /// Returns:
-    ///     bool: True if this is a DML statement
+    ///     bool: True if this is a DML statement that writes
     fn is_dml(&self) -> bool {
-        self.inner.is_dml_query()
+        self.inner.is_dml_write()
+    }
+
+    /// Check if this is a ``SELECT EDGES`` statement: a read of a graph's
+    /// edges, which ``is_dml()`` is false for.
+    ///
+    /// Returns:
+    ///     bool: True if this is a ``SELECT EDGES`` statement
+    fn is_select_edges(&self) -> bool {
+        self.inner.is_select_edges_query()
+    }
+
+    /// Every collection this statement reads rows from, in order of first
+    /// appearance, each once: the ``FROM`` of the statement and of every
+    /// ``UNION`` / ``INTERSECT`` / ``EXCEPT`` operand, each ``JOIN``'s table,
+    /// every scalar subquery's ``FROM`` in any clause, every MATCH node's
+    /// ``@collection``, the collection of ``SELECT EDGES``, and what an
+    /// ``EXPLAIN`` carries. Walked on the engine's own parse, so a keyword
+    /// glued to the next word (``SELECTid``, ``UNIONSELECT``) is read as the
+    /// engine reads it. A MATCH statement names no collection of its own
+    /// (it walks the one it runs on), and ``SHOW COLLECTIONS`` reads none;
+    /// ``DESCRIBE`` reads the one it describes. ``UPDATE``, ``DELETE`` and
+    /// ``DELETE EDGE`` select what they write, so their target is read;
+    /// ``INSERT``, ``UPSERT`` and ``TRUNCATE`` select nothing.
+    ///
+    /// Returns:
+    ///     list[str]: The collection names
+    fn read_collections(&self) -> Vec<String> {
+        self.inner.read_collections()
     }
 
     /// Check if this is a DELETE statement.
@@ -286,6 +317,21 @@ impl ParsedStatement {
     ///     bool: True if GROUP BY clause is present
     fn has_group_by(&self) -> bool {
         self.inner.select.group_by.is_some()
+    }
+
+    /// Check if this statement is an aggregation: aggregate functions
+    /// (``COUNT``, ``SUM``, ``AVG``, ``MIN``, ``MAX``) or a ``GROUP BY``, but
+    /// not a vector ``GROUP BY`` (``GROUP BY`` over a ``NEAR`` search, which
+    /// groups search hits). The engine's own verdict (core's
+    /// ``Query::is_aggregation``): ``Database.execute_query`` refuses such a
+    /// statement and every surface routes it to the aggregate engine by it.
+    /// A column merely named ``count`` is no aggregate, and a MATCH or an
+    /// aggregate inside a subquery only makes no aggregation.
+    ///
+    /// Returns:
+    ///     bool: True if the statement is an aggregation
+    fn is_aggregation(&self) -> bool {
+        self.inner.is_aggregation()
     }
 
     /// Check if the query has a HAVING clause.

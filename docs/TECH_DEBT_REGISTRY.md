@@ -341,4 +341,87 @@ test that runs where a device is available.
 production configuration for `ORDER BY similarity()` pagination.
 
 ---
+
+## A write spans several logs, with no commit record across them
+
+**Finding.** A write appends to `vectors.wal`, then `payloads.log`, then the
+logs of the indexes its points touch (`sparse[-name].wal`, `bm25.wal`). Each
+append is whole or taken back in its own file. A process stopped between two
+of them leaves the first for the next open, for a write no caller was told
+had succeeded: a row's new vector beside its old payload, or a row without
+the sparse vectors it came with, which nothing on disk tells from a row that
+has none.
+
+**Mitigation in place.** An acknowledged write is in every log, and a write
+that is refused while the process runs is taken back from each
+(`write_rows_whole` in `collection/core/row_undo.rs`,
+`BatchAppends::all_or_none`). A crash between two appends, or a take-back the
+disk refuses, is the only case left, and is documented in
+[`CONCURRENCY_MODEL.md`](CONCURRENCY_MODEL.md) and
+[`STORAGE_FORMAT.md`](STORAGE_FORMAT.md).
+
+**Remediation.** One commit record per write — its number, and the length of
+each log behind it — written last, which the open cuts every log back to. It
+is a change of the on-disk format, and of the count of `fsync`s of a write:
+decide it with the next format version, not in a fix.
+
+**Status: OPEN.**
+
+---
+
+## Two owners of "append, or take it back"
+
+**Finding.** `AppendLog` (`storage/append_log.rs`) appends to `vectors.wal`
+and `payloads.log`, and `WalTail` (`index/wal_framing.rs`) to the index logs.
+Both read where an append starts, cut the file back when it fails, and refuse
+the next append until a cut that failed is done. The rule is written twice,
+and a fix of one has to be looked for in the other.
+
+**Mitigation in place.** Each has its fault tests
+(`storage/append_log_tests.rs`, `collection/core/wal_fault_tests.rs`), and
+one power-cut recording follows both (`storage/power_cut_hooks.rs`).
+
+**Remediation.** One owner of the file's tail — its length, its cut, its
+unsettled state, its directory sync — under both, which keep only their
+framing. A move of 250 to 300 lines with no change of behaviour, in a change
+of its own.
+
+**Status: OPEN.**
+
+---
 Last updated: 2026-07-25 · Applies to: velesdb-core 8.2.0
+
+---
+
+## MATCH `vector NEAR` — ranked scan, not served by the vector index
+
+**Audit finding**: H7 of the code-contract audit and its round-2 review item
+r1-2 (internal reports, not kept in this repository).
+
+**Summary**: `MATCH (d:Doc) WHERE vector NEAR $q RETURN d LIMIT k` ranks the
+nodes the pattern matches by scoring **every** one of them against `$q`
+(`Collection::match_rows_ranked`, `match_exec/near.rs`; the WASM walk does
+the same). The HNSW index is not consulted, so the cost follows the pattern's
+match count rather than `k`.
+
+**Why this shape exists**: before the audit fix the predicate read TRUE and
+the query returned unranked rows; making it rank, with the walk the
+`similarity()`-scored MATCH already used, closed the silent no-op without a
+second execution path. Serving it from the index needs a filtered top-k
+search whose filter is the pattern (label, inline properties, the rest of
+the `WHERE`) and a fallback when the filter is selective enough that the
+index returns fewer than `k` matching nodes.
+
+**Mitigation in place**: the walk is bounded by the `max_cardinality`
+guard-rail and refuses the first row past it with `VELES-027`
+(`Cardinality exceeded`) instead of ranking a truncated set; the
+specification, the multi-model guide and the CHANGELOG state that the
+predicate is a scan and point large collections at
+`SELECT ... WHERE vector NEAR $q`.
+
+**Remediation plan**: add an index-served strategy to the MATCH planner for
+the one-node `NEAR` shape — seed from the index nearest-first and grow the
+seed set until `LIMIT` rows pass the pattern and the `WHERE`, as the
+`VectorFirst` strategy does for a `similarity()` threshold — keeping the scan
+as the fallback; the conformance cases (`match_near_cases`) fix the rows both
+paths must return.

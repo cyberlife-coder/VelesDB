@@ -234,8 +234,6 @@ impl Collection {
     /// `Error::SearchNotSupported`, then the dimension) and reads the
     /// configured distance metric in a single lock scope.
     ///
-    /// Factored from `search_with_ef` / `search_with_quality` /
-    /// `search_at_quality` for #452.
     /// `#[inline]` preserves pre-refactor inlining (Phase 3.2 learning).
     #[inline]
     pub(super) fn validate_query_and_read_metric(&self, query: &[f32]) -> Result<DistanceMetric> {
@@ -304,16 +302,8 @@ impl Collection {
         k: usize,
         ef_search: usize,
     ) -> Result<Vec<SearchResult>> {
-        let metric = self.validate_query_and_read_metric(query)?;
-
-        // Convert ef_search to a value-preserving SearchQuality.
         let quality = super::vector_filter::ef_to_quality(ef_search);
-
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
-            self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                self.storage.index.search_with_quality(query, n, quality)
-            })
-        })
+        self.search_with_quality(query, k, quality)
     }
 
     /// Rejects a Perfect (brute-force) search on a collection larger than the
@@ -363,28 +353,31 @@ impl Collection {
         k: usize,
         quality: crate::SearchQuality,
     ) -> Result<Vec<SearchResult>> {
-        self.search_at_quality(query, k, quality, None)
+        let opts = crate::collection::search::query::QuerySearchOptions {
+            quality: Some(quality),
+            ..Default::default()
+        };
+        self.nearest_by_read(query, k, self.index_read(&opts)?)
     }
 
-    /// The search at `quality` a `rerank` option asks the index for
-    /// (`HnswIndex::search_as`): the graph's scores under `Some(false)`, a
-    /// wider candidate pool scored on its stored vectors under `Some(true)`.
-    fn search_at_quality<T: LiveHit>(
+    /// The `k` nearest live rows of the whole collection, the index asked as
+    /// `read` says, every row scored as that read scores it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query vector dimension doesn't match the collection.
+    pub(super) fn nearest_by_read<T: LiveHit>(
         &self,
         query: &[f32],
         k: usize,
-        quality: crate::SearchQuality,
-        rerank: Option<bool>,
+        read: super::index_read::IndexRead,
     ) -> Result<Vec<T>> {
         let metric = self.validate_query_and_read_metric(query)?;
-        self.enforce_perfect_mode_limit(quality)?;
-
         let index = &self.storage.index;
-        let scorer = index.full_depth_row_scores(quality, rerank);
-        let want = Nearest::rows(query, metric, k).scored_by(scorer);
+        let want = Nearest::rows(query, metric, k).scored_by(read.row_scores(index, false));
         self.nearest_live(&want, |asked| {
             self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                index.search_as(query, n, quality, rerank)
+                read.nearest(index, query, n, None)
             })
         })
     }
@@ -422,13 +415,10 @@ impl Collection {
             return self.search_default(query, k, opts.vector_score_source);
         }
 
-        let quality = opts.resolved_quality(self.runtime_search_quality());
-
-        // Parity item E: gate Perfect-mode over-cap once here, covering the
-        // forced-rerank / no-rerank branches that bypass `search_with_quality`.
-        self.enforce_perfect_mode_limit(quality)?;
-
-        self.search_at_quality(query, k, quality, opts.force_rerank)
+        // One read for every dense stream (`index_read.rs`): the quality the
+        // options resolve to, Perfect-mode gated over its cap, scored as
+        // `rerank` says.
+        self.nearest_by_read(query, k, self.index_read(opts)?)
     }
 
     /// Performs fast vector similarity search returning only IDs and scores.

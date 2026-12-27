@@ -147,9 +147,10 @@ fn an_anchored_hybrid_fuses_only_its_anchors() {
         depth: 2,
         filter: None,
         anchors: Some(&anchors),
+        opts: &crate::collection::search::query::QuerySearchOptions::default(),
     };
     let hits = collection
-        .hybrid_by_clause(&query, 2, None)
+        .hybrid_by_clause(&query, 2)
         .expect("test: anchored hybrid");
 
     let mut found = ids(&hits);

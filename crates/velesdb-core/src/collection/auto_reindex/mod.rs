@@ -125,9 +125,11 @@ impl AutoReindexManager {
         *self.event_callback.write() = Some(Arc::new(callback));
     }
 
-    /// Emits an event to the registered callback
+    /// Emits an event to the registered callback, which runs with no lock
+    /// of the manager held: it may register another
     fn emit_event(&self, event: ReindexEvent) {
-        if let Some(ref callback) = *self.event_callback.read() {
+        let callback = self.event_callback.read().clone();
+        if let Some(callback) = callback {
             callback(event);
         }
     }

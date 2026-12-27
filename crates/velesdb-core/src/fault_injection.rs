@@ -25,8 +25,8 @@
 //! // test cases.
 //! {
 //!     let _guard = SaveConfigFaultGuard::activate(0);
-//!     // Exercise the rollback path of apply_advanced_config,
-//!     // upsert_points, or any other caller of save_config().
+//!     // Exercise a create, apply_advanced_config, or any other
+//!     // caller of save_config().
 //! }
 //! // Guard dropped → normal operation resumes.
 //! ```
@@ -63,14 +63,9 @@ pub(crate) static SAVE_CONFIG_FAIL_AT: AtomicUsize = AtomicUsize::new(SAVE_CONFI
 /// synthetic `Error::Io(PermissionDenied)` instead of touching the
 /// file system. All preceding and following calls succeed normally.
 ///
-/// The "fail after N" semantics are what makes this guard useful for
-/// Phase-2 rollback tests: when a REST handler first creates a
-/// collection (Phase 1) and then applies advanced config (Phase 2),
-/// the test needs Phase 1's `save_config()` calls to succeed and only
-/// Phase 2's to fail. Activate the guard with
-/// `fail_at = <count of Phase 1 calls>` — Phase 1 then completes
-/// normally, Phase 2 immediately hits the injected failure, and the
-/// rollback logic can be exercised end-to-end.
+/// An operation that saves the config several times can thus be failed at
+/// each save in turn: count its calls first, then activate the guard with
+/// every index below that count.
 ///
 /// Dropping the guard resets both the threshold and the counter, so
 /// tests that construct a guard inside a scope can never leak state

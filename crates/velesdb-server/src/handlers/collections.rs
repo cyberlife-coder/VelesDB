@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::types::{CollectionResponse, CreateCollectionRequest, ErrorResponse};
 use crate::AppState;
 use velesdb_core::HnswOverrides;
-use velesdb_core::{DistanceMetric, StorageMode};
+use velesdb_core::{DistanceMetric, StorageMode, VectorSettings};
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
@@ -39,8 +39,9 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     tag = "collections",
     request_body = CreateCollectionRequest,
     responses(
-        (status = 201, description = "Collection created", body = Object),
+        (status = 201, description = "Collection created, whole — built in a staging directory of the data directory, then renamed onto its name", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 409, description = "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory). Also while a handle kept on a deleted collection of that name has its files open, which Windows then does not remove (`VELES-039`): create again once it is dropped", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -101,17 +102,24 @@ const fn hnsw_overrides(req: &CreateCollectionRequest) -> HnswOverrides {
     }
 }
 
-/// Create a vector collection, requiring a dimension in the request.
-///
-/// Applies advanced configuration overrides (pq_rescore_oversampling,
-/// deferred_indexing, async_index_builder) in a second pass via
-/// `VectorCollection::apply_advanced_config` once the base collection
-/// has been registered. This two-step approach keeps the core
-/// `Database::create_vector_collection_*` API stable while still
-/// honouring the full PROP-CONFIG-ADVANCED field set on the REST
-/// surface. All three take effect at once: the collection is new, so it
-/// runs no deferred indexer or async index builder that the second step
-/// would have to replace (`VectorCollection::pending_reopen` stays empty).
+/// The settings of a vector collection the request gives: they are part of
+/// its creation.
+fn vector_settings(req: &CreateCollectionRequest) -> VectorSettings {
+    let mut settings = VectorSettings::default();
+    settings.hnsw = hnsw_overrides(req);
+    settings.pq_rescore_oversampling = req.pq_rescore_oversampling;
+    settings
+        .deferred_indexing
+        .clone_from(&req.deferred_indexing);
+    settings
+        .async_index_builder
+        .clone_from(&req.async_index_builder);
+    settings
+}
+
+/// Create a vector collection, requiring a dimension in the request. Core
+/// resolves every HNSW field the request leaves unset and refuses an
+/// out-of-range one before anything is created on disk.
 #[allow(clippy::result_large_err)]
 fn create_vector_collection(
     state: &AppState,
@@ -125,169 +133,13 @@ fn create_vector_collection(
             "dimension is required for vector collections".to_string(),
         )
     })?;
-
-    // Parse the advanced override fields up-front so a malformed JSON
-    // payload fails the request before any collection is created on
-    // disk. This avoids the half-initialised state where the base
-    // collection exists but the advanced fields are missing.
-    let advanced = parse_advanced_config(req)?;
-
-    // Phase 1: create the base collection. Core resolves every HNSW field
-    // the request leaves unset and refuses an out-of-range one (e.g.
-    // `hnsw_alpha < 1.0`) before anything is created on disk.
-    let base_result = state.db.create_vector_collection_with_overrides(
+    Ok(state.db.create_vector_collection_with_settings(
         &req.name,
         dimension,
         metric,
         storage_mode,
-        hnsw_overrides(req),
-        None,
-    );
-    if let Err(e) = base_result {
-        return Ok(Err(e));
-    }
-
-    // Phase 2: persist advanced overrides if any were requested.
-    if advanced.has_any() {
-        return Ok(apply_advanced_with_rollback(state, &req.name, advanced));
-    }
-
-    Ok(Ok(()))
-}
-
-/// Applies advanced config overrides with rollback on failure.
-///
-/// If `apply_advanced_config` fails, deletes the collection to avoid
-/// orphaned half-initialised state, and logs diagnostics for operators.
-fn apply_advanced_with_rollback(
-    state: &AppState,
-    name: &str,
-    advanced: AdvancedCreateOverrides,
-) -> velesdb_core::error::Result<()> {
-    let Some(coll) = state.db.get_vector_collection(name) else {
-        return Err(velesdb_core::error::Error::CollectionNotFound(
-            name.to_string(),
-        ));
-    };
-    if let Err(phase_two_err) = coll.apply_advanced_config(
-        advanced.pq_rescore_oversampling,
-        advanced.deferred_indexing,
-        advanced.async_index_builder,
-    ) {
-        drop(coll);
-        let rollback_outcome = state.db.delete_collection(name);
-        if let Err(ref rollback_err) = rollback_outcome {
-            tracing::warn!(
-                collection = %name,
-                rollback_error = %rollback_err,
-                phase_two_error = %phase_two_err,
-                "failed to roll back collection after apply_advanced_config error"
-            );
-        }
-        log_rollback_invariant(state, name, &rollback_outcome, &phase_two_err);
-        return Err(phase_two_err);
-    }
-    Ok(())
-}
-
-/// Logs a critical diagnostic if a collection survives rollback.
-fn log_rollback_invariant(
-    state: &AppState,
-    name: &str,
-    rollback_outcome: &velesdb_core::error::Result<()>,
-    phase_two_err: &velesdb_core::error::Error,
-) {
-    if state.db.get_any_collection(name).is_some() {
-        tracing::error!(
-            collection = %name,
-            rollback_outcome = ?rollback_outcome,
-            phase_two_error = %phase_two_err,
-            "post-rollback invariant violated: collection still present in \
-             registry after delete_collection was attempted. Manual \
-             reconciliation required — client retries will fail with \
-             CollectionExists until the orphaned collection is cleaned up."
-        );
-    }
-}
-
-/// Parsed advanced override fields for the create-collection pipeline.
-///
-/// The outer `Option` signals whether the field was present in the
-/// request body; the inner `Option` carries the value the caller
-/// wanted to persist (including explicit `null` → `Some(None)`).
-/// A local clippy allow is applied because the three-state semantics
-/// are the intended contract here.
-#[allow(clippy::option_option)]
-#[derive(Default)]
-struct AdvancedCreateOverrides {
-    pq_rescore_oversampling: Option<Option<u32>>,
-    deferred_indexing: Option<Option<velesdb_core::collection::streaming::DeferredIndexerConfig>>,
-    async_index_builder:
-        Option<Option<velesdb_core::collection::streaming::AsyncIndexBuilderConfig>>,
-}
-
-impl AdvancedCreateOverrides {
-    fn has_any(&self) -> bool {
-        self.pq_rescore_oversampling.is_some()
-            || self.deferred_indexing.is_some()
-            || self.async_index_builder.is_some()
-    }
-}
-
-/// Parses the advanced override JSON fields on `CreateCollectionRequest`
-/// into typed `CollectionConfig` fragments. A malformed JSON payload
-/// becomes a 400 response.
-#[allow(clippy::result_large_err)]
-fn parse_advanced_config(
-    req: &CreateCollectionRequest,
-) -> Result<AdvancedCreateOverrides, axum::response::Response> {
-    let mut overrides = AdvancedCreateOverrides {
-        pq_rescore_oversampling: req.pq_rescore_oversampling.map(Some),
-        ..Default::default()
-    };
-
-    if let Some(ref value) = req.deferred_indexing {
-        let parsed: velesdb_core::collection::streaming::DeferredIndexerConfig =
-            serde_json::from_value(value.clone()).map_err(|e| {
-                error_response(
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid 'deferred_indexing' configuration: {e}"),
-                )
-            })?;
-        overrides.deferred_indexing = Some(Some(parsed));
-    }
-
-    if let Some(ref value) = req.async_index_builder {
-        let parsed: velesdb_core::collection::streaming::AsyncIndexBuilderConfig =
-            serde_json::from_value(value.clone()).map_err(|e| {
-                error_response(
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid 'async_index_builder' configuration: {e}"),
-                )
-            })?;
-        overrides.async_index_builder = Some(Some(parsed));
-    }
-
-    Ok(overrides)
-}
-
-/// Parses the optional `graph_schema` JSON field on
-/// `CreateCollectionRequest` into a typed `GraphSchema`. When the field
-/// is absent the schemaless default is returned, preserving backward
-/// compatibility with callers that relied on the previous behaviour.
-#[allow(clippy::result_large_err)]
-fn parse_graph_schema(
-    req: &CreateCollectionRequest,
-) -> Result<velesdb_core::GraphSchema, axum::response::Response> {
-    match req.graph_schema.as_ref() {
-        Some(value) => serde_json::from_value(value.clone()).map_err(|e| {
-            error_response(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid 'graph_schema' payload: {e}"),
-            )
-        }),
-        None => Ok(velesdb_core::GraphSchema::schemaless()),
-    }
+        vector_settings(req),
+    ))
 }
 
 /// Dispatch collection creation based on `collection_type`.
@@ -303,7 +155,10 @@ fn dispatch_create(
             Ok(state.db.create_metadata_collection(&req.name))
         }
         "graph" | "knowledge_graph" | "kg" => {
-            let schema = parse_graph_schema(req)?;
+            let schema = req
+                .graph_schema
+                .clone()
+                .unwrap_or_else(velesdb_core::GraphSchema::schemaless);
             // `dimension` gives the nodes embeddings, indexed and searched
             // with `metric`; without it the graph has none, and `metric`
             // has nothing to apply to.
@@ -488,8 +343,10 @@ fn sanity_hints(
         ("name" = String, Path, description = "Collection name")
     ),
     responses(
-        (status = 200, description = "Collection deleted", body = Object),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 200, description = "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
+        (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
     )
 )]
 pub async fn delete_collection(
@@ -559,6 +416,7 @@ pub async fn is_empty(
     responses(
         (status = 200, description = "Flushed successfully", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Flush failed", body = ErrorResponse)
     )
 )]

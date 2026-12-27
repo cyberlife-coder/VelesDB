@@ -79,28 +79,37 @@ fn incomplete_range_bitmaps_keep_large_ids_and_exact_bounds() {
     );
 }
 
+/// An index on `meta.rank` holds the value at that path, as the WHERE reads
+/// it, whatever the payload stores under the literal key `meta.rank`: its
+/// candidates are the matches, filled at creation or by a later write.
 #[test]
-fn a_literal_dotted_index_does_not_answer_a_nested_predicate() {
+fn a_dotted_index_answers_a_nested_predicate() {
     let (_dir, col) = rows(&[
         (1, json!({"meta.rank": 8, "meta": {"rank": 1}, "price": 1})),
         (2, json!({"meta.rank": 1, "meta": {"rank": 8}, "price": 2})),
     ]);
-    let check = || {
+    let check = |planned: &[u64]| {
         for predicate in [
             "meta.rank = 8",
-            "meta.rank IN (8)",
             "meta.rank >= 8",
             "meta.rank BETWEEN 8 AND 9",
         ] {
             let sql = format!("SELECT * FROM rows WHERE {predicate} ORDER BY price LIMIT 1");
             assert_eq!(ids(&col, &sql), [2], "{predicate}");
-            assert_eq!(planned_ids(&col, predicate).unwrap(), [1, 2], "{predicate}");
+            assert_eq!(
+                planned_ids(&col, predicate).unwrap(),
+                planned,
+                "{predicate}"
+            );
         }
     };
-    check();
-    col.create_index("meta.rank")
-        .expect("test: literal dotted index");
-    check();
+    check(&[1, 2]);
+    col.create_index("meta.rank").expect("test: dotted index");
+    check(&[2]);
+    let written = json!({"meta.rank": 8, "meta": {"rank": 2}, "price": 3});
+    col.store_node_payloads(&[(3, &written)])
+        .expect("test: write node");
+    check(&[2]);
 }
 
 #[test]

@@ -165,7 +165,7 @@ coll.stream_insert([
 
 - **Single-node only**: VelesDB runs on a single machine. There is no distributed mode, no sharding across nodes, and no replication.
 - **No high availability (HA)**: A single VelesDB instance is a single point of failure. Use application-level redundancy if needed.
-- **No ACID transactions**: Operations are durable (WAL-backed) but there is no multi-operation transaction support. Each upsert/delete is atomic individually.
+- **No ACID transactions**: Operations are durable (WAL-backed) but there is no multi-operation transaction support. An upsert that returns an error has stored nothing, one that returns success has stored its whole batch, and an acknowledged batch survives a crash whole. A batch that a crash interrupts before it is acknowledged can be found in part afterwards: some of its rows, or a row without its new vector or sparse vectors. Write it again. See [What a row write is after a crash](CONCURRENCY_MODEL.md#collection-level-lock-order).
 - **No distributed transactions**: Cross-collection operations are not transactional.
 
 ### Data size limits
@@ -236,8 +236,10 @@ VelesQL is a SQL-like query language with vector and graph extensions. It suppor
 | `ORDER BY` (columns, expressions) | Yes | Yes |
 | `LIMIT` / `OFFSET` | Yes | Yes |
 | `GROUP BY` / `HAVING` | Yes | Yes |
-| `DISTINCT` / `DISTINCT ON` | Yes | Yes |
-| `JOIN` (INNER, LEFT, CROSS) | Yes | Yes |
+| `DISTINCT` | Yes | Yes |
+| `DISTINCT ON` | No (a parse error) | No (a PostgreSQL extension) |
+| `JOIN` (INNER, LEFT, RIGHT, FULL, with `ON` or `USING`) | Yes | Yes |
+| `CROSS` / `NATURAL` / `LATERAL` / `SEMI` / `ANTI` / `ASOF` JOIN | No (a parse error at the keyword) | Partly |
 | `UNION` / `INTERSECT` / `EXCEPT` | Yes | Yes |
 | Aggregations (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) | Yes | Yes |
 | `vector NEAR $v` (similarity search) | Yes | No |
@@ -250,7 +252,7 @@ VelesQL is a SQL-like query language with vector and graph extensions. It suppor
 | CTEs | No | Yes |
 | `INSERT` / `UPDATE` | Yes | Yes |
 | `DELETE` | Yes | Yes |
-| `CREATE TABLE` / DDL | No | Yes |
+| DDL | `CREATE` / `ALTER` / `DROP COLLECTION`, `CREATE` / `DROP INDEX`; no `CREATE TABLE` | Yes |
 | Window functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK` with `OVER`, `PARTITION BY`, `ORDER BY`) | Yes (v1.13.0) | Yes |
 | Stored procedures | No | Yes |
 

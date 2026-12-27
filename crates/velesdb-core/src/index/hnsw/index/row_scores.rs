@@ -231,10 +231,6 @@ impl HnswIndex {
         self.graph_scores_may_use_device() && crate::gpu::GpuTraversalContext::global().is_some()
     }
 
-    pub(crate) fn bitmap_row_scores(&self, quality: SearchQuality) -> IndexRowScores {
-        self.row_scores(NativeSearch::Bitmap, quality, self.len())
-    }
-
     pub(crate) fn searches_arena_exhaustively(
         &self,
         quality: SearchQuality,

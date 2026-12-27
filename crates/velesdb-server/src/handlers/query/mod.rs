@@ -23,33 +23,19 @@ use velesql_helpers::{
 };
 
 /// Returns `true` when the query should bypass collection resolution and go
-/// directly through `Database::execute_query` — DDL, introspection, admin,
-/// TRAIN, or graph/edge/delete DML that resolves its own collection from the AST.
-fn requires_mutation_dispatch(parsed: &Query) -> bool {
-    parsed.is_ddl_query()
-        || parsed.is_introspection_query()
-        || parsed.is_admin_query()
-        || parsed.is_train()
-        || is_ast_routed_dml(parsed)
-}
-
-/// Returns `true` for a write that resolves its collection name from the
-/// AST rather than from the request body's `FROM` clause: `INSERT EDGE`,
-/// `DELETE`, `DELETE EDGE`, `INSERT NODE`.
+/// directly through `Database::execute_query`: a statement that is no read
+/// ([`Query::read_limit`]) — DDL, introspection, admin, TRAIN, `INSERT EDGE`,
+/// `DELETE`, `DELETE EDGE`, `INSERT NODE` — and names its collection in its
+/// own clauses.
 ///
-/// `INSERT INTO`, `UPSERT`, and `UPDATE` return result rows and must flow
-/// through the standard query path (they use `stmt.table` which maps to
-/// the SELECT `FROM`). A read by core's statement kind
-/// ([`Query::read_limit`]), `SELECT EDGES` among them, is no write: it takes
-/// the standard path, under the read ceiling.
-fn is_ast_routed_dml(parsed: &Query) -> bool {
-    parsed.read_limit().is_none()
-        && parsed.dml.as_ref().is_some_and(|dml| {
-            !matches!(
-                dml,
-                DmlStatement::Insert(_) | DmlStatement::Upsert(_) | DmlStatement::Update(_)
-            )
-        })
+/// `INSERT INTO`, `UPSERT` and `UPDATE` return result rows and flow through
+/// the standard query path, as `SELECT EDGES`, a read, does.
+fn requires_mutation_dispatch(parsed: &Query) -> bool {
+    let returns_rows = matches!(
+        parsed.dml,
+        Some(DmlStatement::Insert(_) | DmlStatement::Upsert(_) | DmlStatement::Update(_))
+    );
+    !returns_rows && parsed.read_limit().is_none()
 }
 
 /// Execute a VelesQL query.
@@ -128,8 +114,9 @@ fn dispatch_parsed_query(
         }
     };
 
-    // BUG-1 FIX: Detect aggregation queries and route to execute_aggregate
-    if parsed.select.is_aggregation_query() {
+    // Core's routing rule (`Query::is_aggregation`), which every surface
+    // shares: a MATCH, whatever its RETURN, is no aggregation here.
+    if parsed.is_aggregation() {
         return execute_aggregation_query(state, &collection_name, parsed, &params, start);
     }
 

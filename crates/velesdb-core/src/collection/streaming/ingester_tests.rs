@@ -418,3 +418,43 @@ async fn try_send_batch_partial_on_buffer_full() {
 
     ingester.shutdown().await;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The end of a stream
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A drop waits for the batch being written: here the write waits for a
+/// guard the test holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_drop_waits_for_the_batch_being_written() {
+    use std::time::Duration;
+    let (_dir, coll) = test_collection(4);
+    let ingester = StreamIngester::new(coll.clone(), StreamingConfig::new(16, 1, 60_000));
+    let (stalled_tx, stalled_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let storage = coll.storage.payload_storage.clone();
+    let holder = std::thread::spawn(move || {
+        let stalled = storage.write();
+        stalled_tx.send(()).expect("test: held");
+        let _ = release_rx.recv();
+        drop(stalled);
+    });
+    stalled_rx.recv().expect("test: held");
+    ingester.try_send(make_point(1, 4)).expect("test: queued");
+    // The batch is taken, and its write waits.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(ingester);
+        dropped_tx.send(()).expect("test: told");
+    });
+    let early = dropped_rx.recv_timeout(Duration::from_millis(300)).is_ok();
+    release_tx.send(()).expect("test: released");
+    holder.join().expect("test: holder");
+    let ended = dropped_rx.recv_timeout(Duration::from_secs(10));
+    ended.expect("test: the drop returns");
+    dropper.join().expect("test: dropper");
+
+    assert!(!early, "the drop returned with a batch half written");
+    assert!(coll.get(&[1])[0].is_some());
+}

@@ -85,15 +85,12 @@ impl Query {
     }
 
     fn read_slot(&self) -> Option<ReadSlot> {
-        let control = self.admin.is_some()
-            || self.introspection.is_some()
-            || self.ddl.is_some()
-            || self.train.is_some();
-        match (control, &self.dml, &self.match_clause) {
-            (false, Some(DmlStatement::SelectEdges(_)), _) => Some(ReadSlot::Edges),
-            (true, _, _) | (false, Some(_), _) => None,
-            (false, None, Some(_)) => Some(ReadSlot::Return),
-            (false, None, None) => Some(ReadSlot::Window),
+        if self.is_select_edges_query() {
+            Some(ReadSlot::Edges)
+        } else if self.is_match_query() {
+            Some(ReadSlot::Return)
+        } else {
+            self.is_select_query().then_some(ReadSlot::Window)
         }
     }
 

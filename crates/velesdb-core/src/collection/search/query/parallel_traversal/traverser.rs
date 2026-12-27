@@ -3,21 +3,9 @@
 //! Uses rayon to parallelize traversal from independent start nodes.
 
 use super::{ParallelConfig, TraversalResult, TraversalStats};
+use crate::collection::graph::{dfs_traverse_with, TraversalConfig};
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
-
-/// Controls whether the traversal uses BFS (FIFO) or DFS (LIFO) ordering.
-///
-/// BFS explores level-by-level (breadth-first), DFS explores depth-first.
-/// The `should_break` field controls whether we `break` (BFS) or `continue`
-/// (DFS) when hitting depth/limit bounds on a popped node.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum TraversalOrder {
-    /// Breadth-first: pop from front, break on bounds.
-    Bfs,
-    /// Depth-first: pop from back, continue on bounds.
-    Dfs,
-}
 
 /// Parallel traversal engine using rayon for start-node parallelism.
 ///
@@ -61,10 +49,18 @@ impl ParallelTraverser {
     where
         F: Fn(u64) -> Vec<(u64, u64)> + Send + Sync,
     {
-        self.run_parallel(start_nodes, &adjacency, TraversalOrder::Bfs)
+        self.run_parallel(start_nodes, |start, stats| {
+            self.bfs_single(start, &adjacency, stats)
+        })
     }
 
     /// Executes DFS from multiple start nodes in parallel.
+    ///
+    /// Each start node runs the walk of a collection's DFS
+    /// ([`dfs_traverse`](crate::collection::graph::dfs_traverse)): every node
+    /// within `max_depth` hops is reached once, at its fewest-hops depth. The
+    /// results are merged as [`Self::bfs_parallel`] merges them, the start
+    /// node included at depth 0.
     pub fn dfs_parallel<F>(
         &self,
         start_nodes: &[u64],
@@ -73,7 +69,9 @@ impl ParallelTraverser {
     where
         F: Fn(u64) -> Vec<(u64, u64)> + Send + Sync,
     {
-        self.run_parallel(start_nodes, &adjacency, TraversalOrder::Dfs)
+        self.run_parallel(start_nodes, |start, stats| {
+            self.dfs_single(start, &adjacency, stats)
+        })
     }
 
     /// Merge results from multiple traversals and deduplicate by path signature.
@@ -104,23 +102,20 @@ impl ParallelTraverser {
     fn run_parallel<F>(
         &self,
         start_nodes: &[u64],
-        adjacency: &F,
-        order: TraversalOrder,
+        single: F,
     ) -> (Vec<TraversalResult>, TraversalStats)
     where
-        F: Fn(u64) -> Vec<(u64, u64)> + Send + Sync,
+        F: Fn(u64, &TraversalStats) -> Vec<TraversalResult> + Send + Sync,
     {
         let stats = TraversalStats::new();
 
         let results: Vec<Vec<TraversalResult>> =
             if self.config.should_parallelize(start_nodes.len()) {
-                crate::pools::map(start_nodes, |&start| {
-                    self.traverse_single(start, adjacency, &stats, order)
-                })
+                crate::pools::map(start_nodes, |&start| single(start, &stats))
             } else {
                 start_nodes
                     .iter()
-                    .map(|&start| self.traverse_single(start, adjacency, &stats, order))
+                    .map(|&start| single(start, &stats))
                     .collect()
             };
 
@@ -136,16 +131,40 @@ impl ParallelTraverser {
         (deduplicated, final_stats)
     }
 
-    /// Unified single-start traversal for both BFS and DFS.
-    ///
-    /// BFS uses `VecDeque::pop_front` (FIFO) and breaks on depth/limit.
-    /// DFS uses `VecDeque::pop_back` (LIFO) and continues on depth/limit.
-    fn traverse_single<F>(
+    /// Depth-first traversal from one start node, itself at depth 0. As in
+    /// [`Self::bfs_single`], `max_depth` alone bounds the nodes it discovers.
+    fn dfs_single<F>(
         &self,
         start: u64,
         adjacency: &F,
         stats: &TraversalStats,
-        order: TraversalOrder,
+    ) -> Vec<TraversalResult>
+    where
+        F: Fn(u64) -> Vec<(u64, u64)> + Send + Sync,
+    {
+        let config = TraversalConfig::with_range(1, self.config.max_depth)
+            .with_limit(self.config.limit.saturating_sub(1));
+        let reached = dfs_traverse_with(start, &config, usize::MAX, |node| {
+            let neighbors = adjacency(node);
+            stats.add_edges_traversed(neighbors.len());
+            neighbors
+        });
+        let mut results = vec![TraversalResult::new(start, start, Vec::new(), 0)];
+        results.extend(
+            reached
+                .into_iter()
+                .map(|r| TraversalResult::new(start, r.target_id, r.path, r.depth)),
+        );
+        stats.add_nodes_visited(results.len());
+        results
+    }
+
+    /// Breadth-first traversal from one start node, itself at depth 0.
+    fn bfs_single<F>(
+        &self,
+        start: u64,
+        adjacency: &F,
+        stats: &TraversalStats,
     ) -> Vec<TraversalResult>
     where
         F: Fn(u64) -> Vec<(u64, u64)> + Send + Sync,
@@ -159,12 +178,9 @@ impl ParallelTraverser {
         results.push(TraversalResult::new(start, start, Vec::new(), 0));
         queue.push_back((start, Vec::new(), 0));
 
-        while let Some((node, path, depth)) = Self::pop_next(&mut queue, order) {
+        while let Some((node, path, depth)) = queue.pop_front() {
             if depth >= self.config.max_depth || results.len() >= self.config.limit {
-                match order {
-                    TraversalOrder::Bfs => break,
-                    TraversalOrder::Dfs => continue,
-                }
+                break;
             }
 
             let neighbors = adjacency(node);
@@ -193,16 +209,5 @@ impl ParallelTraverser {
         }
 
         results
-    }
-
-    /// Pops the next element according to traversal order.
-    fn pop_next(
-        queue: &mut VecDeque<(u64, Vec<u64>, u32)>,
-        order: TraversalOrder,
-    ) -> Option<(u64, Vec<u64>, u32)> {
-        match order {
-            TraversalOrder::Bfs => queue.pop_front(),
-            TraversalOrder::Dfs => queue.pop_back(),
-        }
     }
 }

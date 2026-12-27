@@ -1,6 +1,7 @@
 //! Core sparse vector types: `SparseVector`, `PostingEntry`, and `ScoredDoc`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 /// The canonical name used to identify the default (unnamed) sparse index.
@@ -17,12 +18,33 @@ pub const DEFAULT_SPARSE_INDEX_NAME: &str = "";
 /// - `indices` is sorted in ascending order with no duplicates.
 /// - Every corresponding `values` entry is nonzero.
 /// - `indices.len() == values.len()`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// [`Self::new`] and [`Self::try_from_parallel`] establish them, and
+/// deserialization runs `try_from_parallel`: unpaired arrays and non-finite
+/// weights are refused, unsorted or repeated indices and zero weights are
+/// normalized as `new` normalizes them. The fields stay public, so a value
+/// built field by field may break them: a collection stores it, and searches
+/// with it, in that same form, and refuses what `try_from_parallel` refuses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SparseVector {
     /// Sorted unique dimension indices (ascending).
     pub indices: Vec<u32>,
     /// Weights corresponding to each index. Never zero.
     pub values: Vec<f32>,
+}
+
+/// The serialized shape of a [`SparseVector`], before it is checked.
+#[derive(Deserialize)]
+struct SparseVectorParts {
+    indices: Vec<u32>,
+    values: Vec<f32>,
+}
+
+impl<'de> Deserialize<'de> for SparseVector {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let parts = SparseVectorParts::deserialize(deserializer)?;
+        Self::try_from_parallel(&parts.indices, &parts.values).map_err(serde::de::Error::custom)
+    }
 }
 
 impl SparseVector {
@@ -72,6 +94,55 @@ impl SparseVector {
         }
 
         Self { indices, values }
+    }
+
+    /// Constructs a `SparseVector` from parallel `indices` and `values`, the
+    /// shape every binding and request body carries: the one check of that
+    /// shape, so every surface refuses the same input with the same error.
+    ///
+    /// The pairs are then normalized as by [`Self::new`] (sorted, repeated
+    /// indices summed, zero weights dropped).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::InvalidVector`] when the two arrays
+    /// differ in length, or when a weight — after repeated indices are
+    /// summed — is not finite.
+    pub fn try_from_parallel(indices: &[u32], values: &[f32]) -> crate::error::Result<Self> {
+        crate::validation::validate_sparse_parts_are_paired(indices, values)?;
+        let vector = Self::new(
+            indices
+                .iter()
+                .copied()
+                .zip(values.iter().copied())
+                .collect(),
+        );
+        crate::validation::validate_sparse_vector_is_finite(&vector)?;
+        Ok(vector)
+    }
+
+    /// This vector as [`Self::try_from_parallel`] builds it from its two
+    /// arrays: what a collection stores and searches with, so a value built
+    /// field by field scores the same before and after its WAL is replayed.
+    /// Borrowed when it already is in that form.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_from_parallel`].
+    pub(crate) fn normal_form(&self) -> crate::error::Result<Cow<'_, Self>> {
+        if !self.is_normal() {
+            return Self::try_from_parallel(&self.indices, &self.values).map(Cow::Owned);
+        }
+        crate::validation::validate_sparse_vector_is_finite(self)?;
+        Ok(Cow::Borrowed(self))
+    }
+
+    /// Whether the invariants of the type hold: paired arrays, indices
+    /// strictly ascending, no zero weight.
+    fn is_normal(&self) -> bool {
+        self.indices.len() == self.values.len()
+            && self.indices.windows(2).all(|pair| pair[0] < pair[1])
+            && self.values.iter().all(|&weight| weight != 0.0)
     }
 
     /// Constructs a `SparseVector` from pre-sorted, unique, nonzero arrays.

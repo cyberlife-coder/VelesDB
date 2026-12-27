@@ -54,3 +54,15 @@ fn test_parallel_sources_accepts_strings_and_numbers() {
             .expect("numeric sources must still deserialize");
     assert_eq!(from_numbers.sources, vec![3, 4]);
 }
+
+/// A traverse request that sets neither `max_depth` nor `limit` runs with
+/// core's traversal defaults, not a copy of them.
+#[test]
+fn test_traverse_request_defaults_are_core_traversal_defaults() {
+    let request: TraverseRequest = serde_json::from_value(serde_json::json!({ "source": 1 }))
+        .expect("test: a traverse request with only a source deserializes");
+    let core = velesdb_core::collection::graph::TraversalConfig::default();
+
+    assert_eq!(request.max_depth, core.max_depth);
+    assert_eq!(request.limit, core.limit);
+}

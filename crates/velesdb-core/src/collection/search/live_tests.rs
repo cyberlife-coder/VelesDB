@@ -7,7 +7,14 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::{exact_scans, on_index_answered, Nearest, MAX_ASK};
+use super::{exact_scans, on_index_answered, Judged, Nearest, MAX_ASK};
+
+/// The ids `ids` as the bitmap a restricted read is restricted to.
+pub(super) fn members(ids: &[u64]) -> roaring::RoaringBitmap {
+    ids.iter()
+        .map(|&id| u32::try_from(id).expect("test: ids fit in u32"))
+        .collect()
+}
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -61,10 +68,14 @@ pub(super) fn nearest_live(k: u64) -> Vec<u64> {
 /// every variant must ask the index again, with what it asked for.
 const EXPIRED: u64 = 60;
 
+/// 1 000 live rows: scanning them costs more than asking the index again
+/// for the 60 expired rows and the `k` past them, so no variant scans.
+const LIVE_PAST_THE_ASKS: u64 = 1_000;
+
 #[test]
 fn every_dense_variant_returns_the_k_nearest_live_rows() {
     let dir = tempfile::tempdir().expect("test: tempdir");
-    let collection = crowded(dir.path(), EXPIRED, 100);
+    let collection = crowded(dir.path(), EXPIRED, LIVE_PAST_THE_ASKS);
     let options = |force_rerank| QuerySearchOptions {
         quality: Some(crate::SearchQuality::Balanced),
         force_rerank,
@@ -188,15 +199,37 @@ fn past_the_bound_a_read_scans_exactly() {
     assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
 }
 
-/// The bound on asking again: twice as many, never past `MAX_ASK` nor up to
-/// the stored vectors.
+/// The next ask: the measured need, at least `k` deeper than the last ask,
+/// never past `MAX_ASK` nor once it costs as much as the scan.
 #[test]
-fn asking_again_doubles_until_the_bound() {
-    assert_eq!(Nearest::next_ask(10, 1_000), Some(20));
-    assert_eq!(Nearest::next_ask(10, 20), None);
-    assert_eq!(Nearest::next_ask(10, 21), Some(20));
-    assert_eq!(Nearest::next_ask(MAX_ASK / 2, usize::MAX), Some(MAX_ASK));
-    assert_eq!(Nearest::next_ask(MAX_ASK / 2 + 1, usize::MAX), None);
+fn the_next_ask_is_the_measured_need_until_the_scan_costs_less() {
+    let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 5, 10);
+    assert_eq!(want.next_ask(10, 0, 1_000), Some(15));
+    assert_eq!(want.next_ask(10, 300, 1_000), Some(300));
+    assert_eq!(want.next_ask(10, 499, 1_000), Some(499));
+    assert_eq!(want.next_ask(10, 500, 1_000), None);
+    assert_eq!(want.next_ask(10, MAX_ASK + 1, usize::MAX), None);
+    assert_eq!(want.next_ask(MAX_ASK - 5, 0, usize::MAX), Some(MAX_ASK));
+    assert_eq!(want.next_ask(MAX_ASK - 4, 0, usize::MAX), None);
+}
+
+/// What an answer measured sizes the next ask: the candidates judged, and
+/// as many more per row still missing as it judged per row it accepted; an
+/// answer accepting none rates the filter below one in what it judged.
+#[test]
+fn an_answer_measures_how_many_candidates_the_read_needs() {
+    let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 5, 40);
+    let judged = |accepted: usize, seen: usize| Judged {
+        accepted: std::iter::repeat_n((0_u64, 0.0_f32), accepted).collect(),
+        seen,
+        stored: seen,
+    };
+    assert_eq!(judged(1, 10).needed(&want), 10 + 4 * 10);
+    assert_eq!(judged(2, 40).needed(&want), 40 + 3 * 20);
+    assert_eq!(judged(0, 40).needed(&want), 40 + 5 * 41);
+    assert_eq!(judged(5, 40).needed(&want), 40);
+    assert_eq!(judged(1, 10).scan_cost(1_000), 1_000 + 1_000 * 2 / 11);
+    assert_eq!(judged(10, 10).scan_cost(1_000), 2_000);
 }
 
 /// Every live row is returned when the collection holds fewer than `k`.
@@ -319,7 +352,7 @@ fn a_restricted_answer_holding_every_member_settles_however_short() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = overwritten(dir.path());
     let members = nearest_live(3);
-    let set = bitmap(LIVE..LIVE + 3);
+    let set = self::members(&members);
     let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(&set);
 
     let (hits, asks, scans) = read_answering(&collection, &want, &members);
@@ -335,36 +368,67 @@ fn a_restricted_answer_holding_every_member_settles_however_short() {
 /// past the bound — the set's members, not the collection's — scans exactly,
 /// the members alone.
 #[test]
-fn a_restricted_short_answer_asks_again_then_scans_its_members() {
-    let set = bitmap(LIVE + 20..LIVE + 50);
+fn a_restricted_short_answer_past_tombstones_asks_again() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = overwritten(dir.path());
+    let set = members(&nearest_live(30));
     let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(&set);
-    let nearest_members: Vec<u64> = (LIVE + 20..LIVE + 30).collect();
-    let (written_once, overwritten_dir) = (
-        tempfile::tempdir().expect("test: tempdir"),
-        tempfile::tempdir().expect("test: tempdir"),
-    );
-    let clean = crowded(written_once.path(), 0, 100);
+
+    let (hits, asks, scans) = read_answering(&collection, &want, &[LIVE + 50, LIVE + 51]);
+
+    assert_eq!(hits, nearest_live(10));
+    assert_eq!(asks, 2, "the read did not ask again up to its set's bound");
+    assert_eq!(scans, 1, "the read did not scan exactly");
+}
+
+/// A restricted read's short answer settles nothing while its set holds
+/// more stored vectors, from a graph holding no tombstone too: a walk
+/// restricted to a small set reaches only some of its members. It used to
+/// settle as the index's own answer at its quality, and a selective
+/// filter's `LIMIT 5` returned the 3 members the walk reached of 6
+/// (`tests/filtered_near_recall.rs`). The read asks again and, past its
+/// set's bound, scans exactly, as an unrestricted read does.
+#[test]
+fn a_restricted_short_answer_from_a_graph_without_tombstones_asks_again() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = crowded(dir.path(), 0, 100);
     assert_eq!(
-        clean.storage.index.tombstone_count(),
+        collection.storage.index.tombstone_count(),
         0,
         "CONTROL: a graph written once holds no tombstone"
     );
+    let answer = [LIVE + 50, LIVE + 51];
+    let set = members(&nearest_live(100));
+    for want in [
+        Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(&set),
+        Nearest::rows(&QUERY, DistanceMetric::Cosine, 10),
+    ] {
+        let (hits, asks, scans) = read_answering(&collection, &want, &answer);
+        assert_eq!(hits, nearest_live(10), "{want:?}");
+        assert!(asks > 1, "the read did not ask again: {want:?}");
+        assert_eq!(scans, 1, "the read did not scan exactly: {want:?}");
+    }
+}
 
-    for collection in [clean, overwritten(overwritten_dir.path())] {
+/// The same whatever the graph holds and however short the answer: two
+/// members far from the query, or none at all, from a graph written once and
+/// from one full of tombstones. The scan reads the set's members alone.
+#[test]
+fn a_restricted_short_answer_asks_again_then_scans_its_members() {
+    let nearest_members: Vec<u64> = (LIVE + 20..LIVE + 50).collect();
+    let set = members(&nearest_members);
+    let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(&set);
+    let dirs = [(); 2].map(|()| tempfile::tempdir().expect("test: tempdir"));
+
+    for collection in [crowded(dirs[0].path(), 0, 100), overwritten(dirs[1].path())] {
         for answer in [vec![LIVE + 45, LIVE + 46], Vec::new()] {
             let (hits, asks, scans) = read_answering(&collection, &want, &answer);
 
-            assert_eq!(hits, nearest_members, "answer {answer:?}");
+            assert_eq!(hits, nearest_members[..10], "answer {answer:?}");
             assert_eq!(asks, 2, "the read did not ask up to its set's bound");
             assert_eq!(scans, 1, "the read did not scan exactly");
         }
     }
-}
-
-/// The ids of a set a search is restricted to.
-pub(super) fn bitmap(ids: std::ops::Range<u64>) -> roaring::RoaringBitmap {
-    ids.map(|id| u32::try_from(id).expect("test: small id"))
-        .collect()
 }
 
 /// An answer that holds every stored vector is the index running out: the

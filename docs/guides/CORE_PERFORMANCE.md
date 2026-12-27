@@ -43,7 +43,7 @@ kernels only within one run. The 2026-04-03 run timed all five together:
 | Component micro-benchmark | Result |
 |---------------------------|--------|
 | HNSW search, index only | **55 µs** (k=10, Balanced mode; i9-14900KF, 2026-03-27 — 53.2 µs in a quiet Apple M5 Pro re-run, 2026-07-20) |
-| VelesQL cache hit | **1.08 µs** (~926K QPS) |
+| VelesQL parse-cache hit | **1.08 µs** (~926K QPS) |
 | Sparse search, index only (top-10) | **57.6 µs** (v1.13.0, PR #621 — 16x faster than v1.12) |
 | Recall@10 (Accurate mode) | **100%** (10K/128D, `recall_benchmark`) |
 

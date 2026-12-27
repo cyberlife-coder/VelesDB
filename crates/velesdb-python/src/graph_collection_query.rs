@@ -7,11 +7,9 @@ use pyo3::prelude::*;
 use std::collections::HashMap;
 
 use crate::collection::query::{
-    build_explain_analyze_dict, build_explain_dict, convert_params, parse_read_only_velesql,
-    parse_velesql, retarget_to_collection, run_match_on, run_velesql_match, run_velesql_select,
-    run_velesql_select_ids, validate_query,
+    explain_handle_read, refuse_aggregation_ids, run_match_on, run_velesql_match,
+    run_velesql_select, run_velesql_select_ids, Explain,
 };
-use crate::collection_helpers::core_err;
 use crate::graph_collection::PyGraphCollection;
 
 #[pymethods]
@@ -34,10 +32,17 @@ impl PyGraphCollection {
     ///         write names its own target, so it goes through
     ///         ``Database.execute_query``.
     ///
-    /// The statement always runs on this collection: its ``FROM`` is
-    /// rewritten to this collection's name, and a ``_collection`` key in
-    /// ``params`` (which picks a bare MATCH's target in
-    /// ``Database.execute_query``) does not retarget it.
+    /// The statement reads this collection, whatever its ``FROM`` names:
+    /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+    /// ``EXCEPT`` operand written with the same name (which stays usable as
+    /// an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+    /// subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+    /// (whatever a ``_collection`` key in ``params`` says) and the statement
+    /// an ``EXPLAIN`` carries. A statement that reads any other collection
+    /// (``ParsedStatement.read_collections()``) — a ``JOIN``, a scalar
+    /// subquery, an operand or a MATCH ``@collection`` naming it — is
+    /// refused with ``VelesQLError``; run it through
+    /// ``Database.execute_query``. ``SHOW`` / ``DESCRIBE`` run as written.
     ///
     /// # Cross-Collection MATCH
     ///
@@ -111,31 +116,40 @@ impl PyGraphCollection {
         // refused, since a MATCH row carries no payload to narrow.
         let db = &self.db;
         let name = &self.name;
-        run_velesql_match(py, query_str, params, vector, move |mc, p, qv| {
+        run_velesql_match(py, name, query_str, params, vector, move |mc, p, qv| {
             run_match_on(db, name, &mc, &p, qv.as_deref(), threshold)
         })
     }
 
     /// Return query execution plan (EXPLAIN).
     ///
+    /// Core plans it (``Database.explain``'s planner, `VELESQL_SPEC` EXPLAIN)
+    /// on the statement as this graph reads it, so the dict is the one
+    /// ``Database.explain`` returns for that statement: ``tree``,
+    /// ``estimated_cost_ms``, ``filter_strategy``, ``index_used``,
+    /// ``cache_hit``, ``plan_reuse_count``; a MATCH is planned with the
+    /// graph's live statistics.
+    ///
     /// Args:
-    ///     query_str: VelesQL query string
+    ///     query_str: VelesQL read statement.
+    ///     params: Optional query parameters. A plan binds none: one the
+    ///         statement names may be missing, one it does not name is
+    ///         ignored.
     ///
-    /// Returns:
-    ///     Dict with tree, estimated_cost_ms, filter_strategy, index_used
-    ///
-    /// Deliberately NOT routed through the read gate: EXPLAIN builds a plan
-    /// from the AST and never touches point data, so there is nothing for a
-    /// governance observer to scope or leak (`explain_analyze` is gated).
-    #[pyo3(signature = (query_str))]
-    fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
-        let parsed = parse_velesql(query_str)?;
-        validate_query(&parsed)?;
-        // GraphCollection does not expose the calibrated stats / indexed-field
-        // set publicly; MATCH still reports a real strategy via from_match's
-        // default graph stats.
-        let indexed = std::collections::HashSet::new();
-        build_explain_dict(py, &parsed, &indexed, None)
+    /// Raises:
+    ///     ValueError: If the statement writes, reads another collection or
+    ///         names one in its ``FROM``, is ``DESCRIBE`` / ``SHOW`` (nothing
+    ///         to plan), or the read gate refuses it.
+    #[pyo3(signature = (query_str, params = None))]
+    fn explain(
+        &self,
+        py: Python<'_>,
+        query_str: &str,
+        params: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Py<PyAny>> {
+        // A read of this graph, as `query` runs it: `Collection.explain`'s
+        // one helper.
+        explain_handle_read(py, &self.db, &self.name, query_str, params, Explain::Plan)
     }
 
     /// Execute a query with instrumentation and return plan + actual stats (EXPLAIN ANALYZE).
@@ -162,18 +176,16 @@ impl PyGraphCollection {
         query_str: &str,
         params: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        let parsed = parse_read_only_velesql(query_str)?;
-        let rust_params = convert_params(py, params)?;
-        // EXPLAIN ANALYZE *executes* the query — route through the gated
-        // `Database` facade twin (deny fails closed, and a scope is refused:
-        // the plan step's calibrated statistics cannot be row-narrowed,
-        // VELES-009), mirroring `Collection.explain_analyze`.
-        let output = py.detach(move || {
-            self.db
-                .explain_analyze_query(&retarget_to_collection(&parsed, &self.name), &rust_params)
-                .map_err(core_err)
-        })?;
-        build_explain_analyze_dict(py, &output)
+        // EXPLAIN ANALYZE *executes* the query: gated as
+        // `Collection.explain_analyze` is, by the same helper.
+        explain_handle_read(
+            py,
+            &self.db,
+            &self.name,
+            query_str,
+            params,
+            Explain::Analyze,
+        )
     }
 
     /// Execute a VelesQL query returning only IDs and scores (no payload).
@@ -200,8 +212,10 @@ impl PyGraphCollection {
         // Gated facade routing, same rationale as `query()`; a scope filter is
         // AND-composed into the AST in core, so projected ids are pre-narrowed.
         run_velesql_select_ids(py, velesql, params, |q, p| {
+            refuse_aggregation_ids(q)?;
             self.db
-                .execute_query(&retarget_to_collection(q, &self.name), p)
+                .execute_handle_read(&self.name, q, p)
+                .map(velesdb_core::HandleRead::into_rows)
         })
     }
 }

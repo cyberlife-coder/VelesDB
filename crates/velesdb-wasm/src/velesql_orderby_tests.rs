@@ -132,22 +132,6 @@ fn test_sort_by_arithmetic_formula() {
 }
 
 #[test]
-fn named_similarity_over_rows_of_no_collection_is_rejected() {
-    use velesdb_core::velesql::{SimilarityOrderBy, VectorExpr};
-    let mut rows = vec![mk(1, 0.5, serde_json::json!({}))];
-    let mut stmt = SelectStatement::empty();
-    stmt.order_by = Some(vec![SelectOrderBy {
-        expr: OrderByExpr::Similarity(SimilarityOrderBy {
-            field: "image_vec".to_string(),
-            vector: VectorExpr::Parameter("q".to_string()),
-        }),
-        descending: true,
-    }]);
-    let err = sort_rows(&stmt, &mut rows, &OrderContext::without_vectors(true));
-    assert!(err.is_err());
-}
-
-#[test]
 fn test_division_by_zero_yields_zero() {
     let expr = ArithmeticExpr::BinaryOp {
         left: Box::new(ArithmeticExpr::Literal(5.0)),

@@ -218,10 +218,11 @@ fn test_explain_query_names_a_missing_select_edges_collection() {
 }
 
 /// A scalar subquery is a read of its own, run before the statement that
-/// carries it is planned: a plan-only `EXPLAIN` neither runs it, asks the
-/// gate about it, nor resolves its collection. The read does all three.
+/// carries it is planned: a plan-only `EXPLAIN` does not run it, but
+/// refuses it when its collection does not exist, as the read does
+/// (`Query::ensure_reads_exist`, every collection the gate decides).
 #[test]
-fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
+fn test_explain_query_refuses_a_scalar_subquery_reading_no_collection() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
     db.create_collection("plans", 4, DistanceMetric::Cosine)
@@ -230,8 +231,8 @@ fn test_explain_query_leaves_a_scalar_subquery_to_the_read() {
     let query =
         Parser::parse("SELECT * FROM plans WHERE price > (SELECT AVG(price) FROM nope)").unwrap();
 
-    db.explain_query(&query)
-        .expect("the plan of the outer read");
+    let planned = db.explain_query(&query).expect_err("the plan refuses it");
+    assert!(matches!(&planned, crate::Error::CollectionNotFound(name) if name == "nope"));
     let err = db
         .execute_query(&query, &std::collections::HashMap::new())
         .expect_err("the read runs the subquery");
@@ -580,7 +581,10 @@ fn test_read_gate_no_observer_is_borrowed_single_pointer_check() {
 
     let query = Parser::parse("SELECT * FROM docs WHERE title = 'alpha'").unwrap();
     let params = std::collections::HashMap::new();
-    let gated = db.read_gate_cow_for_test(&query, &params).unwrap();
+    let decisions = crate::database::read_authorization::GateDecisions::default();
+    let gated = db
+        .read_gate_cow_for_test(&query, &params, &decisions)
+        .unwrap();
 
     // No observer ⇒ the gate must borrow, never clone.
     assert!(
@@ -606,7 +610,10 @@ fn test_read_gate_allow_observer_is_borrowed_no_clone() {
 
     let query = Parser::parse("SELECT * FROM docs").unwrap();
     let params = std::collections::HashMap::new();
-    let gated = db.read_gate_cow_for_test(&query, &params).unwrap();
+    let decisions = crate::database::read_authorization::GateDecisions::default();
+    let gated = db
+        .read_gate_cow_for_test(&query, &params, &decisions)
+        .unwrap();
 
     // Allow decision ⇒ borrowed, unmodified query (Requirement 1.6): the only
     // arm that clones is AllowWithScope, so the common allow path stays

@@ -35,27 +35,12 @@ impl SparseSearchResult {
     }
 }
 
-/// Builds core's `SparseVector` from the parallel arrays a JS caller passes,
-/// refusing mismatched lengths and — as core's ingest and query boundaries
-/// do — a non-finite weight. `what` names the arrays in the error.
+/// Builds core's `SparseVector` from the parallel arrays a JS caller passes
+/// with core's one check of that shape
+/// (`SparseVector::try_from_parallel`): mismatched lengths and a non-finite
+/// weight are refused with core's error. `what` prefixes the error.
 fn sparse_vector(what: &str, indices: &[u32], values: &[f32]) -> Result<SparseVector, String> {
-    if indices.len() != values.len() {
-        return Err(format!(
-            "{what}indices/values length mismatch: {} vs {}",
-            indices.len(),
-            values.len()
-        ));
-    }
-    let vector = SparseVector::new(
-        indices
-            .iter()
-            .copied()
-            .zip(values.iter().copied())
-            .collect(),
-    );
-    velesdb_core::validation::validate_sparse_vector_is_finite(&vector)
-        .map_err(|e| e.to_string())?;
-    Ok(vector)
+    SparseVector::try_from_parallel(indices, values).map_err(|e| format!("{what}{e}"))
 }
 
 /// In-memory sparse inverted index for WASM, backed by core's
@@ -125,7 +110,7 @@ impl SparseIndex {
         query_values: &[f32],
         k: usize,
     ) -> Result<Vec<SparseSearchResult>, String> {
-        let query = sparse_vector("query ", query_indices, query_values)?;
+        let query = sparse_vector("query: ", query_indices, query_values)?;
         Ok(sparse_search(&self.inner, &query, k)
             .into_iter()
             .map(|doc| SparseSearchResult {

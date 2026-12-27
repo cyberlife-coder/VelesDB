@@ -30,10 +30,19 @@ pub(crate) enum RawGateOutcome {
     Scope(AccessScope),
 }
 
-/// The refusal of a MATCH that names no collection to traverse.
-const MATCH_TARGET_MISSING: &str = "MATCH query requires a target collection. Either use \
-     SELECT ... FROM <collection> WHERE MATCH ..., or pass \
-     {\"_collection\": \"name\"} in params.";
+/// Whether a run stores its statement's plan in the compiled plan cache
+/// (CACHE-02). A statement is cached as it is written, and only when its
+/// plan depends on nothing resolved at run time. A statement with a scalar
+/// subquery never plans as written: it runs as its resolution writes it,
+/// which caches nothing, or is refused before it plans (V010); nor does a
+/// subquery run to resolve one cache anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlanCaching {
+    /// Cache the plan on a miss: a statement run as the caller wrote it.
+    Store,
+    /// Cache nothing: a statement resolved from a subquery, or a subquery.
+    Skip,
+}
 
 /// Statement type classification for dispatch routing.
 enum StatementType<'a> {
@@ -94,6 +103,14 @@ impl Database {
 
     /// Returns the query plan for a query, with cache status populated (CACHE-02).
     ///
+    /// The EXPLAIN contract is owned here, for every surface
+    /// ([`crate::velesql::planned_statement`], `VELESQL_SPEC`, EXPLAIN): a read
+    /// is planned — a SELECT (each compound operand included), a MATCH, a
+    /// SELECT EDGES, or the read an `EXPLAIN` statement carries; a write,
+    /// `DESCRIBE` and `SHOW` are refused. The plan shows the PLANNED path and
+    /// binds no parameter: one the statement names and `params` lacks is
+    /// not an error, one it does not name is ignored.
+    ///
     /// If the plan is cached, returns it with `cache_hit: Some(true)` and
     /// `plan_reuse_count` set. Otherwise generates a fresh plan with
     /// `cache_hit: Some(false)`.
@@ -115,15 +132,17 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or the read gate refuses it,
-    /// and [`Error::CollectionNotFound`] when a collection the plan reads —
-    /// its `FROM`, a JOIN's other side, a set-operation operand, a `MATCH`
-    /// target or `@collection`, a `SELECT EDGES` collection — does not
-    /// exist. A scalar subquery is a read of its own, run before the
-    /// statement is planned: a plan-only `EXPLAIN` neither runs it nor
-    /// resolves its collection. A `MATCH` that names no target is planned
-    /// — there is none to resolve — where the read refuses it for want of
-    /// one.
+    /// Returns an error if the query is invalid, is no read
+    /// ([`crate::velesql::ensure_plannable`]) or the read gate refuses it,
+    /// and [`Error::CollectionNotFound`] when a collection the read names —
+    /// its `FROM`, a JOIN's other side, a set-operation operand, a scalar
+    /// subquery's `FROM`, a `MATCH` target or `@collection`, a `SELECT
+    /// EDGES` collection — does not exist
+    /// ([`crate::velesql::Query::ensure_reads_exist`]). A plan-only
+    /// `EXPLAIN` runs no scalar subquery, and refuses one that reads no
+    /// collection as its run would. A `MATCH` that names no target is
+    /// planned — there is none to resolve — where the read refuses it for
+    /// want of one.
     pub fn explain_query(
         &self,
         query: &crate::velesql::Query,
@@ -158,58 +177,18 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<crate::velesql::QueryPlan> {
-        crate::velesql::QueryValidator::validate(query)?;
+        // The EXPLAIN contract (VELESQL_SPEC, EXPLAIN) — the read an EXPLAIN
+        // statement carries is planned, what has no read plan is refused —
+        // and what no run of it would execute is refused with the run's own
+        // words — before the gate, so a refusal reads nothing.
+        let query = crate::velesql::planned_statement(query)?;
+        let query = &*crate::velesql::runnable(query)?;
         self.authorize_unscoped_statement(query, params, decisions)?;
         // After the gate, so a refused caller learns nothing about which
         // collections exist.
         self.resolve_read_sources(query, params)?;
 
-        let plan_key = self.build_plan_key(query);
-
-        if let Some(cached) = self.compiled_plan_cache.get(&plan_key) {
-            let mut plan = cached.plan.clone();
-            plan.cache_hit = Some(true);
-            plan.plan_reuse_count = Some(
-                cached
-                    .reuse_count
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            );
-            return Ok(plan);
-        }
-
-        let mut plan = self.build_plan_with_stats(query);
-        plan.cache_hit = Some(false);
-        plan.plan_reuse_count = Some(0);
-        Ok(plan)
-    }
-
-    /// Builds a query plan, resolving calibrated collection statistics AND
-    /// the registered secondary index set from the registry when available
-    /// (#471 — EXPLAIN real costs, #607 — `IndexLookup` wiring).
-    ///
-    /// The returned plan's `estimated_cost_ms` and `filter_strategy` are
-    /// calibrated via `CostEstimator` when stats exist for the query's
-    /// primary collection. Falls back to heuristics otherwise. The
-    /// `indexed_fields` argument is populated from
-    /// `Database::indexed_fields_for` so that `IndexLookup` nodes appear
-    /// in the EXPLAIN tree for WHERE clauses targeting indexed columns.
-    fn build_plan_with_stats(&self, query: &crate::velesql::Query) -> crate::velesql::QueryPlan {
-        let primary = &query.select.from;
-        let core_stats = self.get_collection_stats(primary).ok().flatten();
-        let indexed = self.indexed_fields_for(primary);
-        // For MATCH queries thread the live graph CollectionStats so the
-        // MatchTraversal strategy reflects the real graph shape (backlog #14).
-        let match_stats = query
-            .match_clause
-            .is_some()
-            .then(|| self.match_stats_for(primary))
-            .flatten();
-        crate::velesql::QueryPlan::from_query_with_all_stats(
-            query,
-            &indexed,
-            core_stats.as_ref(),
-            match_stats.as_ref(),
-        )
+        Ok(self.cached_plan(query, params))
     }
 
     /// Executes a query with instrumentation and returns both plan and actual stats.
@@ -217,44 +196,44 @@ impl Database {
     /// Unlike `explain_query` (plan only) and `execute_query` (results only),
     /// this method returns the full [`ExplainOutput`] with measured statistics.
     /// The normal `execute_query` path is untouched — zero overhead on
-    /// non-ANALYZE queries.
+    /// non-ANALYZE queries. An aggregation ([`Query::is_aggregation`]) runs
+    /// the aggregate engine, as [`Self::execute_statement`] routes it, and
+    /// its actual rows are the rows it returns: one for a scalar aggregate,
+    /// one per group for a `GROUP BY`.
+    ///
+    /// It runs what [`Self::explain_query`] plans, nothing else
+    /// ([`crate::velesql::planned_statement`]): the read an `EXPLAIN`
+    /// statement carries, never a write, `DESCRIBE` or `SHOW`. The plan it
+    /// reports is the planned path; `actual_stats` says what ran
+    /// (`executed_filter_strategy`), which can differ.
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails. It hands
-    /// back a plan and its statistics, not rows, so `search.max_results` never
-    /// measures it.
+    /// Returns an error if the query is invalid, is no read
+    /// ([`crate::velesql::ensure_plannable`]), or execution fails. It hands
+    /// back a plan and its statistics, not rows, so `search.max_results`
+    /// never measures it.
     pub fn explain_analyze_query(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<ExplainOutput> {
-        // EXPLAIN ANALYZE hands back a plan and its statistics, not rows:
-        // `search.max_results` (#2591) bounds the rows a statement returns,
-        // so it never measures this one, as a collection's EXPLAIN ANALYZE
-        // never did. The executed read is the statement's one report, MATCH
-        // or not.
-        self.report_statement(query, params, || {
-            self.explain_analyze_unreported(query, params)
-        })
-    }
-
-    /// [`Self::explain_analyze_query`] past its report: the plan, which
-    /// validates the statement, then the executed read.
-    fn explain_analyze_unreported(
-        &self,
-        query: &Query,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<ExplainOutput> {
+        // The plan's contract, first: a write is refused here, so ANALYZE
+        // never runs one, and the read an EXPLAIN statement carries is the
+        // one that runs.
+        let query = crate::velesql::planned_statement(query)?;
         // One memo for the plan read and the executed read: EXPLAIN ANALYZE
         // is a single statement, so each collection it reads is decided once
         // (issue #2588).
         let decisions = GateDecisions::default();
         let plan = self.explain_query_ctx(query, params, &decisions)?;
         let start = std::time::Instant::now();
-        let (results, nodes, edges, executed_strategy) =
-            self.execute_query_counted(query, params, &decisions)?;
-        let stats = ActualStats::from_counted(results.len() as u64, start.elapsed(), nodes, edges)
+        // The executed read is the statement's one report, MATCH or not.
+        let (rows, nodes, edges, executed_strategy) =
+            self.report_statement(query, params, || {
+                self.execute_analyzed(query, params, &decisions)
+            })?;
+        let stats = ActualStats::from_counted(rows, start.elapsed(), nodes, edges)
             .with_executed_filter_strategy(executed_strategy);
         let node_stats = crate::velesql::build_leaf_node_stats(
             &plan.root,
@@ -267,26 +246,34 @@ impl Database {
     /// Executes a `VelesQL` query with database-level JOIN resolution.
     ///
     /// This method resolves JOIN target collections from the database registry
-    /// and executes JOIN runtime in sequence. Query plans are cached and
-    /// reused for identical queries against unchanged collections (CACHE-02).
+    /// and executes JOIN runtime in sequence. A SELECT stores its plan in the
+    /// compiled plan cache when its key holds none, for `EXPLAIN` to report
+    /// (`cache_hit`, CACHE-02); the run itself plans its statement and reads
+    /// no cached plan.
+    ///
+    /// An aggregation ([`Query::is_aggregation`]) is no row read: it runs
+    /// through [`Self::execute_statement`], which routes it to
+    /// [`Self::execute_aggregate`].
     ///
     /// # Errors
     ///
-    /// Returns an error if the base collection or any JOIN collection is missing.
+    /// Returns an error if the base collection or any JOIN collection is
+    /// missing, and [`Error::Query`] for an aggregation.
     pub fn execute_query(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
+        super::handle_read::refuse_aggregation_rows(query)?;
         // Requirement 1: read-path control-plane gate. `authorize_statement`
         // asks the observer once per collection the statement reads — its
         // target, each set-operation operand, each JOIN's secondary side, each
         // MATCH `@collection` — before anything is read. Compound / JOIN
         // sub-executions re-enter `execute_select_operand`, not
         // `execute_query`, so the gate never double-fires. Non-read statements
-        // (DDL/DML/admin/train/introspection) keep their own gates and are not
-        // gated here (Requirement 3.5); `SELECT EDGES`, a read routed as DML,
-        // is.
+        // (DDL/admin/train/introspection) keep their own gates and are not
+        // gated here (Requirement 3.5). Of a DML statement, what it reads is:
+        // `SELECT EDGES`, and the rows or the edge a write selects.
         //
         // Requirement 2: `on_query` fires once per statement, here at its
         // boundary — never inside `execute_query_gated`, which the scalar
@@ -297,10 +284,11 @@ impl Database {
         // resolves, compound operands and JOIN stages are internal fetches,
         // never measured against it.
         self.report_statement(query, params, || {
+            let decisions = GateDecisions::default();
             crate::guardrails::within_ceiling(
                 query,
                 self.config.search.max_results,
-                || self.execute_query_gated(query, params, None, &GateDecisions::default()),
+                || self.execute_query_gated(query, params, None, &decisions, PlanCaching::Store),
                 Vec::len,
             )
         })
@@ -331,11 +319,13 @@ impl Database {
 
     /// Shared pre-flight + execution used by the plain path, the EXPLAIN
     /// ANALYZE counted path and scalar subqueries, so they can never drift:
-    /// subquery resolution, validation, the read-path gate, then the
-    /// execution — with an optional executed-strategy probe threaded to the
+    /// what the statement alone decides, subquery resolution, the read-path
+    /// gate, then the execution — with an optional executed-strategy probe threaded to the
     /// base-collection call. `decisions` is the statement's gate memo
     /// (issue #2588): subqueries resolved below record into it, so a subquery
-    /// on the outer statement's own collection is decided once.
+    /// on the outer statement's own collection is decided once. `caching`
+    /// says whether the run caches its plan ([`PlanCaching`]); the statement
+    /// a subquery's resolution writes caches none.
     ///
     /// Unreported: a subquery is part of its statement, so telemetry belongs
     /// to the statement's entry point ([`report_statement`](Self::report_statement)).
@@ -348,13 +338,16 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
         decisions: &GateDecisions,
+        caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_query_gated(&rewritten, params, probe, decisions);
-        }
-        crate::velesql::QueryValidator::validate(query)?;
-        let authorized = self.authorize_statement(query, params, decisions)?;
-        self.execute_query_inner(&authorized, params, probe, decisions)
+        let query = &*crate::velesql::runnable(query)?;
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        let (query, caching) = match &resolved {
+            Some(resolved) => (resolved, PlanCaching::Skip),
+            None => (query, caching),
+        };
+        let authorized = self.admit_statement(query, params, decisions)?;
+        self.execute_query_inner(&authorized, params, probe, decisions, caching)
     }
 
     /// Non-VelesQL read-path gate, shared by
@@ -435,12 +428,13 @@ impl Database {
     /// pins the structural "zero-overhead when no observer" half of the gate
     /// deterministically, without a flaky timing threshold.
     #[cfg(test)]
-    pub(crate) fn read_gate_cow_for_test<'q>(
+    pub(super) fn read_gate_cow_for_test<'q>(
         &self,
         query: &'q crate::velesql::Query,
         params: &'q std::collections::HashMap<String, serde_json::Value>,
+        decisions: &'q GateDecisions,
     ) -> Result<std::borrow::Cow<'q, crate::velesql::Query>> {
-        self.authorize_statement(query, params, &GateDecisions::default())
+        self.authorize_statement(query, params, decisions)
             .map(AuthorizedQuery::into_query)
     }
 
@@ -468,34 +462,29 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
         decisions: &GateDecisions,
+        caching: PlanCaching,
     ) -> Result<Vec<SearchResult>> {
         let query = authorized.query();
         if let Some(results) = self.dispatch_non_select(authorized, params, decisions)? {
             return Ok(results);
         }
 
-        // Build plan key and check cache WITHOUT recording hit/miss metrics (CACHE-02).
+        // Check the cache WITHOUT recording hit/miss metrics (CACHE-02).
         //
         // `contains()` is used instead of `get().is_some()` so that this
         // existence check does not increment the hit/miss counters or
         // `reuse_count`. Only `explain_query` (which surfaces these values to
-        // callers) should call `get()`.
-        let pre_exec_key = self.build_plan_key(query);
-        let is_cached = self.compiled_plan_cache.contains(&pre_exec_key);
+        // callers) should call `get()`. A run that caches nothing
+        // ([`PlanCaching::Skip`]) builds no key.
+        let store = caching == PlanCaching::Store && !self.plan_is_cached(query, params);
 
-        let results = self.execute_select_query(query, params, probe)?;
+        let results = self.execute_select_query(authorized, params, probe)?;
 
-        // Populate cache on miss (CACHE-02).
-        //
-        // C-1 TOCTOU fix: rebuild the plan key AFTER execution. Between the
-        // pre-execution `contains()` check and here, a concurrent writer may
-        // have bumped a collection's `write_generation` (e.g. via `upsert` on
-        // another thread). Rebuilding the key captures the post-execution
-        // state, so the cached plan is associated with the generation that was
-        // live when the plan was actually compiled — not a potentially stale
-        // pre-execution snapshot.
-        if !is_cached {
-            self.populate_plan_cache(query);
+        // Populate cache on miss (CACHE-02). The plan is built now, and keyed
+        // by what it was built on (`populate_plan_cache`): a write or an index
+        // change since the check above moved the key, not the plan.
+        if store {
+            self.populate_plan_cache(query, params);
         }
 
         Ok(results)
@@ -517,9 +506,9 @@ impl Database {
             StatementType::Introspection(intro) => {
                 Ok(Some(self.execute_introspection(intro, params, decisions)?))
             }
-            StatementType::Ddl(ddl) => Ok(Some(self.execute_ddl(ddl)?)),
+            StatementType::Ddl(ddl) => Ok(Some(self.execute_ddl(ddl, decisions)?)),
             StatementType::Train(train) => Ok(Some(self.execute_train(train)?)),
-            StatementType::Dml(dml) => Ok(Some(self.execute_dml(dml, params)?)),
+            StatementType::Dml(dml) => Ok(Some(self.execute_dml(dml, params, decisions)?)),
             StatementType::Match => Ok(Some(self.execute_match_routed(authorized, params)?.0)),
             StatementType::Select => Ok(None),
         }
@@ -541,7 +530,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<(Vec<SearchResult>, u64, u64)> {
         let query = authorized.query();
-        let coll = self.resolve_read_target(authorized, MATCH_TARGET_MISSING)?;
+        let coll = self.resolve_read_target(authorized, crate::velesql::MATCH_TARGET_MISSING)?;
         let sources = self.match_sources(query.match_clause.as_ref())?;
         let counted = coll.execute_query_counted_reading(query, params, &sources)?;
         Ok((
@@ -555,7 +544,7 @@ impl Database {
     ///
     /// MATCH queries report real `(nodes_visited, edges_traversed)`; every other
     /// statement type reports `(_, 0, 0)` (no graph traversal occurred).
-    fn execute_query_counted(
+    pub(super) fn execute_query_counted(
         &self,
         query: &Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
@@ -571,7 +560,7 @@ impl Database {
             // counted path (EXPLAIN ANALYZE) passes the same gate as
             // `execute_query` — replaying the plan phase's answers through
             // `decisions` rather than consulting a second time (issue #2588).
-            let authorized = self.authorize_statement(query, params, decisions)?;
+            let authorized = self.admit_statement(query, params, decisions)?;
             let (results, nodes, edges) = self.execute_match_routed(&authorized, params)?;
             return Ok((results, nodes, edges, None));
         }
@@ -580,19 +569,21 @@ impl Database {
         // base-collection call so EXPLAIN ANALYZE reports the ran strategy.
         let slot: crate::database::StrategyProbeSlot =
             std::sync::Arc::new(crate::guardrails::ExecutedStrategyCell::default());
-        let results = self.execute_query_gated(query, params, Some(&slot), decisions)?;
+        let caching = PlanCaching::Store;
+        let results = self.execute_query_gated(query, params, Some(&slot), decisions, caching)?;
         Ok((results, 0, 0, slot.get()))
     }
 
     /// Executes the SELECT portion of a query, resolving JOINs if present.
     fn execute_select_query(
         &self,
-        query: &crate::velesql::Query,
+        authorized: &AuthorizedQuery<'_>,
         params: &std::collections::HashMap<String, serde_json::Value>,
         probe: Option<&crate::database::StrategyProbeSlot>,
     ) -> Result<Vec<SearchResult>> {
+        let query = authorized.query();
         let first = self.resolve_collection(&query.select.from)?;
-        let joined = super::query_engine_join::JoinedRead::begin(query, &first);
+        let joined = super::query_engine_join::JoinedRead::begin(authorized, &first);
         // A compound has several strategies. Only a single SELECT can publish one.
         let probe = probe.filter(|_| query.compound.is_none());
         let mut run = |operand: &crate::velesql::Query| {
@@ -609,22 +600,10 @@ impl Database {
         Ok(rows)
     }
 
-    /// Collects sorted, deduplicated collection names referenced by a query,
-    /// including all compound operands (UNION, INTERSECT, EXCEPT).
-    ///
-    /// RF-DEDUP: Shared by `build_plan_key` and `populate_plan_cache`, which
-    /// both need the same sorted collection-name list from the query AST.
-    pub(super) fn referenced_collection_names(query: &crate::velesql::Query) -> Vec<String> {
-        let mut names: Vec<String> = Self::select_sources(query).map(str::to_string).collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
     /// Every collection name the SELECT `query` states reads, in the order
     /// the read resolves them: its `FROM` and its JOINs, then those of each
     /// set-operation operand.
-    fn select_sources(query: &crate::velesql::Query) -> impl Iterator<Item = &str> {
+    pub(super) fn select_sources(query: &crate::velesql::Query) -> impl Iterator<Item = &str> {
         let operands = query.compound.iter().flat_map(|c| &c.operations);
         std::iter::once(&query.select)
             .chain(operands.map(|(_, select)| select))
@@ -634,33 +613,25 @@ impl Database {
             })
     }
 
-    /// Resolves every collection the plan of `query` reads, as the read
-    /// would before its first row — the ones the plan-only gate decides
-    /// ([`Self::authorize_unscoped_statement`]); a scalar subquery is not
-    /// among them.
+    /// Refuses a statement, or its plan, naming a collection that does not
+    /// exist — any collection the read gate decides for it, scalar
+    /// subqueries included ([`Query::ensure_reads_exist`], the one rule the
+    /// WASM executor answers by too). The target of a write is left to its
+    /// executor, which looks it up after the write gate: a caller refused
+    /// the write learns nothing about whether it exists.
     ///
     /// # Errors
     ///
     /// [`Error::CollectionNotFound`] for the first one that does not exist.
-    fn resolve_read_sources(
+    pub(super) fn resolve_read_sources(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<()> {
-        if query.is_match_query() {
-            if let Some(name) = crate::velesql::collection_target(query, params)? {
-                self.resolve_collection(name)?;
-            }
-            return self.match_sources(query.match_clause.as_ref()).map(drop);
-        }
-        if let Some(DmlStatement::SelectEdges(stmt)) = &query.dml {
-            return self.resolve_collection(&stmt.collection).map(drop);
-        }
-        // A statement that is not a read names no `FROM`.
-        for name in Self::select_sources(query).filter(|name| !name.is_empty()) {
-            self.resolve_collection(name)?;
-        }
-        Ok(())
+        let written = |name: &str| query.read_sites().iter().any(|site| site.is_written(name));
+        query.ensure_reads_exist(params, |read| {
+            self.resolve_collection(read.collection).is_ok() || written(read.collection)
+        })
     }
 
     /// The collections `clause`'s `@collection` annotations name, resolved
@@ -716,38 +687,27 @@ impl Database {
         self.resolve_collection(name)
     }
 
-    // NOTE: analyze_join_pushdown_for_select, apply_post_join_filters
-    // moved to join_pushdown.rs (NLOC/file reduction)
-
-    /// Inserts a compiled plan into the cache after a cache miss (CACHE-02).
-    fn populate_plan_cache(&self, query: &crate::velesql::Query) {
-        let compiled = std::sync::Arc::new(crate::cache::CompiledPlan {
-            plan: self.build_plan_with_stats(query),
-            referenced_collections: Self::referenced_collection_names(query),
-            compiled_at: std::time::Instant::now(),
-            reuse_count: std::sync::atomic::AtomicU64::new(0),
-        });
-        // Rebuild key after execution to reflect current write_generation (C-1).
-        let post_exec_key = self.build_plan_key(query);
-        self.compiled_plan_cache.insert(post_exec_key, compiled);
-    }
-
     /// Dispatches a DML statement (INSERT, UPSERT, UPDATE, DELETE, or edge mutations).
     pub(super) fn execute_dml(
         &self,
         dml: &crate::velesql::DmlStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         match dml {
             crate::velesql::DmlStatement::Insert(stmt) => {
-                self.execute_insert(stmt, params, "INSERT")
+                self.execute_insert(stmt, params, "INSERT", decisions)
             }
             crate::velesql::DmlStatement::Upsert(stmt) => {
-                self.execute_insert(stmt, params, "UPSERT")
+                self.execute_insert(stmt, params, "UPSERT", decisions)
             }
-            crate::velesql::DmlStatement::Update(stmt) => self.execute_update(stmt, params),
+            crate::velesql::DmlStatement::Update(stmt) => {
+                self.execute_update(stmt, params, decisions)
+            }
             crate::velesql::DmlStatement::InsertEdge(stmt) => self.execute_insert_edge(stmt),
-            crate::velesql::DmlStatement::Delete(stmt) => self.execute_delete(stmt, params),
+            crate::velesql::DmlStatement::Delete(stmt) => {
+                self.execute_delete(stmt, params, decisions)
+            }
             crate::velesql::DmlStatement::DeleteEdge(stmt) => self.execute_delete_edge(stmt),
             crate::velesql::DmlStatement::SelectEdges(stmt) => self.execute_select_edges(stmt),
             crate::velesql::DmlStatement::InsertNode(stmt) => self.execute_insert_node(stmt),

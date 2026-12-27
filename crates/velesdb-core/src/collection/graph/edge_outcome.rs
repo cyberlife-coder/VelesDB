@@ -33,6 +33,9 @@ pub(crate) enum EdgeRemoval {
     /// whole or in part. Carries a human-readable reason for the caller to
     /// surface — no error is swallowed on this path.
     Failed(String),
+    /// Nothing was attempted: the collection the handle was opened for was
+    /// dropped since (`Collection::alive`). Carries the collection's name.
+    Dropped(String),
 }
 
 impl EdgeRemoval {

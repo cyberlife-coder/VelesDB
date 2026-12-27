@@ -13,7 +13,9 @@ use axum::{
 use velesdb_core::collection::graph::TraversalConfig;
 use velesdb_core::observer::QueryOperationKind;
 
-use crate::handlers::helpers::{authorize_unscoped_read, core_error_body, run_blocking_typed};
+use crate::handlers::helpers::{
+    authorize_unscoped_read, core_error_body, edge_removal_answer, run_blocking_typed,
+};
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -35,6 +37,7 @@ use super::types::{
     responses(
         (status = 204, description = "Edge removed successfully"),
         (status = 404, description = "Edge or collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "graph"
@@ -45,23 +48,8 @@ pub async fn remove_edge(
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
     let coll = graph_preamble(&state, &name)?;
     // Edge removal takes write locks and persists — run it on the blocking pool.
-    if run_blocking_typed(move || coll.remove_edge(edge_id)).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        // PR #586 Devin fix: emit `VELES-020 EdgeNotFound` with the
-        // verbatim code so typed-error clients surface
-        // `EdgeNotFoundError` instead of falling back to a status-
-        // derived `'NOT_FOUND'` string. The error message retains the
-        // collection context for operators reading server logs.
-        let err = velesdb_core::Error::EdgeNotFound(edge_id);
-        Err((
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
-                error: format!("{err} in collection '{name}'"),
-                code: Some(err.code().to_string()),
-            }),
-        ))
-    }
+    let removed = run_blocking_typed(move || coll.try_remove_edge(edge_id)).await?;
+    edge_removal_answer(removed, edge_id, &name)
 }
 
 /// Get the total number of edges in the graph.
@@ -75,7 +63,8 @@ pub async fn remove_edge(
         (status = 200, description = "Edge count retrieved", body = EdgeCountResponse),
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]
@@ -100,7 +89,8 @@ pub async fn get_edge_count(
         (status = 200, description = "Node list retrieved", body = NodeListResponse),
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]
@@ -128,7 +118,8 @@ pub async fn list_nodes(
         (status = 200, description = "Node edges retrieved", body = EdgesResponse),
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]
@@ -206,6 +197,7 @@ pub async fn get_node_edges(
     responses(
         (status = 204, description = "Payload stored successfully"),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -236,7 +228,8 @@ pub async fn upsert_node_payload(
         (status = 200, description = "Payload retrieved", body = NodePayloadResponse),
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]
@@ -262,6 +255,7 @@ pub async fn get_node_payload(
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection),
         (status = 422, response = crate::types::MalformedBody)
     ),
     tag = "graph"
@@ -331,6 +325,7 @@ pub async fn traverse_parallel(
         (status = 400, description = "Invalid request (a query vector of the wrong dimension: VELES-004), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection),
         (status = 422, response = crate::types::MalformedBody)
     ),
     tag = "graph"

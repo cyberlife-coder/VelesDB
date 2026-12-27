@@ -102,16 +102,15 @@ impl QuerySearchOptions {
 
     /// The quality a search with these options runs at: an explicit
     /// `ef_search`, which wins over `mode` as `docs/VELESQL_SPEC.md` documents
-    /// and REST resolves (#2274), else `mode`, else `default` — the
-    /// collection's runtime quality, so options that name no quality (e.g.
-    /// only `rerank`) keep the configured `[search]` default (#2399). The one
-    /// resolution the plain and the filtered vector path share.
+    /// and REST resolves (#2274), else `mode`, else `default` — the one rule
+    /// the `WITH` reader applies too ([`crate::velesql::quality_that_runs`]);
+    /// `default` is the collection's runtime quality, so options that name no
+    /// quality (e.g. only `rerank`) keep the configured `[search]` default
+    /// (#2399). The one resolution the plain and the filtered vector path
+    /// share.
     #[must_use]
     pub(crate) fn resolved_quality(&self, default: crate::SearchQuality) -> crate::SearchQuality {
-        self.ef_search
-            .map(crate::collection::search::vector_filter::ef_to_quality)
-            .or(self.quality)
-            .unwrap_or(default)
+        crate::velesql::quality_that_runs(self.ef_search, self.quality).unwrap_or(default)
     }
 }
 
@@ -144,9 +143,7 @@ pub(in crate::collection::search::query) struct ExtractedComponents {
     pub(in crate::collection::search::query) fused_search:
         Option<(Vec<Vec<f32>>, crate::velesql::FusionConfig)>,
     /// The WHERE needs the exact `similarity()` scan (`similarity_scan.rs`):
-    /// see [`Collection::needs_similarity_scan`].
-    ///
-    /// [`Collection::needs_similarity_scan`]: crate::collection::Collection
+    /// see [`crate::velesql::needs_exact_similarity_scan`].
     pub(in crate::collection::search::query) similarity_scan: bool,
 }
 
@@ -171,8 +168,6 @@ impl ExtractedComponents {
 pub(super) struct OrderedPrefilter {
     pub(super) filter: crate::filter::Filter,
     pub(super) bitmap: Option<roaring::RoaringBitmap>,
-    /// Payload indexes read literal field names; WHERE follows dotted paths.
-    pub(super) covers_scan: bool,
 }
 
 /// Bundles the parameters for [`Collection::finalize_query_results`] to stay

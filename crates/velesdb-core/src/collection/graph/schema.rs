@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 
 /// Value types supported for node and edge properties.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum ValueType {
@@ -28,9 +29,12 @@ pub enum ValueType {
 
 /// Definition of a node type in the graph schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct NodeType {
+    /// Its name.
     name: String,
-    /// Absent means no declared properties, the same as `{}`.
+    /// The type of each property, by name. Absent means none declared, the
+    /// same as `{}`.
     #[serde(default)]
     properties: HashMap<String, ValueType>,
 }
@@ -73,11 +77,16 @@ impl NodeType {
 
 /// Definition of an edge type in the graph schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EdgeType {
+    /// The label of its edges.
     name: String,
+    /// The type of the nodes its edges start from.
     from_type: String,
+    /// The type of the nodes its edges end at.
     to_type: String,
-    /// Absent means no declared properties, the same as `{}`.
+    /// The type of each property, by name. Absent means none declared, the
+    /// same as `{}`.
     #[serde(default)]
     properties: HashMap<String, ValueType>,
 }
@@ -132,13 +141,16 @@ impl EdgeType {
 /// - **Strict mode**: Only predefined node/edge types are allowed.
 /// - **Schemaless mode**: Any node/edge type is accepted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GraphSchema {
+    /// Whether nodes and edges of any type are accepted.
     schemaless: bool,
-    /// Absent means none declared, so `{"schemaless": true}` is a whole
+    /// The types a node may have. Absent means none declared, so `{"schemaless": true}` is a whole
     /// schema; a strict schema with no node types still admits none.
     #[serde(default)]
     node_types: Vec<NodeType>,
-    /// Absent means none declared, as for `node_types`.
+    /// The types an edge may have. Absent means none declared, as for
+    /// `node_types`.
     #[serde(default)]
     edge_types: Vec<EdgeType>,
 }

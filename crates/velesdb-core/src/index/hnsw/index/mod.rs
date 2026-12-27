@@ -317,3 +317,7 @@ pub(crate) mod scan_window;
 #[cfg(test)]
 #[path = "global_pool_tests.rs"]
 mod global_pool_tests;
+
+#[cfg(test)]
+#[path = "csr_refresh_tests.rs"]
+mod csr_refresh_tests;

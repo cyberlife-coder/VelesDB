@@ -32,6 +32,9 @@ pub const METADATA_MATCH_SCORE: f32 = 1.0;
 ///   with — a `SPARSE_NEAR`, a `NEAR_FUSED`, a `NEAR` beside a
 ///   `similarity()` threshold — or a second one that would rank.
 ///
+/// A second `vector NEAR`, and one under `NOT`, are refused before this
+/// runs, by the validator (`V023`, `validation_near.rs`).
+///
 /// # Errors
 ///
 /// [`Error::Query`] naming the refused shape.
@@ -105,7 +108,7 @@ fn reject_unexecutable_fused_search(condition: &Condition) -> Result<()> {
     {
         return Err(Error::Query(
             "NEAR_FUSED must be the only vector predicate and cannot appear under OR/NOT; \
-             combine it only with AND <metadata filter>."
+             AND it with metadata conditions or graph MATCH predicates."
                 .to_string(),
         ));
     }
@@ -201,6 +204,9 @@ fn fused_under_or_or_not(condition: &Condition) -> bool {
     })
 }
 
+#[cfg(test)]
+#[path = "vector_predicates_built_tests.rs"]
+mod built_tests;
 #[cfg(test)]
 #[path = "vector_predicates_tests.rs"]
 mod tests;

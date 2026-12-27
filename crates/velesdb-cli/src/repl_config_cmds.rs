@@ -65,7 +65,7 @@ pub(crate) fn cmd_clear() -> CommandResult {
 pub(crate) fn cmd_set(db: &Database, config: &mut ReplConfig, parts: &[&str]) -> CommandResult {
     if parts.len() < 3 {
         println!("Usage: \\set <setting> <value>\n");
-        println!("Settings: mode, ef_search, timeout_ms, rerank, max_results\n");
+        println!("Settings: {}\n", crate::session::settable_names());
         return CommandResult::Continue;
     }
     let key = parts[1];
@@ -78,27 +78,11 @@ pub(crate) fn cmd_set(db: &Database, config: &mut ReplConfig, parts: &[&str]) ->
     }
     match config.session.set(key, value) {
         Ok(()) => {
-            println!("{} = {}", key.cyan(), value.green());
-            warn_if_unwired(key);
-            println!();
+            println!("{} = {}\n", key.cyan(), value.green());
         }
         Err(e) => return CommandResult::Error(e),
     }
     CommandResult::Continue
-}
-
-/// Warns that a stored setting is display-only because it has no channel into
-/// `Database::execute_query` yet, so `\set` does not silently claim it applies.
-fn warn_if_unwired(key: &str) {
-    if crate::session::is_unwired_setting(key) {
-        println!(
-            "{}",
-            format!(
-                "Note: '{key}' is recorded but not yet applied to query execution (display-only)."
-            )
-            .yellow()
-        );
-    }
 }
 
 pub(crate) fn cmd_show(db: &Database, config: &ReplConfig, parts: &[&str]) -> CommandResult {
@@ -141,7 +125,9 @@ pub(crate) fn shown_settings(
 
 pub(crate) fn cmd_reset(config: &mut ReplConfig, parts: &[&str]) -> CommandResult {
     let key = parts.get(1).copied();
-    config.session.reset(key);
+    if let Err(message) = config.session.reset(key) {
+        return CommandResult::Error(message);
+    }
     if let Some(k) = key {
         println!("Reset {}\n", k.cyan());
     } else {

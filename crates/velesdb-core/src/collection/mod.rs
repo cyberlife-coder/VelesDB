@@ -21,6 +21,8 @@
 // The remaining collection submodules are storage/index-coupled and stay gated.
 pub mod query_cost;
 pub mod stats;
+// The traversal defaults the cost model reads; `graph` re-exports them.
+pub(crate) mod traversal_defaults;
 
 #[cfg(feature = "persistence")]
 pub mod auto_reindex;
@@ -45,11 +47,15 @@ mod metadata_collection;
 #[cfg(feature = "persistence")]
 pub(crate) mod order_by_advisor;
 #[cfg(feature = "persistence")]
+mod own_read;
+#[cfg(feature = "persistence")]
 pub(crate) mod payload_mirror;
 #[cfg(feature = "persistence")]
 pub(crate) mod payload_size;
 #[cfg(feature = "persistence")]
 mod result_ceiling;
+#[cfg(feature = "persistence")]
+mod runtime_limits;
 #[cfg(feature = "persistence")]
 pub mod search;
 #[cfg(feature = "persistence")]
@@ -90,6 +96,20 @@ mod e2e_integration_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod set_operations_execution_tests;
 
+#[cfg(all(test, feature = "persistence"))]
+mod stale_handle_tests;
+
+#[cfg(all(test, feature = "persistence"))]
+mod write_gate_tests;
+
+#[cfg(all(test, feature = "persistence"))]
+pub(crate) use self::core::replaced_files::is_replaced;
+#[cfg(feature = "persistence")]
+pub(crate) use self::core::replaced_files::sweep_temporaries;
+#[cfg(feature = "persistence")]
+pub(crate) use self::core::row_reads::UnreadRow;
+#[cfg(all(test, feature = "persistence"))]
+pub(crate) use self::core::write_hooks;
 #[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]

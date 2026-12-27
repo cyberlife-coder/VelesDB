@@ -131,6 +131,7 @@ fn test_select_near_scales_with_hashmap_lookup() {
 fn a_limitless_window_keeps_every_row_past_the_select_ceiling() {
     let ceiling = usize::try_from(velesdb_core::velesql::MAX_SELECT_LIMIT).expect("test: ceiling");
     let stmt = parse_query("SELECT cat, COUNT(*) FROM docs GROUP BY cat").select;
-    let rows = apply_limit_offset(&stmt, vec![(); ceiling + 1], u64::MAX);
+    let groups = vec![serde_json::Value::Null; ceiling + 1];
+    let rows = stmt.window_groups(groups).expect("test: window");
     assert_eq!(rows.len(), ceiling + 1);
 }

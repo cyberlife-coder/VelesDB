@@ -189,6 +189,28 @@ fn rows_where_reads_every_kind_of_node() {
     assert_eq!(ids(Some(&name_is("x"))), vec![1, 2]);
 }
 
+/// Rows come by ascending id, whatever order they were written or are stored
+/// in: all of them, and those a filter keeps with no index to name them.
+#[test]
+fn rows_where_reads_by_ascending_id() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let vectors = Collection::create(dir.path().join("v"), 2, DistanceMetric::Cosine);
+    let payloads = Collection::create_metadata_only(dir.path().join("m"), "m");
+    let named = Some(json!({"name": "x"}));
+    let written = [40, 3, 17, 33, 1, 20, 16, 2];
+    for (collection, vector) in [(vectors, vec![1.0, 0.0]), (payloads, vec![])] {
+        let collection = collection.expect("test: collection");
+        collection
+            .upsert(written.map(|id| Point::new(id, vector.clone(), named.clone())))
+            .expect("test: upsert");
+        for filter in [None, Some(name_is("x"))] {
+            let rows = collection.rows_where(filter.as_ref());
+            let read: Vec<u64> = rows.iter().map(|row| row.id).collect();
+            assert_eq!(read, [1, 2, 3, 16, 17, 20, 33, 40]);
+        }
+    }
+}
+
 /// `get` reads a graph's rows: a payload-only node with an empty vector, as
 /// SELECT reads it — every binding's point-get on a graph answers through it.
 #[test]
@@ -737,6 +759,36 @@ fn write_back_resolves_a_repeated_id_as_sequential_writes_do() {
         assert_eq!(sparse_ids(&collection, "kw", 7), vec![1], "{kind}");
         assert_eq!(sparse_ids(&collection, "tags", 9), vec![1], "{kind}");
         assert_eq!(collection.len(), 1, "{kind}");
+    }
+}
+
+/// `write_back` stores a sparse vector in the form an upsert does: a repeated
+/// index scores its summed weight and a zero weight matches nothing, in the
+/// open collection as after a reopen, which replays the sparse WAL.
+#[test]
+fn write_back_stores_a_sparse_vector_in_its_normal_form() {
+    let score = |collection: &Collection, term: u32| -> Vec<f32> {
+        collection
+            .sparse_hits("", &SparseVector::new(vec![(term, 1.0)]), 10, None, None)
+            .expect("test: sparse search")
+            .iter()
+            .map(|hit| hit.score)
+            .collect()
+    };
+    for (kind, dir, collection) in rows_with_sparse() {
+        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let written = SparseVector {
+            indices: vec![5, 5, 9],
+            values: vec![1.0, 2.0, 0.0],
+        };
+        row.sparse_vectors = Some([(String::new(), written)].into());
+        collection.write_back([row]).expect("test: write back");
+        assert_eq!(score(&collection, 5), [3.0], "{kind}: live");
+        assert!(score(&collection, 9).is_empty(), "{kind}: live");
+        drop(collection);
+        let reopened = Collection::open(PathBuf::from(dir.path())).expect("test: reopen");
+        assert_eq!(score(&reopened, 5), [3.0], "{kind}: reopened");
+        assert!(score(&reopened, 9).is_empty(), "{kind}: reopened");
     }
 }
 

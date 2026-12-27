@@ -17,6 +17,7 @@ mod exact_set;
 mod expiry_tests;
 #[cfg(test)]
 mod hybrid_branch_tests;
+pub(crate) mod index_read;
 mod live;
 pub(crate) mod pending;
 #[cfg(test)]

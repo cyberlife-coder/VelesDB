@@ -1,8 +1,7 @@
 //! A vector collection's rows are its vectors (`RowUniverse::Vectors`): no
 //! row write stores a payload for an id without one — `upsert_metadata`
-//! checks it under the id's node lock
-//! (`Collection::write_payloads_where_vectors`), and an upsert, bulk or not,
-//! stores both under those locks (`Collection::write_rows`), against a
+//! checks it under the id's node lock, and an upsert, bulk or not, stores
+//! both under those locks (`Collection::write_rows`), against a
 //! delete racing them — and no read reaches what an earlier version stored there — a
 //! payload `upsert_metadata` wrote without a vector, with its BM25 document
 //! and sparse vectors — which stays on disk, unreachable, until a delete of
@@ -39,19 +38,18 @@ fn sparse(weight: f32) -> SparseVector {
 /// payload there without a vector: the payload, its BM25 document and its
 /// histogram counts — and sparse vectors, which a bulk write could add.
 fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
+    let (writes, before) = ([(id, Some(payload))], [None]);
+    collection.write_rows(RowUniverse::Vectors, &[id], |stores| {
+        stores
+            .payloads(&[id], StoreEffect::Stores, |log| log.store(id, payload))
+            .expect("test: legacy payload");
+        collection.apply_payload_text(&writes, &before, |adds, removes| {
+            stores.change_text_index(adds, removes);
+        });
+    });
+    collection.apply_payload_histograms(&writes, &before);
     collection
-        .write_payload_store(
-            RowUniverse::Vectors,
-            &[id],
-            StoreEffect::Stores,
-            |storage| storage.store(id, payload),
-        )
-        .expect("test: legacy payload");
-    collection
-        .apply_payload_effects(&[(id, Some(payload))], &[None])
-        .expect("test: legacy BM25 document");
-    collection
-        .apply_sparse_batch_upsert(&[Point::sparse_only(id, sparse(10.0), None)])
+        .apply_sparse_batch_upsert([Point::sparse_only(id, sparse(10.0), None)].iter())
         .expect("test: legacy sparse vector");
 }
 
@@ -348,7 +346,7 @@ fn race_a_row_payload_write(
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let writer = collection.clone();
     let writer = std::thread::spawn(move || {
-        super::write_hooks::pause_after_node_membership(move || {
+        let _hook = super::write_hooks::pause_after_node_membership(move || {
             paused_tx.send(()).expect("test: paused");
             let _ = resume_rx.recv_timeout(Duration::from_secs(10));
         });
@@ -432,7 +430,7 @@ fn race_a_delete_with_a_row_write(
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let writer = collection.clone();
     let writer = std::thread::spawn(move || {
-        super::write_hooks::pause_between_row_stores(move || {
+        let _hook = super::write_hooks::pause_between_row_stores(move || {
             paused_tx.send(()).expect("test: paused");
             let _ = resume_rx.recv_timeout(Duration::from_secs(10));
         });

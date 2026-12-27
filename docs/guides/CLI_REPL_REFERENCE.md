@@ -387,10 +387,10 @@ Session settings control REPL search behaviour. Set with `\set`, view with
 |---------|---------------|---------|-------------|
 | `mode` | `fast`, `balanced`, `accurate`, `perfect`, `autotune` (or `auto`, `auto_tune`), `custom:<ef>`, `adaptive:<min>:<max>` | unset: the `[search]` default of the `--config`/`VELESDB_CONFIG` file, else of `./velesdb.toml` when it exists (#2400), else `balanced` | Search quality preset (sets `ef_search` automatically); a session that set neither `mode` nor `ef_search` adds no quality to a query, so the configured default applies wherever the engine honours it (see [Configuration](CONFIGURATION.md), #2430), and `\show` prints it marked `(configured default)` (#2303); `adaptive` needs `min` ≤ `max`, and `\set mode` refuses any mode a query would refuse (#2267) |
 | `ef_search` | 16–4096 (or `auto` from mode) | auto | HNSW graph exploration factor |
-| `timeout_ms` | >= 100 | 30000 | Query timeout in milliseconds. Also accepts the alias `timeout`. |
-| `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | `true` | Reranking after quantized search |
+| `timeout_ms` | >= 100 | unset: the collection's own limit | Time budget in milliseconds, added as `WITH (timeout_ms = ...)` to every `SELECT` that returns rows (or aggregates over a `JOIN`) and names none, each operand of a `UNION` / `INTERSECT` / `EXCEPT` included; an aggregation over one collection runs without a time budget and gets none. It can shorten the collection's limit, never extend it. Also accepts the alias `timeout`. |
+| `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | unset: the engine decides | Forces reranking on or off, added as `WITH (rerank = ...)` to every `SELECT` that reads it and names none: one that returns rows from a `NEAR` (a hybrid with a text `MATCH` and a graph-anchored `NEAR` included) or from a `similarity(vector, $v) > t` the index bounds. A `SPARSE_NEAR`, a `NEAR_FUSED`, a `similarity()` the exact scan runs and an aggregation read none and get none; the same holds for `mode` and `ef_search`. A statement whose search runs `perfect` — `mode = 'perfect'`, its own or the session's, with no `ef_search`, which wins over the mode — reads no `rerank` (an exhaustive exact scan has nothing to rerank, `V022`), so the session adds none to it; and a session `\set mode perfect` is not added to a statement that writes its own `rerank`, which then runs at the configured quality. A statement that writes `mode = 'perfect'` beside its own `ef_search` walks the graph at that ef: it reads the session's `rerank`, and the REPL adds it |
 | `max_results` | 1–10000, at most the database's `search.max_results` | 100 | The `LIMIT` the REPL gives a read written without one (a SELECT, a compound, a MATCH `RETURN`, `SELECT EDGES`), at most `search.max_results`; the result says `LIMIT N added`. A ranked or reordered page whose `OFFSET` leaves fewer rows above row 100,000 gets those rows, so the default never makes the database refuse a statement it accepts. A `LIMIT` you write is never changed, and a statement that reads no rows (DDL, DML, SHOW, DESCRIBE) or a scalar aggregate gets none; `EXPLAIN` shows the statement with the `LIMIT` it would get. `\set max_results` above `search.max_results` is refused |
-| `collection` | collection name | (none) | Active collection for `\use` |
+| `collection` | collection name | (none) | Active collection, shown by `\show` and cleared by `\reset collection`; it is chosen with `\use`, not `\set` |
 
 ```
 velesdb> \set mode accurate
@@ -436,7 +436,7 @@ UNION/INTERSECT/EXCEPT, JOIN.
 `similarity()` threshold.
 
 **Supported modifiers:** `LIMIT`, `OFFSET`, `ORDER BY`, `GROUP BY`, `HAVING`,
-`DISTINCT`, `WITH (mode, ef_search, timeout_ms, rerank, quantization)`,
+`DISTINCT`, `WITH (mode, ef_search, timeout_ms, rerank, max_groups)`,
 `USING FUSION (rrf, rsf, weighted, maximum)`.
 
 > **Limitation:** bind parameters (`$v`, `$query`) are not supported in the REPL

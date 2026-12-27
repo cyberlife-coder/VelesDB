@@ -5,43 +5,82 @@
 //! - [`graph_ops`](super::graph_ops) — graph collection create/get
 //! - [`metadata_ops`](super::metadata_ops) — metadata-only collection create/get
 
+use crate::collection::auto_reindex::AutoReindexManager;
 use crate::collection::AnyCollection;
+use crate::collection::Collection;
 use crate::{CollectionType, DistanceMetric, Error, Result, StorageMode};
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use parking_lot::RwLock;
+
+use super::name_locks::NameLock;
+use super::open_dirs::DirClaim;
+use super::registration::{Dropped, Reservation};
 use super::Database;
 
 impl Database {
-    /// Ensures a collection name is valid, free in memory, and free on disk.
+    /// Reserves `name` for a create: validates it, locks it (the `names`
+    /// field), and checks that it is free — in the registries and on disk
+    /// — and that the database has room for one more collection.
     ///
-    /// Validates the name against path traversal and forbidden characters
-    /// **before** any filesystem operation, then checks that no collection
-    /// with the same name already exists in any registry or on disk, and
-    /// finally enforces the `LimitsConfig::max_collections` cap so that
-    /// callers are refused cleanly instead of filling the registry past
-    /// the configured ceiling.
-    pub(super) fn ensure_collection_name_available(&self, name: &str) -> Result<()> {
+    /// The name is validated against path traversal and forbidden
+    /// characters **before** any filesystem operation. The error precedence
+    /// is: invalid name, name taken, then the `LimitsConfig::max_collections`
+    /// cap — callers that want to detect "too many collections" rely on the
+    /// `GuardRail` variant.
+    ///
+    /// The reservation holds the name's lock until the create registered
+    /// its collection, or failed: a second create of the name, a getter
+    /// that would open what the create is writing, and a delete wait for
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// `Error::InvalidCollectionName`; `Error::CollectionExists` when a
+    /// registry holds the name or a collection is at its directory's path;
+    /// `Error::CollectionUnopenable` when that directory holds a collection
+    /// that could not be opened (`Database::taken_on_disk_error`), or is
+    /// not the database's — no `config.json` (`Database::create_refusal`),
+    /// or is what a delete could not remove yet, and still cannot be
+    /// (`dir_moves::remove_deleted`); `Error::GuardRail` at the cap.
+    pub(super) fn reserve_collection_name<'a>(&'a self, name: &'a str) -> Result<Reservation<'a>> {
         crate::validation::validate_collection_name(name)?;
+        let lock = self.names.lock(name);
 
         if self.collection_exists_in_registry(name) {
             return Err(Error::CollectionExists(name.to_string()));
         }
 
         let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() {
-            return Err(Error::CollectionExists(name.to_string()));
+        remove_if_deleted(name, &collection_path)?;
+        if crate::storage::presence::is_there(&collection_path)? {
+            return Err(self.create_refusal(name, &collection_path));
         }
 
-        // Wave 3 Commit 7 — enforce `LimitsConfig::max_collections`.
-        //
-        // Counted across every typed registry (vector + graph + metadata)
-        // because the limit is tenant-wide, not per-type. Evaluated after
-        // the name validation and duplicate checks so the typed error
-        // precedence stays unchanged: invalid name and duplicate still
-        // win over the cap — callers that want to detect "too many
-        // collections" specifically rely on the `GuardRail` variant.
+        let reserved = self.count_under_the_cap(lock)?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::NameFree);
+        Ok(reserved)
+    }
+
+    /// Counts the create that holds `lock` against
+    /// `LimitsConfig::max_collections`.
+    ///
+    /// The limit is tenant-wide, not per type: every typed registry counts,
+    /// and so does every create that passed here and has not registered
+    /// its collection yet (the `creating` field). The count and the
+    /// increment are one step under `creating`, and a create moves its
+    /// place from `creating` to its registry under the same lock
+    /// (`Reservation::register`): creates that run together cannot take
+    /// the same last place, and none is counted twice.
+    fn count_under_the_cap<'a>(&'a self, lock: NameLock<'a>) -> Result<Reservation<'a>> {
+        let mut creating = self.creating.lock();
         let total_collections = self.vector_colls.read().len()
             + self.graph_colls.read().len()
-            + self.metadata_colls.read().len();
+            + self.metadata_colls.read().len()
+            + *creating;
         let cap = self.config.limits.max_collections;
         if total_collections >= cap {
             return Err(Error::GuardRail {
@@ -52,8 +91,9 @@ impl Database {
                 ),
             });
         }
-
-        Ok(())
+        *creating += 1;
+        drop(creating);
+        Ok(Reservation::counted(self, lock))
     }
 
     /// Pushes the live [`LimitsConfig`](crate::config::LimitsConfig) ingest/
@@ -90,6 +130,8 @@ impl Database {
         coll: &crate::collection::Collection,
         insert: impl FnOnce(),
     ) {
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Registering);
         self.push_runtime_limits(coll);
         if let Some(observer) = &self.observer {
             coll.attach_upsert_observer(name, std::sync::Arc::clone(observer));
@@ -100,8 +142,101 @@ impl Database {
         drop(limits);
     }
 
+    /// The disk fallback of a `get_*_collection` whose registry held no such
+    /// name: runs `open` — which opens the collection and admits it into
+    /// its registry — unless a registry holds the name, holding the name's
+    /// lock across the look and the open (the `names` field).
+    ///
+    /// Without the lock, two getters of one name would both find it in no
+    /// registry and both open its directory: two handles over one set of
+    /// files. So would a getter and the create that is writing the
+    /// collection, or the delete that is removing it.
+    ///
+    /// The directory is claimed for the name before it is opened (the
+    /// `open_dirs` field). One that another name holds — a link to it, or
+    /// another spelling of its name on a file system that folds case — is
+    /// not opened a second time: the getter answers `None`, and says why
+    /// in the log, once for the name and its holder.
+    pub(super) fn open_once<C>(
+        &self,
+        name: &str,
+        registered: impl Fn() -> Option<C>,
+        open: impl FnOnce() -> Option<C>,
+    ) -> Option<C> {
+        let path = self.collection_dir(name).ok()?;
+        let _opening = self.names.lock(name);
+        if let Some(found) = registered() {
+            return Some(found);
+        }
+        if self.collection_exists_in_registry(name) {
+            // Registered as another kind: nothing of this kind to open.
+            return None;
+        }
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Claiming);
+        let claim = self.claim_or_log(name, &path)?;
+        let opened = open()?;
+        claim.keep();
+        Some(opened)
+    }
+
+    /// The directory `path` claimed for a getter of `name`. `None` when
+    /// nothing is there, or, said in the log, when another name holds it or
+    /// it cannot be looked at.
+    fn claim_or_log(&self, name: &str, path: &std::path::Path) -> Option<DirClaim<'_>> {
+        match self.open_dirs.claim(name, path) {
+            Ok(Ok(claim)) => return Some(claim),
+            Ok(Err(holder)) => self.log_refusal(name, &holder, || {
+                format!("its directory is open as collection '{holder}'")
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => self.log_refusal(name, &error.to_string(), || {
+                format!("its directory cannot be looked at: {error}")
+            }),
+        }
+        None
+    }
+
+    /// Logs that `name` was not opened: `holder` has its directory open, or
+    /// is the error of the look at it. Once for a name and what refused it:
+    /// a getter asked again and again — `get_any_collection` alone asks
+    /// each kind — does not fill the log.
+    fn log_refusal(&self, name: &str, holder: &str, why: impl FnOnce() -> String) {
+        if self.open_dirs.refusal_is_news(name, holder) {
+            #[cfg(test)]
+            super::open_hooks::count(super::open_hooks::Counted::RefusalsLogged);
+            tracing::warn!(collection = name, "not opened: {}", why());
+        }
+    }
+
+    /// A handle on every registered collection, with its name: vector,
+    /// graph, then metadata collections.
+    ///
+    /// Whatever is done with a collection is done on a handle, with no
+    /// registry guard held: a flush, a write or a delete can wait at the
+    /// collection's directory gate (`index/dir_life.rs`), and a guard held
+    /// meanwhile would keep out the delete that has to unregister it, or the
+    /// create queued on the registry, and behind that one every getter. A
+    /// collection may be deleted while the caller goes through the handles:
+    /// what writes through one then answers
+    /// [`Error::CollectionDropped`].
+    pub(super) fn handles(&self) -> Vec<(String, Collection)> {
+        let mut handles = handles_of(&self.vector_colls, |c| c.inner.clone());
+        handles.extend(handles_of(&self.graph_colls, |c| c.inner.clone()));
+        handles.extend(handles_of(&self.metadata_colls, |c| c.inner.clone()));
+        handles
+    }
+
+    /// A handle on the registered collection `name`, whatever its kind, as
+    /// [`Self::handles`] gives them.
+    fn handle(&self, name: &str) -> Option<Collection> {
+        handle_of(&self.vector_colls, name, |c| c.inner.clone())
+            .or_else(|| handle_of(&self.graph_colls, name, |c| c.inner.clone()))
+            .or_else(|| handle_of(&self.metadata_colls, name, |c| c.inner.clone()))
+    }
+
     /// Checks whether a collection name exists in any of the typed registries.
-    fn collection_exists_in_registry(&self, name: &str) -> bool {
+    pub(super) fn collection_exists_in_registry(&self, name: &str) -> bool {
         self.vector_colls.read().contains_key(name)
             || self.graph_colls.read().contains_key(name)
             || self.metadata_colls.read().contains_key(name)
@@ -158,6 +293,13 @@ impl Database {
     /// db.create_collection("documents", 768, DistanceMetric::Cosine)?;
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
+    ///
+    /// Returns [`Error::CollectionUnopenable`]
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection(
         &self,
         name: &str,
@@ -172,6 +314,13 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::CollectionUnopenable`]
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection_with_options(
         &self,
         name: &str,
@@ -218,16 +367,17 @@ impl Database {
     /// Returns the write generation for a named collection, if it exists.
     #[must_use]
     pub fn collection_write_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.write_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.write_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.write_generation());
-        }
-        None
+        self.handle(name).map(|c| c.write_generation())
+    }
+
+    /// Returns the index generation of a named collection, if it exists: how
+    /// many times its index set — the secondary indexes a plan reads, the
+    /// graph property and range indexes — changed since it was opened.
+    /// Threaded into the compiled plan cache key beside
+    /// [`Self::collection_write_generation`].
+    #[must_use]
+    pub(crate) fn collection_index_generation(&self, name: &str) -> Option<u64> {
+        self.handle(name).map(|c| c.index_generation())
     }
 
     /// Returns the set of payload field names covered by a secondary index
@@ -240,16 +390,9 @@ impl Database {
     /// WHERE clause targets an indexed column.
     #[must_use]
     pub fn indexed_fields_for(&self, name: &str) -> std::collections::HashSet<String> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return vc.inner.indexed_field_names();
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return gc.inner.indexed_field_names();
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return mc.inner.indexed_field_names();
-        }
-        std::collections::HashSet::new()
+        self.handle(name)
+            .map(|c| c.indexed_field_names())
+            .unwrap_or_default()
     }
 
     /// Returns the live graph `CollectionStats` (node/edge counts, average
@@ -261,16 +404,8 @@ impl Database {
         &self,
         name: &str,
     ) -> Option<crate::velesql::match_planner::MatchGraphStats> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.compute_match_collection_stats());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.compute_match_collection_stats());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.compute_match_collection_stats());
-        }
-        None
+        self.handle(name)
+            .map(|c| c.compute_match_collection_stats())
     }
 
     /// Returns the analyze generation for a named collection, if it exists
@@ -282,16 +417,7 @@ impl Database {
     /// cost estimates pre-date the fresh calibrated statistics.
     #[must_use]
     pub fn collection_analyze_generation(&self, name: &str) -> Option<u64> {
-        if let Some(vc) = self.vector_colls.read().get(name) {
-            return Some(vc.inner.analyze_generation());
-        }
-        if let Some(gc) = self.graph_colls.read().get(name) {
-            return Some(gc.inner.analyze_generation());
-        }
-        if let Some(mc) = self.metadata_colls.read().get(name) {
-            return Some(mc.inner.analyze_generation());
-        }
-        None
+        self.handle(name).map(|c| c.analyze_generation())
     }
 
     /// Renders every graph collection's metrics as a Prometheus exposition.
@@ -302,19 +428,15 @@ impl Database {
     /// string when the database holds no graph collection.
     #[must_use]
     pub fn graph_metrics_prometheus(&self) -> String {
-        let graph_colls = self.graph_colls.read();
-        let mut sorted: Vec<_> = graph_colls
+        let mut graphs = handles_of(&self.graph_colls, Clone::clone);
+        // Stable output: a scrape diff should reflect metric movement, not
+        // HashMap iteration order.
+        graphs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let metrics: Vec<_> = graphs
             .iter()
             .map(|(name, coll)| (name.as_str(), coll.metrics()))
             .collect();
-        // Stable output: a scrape diff should reflect metric movement, not
-        // HashMap iteration order.
-        sorted.sort_by_key(|(name, _)| *name);
-        let rendered = crate::collection::graph::graph_metrics_to_prometheus(&sorted);
-        // `sorted` borrows names out of the guard, so it goes first.
-        drop(sorted);
-        drop(graph_colls);
-        rendered
+        crate::collection::graph::graph_metrics_to_prometheus(&metrics)
     }
 
     /// Sets the two storage gauges of `metrics` from the live registries, so
@@ -338,19 +460,9 @@ impl Database {
     /// a collection create or delete — and every request queued behind that
     /// writer — would then wait on.
     pub fn refresh_storage_gauges(&self, metrics: &crate::metrics::OperationalMetrics) {
-        // One registry guard at a time, each dropped at the end of its
-        // statement.
-        let mut collections: Vec<crate::collection::Collection> = self
-            .vector_colls
-            .read()
-            .values()
-            .map(|c| c.inner.clone())
-            .collect();
-        collections.extend(self.graph_colls.read().values().map(|c| c.inner.clone()));
-        collections.extend(self.metadata_colls.read().values().map(|c| c.inner.clone()));
         let mut points = 0usize;
         let mut index_bytes = 0usize;
-        for coll in &collections {
+        for (_, coll) in self.handles() {
             points += coll.len();
             index_bytes += coll.indexes_memory_usage();
         }
@@ -394,25 +506,50 @@ impl Database {
         result
     }
 
-    /// Deletes a collection by name.
+    /// Deletes a collection by name: its directory, with everything in it,
+    /// and its registry entries.
+    ///
+    /// A collection directory that is a link — to another disk — is deleted
+    /// too: the directory the link leads to, then the link.
+    ///
+    /// # A collection that cannot be opened
+    ///
+    /// A collection on disk whose open failed is in no registry, and is
+    /// still dropped by this call: its directory is moved aside whole, to
+    /// `<name>.unreadable-<unix milliseconds>` beside it, nothing in it is
+    /// removed, and the name is free again. The call succeeds, and so does
+    /// `DROP COLLECTION`, with or without `IF EXISTS`. Before that, the
+    /// directory is opened once more: one repaired by hand since is a
+    /// collection like any other, and is deleted.
     ///
     /// # Errors
     ///
-    /// Returns an error if the name is invalid or the collection does not
-    /// exist in any registry.
+    /// - [`Error::InvalidCollectionName`] if the name is invalid.
+    /// - [`Error::CollectionNotFound`] if no registry holds the name and no
+    ///   open of its directory failed. A directory copied in while the
+    ///   database runs, which no getter has asked for yet, is not found.
+    /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
+    ///   and its directory is a link: nothing is moved or removed, and the
+    ///   message says why the open failed. The same error if the name's
+    ///   directory is no collection — no `config.json`:
+    ///   it is left as it is, and the message names it.
+    /// - [`Error::Io`] if neither the collection's directory nor its
+    ///   `config.json` can be renamed: the delete changed nothing, and the
+    ///   collection is as it was, in the registry and on disk; or if the
+    ///   directory of a collection that cannot be opened cannot be moved to
+    ///   its quarantine name.
+    ///
+    /// # A collection another handle keeps open
+    ///
+    /// It is deleted too, and the handle takes no write any more
+    /// ([`Error::CollectionDropped`]). Windows keeps the files the handle
+    /// has open: they stay under the collection's name, which holds no
+    /// collection, until a create of the name or the next open removes
+    /// them, and the create is refused ([`Error::CollectionUnopenable`])
+    /// while the handle is there.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
-
-        if !self.collection_exists_in_registry(name) {
-            return Err(Error::CollectionNotFound(name.to_string()));
-        }
-
-        let collection_path = self.collection_dir(name)?;
-        if collection_path.exists() {
-            std::fs::remove_dir_all(&collection_path)?;
-        }
-
-        self.remove_from_all_registries(name);
+        let callback = self.remove_collection(name)?;
 
         if let Some(ref obs) = self.observer {
             obs.on_collection_deleted(name);
@@ -420,17 +557,79 @@ impl Database {
 
         self.schema_version
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The caller's code, last: the name is free, and nothing is held.
+        drop(callback);
 
         Ok(())
     }
 
-    /// Removes a collection from all registries and stats cache.
-    fn remove_from_all_registries(&self, name: &str) {
-        self.vector_colls.write().remove(name);
-        self.graph_colls.write().remove(name);
-        self.metadata_colls.write().remove(name);
-        self.collection_stats.write().remove(name);
-        self.join_store_cache.write().remove(name);
+    /// Removes a collection's directory and its registry entries, under
+    /// its name's lock (the `names` field): a create or a lazy open of the
+    /// name in progress finishes first, and the delete then finds the
+    /// collection it registered. The lock is held until the directory is
+    /// gone, the registries no longer hold the name and the directory's
+    /// claim is given back: a create that waited finds the name free.
+    ///
+    /// The delete is whole (`dir_moves`): it is committed in one step —
+    /// the directory renamed aside, or its `config.json` where that is
+    /// refused — under the directory's gate held alone: the writes in
+    /// progress through a handle on it end first, and the ones that come
+    /// wait. The collection stays open and registered until then, so a
+    /// delete that is refused has changed nothing: the writes that waited
+    /// run, and nothing was closed, unregistered or purged. One that is
+    /// committed ends the directory's life (`wal_appender::forget_dir_after`):
+    /// every handle kept on it is refused from then on. The collection's
+    /// stream is then stopped, which gives back the handle its task holds,
+    /// and the registered handle dropped, which closes its files unless another keeps
+    /// them open, and what is left of the directory removed; what cannot be
+    /// is logged, and removed by the next open or create of the name.
+    ///
+    /// A name no registry holds is settled by
+    /// `Database::drop_unregistered`: not found, or a collection that
+    /// cannot be opened, whose directory is moved aside. A getter that no
+    /// longer finds the name registered waits for its lock, and answers by
+    /// how the delete ended.
+    ///
+    /// Returns the collection's auto-reindex manager, which holds the
+    /// caller's callback, for the caller to drop once the name's lock is
+    /// released.
+    fn remove_collection(&self, name: &str) -> Result<Option<Arc<AutoReindexManager>>> {
+        let _deleting = self.names.lock(name);
+        if !self.collection_exists_in_registry(name)
+            && self.drop_unregistered(name)? == Dropped::MovedAside
+        {
+            return Ok(None);
+        }
+        let collection_path = self.collection_dir(name)?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Deleting);
+        let deleted = crate::index::wal_appender::forget_dir_after(&collection_path, || {
+            super::dir_moves::commit_delete(&collection_path)
+        })?;
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::Unregistering);
+        let closed = self.remove_from_all_registries(name);
+        let callback = closed.as_ref().and_then(Collection::auto_reindex_manager);
+        closed.iter().for_each(Collection::stop_streaming);
+        drop(closed);
+        self.open_dirs.release(name);
+        #[cfg(test)]
+        super::open_hooks::reached(super::open_hooks::At::LettingGo);
+        if let Some(deleted) = deleted {
+            super::dir_moves::let_go(&deleted);
+        }
+        Ok(callback)
+    }
+
+    /// Removes a collection from all registries and caches; returns the
+    /// registered handle, to be dropped with no registry locked.
+    fn remove_from_all_registries(&self, name: &str) -> Option<Collection> {
+        let vector = taken(&self.vector_colls, name).map(|c| c.inner);
+        let graph = taken(&self.graph_colls, name).map(|c| c.inner);
+        let metadata = taken(&self.metadata_colls, name).map(|c| c.inner);
+        taken(&self.collection_stats, name);
+        taken(&self.join_store_cache, name);
+        vector.or(graph).or(metadata)
     }
 
     /// Creates a new collection with a specific type (Vector, Graph, or `MetadataOnly`).
@@ -438,6 +637,13 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::CollectionUnopenable`]
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_collection_typed(
         &self,
         name: &str,
@@ -458,26 +664,6 @@ impl Database {
                 schema,
             } => self.create_graph_collection_from_type(name, *dimension, *metric, schema),
         }
-    }
-
-    /// Reads and parses `config.json` from a collection directory.
-    ///
-    /// Returns `None` if the name is invalid, the config file does not exist,
-    /// or the config cannot be parsed.
-    pub(super) fn read_collection_config(
-        &self,
-        name: &str,
-    ) -> Option<crate::collection::CollectionConfig> {
-        if crate::validation::validate_collection_name(name).is_err() {
-            return None;
-        }
-        let path = self.collection_dir(name).ok()?;
-        let config_path = path.join("config.json");
-        if !config_path.exists() {
-            return None;
-        }
-        let data = std::fs::read_to_string(&config_path).ok()?;
-        serde_json::from_str(&data).ok()
     }
 
     /// Returns the live query guard-rails: the last value
@@ -545,14 +731,8 @@ impl Database {
     /// (`admit_collection`, which reads that lock) either is visited here or
     /// starts from `limits`.
     fn propagate_guardrails(&self, limits: &crate::guardrails::QueryLimits) {
-        for vc in self.vector_colls.read().values() {
-            vc.guard_rails().update_limits(limits);
-        }
-        for gc in self.graph_colls.read().values() {
-            gc.inner.guard_rails().update_limits(limits);
-        }
-        for mc in self.metadata_colls.read().values() {
-            mc.inner.guard_rails().update_limits(limits);
+        for (_, coll) in self.handles() {
+            coll.guard_rails().update_limits(limits);
         }
     }
 
@@ -588,4 +768,45 @@ impl Database {
         }
         Err(Error::CollectionNotFound(name.to_string()))
     }
+}
+
+/// Removes the directory `dir` of `name` when it is what a delete left of a
+/// collection (`dir_moves::remove_deleted`), for a create.
+///
+/// # Errors
+///
+/// `Error::CollectionUnopenable` when it cannot be removed; the I/O error of
+/// a path that cannot be looked at.
+fn remove_if_deleted(name: &str, dir: &std::path::Path) -> Result<()> {
+    if super::dir_moves::is_deleted(dir)? {
+        super::dir_moves::remove_deleted(dir)
+            .map_err(|error| Error::create_over_deleted(name, dir, &error))?;
+    }
+    Ok(())
+}
+
+/// `handle` of every collection of one `registry`, whose guard is released
+/// before this returns.
+fn handles_of<C, H>(
+    registry: &RwLock<HashMap<String, C>>,
+    handle: impl Fn(&C) -> H,
+) -> Vec<(String, H)> {
+    let registry = registry.read();
+    let named = |(name, coll): (&String, &C)| (name.clone(), handle(coll));
+    registry.iter().map(named).collect()
+}
+
+/// Takes the entry `name` out of one `registry`, whose guard is released
+/// before this returns.
+fn taken<C>(registry: &RwLock<HashMap<String, C>>, name: &str) -> Option<C> {
+    registry.write().remove(name)
+}
+
+/// `handle` of the collection `name` of one `registry`, as [`handles_of`].
+fn handle_of<C, H>(
+    registry: &RwLock<HashMap<String, C>>,
+    name: &str,
+    handle: impl Fn(&C) -> H,
+) -> Option<H> {
+    registry.read().get(name).map(handle)
 }

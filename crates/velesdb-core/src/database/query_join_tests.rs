@@ -1,13 +1,14 @@
 //! Tests for the JOIN-side points cache (CACHE-03).
 //!
 //! The cache contract: cached points are reused only while the collection's
-//! `(schema_version, write_generation)` stamp is unchanged; any mutation, a
-//! drop/recreate under the same name, or the presence of TTL points must
-//! force a rebuild (TTL points are never cached at all, because lazy expiry
-//! does not bump `write_generation`).
+//! `(schema_version, write_generation)` stamp is unchanged and none of them
+//! has expired; any mutation, a drop/recreate under the same name, or a
+//! reached expiry must force a rebuild (lazy expiry does not bump
+//! `write_generation`).
 
 use super::*;
 use crate::point::Point;
+use crate::velesql::JoinSide;
 use crate::DistanceMetric;
 use tempfile::tempdir;
 
@@ -29,13 +30,13 @@ fn upsert_order(db: &Database, id: u64, sku: &str) {
     .unwrap();
 }
 
-fn cached_store(db: &Database) -> std::sync::Arc<Vec<Point>> {
+fn cached_store(db: &Database) -> std::sync::Arc<JoinSide> {
     let coll = db.resolve_collection("orders").unwrap();
-    db.cached_join_points("orders", &coll)
+    db.cached_join_points("orders", &coll, crate::collection::expiry::now_unix_secs())
 }
 
-fn ids(points: &[Point]) -> Vec<u64> {
-    points.iter().map(|p| p.id).collect()
+fn ids(side: &JoinSide) -> Vec<u64> {
+    side.points().iter().map(|p| p.id).collect()
 }
 
 #[test]
@@ -89,33 +90,109 @@ fn delete_and_recreate_never_serves_the_old_store() {
     assert_eq!(ids(&second), [9]);
 }
 
+/// GIVEN points that expire at two instants, and one that never does
+/// WHEN a join reads them again before, at and after the first instant
+/// THEN one copy serves until it, and none from it on: the expiry of the
+/// point itself decides, `<=` included.
 #[test]
-fn ttl_points_disable_caching() {
+fn expiring_points_are_cached_until_the_first_one_expires() {
     let dir = tempdir().unwrap();
     let db = open_db_with_collection(dir.path());
-
     let coll = db.resolve_collection("orders").unwrap();
-    let far_future = 4_000_000_000_u64;
-    coll.upsert([Point::new(
-        2,
-        vec![1.0, 0.0, 0.0, 0.0],
-        Some(serde_json::json!({
-            "sku": "ttl",
-            crate::collection::expiry::EXPIRES_AT_KEY: far_future,
-        })),
-    )])
-    .unwrap();
+    let first_expiry = 4_000_000_000_u64;
+    let expiring = [(2, first_expiry + 60), (3, first_expiry)].map(|(id, at)| {
+        let payload = serde_json::json!({ crate::collection::expiry::EXPIRES_AT_KEY: at });
+        Point::new(id, vec![1.0, 0.0, 0.0, 0.0], Some(payload))
+    });
+    coll.upsert(expiring.clone()).unwrap();
 
-    let first = cached_store(&db);
-    let second = cached_store(&db);
-    assert!(
-        !std::sync::Arc::ptr_eq(&first, &second),
-        "a collection carrying TTL points must never be served from cache"
-    );
-    assert!(
-        !db.join_store_cache.read().contains_key("orders"),
-        "TTL-carrying builds must not populate the cache"
-    );
+    let read_at = |now| db.cached_join_points("orders", &coll, now);
+    let cached = cached_store(&db);
+    assert_eq!(ids(&cached), [1, 2, 3]);
+    for (now, serves) in [
+        (0, true),
+        (first_expiry - 1, true),
+        (first_expiry, false),
+        (first_expiry + 1, false),
+    ] {
+        let read = read_at(now);
+        let reused = std::sync::Arc::ptr_eq(&read, &cached);
+        assert_eq!(reused, serves, "read at {now}");
+        let expired =
+            crate::collection::expiry::is_payload_expired(expiring[1].payload.as_ref(), now);
+        assert_eq!(expired, !serves, "the point itself at {now}");
+    }
+}
+
+/// GIVEN a joined point that expires while its side is cached
+/// WHEN the JOIN runs before and after
+/// THEN the second run does not return it.
+#[test]
+fn a_join_stops_returning_a_point_that_expired_in_the_cache() {
+    let dir = tempdir().unwrap();
+    let db = open_db_with_collection(dir.path());
+    let coll = db.resolve_collection("orders").unwrap();
+    let soon = crate::collection::expiry::now_unix_secs() + 3;
+    let payload = serde_json::json!({
+        "sku": "a", crate::collection::expiry::EXPIRES_AT_KEY: soon,
+    });
+    coll.upsert([Point::new(2, vec![1.0, 0.0, 0.0, 0.0], Some(payload))])
+        .unwrap();
+    let joined = || {
+        let sql = "SELECT * FROM orders o JOIN orders p ON o.sku = p.sku WHERE o.id = 1";
+        let rows = run_sql(&db, sql).unwrap();
+        rows.len()
+    };
+    let before = joined();
+    if crate::collection::expiry::now_unix_secs() < soon {
+        assert_eq!(before, 2);
+        assert!(db.join_store_cache.read().contains_key("orders"));
+    }
+    while crate::collection::expiry::now_unix_secs() < soon {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(joined(), 1);
+}
+
+/// GIVEN a chain whose last join is on the `id` of an earlier side
+/// WHEN it runs
+/// THEN it reads the points those rows name, whichever side it is, and not
+/// the whole side; a qualifier that names no side is a payload path, whose
+/// value may equal an id without being one, so that side is read whole.
+#[test]
+fn a_join_on_the_id_of_an_earlier_side_reads_the_points_it_names() {
+    for (on, whole) in [
+        ("a.id = c.id", false),
+        ("b.id = c.id", false),
+        ("meta.id = c.id", true),
+    ] {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        for name in ["a", "b", "c"] {
+            db.create_metadata_collection(name).unwrap();
+            let points = (1..=3u32).map(|id| {
+                let meta = serde_json::json!({ "id": f64::from(id) });
+                let payload = serde_json::json!({ "k": 4 - id, "meta": meta });
+                Point::metadata_only(u64::from(id), payload)
+            });
+            let collection = db.get_metadata_collection(name).unwrap();
+            collection.upsert(points).unwrap();
+        }
+        let sql = format!("SELECT * FROM a JOIN b ON a.k = b.id JOIN c ON {on} WHERE a.id < 3");
+        let rows = run_sql(&db, &sql).unwrap();
+        let id = |row: &crate::SearchResult, side: &str| {
+            row.point.payload.as_ref().unwrap()[side]["id"].as_u64()
+        };
+        let mut read: Vec<_> = rows
+            .iter()
+            .map(|row| (id(row, "a"), id(row, "c")))
+            .collect();
+        read.sort_unstable();
+        let named = |a: u64| if on.starts_with("a.") { a } else { 4 - a };
+        assert_eq!(read, [1, 2].map(|a| (Some(a), Some(named(a)))), "{on}");
+        let cached = db.join_store_cache.read().contains_key("c");
+        assert_eq!(cached, whole, "{on}: whether the whole side was read");
+    }
 }
 
 // =========================================================================
@@ -369,11 +446,11 @@ fn indexed_left_join_keeps_unmatched_left_rows() {
         "SELECT * FROM products LEFT JOIN inventory ON inventory.sku = products.sku LIMIT 10",
     )
     .unwrap();
-    // Two matches for "a" plus the bare unmatched "zz" row.
+    // Two matches for "a", then "zz" without one: every inventory column null.
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|r| {
         let p = r.point.payload.as_ref().unwrap();
-        p.get("sku").and_then(|v| v.as_str()) == Some("zz") && p.get("wh").is_none()
+        p["products"]["sku"] == "zz" && ["sku", "wh"].iter().all(|c| p[c].is_null())
     }));
 }
 

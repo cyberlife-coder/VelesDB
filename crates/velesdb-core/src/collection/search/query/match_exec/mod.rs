@@ -13,6 +13,7 @@
 
 mod expand;
 mod index_prefilter;
+mod near;
 mod order_by;
 mod row_bound;
 mod similarity;
@@ -443,6 +444,11 @@ impl Collection {
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
         super::match_dispatch::validate_match_clause(match_clause)?;
+        // A `vector NEAR` in WHERE ranks the rows: ordered and limited there.
+        let sources = MatchSources::default();
+        if let Some(ranked) = self.match_near_ranked(match_clause, params, None, &sources)? {
+            return Ok(ranked);
+        }
         let mut results = self.execute_match_with_context(match_clause, params, None)?;
         self.apply_match_order_by(&mut results, match_clause, params, &MatchSources::default())?;
         if let Some(limit) = super::match_dispatch::match_return_limit(match_clause) {

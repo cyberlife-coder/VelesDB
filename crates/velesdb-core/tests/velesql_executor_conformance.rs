@@ -44,6 +44,8 @@ struct Fixture {
     setops_cases: Vec<Case>,
     #[serde(default)]
     match_cases: Vec<MatchCase>,
+    /// MATCH statements a `vector NEAR` ranks.
+    match_near_cases: Vec<MatchNearCase>,
     /// Vectors bound to `$name` in every vector, DML and projection case.
     #[serde(default)]
     query_params: HashMap<String, Value>,
@@ -88,6 +90,17 @@ struct Case {
     /// Per-row scores, in `expect_ids` order, for cases a vector ranks.
     #[serde(default)]
     expect_scores: Option<Vec<f32>>,
+}
+
+/// A MATCH whose `WHERE` ranks its rows by a `vector NEAR`: the flattened
+/// [`Case`] compares each row's id (the node the pattern binds) and score.
+#[derive(Deserialize)]
+struct MatchNearCase {
+    /// Bindings added to `query_params`: the `_collection` the MATCH reads.
+    #[serde(default)]
+    params: HashMap<String, Value>,
+    #[serde(flatten)]
+    check: Case,
 }
 
 /// A query every executor must refuse (an error, not an empty result).
@@ -268,6 +281,20 @@ fn test_velesql_executor_conformance_near_cases() {
     let fixture = load_fixture();
     let (_dir, db) = open_loaded_db_multi(&fixture.dataset, &fixture.extra_collections);
     assert_cases_with(&db, &fixture.near_cases, &fixture.query_params);
+}
+
+/// A `vector NEAR` in a MATCH `WHERE` ranks the rows: ids in order and each
+/// row's score, on a similarity metric and on a distance metric.
+#[test]
+fn test_velesql_executor_conformance_match_near_cases() {
+    let fixture = load_fixture();
+    let (_dir, db) = open_loaded_db_multi(&fixture.dataset, &fixture.extra_collections);
+    assert!(!fixture.match_near_cases.is_empty());
+    for case in &fixture.match_near_cases {
+        let mut params = fixture.query_params.clone();
+        params.extend(case.params.clone());
+        assert_case(&db, &case.check, &params);
+    }
 }
 
 /// `NEAR_FUSED` with each strategy core accepts: ids in order and fused scores.

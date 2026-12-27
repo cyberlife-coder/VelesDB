@@ -50,8 +50,12 @@ impl OwnedScanRow {
 }
 
 /// Scans a metadata-only or vector collection end-to-end, applying the
-/// optional WHERE clause. Returns rows in insertion order with `score` set
-/// to 0.0 (vector search happens in `velesql_select::vector_path`).
+/// optional WHERE clause. Returns rows in insertion order, each with the
+/// score of a metadata match ([`METADATA_MATCH_SCORE`], as core's scan gives
+/// the base rows of a JOIN): a row a JOIN adds from its right side alone
+/// scores 0, so the two do not tie.
+///
+/// [`METADATA_MATCH_SCORE`]: velesdb_core::velesql::METADATA_MATCH_SCORE
 pub(crate) fn scan_all(
     db: &DatabaseInner,
     from: &str,
@@ -77,7 +81,8 @@ pub(crate) fn scan_all(
         if filter.as_ref().is_some_and(|f| !f.matches(id, payload)) {
             continue;
         }
-        out.push(OwnedScanRow::new(id, 0.0, payload.cloned()));
+        let score = velesdb_core::velesql::METADATA_MATCH_SCORE;
+        out.push(OwnedScanRow::new(id, score, payload.cloned()));
         crate::guardrails::check_cardinality(out.len())?;
     }
     Ok(out)

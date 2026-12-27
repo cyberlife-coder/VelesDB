@@ -186,3 +186,66 @@ fn test_join_spec_keywords_not_swallowed_as_bare_alias() {
         "USING swallowed as alias"
     );
 }
+
+// =============================================================================
+// Join keywords the grammar has no join for are not aliases
+// =============================================================================
+
+/// `CROSS`, `NATURAL`, `LATERAL`, `SEMI`, `ANTI` and `ASOF` name join kinds
+/// VelesQL does not have. Read as a bare alias, each turned
+/// `FROM a ANTI JOIN b ON …` into an inner join of `a AS anti`: the opposite
+/// of the statement, without a word.
+#[test]
+fn test_unsupported_join_keywords_are_not_swallowed_as_aliases() {
+    for keyword in [
+        "CROSS", "NATURAL", "LATERAL", "SEMI", "ANTI", "ASOF", "cross", "Anti",
+    ] {
+        let sql = format!("SELECT * FROM a {keyword} JOIN b ON a.id = b.id");
+        assert!(Parser::parse(&sql).is_err(), "{sql} must not parse");
+        let sql = format!("SELECT * FROM a JOIN b {keyword} JOIN c ON b.id = c.id");
+        assert!(Parser::parse(&sql).is_err(), "{sql} must not parse");
+    }
+}
+
+#[test]
+fn test_a_reserved_join_keyword_still_names_an_alias_when_quoted() {
+    let query = Parser::parse("SELECT * FROM a AS \"cross\" JOIN b ON \"cross\".id = b.id")
+        .expect("a quoted alias escapes the reservation");
+    assert_eq!(query.select.from_alias, vec!["cross".to_string()]);
+    let query = Parser::parse("SELECT * FROM a `anti` JOIN b ON `anti`.id = b.id")
+        .expect("a backquoted alias escapes the reservation");
+    assert_eq!(query.select.from_alias, vec!["anti".to_string()]);
+    for sql in [
+        "SELECT * FROM crossings c",
+        "SELECT * FROM a semis JOIN b ON semis.id = b.id",
+        "SELECT * FROM a asof_t",
+    ] {
+        assert!(Parser::parse(sql).is_ok(), "{sql}: a prefix is no keyword");
+    }
+}
+
+/// The reservation guards the bare form only: after `AS` the parser reads an
+/// identifier, so neither a join-kind word nor a clause keyword needs quotes
+/// there. The spec and the CHANGELOG migration note say exactly this.
+#[test]
+fn test_a_reserved_word_after_as_is_an_alias() {
+    for word in ["cross", "anti", "asof", "limit", "where"] {
+        let sql = format!("SELECT * FROM a AS {word} JOIN b AS {word}_b ON a.id = b.id");
+        let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(
+            query.select.from_alias.first(),
+            Some(&word.to_string()),
+            "{sql}"
+        );
+        let sql = format!("SELECT * FROM a JOIN b AS {word} ON a.id = b.id");
+        let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(query.select.joins[0].alias, Some(word.to_string()), "{sql}");
+    }
+}
+
+/// `DISTINCT ON (...)` is not VelesQL: the FAQ's comparison table says so.
+#[test]
+fn test_distinct_on_is_a_parse_error() {
+    assert!(Parser::parse("SELECT DISTINCT ON (category) * FROM docs").is_err());
+    assert!(Parser::parse("SELECT DISTINCT category FROM docs").is_ok());
+}

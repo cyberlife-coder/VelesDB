@@ -2,8 +2,10 @@
 //!
 //! Manages session-level settings that can be modified with `\set` and viewed with `\show`.
 
-use std::collections::HashMap;
 use velesdb_core::SearchQuality;
+
+/// `max_results` until the session sets its own.
+const DEFAULT_MAX_RESULTS: usize = 100;
 
 /// Session settings for the REPL.
 #[derive(Debug, Clone)]
@@ -15,16 +17,18 @@ pub struct SessionSettings {
     mode: Option<SearchQuality>,
     /// Override ef_search (None = use mode default).
     ef_search: Option<usize>,
-    /// Query timeout in milliseconds.
-    timeout_ms: u64,
-    /// Enable reranking after quantized search.
-    rerank: bool,
+    /// The time budget `\set` this session, if any, in milliseconds. The
+    /// REPL adds it as `WITH (timeout_ms = ...)` to every SELECT that names
+    /// none; a session that set none leaves the collection's limit alone.
+    timeout_ms: Option<u64>,
+    /// Reranking forced on or off by `\set`, if at all. The REPL adds it as
+    /// `WITH (rerank = ...)` to every vector search that names none; a
+    /// session that set none leaves the choice to the engine.
+    rerank: Option<bool>,
     /// The `LIMIT` of a read written without one.
     max_results: usize,
     /// Active collection (for \use command).
     active_collection: Option<String>,
-    /// Custom settings.
-    custom: HashMap<String, String>,
 }
 
 impl Default for SessionSettings {
@@ -32,11 +36,10 @@ impl Default for SessionSettings {
         Self {
             mode: None,
             ef_search: None,
-            timeout_ms: 30000,
-            rerank: true,
-            max_results: 100,
+            timeout_ms: None,
+            rerank: None,
+            max_results: DEFAULT_MAX_RESULTS,
             active_collection: None,
-            custom: HashMap::new(),
         }
     }
 }
@@ -77,17 +80,17 @@ impl SessionSettings {
         self.ef_search.map(SearchQuality::Custom).or(self.mode)
     }
 
-    /// Gets the query timeout in milliseconds.
+    /// The time budget this session set, in milliseconds, or `None` when it
+    /// set none and the collection's limit applies.
     #[must_use]
-    #[allow(dead_code)] // Reason: public API for session-aware query execution (used in tests)
-    pub fn timeout_ms(&self) -> u64 {
+    pub fn timeout_ms(&self) -> Option<u64> {
         self.timeout_ms
     }
 
-    /// Gets the rerank setting.
+    /// Reranking as this session forced it, or `None` when it set none and
+    /// the engine decides.
     #[must_use]
-    #[allow(dead_code)] // Reason: public API for session-aware query execution (used in tests)
-    pub fn rerank(&self) -> bool {
+    pub fn rerank(&self) -> Option<bool> {
         self.rerank
     }
 
@@ -124,50 +127,50 @@ impl SessionSettings {
 
     /// Sets a session parameter.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Ok(()) if the parameter was set, Err(message) if invalid.
+    /// The message to print when the value is not one the setting takes, or
+    /// when `key` names no setting: a setting nothing reads is not stored.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
-        match key.to_lowercase().as_str() {
-            "mode" => {
-                self.mode = Some(parse_mode(value)?);
-                self.ef_search = None; // Reset ef_search when mode changes
-                Ok(())
-            }
-            "ef_search" => {
-                let ef = value
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid integer: {value}"))?;
-                // Same range the config file and every query-time `WITH
-                // (ef_search = ...)` enforce (#2274) — one definition,
-                // `velesdb_core::api_types::validate_ef_search`.
-                velesdb_core::api_types::validate_ef_search(ef)?;
-                self.ef_search = Some(ef);
-                Ok(())
-            }
-            "timeout_ms" | "timeout" => {
-                let ms = value
-                    .parse::<u64>()
-                    .map_err(|_| format!("Invalid integer: {value}"))?;
-                if ms < 100 {
-                    return Err("timeout_ms must be at least 100".to_string());
-                }
-                self.timeout_ms = ms;
-                Ok(())
-            }
-            "rerank" => {
-                self.rerank = parse_bool(value)?;
-                Ok(())
-            }
-            "max_results" => {
-                self.max_results = parse_max_results(value)?;
-                Ok(())
-            }
-            _ => {
-                self.custom.insert(key.to_string(), value.to_string());
-                Ok(())
-            }
+        let setter = Setting::named(key)
+            .and_then(|setting| setting.set)
+            .ok_or_else(|| unknown_setting(key))?;
+        setter(self, value)
+    }
+
+    fn set_mode(&mut self, value: &str) -> Result<(), String> {
+        self.mode = Some(parse_mode(value)?);
+        self.ef_search = None; // Reset ef_search when mode changes
+        Ok(())
+    }
+
+    fn set_ef_search(&mut self, value: &str) -> Result<(), String> {
+        let ef = parse_integer::<usize>(value)?;
+        // Same range the config file and every query-time `WITH
+        // (ef_search = ...)` enforce (#2274) — one definition,
+        // `velesdb_core::api_types::validate_ef_search`.
+        velesdb_core::api_types::validate_ef_search(ef)?;
+        self.ef_search = Some(ef);
+        Ok(())
+    }
+
+    fn set_timeout(&mut self, value: &str) -> Result<(), String> {
+        let ms = parse_integer::<u64>(value)?;
+        if ms < 100 {
+            return Err("timeout_ms must be at least 100".to_string());
         }
+        self.timeout_ms = Some(ms);
+        Ok(())
+    }
+
+    fn set_rerank(&mut self, value: &str) -> Result<(), String> {
+        self.rerank = Some(parse_bool(value)?);
+        Ok(())
+    }
+
+    fn set_max_results(&mut self, value: &str) -> Result<(), String> {
+        self.max_results = parse_max_results(value)?;
+        Ok(())
     }
 
     /// Sets the active collection.
@@ -175,24 +178,19 @@ impl SessionSettings {
         self.active_collection = name;
     }
 
-    /// Resets a specific setting or all settings.
-    pub fn reset(&mut self, key: Option<&str>) {
-        match key {
-            None => {
-                *self = Self::default();
-            }
-            Some(k) => match k.to_lowercase().as_str() {
-                "mode" => self.mode = None,
-                "ef_search" => self.ef_search = None,
-                "timeout_ms" | "timeout" => self.timeout_ms = 30000,
-                "rerank" => self.rerank = true,
-                "max_results" => self.max_results = 100,
-                "collection" => self.active_collection = None,
-                _ => {
-                    self.custom.remove(k);
-                }
-            },
-        }
+    /// Resets one setting, or all of them when `key` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// The message to print when `key` names no setting.
+    pub fn reset(&mut self, key: Option<&str>) -> Result<(), String> {
+        let Some(key) = key else {
+            *self = Self::default();
+            return Ok(());
+        };
+        let setting = Setting::named(key).ok_or_else(|| unknown_setting(key))?;
+        (setting.reset)(self);
+        Ok(())
     }
 
     /// Returns all settings as displayable key-value pairs. `configured` is
@@ -200,43 +198,16 @@ impl SessionSettings {
     /// session never set.
     #[must_use]
     pub fn all_settings(&self, configured: SearchQuality) -> Vec<(String, String)> {
-        let mut settings = vec![
-            ("mode".to_string(), self.shown_mode(configured)),
-            ("ef_search".to_string(), self.shown_ef_search(configured)),
-            ("timeout_ms".to_string(), self.timeout_ms.to_string()),
-            ("rerank".to_string(), self.rerank.to_string()),
-            ("max_results".to_string(), self.max_results.to_string()),
-            (
-                "collection".to_string(),
-                self.active_collection
-                    .clone()
-                    .unwrap_or_else(|| "(none)".to_string()),
-            ),
-        ];
-
-        for (k, v) in &self.custom {
-            settings.push((k.clone(), v.clone()));
-        }
-
-        settings
+        SETTINGS
+            .iter()
+            .map(|setting| (setting.name.to_string(), (setting.shown)(self, configured)))
+            .collect()
     }
 
     /// Gets a single setting value, `configured` as in [`Self::all_settings`].
     #[must_use]
     pub fn get(&self, key: &str, configured: SearchQuality) -> Option<String> {
-        match key.to_lowercase().as_str() {
-            "mode" => Some(self.shown_mode(configured)),
-            "ef_search" => Some(self.shown_ef_search(configured)),
-            "timeout_ms" | "timeout" => Some(self.timeout_ms.to_string()),
-            "rerank" => Some(self.rerank.to_string()),
-            "max_results" => Some(self.max_results.to_string()),
-            "collection" => Some(
-                self.active_collection
-                    .clone()
-                    .unwrap_or_else(|| "(none)".to_string()),
-            ),
-            _ => self.custom.get(key).cloned(),
-        }
+        Setting::named(key).map(|setting| (setting.shown)(self, configured))
     }
 }
 
@@ -272,6 +243,195 @@ impl SessionSettings {
             |v| v.to_string(),
         )
     }
+
+    /// The `timeout_ms` as `\show` prints it: the session's, or what applies
+    /// while it sets none.
+    fn shown_timeout(&self) -> String {
+        self.timeout_ms.map_or_else(
+            || "unset (the collection's limit)".to_string(),
+            |ms| ms.to_string(),
+        )
+    }
+
+    /// The `rerank` as `\show` prints it: the session's, or what applies
+    /// while it sets none.
+    fn shown_rerank(&self) -> String {
+        self.rerank.map_or_else(
+            || "unset (the engine decides)".to_string(),
+            |rerank| rerank.to_string(),
+        )
+    }
+
+    fn shown_max_results(&self) -> String {
+        self.max_results.to_string()
+    }
+
+    fn shown_collection(&self) -> String {
+        self.active_collection
+            .clone()
+            .unwrap_or_else(|| "(none)".to_string())
+    }
+}
+
+/// Stores one setting from the value `\set` was given.
+type Setter = fn(&mut SessionSettings, &str) -> Result<(), String>;
+
+/// One setting of the session: every command that names settings — `\set`,
+/// `\reset`, `\show`, `\help`, the refusal of an unknown key and the `\set`
+/// usage line — reads this table, so a setting is one row and no list
+/// elsewhere.
+pub(crate) struct Setting {
+    /// The name `\show` prints and every command takes, in any letter case.
+    pub(crate) name: &'static str,
+    /// Another name the commands take for it.
+    pub(crate) alias: Option<&'static str>,
+    /// What stores a `\set` value; `None` for a setting another command
+    /// sets (the collection, by `\use`).
+    set: Option<Setter>,
+    /// What `\reset` puts back.
+    reset: fn(&mut SessionSettings),
+    /// The value as `\show` prints it, given the configured search quality.
+    shown: fn(&SessionSettings, SearchQuality) -> String,
+    /// What `\help` says the setting takes.
+    help: Help,
+}
+
+/// What `\help` says a setting takes.
+#[derive(Clone, Copy)]
+enum Help {
+    /// A fixed text.
+    Says(&'static str),
+    /// A text built from core's values, so it cannot drift from them.
+    Reads(fn() -> String),
+}
+
+impl Help {
+    fn text(self) -> String {
+        match self {
+            Self::Says(text) => text.to_owned(),
+            Self::Reads(text) => text(),
+        }
+    }
+}
+
+/// The `ef_search` range, read from the bounds core's
+/// `validate_ef_search` enforces.
+fn ef_search_help() -> String {
+    use velesdb_core::api_types::{MAX_EF_SEARCH, MIN_EF_SEARCH};
+    format!("{MIN_EF_SEARCH}-{MAX_EF_SEARCH}, which wins over mode (unset: the mode's)")
+}
+
+/// Every setting. Each one is read: `mode`, `ef_search`, `timeout_ms` and
+/// `rerank` go into the `WITH` options of the statements that read them,
+/// `max_results` is the `LIMIT` of a read written without one, `collection`
+/// is the one `\use` chose.
+pub(crate) const SETTINGS: [Setting; 6] = [
+    Setting {
+        name: "mode",
+        alias: None,
+        set: Some(SessionSettings::set_mode),
+        reset: |s| s.mode = None,
+        shown: SessionSettings::shown_mode,
+        help: Help::Says("fast, balanced, accurate, perfect (unset: [search] of the --config file)"),
+    },
+    Setting {
+        name: "ef_search",
+        alias: None,
+        set: Some(SessionSettings::set_ef_search),
+        reset: |s| s.ef_search = None,
+        shown: SessionSettings::shown_ef_search,
+        help: Help::Reads(ef_search_help),
+    },
+    Setting {
+        name: "timeout_ms",
+        alias: Some("timeout"),
+        set: Some(SessionSettings::set_timeout),
+        reset: |s| s.timeout_ms = None,
+        shown: |s, _| s.shown_timeout(),
+        help: Help::Says("Time budget in ms for every SELECT that returns rows (unset: the collection's limit)"),
+    },
+    Setting {
+        name: "rerank",
+        alias: None,
+        set: Some(SessionSettings::set_rerank),
+        reset: |s| s.rerank = None,
+        shown: |s, _| s.shown_rerank(),
+        help: Help::Says("Force reranking of a NEAR / similarity() search (true/false; unset: the engine decides)"),
+    },
+    Setting {
+        name: "max_results",
+        alias: None,
+        set: Some(SessionSettings::set_max_results),
+        reset: |s| s.max_results = DEFAULT_MAX_RESULTS,
+        shown: |s, _| s.shown_max_results(),
+        help: Help::Says("Default LIMIT when none is set"),
+    },
+    Setting {
+        name: "collection",
+        alias: None,
+        set: None,
+        reset: |s| s.active_collection = None,
+        shown: |s, _| s.shown_collection(),
+        help: Help::Says("The collection \\use chose"),
+    },
+];
+
+impl Setting {
+    /// The setting `key` names, by its name or alias in any letter case.
+    fn named(key: &str) -> Option<&'static Self> {
+        let key = key.to_lowercase();
+        SETTINGS
+            .iter()
+            .find(|setting| setting.name == key || setting.alias == Some(key.as_str()))
+    }
+
+    /// Whether `\set` stores it.
+    pub(crate) const fn settable(&self) -> bool {
+        self.set.is_some()
+    }
+
+    /// Its name as the commands list it: `timeout_ms (or timeout)`.
+    fn shown_name(&self) -> String {
+        match self.alias {
+            Some(alias) => format!("{} (or {alias})", self.name),
+            None => self.name.to_string(),
+        }
+    }
+}
+
+/// The settings `\set` takes, each with what it takes, as `\help` prints
+/// them: `("timeout_ms (or timeout)", "Time budget ...")`.
+pub(crate) fn settable_help() -> impl Iterator<Item = (String, String)> {
+    SETTINGS
+        .iter()
+        .filter(|setting| setting.settable())
+        .map(|setting| (setting.shown_name(), setting.help.text()))
+}
+
+/// The settings `\set` takes, as a list to print: `mode, ef_search,
+/// timeout_ms (or timeout), ...`.
+pub(crate) fn settable_names() -> String {
+    SETTINGS
+        .iter()
+        .filter(|setting| setting.settable())
+        .map(Setting::shown_name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The refusal of a key that names no setting.
+fn unknown_setting(key: &str) -> String {
+    format!(
+        "Unknown setting '{key}'. Settings: {}. The active collection is chosen with \\use \
+         <collection>",
+        settable_names()
+    )
+}
+
+fn parse_integer<T: std::str::FromStr>(value: &str) -> Result<T, String> {
+    value
+        .parse::<T>()
+        .map_err(|_| format!("Invalid integer: {value}"))
 }
 
 /// Parses a `\set mode` value with the parser the server and the query
@@ -279,21 +439,6 @@ impl SessionSettings {
 /// would refuse: a typo, or `adaptive` with `min_ef` above `max_ef` (#2267).
 fn parse_mode(value: &str) -> Result<SearchQuality, String> {
     velesdb_core::api_types::parse_search_mode(value)
-}
-
-/// Returns `true` for settings that `\set` stores and displays but that have no
-/// channel into `Database::execute_query` today, so the REPL warns they are
-/// display-only rather than silently claiming they affect queries.
-///
-/// `mode`, `ef_search` and `max_results` ARE wired (injected into the query AST
-/// / given as the default LIMIT of a read written without one); `timeout_ms`
-/// and `rerank` are not.
-#[must_use]
-pub fn is_unwired_setting(key: &str) -> bool {
-    matches!(
-        key.to_lowercase().as_str(),
-        "timeout_ms" | "timeout" | "rerank"
-    )
 }
 
 fn parse_bool(value: &str) -> Result<bool, String> {
@@ -312,9 +457,7 @@ fn parse_bool(value: &str) -> Result<bool, String> {
 ///
 /// [`SearchConfig::MAX_RESULTS_BOUND`]: velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND
 fn parse_max_results(value: &str) -> Result<usize, String> {
-    let max = value
-        .parse::<usize>()
-        .map_err(|_| format!("Invalid integer: {value}"))?;
+    let max = parse_integer::<usize>(value)?;
     let bound = velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND;
     if max == 0 || max > bound {
         return Err(format!("max_results must be between 1 and {bound}"));

@@ -45,11 +45,13 @@ pub(crate) fn dimension_mismatch_error(
     expected: usize,
     actual: usize,
 ) -> ErrorResponse {
+    // The code is core's own for this error, not a copy of its text.
+    let code = velesdb_core::Error::DimensionMismatch { expected, actual }.code();
     ErrorResponse {
         error: format!(
             "Vector dimension mismatch for collection '{collection_name}': expected {expected}, got {actual}. Hint: use embeddings with the same dimension as the collection or create a new collection with the target dimension."
         ),
-        code: Some("VELES-004".to_string()),
+        code: Some(code.to_string()),
     }
 }
 

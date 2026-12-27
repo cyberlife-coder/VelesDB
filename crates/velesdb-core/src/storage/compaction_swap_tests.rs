@@ -6,46 +6,23 @@ mod unix {
     use std::fs;
     use std::io;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
-    const CHILD_DIR: &str = "VELESDB_COMPACTION_TEST_DIRECTORY";
-
+    /// The file and its replacement, which has its mode, are open to no one
+    /// by their path, but to root: a compaction, and the growth after it, use
+    /// the file they have open.
     #[test]
     fn committed_swap_reuses_open_data_file() -> io::Result<()> {
-        if let Some(dir) = std::env::var_os(CHILD_DIR) {
-            return check_new_file(Path::new(&dir));
-        }
-
         let dir = tempfile::tempdir()?;
-        drop(MmapStorage::new(dir.path(), 4)?);
-        // Only the child inherits this creation mask. It may keep using a
-        // file it creates, but ordinary users cannot reopen it by path.
-        let result = std::process::Command::new("sh")
-            .args(["-c", r#"umask 777; exec "$@""#, "sh"])
-            .arg(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "storage::compaction::swap_tests::unix::committed_swap_reuses_open_data_file",
-            ])
-            .env(CHILD_DIR, dir.path())
-            .output()?;
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let data = dir.path().join("vectors.dat");
-        assert_eq!(fs::metadata(&data)?.permissions().mode() & 0o777, 0);
-        Ok(())
-    }
-
-    fn check_new_file(dir: &Path) -> io::Result<()> {
-        let mut storage = MmapStorage::new(dir, 4)?;
+        let mut storage = MmapStorage::new(dir.path(), 4)?;
         storage.store(1, &[1.; 4])?;
         storage.store(2, &[2.; 4])?;
         storage.delete(1)?;
+        let data = dir.path().join("vectors.dat");
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o000))?;
+
         assert_eq!(storage.compact()?, 16);
+
+        assert_eq!(fs::metadata(&data)?.permissions().mode() & 0o777, 0);
         assert_eq!(storage.retrieve(2)?, Some(vec![2.; 4]));
         let mapped = usize::try_from(MmapStorage::INITIAL_SIZE).expect("fits usize");
         storage.ensure_capacity(mapped + 1)?;

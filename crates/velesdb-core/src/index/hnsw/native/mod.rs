@@ -55,6 +55,8 @@ pub(crate) mod sq8_precision;
 /// dedicated pool, so both read one constant.
 pub(crate) use backend_adapter::PARALLEL_BATCH_MIN;
 pub use backend_adapter::{NativeHnswBackend, NativeNeighbour};
+#[cfg(test)]
+pub(crate) use csr_adjacency::{CsrProbe, CsrStats, CSR_REBUILD_DIRTY_DIVISOR};
 pub use distance::{CachedSimdDistance, CpuDistance, DistanceEngine};
 pub(crate) use graph::ResumableSearch;
 pub use graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
@@ -66,7 +68,8 @@ pub use graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
 pub(crate) use graph::locking::{holds_lock as hnsw_holds_lock, LockRank as HnswLockRank};
 // Test-only re-exports: only `gpu_csr` tests need to synthesise a held
 // layers rank. Production code inside `native/` acquires ranks through
-// the `with_*` helpers, never via these symbols directly.
+// the `with_*` helpers and the `Layers` guards, never via these symbols
+// directly.
 #[cfg(all(test, feature = "gpu"))]
 pub(crate) use graph::locking::{
     record_lock_acquire as hnsw_record_lock_acquire,

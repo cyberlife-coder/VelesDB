@@ -34,7 +34,7 @@ fn hybrid_window_warnings<const CEILING: usize>(col: &Collection) -> usize {
     let limits = QueryLimits::new().with_max_cardinality(1);
     let ctx = QueryContext::new(limits);
     window_warnings(1, || {
-        col.dispatch_sparse_query::<CEILING>(select, &params, &extracted, sparse, CEILING, &ctx)
+        col.dispatch_sparse_query::<CEILING>(&query, &params, &extracted, sparse, CEILING, &ctx)
     })
 }
 

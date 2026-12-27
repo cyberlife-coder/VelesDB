@@ -10,8 +10,8 @@ use pyo3::types::{PyDict, PyString};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::exceptions::{
-    CollectionExistsError, CollectionNotFoundError, DatabaseLockedError, DimensionMismatchError,
-    EdgeExistsError,
+    CollectionDroppedError, CollectionExistsError, CollectionNotFoundError, DatabaseLockedError,
+    DimensionMismatchError, EdgeExistsError,
 };
 use crate::utils::{extract_vector, json_to_python, python_to_json_within};
 use velesdb_core::sparse_index::SparseVector;
@@ -66,6 +66,8 @@ use velesdb_core::{Filter, Point, SearchResult};
 /// | VELES-036  | `IncompatibleSchemaVersion` | `VelesDBError`              |
 /// | VELES-037  | `AccessDenied`            | `PermissionError`             |
 /// | VELES-038  | `QueryParameter`          | `VelesQLParameterError` (a `ValueError`) |
+/// | VELES-039  | `CollectionUnopenable`    | `VelesDBError`                |
+/// | VELES-040  | `CollectionDropped`       | `CollectionDroppedError`      |
 ///
 /// The class comes from the error's code, through [`PYTHON_CLASSES`]; a
 /// code the table does not list — a future variant added under the
@@ -90,6 +92,7 @@ pub(crate) const PYTHON_CLASSES: &[(&str, PyErrClass)] = &[
     ("VELES-002", |m| CollectionNotFoundError::new_err(m)),
     ("VELES-019", |m| EdgeExistsError::new_err(m)),
     ("VELES-031", |m| DatabaseLockedError::new_err(m)),
+    ("VELES-040", |m| CollectionDroppedError::new_err(m)),
     // Lookup misses — Python's canonical KeyError
     ("VELES-003", |m| PyKeyError::new_err(m)),
     ("VELES-020", |m| PyKeyError::new_err(m)),
@@ -340,8 +343,9 @@ pub fn id_score_pairs_to_dicts(
 }
 
 /// The `SparseVector` of a one-row scipy sparse matrix: its stored column
-/// indices and weights. A matrix of several rows holds several queries and
-/// is refused rather than flattened into one.
+/// indices and weights, paired by core's check (`try_from_parallel`). A
+/// matrix of several rows holds several queries and is refused rather than
+/// flattened into one.
 fn scipy_sparse_vector(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<SparseVector> {
     let coo = obj
         .call_method0(py, "tocoo")
@@ -352,21 +356,20 @@ fn scipy_sparse_vector(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<SparseVector
             "a scipy sparse query must have exactly one row, got {rows}"
         )));
     }
-    let columns: Vec<i64> = coo
-        .getattr(py, "col")?
-        .call_method0(py, "tolist")?
-        .extract(py)?;
-    let weights: Vec<f32> = coo
-        .getattr(py, "data")?
-        .call_method0(py, "tolist")?
-        .extract(py)?;
-    let pairs = columns
+    let columns: Vec<i64> = coo_column(coo.bind(py), "col")?;
+    let weights: Vec<f32> = coo_column(coo.bind(py), "data")?;
+    let indices = columns
         .into_iter()
-        .zip(weights)
-        .map(|(column, weight)| u32::try_from(column).map(|index| (index, weight)))
+        .map(u32::try_from)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| PyValueError::new_err("a sparse column index must fit in u32"))?;
-    Ok(SparseVector::new(pairs))
+    SparseVector::try_from_parallel(&indices, &weights).map_err(core_err)
+}
+
+/// One array attribute (`col`, `data`) of a scipy COO matrix, via `tolist()`.
+fn coo_column<'py, D: FromPyObjectOwned<'py>>(coo: &Bound<'py, PyAny>, name: &str) -> PyResult<D> {
+    let column = coo.getattr(name)?.call_method0("tolist")?;
+    column.extract().map_err(Into::into)
 }
 
 /// Parse a Python object into a `SparseVector`.

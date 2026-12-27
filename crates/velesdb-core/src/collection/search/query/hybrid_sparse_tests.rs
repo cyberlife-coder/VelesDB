@@ -359,23 +359,51 @@ fn test_sparse_near_order_by_bare_sparse_score_sorts_desc() {
     );
 }
 
-/// A LET clause on the same SPARSE_NEAR query is rejected with an explicit
-/// error (not silently dropped) — the counterpart to the positive test above.
+/// A `SPARSE_NEAR` row carries no component breakdown, so every component
+/// variable reads its primary score: `ORDER BY vector_score DESC` sorts as
+/// `ORDER BY sparse_score DESC` does. The specification's score-variable
+/// table says so; it used to promise `0` for the three other components.
 #[test]
-fn test_sparse_near_let_binding_returns_error() {
+fn test_sparse_near_rows_read_their_sparse_score_for_every_component() {
     let (_dir, col) = setup_hybrid_collection();
+    let ranked_by = |variable: &str| {
+        let query = format!(
+            "SELECT * FROM docs WHERE vector SPARSE_NEAR {{1: 1.0}} ORDER BY {variable} DESC LIMIT 6"
+        );
+        col.execute_query_str(&query, &HashMap::new())
+            .expect("test: a SPARSE_NEAR query ordered by a score variable runs")
+    };
 
-    let result = col.execute_query_str(
-        "LET s = sparse_score SELECT * FROM docs WHERE vector SPARSE_NEAR {1: 1.0} ORDER BY s DESC LIMIT 5",
-        &HashMap::new(),
-    );
+    let by_sparse = ranked_by("sparse_score");
+    assert!(by_sparse.iter().all(|r| r.component_scores.is_none()));
+    let ids =
+        |rows: &[crate::point::SearchResult]| rows.iter().map(|r| r.point.id).collect::<Vec<u64>>();
+    assert_eq!(ids(&by_sparse), vec![11, 10, 5, 4, 3, 2]);
+    for variable in ["vector_score", "bm25_score", "graph_score"] {
+        assert_eq!(ids(&ranked_by(variable)), ids(&by_sparse), "{variable}");
+    }
+}
 
-    assert!(result.is_err(), "LET + SPARSE_NEAR must return an error");
-    let msg = result.expect_err("checked is_err").to_string();
-    assert!(
-        msg.contains("SPARSE_NEAR"),
-        "expected SPARSE_NEAR rejection, got: {msg}"
-    );
+/// A `LET` binding of the sparse score ranks a SPARSE_NEAR's rows as the
+/// variable itself does, and shows its value.
+#[test]
+fn test_sparse_near_let_binding_reads_the_sparse_score() {
+    let (_dir, col) = setup_hybrid_collection();
+    let run = |sql: &str| {
+        col.execute_query_str(sql, &HashMap::new())
+            .expect("test: SPARSE_NEAR")
+    };
+
+    let search = "SELECT * FROM docs WHERE vector SPARSE_NEAR {1: 1.0} ORDER BY";
+    let bound = run(&format!("LET s = sparse_score * 2 {search} s DESC LIMIT 5"));
+    let plain = run(&format!("{search} sparse_score DESC LIMIT 5"));
+    assert_eq!(bound.len(), 5);
+    for (bound, plain) in bound.iter().zip(&plain) {
+        assert_eq!(bound.point.id, plain.point.id);
+        let payload = bound.point.payload.as_ref().expect("test: payload");
+        let s = payload["s"].as_f64().expect("test: binding");
+        assert!((s - f64::from(plain.score) * 2.0).abs() < 1e-5, "{payload}");
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -443,7 +471,6 @@ fn test_resolve_sparse_vector_refuses_a_parameter_of_the_wrong_type() {
         serde_json::json!([1, 2]),
         serde_json::json!({ "indices": ["a"], "values": [0.5] }),
         serde_json::json!({ "indices": [1], "values": ["a"] }),
-        serde_json::json!({ "indices": [1, 2], "values": [0.5] }),
         serde_json::json!({ "x": 0.5 }),
         serde_json::json!({ "1": "heavy" }),
     ] {

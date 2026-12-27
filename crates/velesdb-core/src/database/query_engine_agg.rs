@@ -7,14 +7,20 @@
 
 use std::collections::HashMap;
 
-use super::read_authorization::GateDecisions;
+use super::query_engine_join::unwindow;
+use super::read_authorization::{AuthorizedQuery, GateDecisions};
 use super::Database;
 use crate::Result;
+
+/// What `EXPLAIN ANALYZE` measures of the read it runs: its result rows, the
+/// graph nodes and edges visited, and the filter strategy that ran.
+type AnalyzedRead = (u64, u64, u64, Option<crate::velesql::FilterStrategy>);
 
 impl Database {
     /// Executes a `GROUP BY` / scalar-aggregate SELECT, returning the aggregate
     /// result as JSON (a single object for scalar aggregates, an array of group
-    /// objects for `GROUP BY`).
+    /// objects for `GROUP BY`). `LIMIT` and `OFFSET` bound either one's rows:
+    /// an empty array when they leave none (`SELECT COUNT(*) … LIMIT 0`).
     ///
     /// The target collection is the query's `FROM` clause, which the grammar
     /// requires of every `SELECT`; `params` never names it (`_collection`
@@ -27,8 +33,8 @@ impl Database {
     /// before reading anything: a [`Deny`](crate::AccessDecision::Deny) aborts
     /// it with the observer's error, and an
     /// [`AllowWithScope`](crate::AccessDecision::AllowWithScope) filter is
-    /// AND-composed into its `WHERE`, so `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`,
-    /// `GROUP BY` and `HAVING` see only the scoped rows.
+    /// applied to the rows read of the collection, so `COUNT`, `SUM`, `AVG`,
+    /// `MIN`, `MAX`, `GROUP BY` and `HAVING` see only the scoped rows.
     ///
     /// # Errors
     ///
@@ -66,20 +72,43 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<serde_json::Value> {
-        // Resolve scalar subqueries (EPIC-039) in WHERE/HAVING before validation
-        // so the aggregate engine sees a subquery-free AST. Each subquery runs
-        // through `execute_query` / `execute_aggregate`, so it is decided by
-        // the read gate on its own collection.
-        if let Some(rewritten) = self.resolve_subqueries(query, params, decisions)? {
-            return self.execute_aggregate_gated(&rewritten, params, decisions);
-        }
-        crate::velesql::QueryValidator::validate(query)?;
-        let authorized = self.authorize_statement(query, params, decisions)?;
+        // What the statement alone decides, before anything is read; then its
+        // scalar subqueries (EPIC-039) in WHERE/HAVING, so the aggregate
+        // engine sees a subquery-free AST. Each subquery runs through
+        // `execute_query` / `execute_aggregate`, so it is decided by the read
+        // gate on its own collection.
+        let query = &*crate::velesql::runnable(query)?;
+        crate::velesql::ensure_aggregated(query)?;
+        let resolved = self.resolve_subqueries(query, params, decisions)?;
+        let query = resolved.as_ref().unwrap_or(query);
+        let authorized = self.admit_statement(query, params, decisions)?;
         let collection = self.resolve_read_target(&authorized, AGGREGATE_TARGET_MISSING)?;
         if !authorized.query().select.joins.is_empty() {
-            return self.aggregate_joined(authorized.query(), &collection, params);
+            return self.aggregate_joined(&authorized, &collection, params);
         }
-        collection.execute_aggregate(authorized.query(), params)
+        collection.aggregate_resolved(authorized.query(), params)
+    }
+
+    /// The executed read of `EXPLAIN ANALYZE`, counted: the rows the
+    /// statement returns, the graph nodes and edges it visited and the
+    /// filter strategy that ran. An aggregation runs the aggregate engine
+    /// ([`Self::execute_statement`] routes it the same way), so its rows are
+    /// its result rows — one object for a scalar aggregate, one per group —
+    /// never the points it scanned.
+    pub(super) fn execute_analyzed(
+        &self,
+        query: &crate::velesql::Query,
+        params: &HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
+    ) -> Result<AnalyzedRead> {
+        if !query.is_aggregation() {
+            let (results, nodes, edges, strategy) =
+                self.execute_query_counted(query, params, decisions)?;
+            return Ok((results.len() as u64, nodes, edges, strategy));
+        }
+        let answer = self.execute_aggregate_gated(query, params, decisions)?;
+        let rows = crate::guardrails::aggregate_rows(&answer);
+        Ok((rows as u64, 0, 0, None))
     }
 
     /// An aggregation over a JOIN: the joined rows, WHERE applied and
@@ -88,10 +117,12 @@ impl Database {
     /// was dropped and the base collection aggregated alone.
     fn aggregate_joined(
         &self,
-        query: &crate::velesql::Query,
+        authorized: &AuthorizedQuery<'_>,
         collection: &crate::collection::Collection,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        let query = authorized.query();
+        let scope = authorized.scope_of(&query.select)?;
         let ctx = collection
             .prepare_query_context(query, "default")?
             .for_join_input();
@@ -100,12 +131,11 @@ impl Database {
         select.columns = crate::velesql::SelectColumns::All;
         select.group_by = None;
         select.having = None;
-        select.order_by = None;
-        select.offset = None;
-        select.limit = None;
+        // DISTINCT, ORDER BY, OFFSET and LIMIT are the groups'.
+        unwindow(select);
         let budget = select.clone();
         let rows = self
-            .joined_rows(rows_query, &budget, collection, params, &ctx, false)?
+            .joined_rows(rows_query, &budget, scope, collection, params, &ctx)?
             .rows;
         let result = crate::collection::Collection::aggregate_rows(query, &rows, params, &|| {
             collection.check_read_deadline(&ctx)

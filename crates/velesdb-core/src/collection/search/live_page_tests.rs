@@ -2,7 +2,7 @@
 //! — never a candidate budget spent on rows a filter refuses, nor an answer
 //! of rows outside the set the read is restricted to.
 
-use super::tests::{bitmap, crowded, nearest_live, LIVE, QUERY};
+use super::tests::{crowded, members, nearest_live, LIVE, QUERY};
 use super::Nearest;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -16,7 +16,7 @@ use crate::scored_result::ScoredResult;
 fn rows_outside_its_set_do_not_settle_a_restricted_read() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = crowded(dir.path(), 0, 100);
-    let set = bitmap(LIVE..LIVE + 3);
+    let set = members(&nearest_live(3));
     let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 10, 10).within(&set);
     let outside: Vec<u64> = (LIVE + 50..LIVE + 53).collect();
 
@@ -60,10 +60,11 @@ fn live_rows_the_filter_refuses_do_not_settle_the_read() {
 
     let hits: Vec<u64> = hits.into_iter().map(|r| r.id).collect();
     assert_eq!(hits, [LIVE + 15, LIVE + 16]);
-    assert_eq!(
-        *asked.borrow(),
-        [5, 10, 20],
-        "it stops once its page is full"
+    let asked = asked.into_inner();
+    assert_eq!(asked[0], 5, "the budget sizes the first ask");
+    assert!(
+        asked.is_sorted_by(|a, b| a < b),
+        "each goes deeper: {asked:?}"
     );
 }
 

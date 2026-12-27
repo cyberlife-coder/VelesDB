@@ -1,7 +1,7 @@
 //! Parity tests for validation modules (EPIC-065).
 //!
-//! These tests ensure that the public QueryValidator and internal Collection
-//! validation methods produce consistent results.
+//! These tests ensure that the public QueryValidator and the refusal of the
+//! vector-predicate shapes no executor runs produce consistent results.
 #![cfg(all(test, feature = "persistence"))]
 
 mod tests {
@@ -82,9 +82,7 @@ mod tests {
         assert!(QueryValidator::validate(&query).is_ok());
 
         // Internal validation should pass
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_ok()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_ok());
     }
 
     #[test]
@@ -93,9 +91,7 @@ mod tests {
         let query = make_query(Some(condition.clone()));
 
         assert!(QueryValidator::validate(&query).is_ok());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_ok()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_ok());
 
         // OR of two NEAR (VectorSearch) searches must be rejected by both validators
         let or_two_near = Condition::Or(
@@ -104,10 +100,7 @@ mod tests {
         );
         let or_query = make_query(Some(or_two_near.clone()));
         assert!(QueryValidator::validate(&or_query).is_err());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&or_two_near)
-                .is_err()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&or_two_near).is_err());
     }
 
     #[test]
@@ -119,9 +112,7 @@ mod tests {
         // fusion), so the full validator passes it; the structural similarity
         // validator (multi-similarity-in-OR rule) also allows a single fused.
         assert!(QueryValidator::validate(&query).is_ok());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_ok()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_ok());
     }
 
     #[test]
@@ -135,9 +126,7 @@ mod tests {
         let query = make_query(Some(condition.clone()));
 
         assert!(QueryValidator::validate(&query).is_err());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_err()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_err());
     }
 
     #[test]
@@ -155,9 +144,7 @@ mod tests {
         let query = make_query(Some(condition.clone()));
 
         assert!(QueryValidator::validate(&query).is_ok());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_ok()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_ok());
     }
 
     #[test]
@@ -176,9 +163,7 @@ mod tests {
 
         // Both should reject
         assert!(QueryValidator::validate(&query).is_err());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_err()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_err());
     }
 
     #[test]
@@ -192,9 +177,7 @@ mod tests {
 
         // Both should allow (union mode)
         assert!(QueryValidator::validate(&query).is_ok());
-        assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&condition).is_ok()
-        );
+        assert!(crate::velesql::validate_vector_predicates(&condition).is_ok());
     }
 
     #[test]
@@ -209,8 +192,7 @@ mod tests {
                 "Single vector search OR metadata should be allowed"
             );
             assert!(
-                crate::collection::Collection::validate_similarity_query_structure(&or_with_meta)
-                    .is_ok(),
+                crate::velesql::validate_vector_predicates(&or_with_meta).is_ok(),
                 "Single vector search OR metadata should be allowed"
             );
         }
@@ -223,15 +205,11 @@ mod tests {
             Box::new(metadata_condition()),
         );
         assert!(
-            crate::collection::Collection::validate_similarity_query_structure(&fused_or_meta)
-                .is_err(),
+            crate::velesql::validate_vector_predicates(&fused_or_meta).is_err(),
             "NEAR_FUSED under OR must be rejected (isolation rule)"
         );
         assert!(
-            crate::collection::Collection::validate_similarity_query_structure(
-                &vector_fused_condition()
-            )
-            .is_ok(),
+            crate::velesql::validate_vector_predicates(&vector_fused_condition()).is_ok(),
             "standalone NEAR_FUSED is accepted"
         );
     }

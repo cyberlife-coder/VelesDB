@@ -28,8 +28,8 @@ a single `Option` check per hook.
 | Hook | When it fires | Can refuse |
 |------|---------------|------------|
 | `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER` | yes, by returning `Err` |
-| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
-| `on_query_request(&QueryAccessContext)` | before a VelesQL `SELECT`, aggregate, `MATCH` or `SELECT EDGES` reads anything — once for each collection it reads — and on every `gated_search` / `authorize_read` call | yes, through `AccessDecision` |
+| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
+| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, and on every `gated_search` / `authorize_read` call | yes, through `AccessDecision` |
 | `on_collection_created`, `on_collection_deleted` | after a collection is created or deleted, through VelesQL or the Rust API | no (telemetry) |
 | `on_upsert(collection, count)` | after every completed write to a registered collection, whatever surface made it: a VelesQL `INSERT` / `UPSERT`, `upsert`, `upsert_metadata`, `upsert_bulk`, a graph node payload | no (telemetry) |
 | `on_delete(collection, count)` | after every completed point delete from a registered collection: a VelesQL `DELETE` or a direct `delete` call | no (telemetry) |
@@ -48,25 +48,39 @@ reads core runs or gates, and not for an ungated search on a collection handle.
 
 - `Allow` — run the read unmodified (the default);
 - `Deny(error)` — abort with that error and no results;
-- `AllowWithScope(scope)` — run it with `scope.filter`, a VelesQL
-  `Condition`, AND-composed into the query's own filter, so a scope can only
-  narrow a result set. `scope.tenant` is forwarded for audit and routing; core
-  does not turn it into a filter.
+- `AllowWithScope(scope)` — run it on the rows `scope.filter`, a VelesQL
+  `Condition`, keeps. The filter reads the collection's own rows as they are
+  read, so no name the statement binds (an alias, a `LET`, an output name)
+  changes what it means, and the answer is the one the statement gives over a
+  copy of the collection holding only those rows: a `RIGHT` or `FULL JOIN`
+  keeps a joined point whose `FROM` row is out of scope, as one without a
+  match. One thing is not: a text `MATCH` scores by the term statistics of the
+  whole collection. `scope.tenant` is forwarded for audit and routing; core does not turn
+  it into a filter.
 
 A VelesQL statement can read several collections, and each is decided on its
 own: the collection it targets (its `FROM`, or the `_collection` parameter a
 `MATCH` or an aggregate can be sent with), every `UNION` / `INTERSECT` /
 `EXCEPT` operand, every JOIN's secondary collection, every `@collection` a
-`MATCH` node is enriched from, and every scalar subquery's collection. Each
+`MATCH` node is enriched from, every scalar subquery's collection, the graph a
+`MATCH (...)` predicate of a `WHERE` walks (its `FROM` collection, asked about
+as a `GraphTraversal` beside the read of its rows), and the target of an
+`UPDATE`, a `DELETE` or a `DELETE EDGE`, which selects what it writes. What an `INSERT` or an `UPSERT` returns of the rows it wrote, and what
+a `TRUNCATE` counts, is a read too: a denial there does not refuse the
+statement, it withholds that answer
+([VELESQL_SPEC.md](../VELESQL_SPEC.md#which-rows-dml-reads-and-writes)). Each
 `(collection, operation)` pair is consulted **once per statement**: a
 self-JOIN, a `UNION` over one collection, a repeated `@collection`, a
 subquery on the outer collection, or the plan read an `EXPLAIN` /
 `EXPLAIN ANALYZE` makes before the row read replays the first answer instead
 of asking again, so a logging or metering observer never double-counts one
 logical query. A scope on the target or on an operand joins that select's
-`WHERE`, so `COUNT`, `SUM`, `GROUP BY` and `HAVING` see only the scoped rows.
-A traversal, a JOIN's secondary side, `@collection` enrichment and
-`SELECT EDGES` have no row filter to compose a scope into: a scope with a
+`WHERE`, so `COUNT`, `SUM`, `GROUP BY` and `HAVING` see only the scoped rows;
+on an `UPDATE` or a `DELETE` it joins the statement's `WHERE`, so a row outside
+it is neither written nor counted.
+A traversal (a `MATCH` statement, or a `MATCH (...)` predicate of a `WHERE`), a
+JOIN's secondary side, `@collection` enrichment, `SELECT EDGES` and
+`DELETE EDGE` have no row filter to compose a scope into: a scope with a
 filter on one of them refuses the statement with `Error::Config` (`VELES-009`)
 rather than run it unscoped.
 
@@ -346,6 +360,20 @@ at most 1 024 distinct fields.
 
 ### Advanced configuration
 
+A collection gets its settings with its creation, in one step, from
+`Database::create_vector_collection_with_settings`, which the server's
+`POST /collections` calls:
+
+```rust
+use velesdb_core::{DistanceMetric, StorageMode, VectorSettings};
+
+let mut settings = VectorSettings::default(); // every setting the engine's
+settings.pq_rescore_oversampling = Some(8);
+db.create_vector_collection_with_settings(
+    "docs", 768, DistanceMetric::Cosine, StorageMode::ProductQuantization, settings,
+)?;
+```
+
 `VectorCollection::apply_advanced_config` overrides three fields of a
 collection's `config.json` after creation. Each argument is three-state:
 `None` leaves the field, `Some(None)` clears it, `Some(Some(v))` sets it.
@@ -368,8 +396,7 @@ docs.apply_advanced_config(
 the full-precision rescore of a Product Quantization collection) is read by
 the next search. A deferred indexer or an async index builder is installed at
 once into a collection that runs none, and every handle on the collection
-sees it — which covers setting either right after creation, as the server
-does from a `POST /collections` body. Changing or disabling one the collection
+sees it. Changing or disabling one the collection
 already runs is persisted but takes effect at the next open: a write uses the
 component without a lock spanning its use, so swapping it live could strand
 what a writer pushed into the old one. `pending_reopen()` names the settings

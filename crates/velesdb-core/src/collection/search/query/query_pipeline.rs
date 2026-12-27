@@ -15,8 +15,8 @@ impl Collection {
     /// Dispatches a MATCH query if the query contains a `match_clause`.
     ///
     /// Returns `Ok(Some(results))` when the MATCH path was taken, `Ok(None)` otherwise.
-    /// LET bindings are not yet supported with MATCH queries (v1.10) -- an explicit
-    /// error is returned instead of silently discarding them.
+    /// A MATCH evaluates no LET binding: a statement holding both was refused
+    /// before it got here ([`Self::prepare_query_context`]).
     pub(super) fn try_dispatch_match(
         &self,
         query: &crate::velesql::Query,
@@ -27,11 +27,7 @@ impl Collection {
         let Some(match_clause) = query.match_clause.as_ref() else {
             return Ok(None);
         };
-        if !query.let_bindings.is_empty() {
-            return Err(crate::error::Error::Query(
-                "LET bindings are not supported with MATCH queries in this version".to_string(),
-            ));
-        }
+        debug_assert!(query.let_bindings.is_empty());
         Ok(Some(self.dispatch_match_query(
             match_clause,
             params,
@@ -103,7 +99,7 @@ impl Collection {
             });
         }
         Ok(CountedExecution {
-            results: self.execute_query(query, params)?,
+            results: self.execute_compound(query, params)?,
             nodes_visited: 0,
             edges_traversed: 0,
             executed_filter_strategy: None,
@@ -135,57 +131,6 @@ impl Collection {
         (limit, fetch_limit)
     }
 
-    /// Attempts early-return paths or validates LET-binding compatibility.
-    ///
-    /// When `let_bindings` is empty, delegates to [`Self::try_early_return_path`] for
-    /// NOT-similarity, union, and sparse fast paths. When LET bindings are present,
-    /// checks that the query shape is compatible -- unsupported shapes get an explicit
-    /// error instead of silent fallthrough.
-    ///
-    /// Returns `Ok(Some(results))` if an early path was taken, `Ok(None)` to continue
-    /// to the main dispatch.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_early_return_or_guard_let(
-        &self,
-        query: &crate::velesql::Query,
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-        extracted: &ExtractedComponents,
-        fetch_limit: usize,
-        ctx: &crate::guardrails::QueryContext,
-    ) -> Result<Option<Vec<SearchResult>>> {
-        if query.let_bindings.is_empty() {
-            return self.try_early_return_path(stmt, params, extracted, fetch_limit, ctx);
-        }
-        Self::validate_let_binding_support(extracted)?;
-        Ok(None)
-    }
-
-    /// Validates that LET bindings are compatible with the extracted query shape.
-    ///
-    /// LET bindings require [`Self::finalize_query_results`] which early-return paths
-    /// bypass. Returns an explicit error for unsupported combinations.
-    pub(super) fn validate_let_binding_support(extracted: &ExtractedComponents) -> Result<()> {
-        let unsupported = if extracted.sparse_vector_search.is_some() {
-            Some("SPARSE_NEAR")
-        } else if extracted.fused_search.is_some() {
-            // NEAR_FUSED routes through the fused early-return path, which LET
-            // bypasses — without this guard the fused vectors would be silently
-            // dropped to a non-fused scan (same class as the SPARSE_NEAR guard).
-            Some("NEAR_FUSED")
-        } else if extracted.similarity_scan {
-            Some("exhaustive similarity() scan")
-        } else {
-            None
-        };
-        if let Some(shape) = unsupported {
-            return Err(crate::error::Error::Query(format!(
-                "LET bindings are not supported with {shape} queries in this version"
-            )));
-        }
-        Ok(())
-    }
-
     /// Phase 1: Guard-rail pre-checks, context creation, and query validation.
     ///
     /// Creates a [`QueryContext`](crate::guardrails::QueryContext) with optional
@@ -214,27 +159,24 @@ impl Collection {
             ctx.set_client_timeout_ms(requested_ms);
         }
 
-        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::check_runnable(query)?;
 
         Ok(ctx)
     }
 
-    /// Phase 3: Join analysis, guard-rail checks, post-processing, and stats update.
+    /// Phase 3: guard-rail checks, post-processing, and stats update.
     pub(super) fn finalize_query_results(
         &self,
         results: &mut Vec<SearchResult>,
         fctx: &QueryFinalizationContext<'_>,
     ) -> Result<()> {
-        // Run pushdown analysis for diagnostic tracing at Collection level.
-        // Database::execute_select_operand runs JOIN pushdown.
-        let _analysis = self.analyze_join_pushdown(fctx.stmt);
         *results = self.apply_select_postprocessing(
             fctx.stmt,
             std::mem::take(results),
             fctx.params,
             fctx.limit,
             fctx.let_bindings,
-            super::WindowRankInputs::new(fctx.source, &fctx.ctx.window_rank_inputs),
+            super::WindowRankInputs::new(fctx.source, fctx.ctx),
         )?;
         // The guard-rails count the rows the statement returns, after its
         // window, on every path (`Self::finalize_ranked_and_check`).
@@ -256,11 +198,7 @@ impl Collection {
 
     /// Returns a copy of `query` whose WHERE is bound, or `None` when it has
     /// no WHERE clause: its scalar parameters and temporal operands resolved
-    /// for this execution, every
-    /// column its FROM side's name qualifies written as this collection's
-    /// own ([`crate::velesql::resolve_base_qualifiers`] — `d.cat` in
-    /// `FROM docs d` is the row's `cat`, as it is for a JOIN's base query),
-    /// then its text `MATCH` leaves bound to this collection's hits for
+    /// for this execution, then its text `MATCH` leaves bound to this collection's hits for
     /// `reader` ([`Self::bind_where_text_matches`]).
     ///
     /// Resolving once at pipeline entry guarantees every downstream
@@ -283,10 +221,7 @@ impl Collection {
         let Some(cond) = query.select.where_clause.as_ref() else {
             return Ok(None);
         };
-        let resolved = crate::velesql::resolve_base_qualifiers(
-            &crate::velesql::bind_query_condition(cond, params)?,
-            crate::velesql::base_side(&query.select),
-        );
+        let resolved = crate::velesql::bind_query_condition(cond, params)?;
         let bound = self.bind_where_text_matches(&resolved, reader);
         let mut select = query.select.clone();
         select.where_clause = Some(bound);
@@ -319,17 +254,14 @@ impl Collection {
             similarity_conditions = Self::extract_all_similarity_conditions(cond, params)?;
             filter_condition = Some(cond.clone());
         }
-        // A `SPARSE_NEAR` ranks its own rows and applies a `similarity()`
-        // threshold beside it itself (`sparse_dispatch.rs`); the scan would
-        // drop the sparse leaf.
-        let similarity_scan = sparse_vector_search.is_none()
-            && stmt.where_clause.as_ref().is_some_and(|cond| {
-                Self::needs_similarity_scan(
-                    cond,
-                    &similarity_conditions,
-                    vector_search.is_some() || fused_search.is_some(),
-                )
-            });
+        // The route is velesql's, which the `WITH` option reader shares: a
+        // `SPARSE_NEAR` ranks its own rows and applies a `similarity()`
+        // threshold beside it itself (`sparse_dispatch.rs`), so it never
+        // takes the scan, which would drop the sparse leaf.
+        let similarity_scan = stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(crate::velesql::needs_exact_similarity_scan);
 
         Ok(ExtractedComponents {
             ordered_index_scores: None,
@@ -418,6 +350,8 @@ impl Collection {
     ) -> Result<crate::velesql::ExplainOutput> {
         use crate::velesql::{build_leaf_node_stats, ActualStats, ExplainOutput, QueryPlan};
 
+        let query = self.own_read(crate::velesql::planned_statement(query)?)?;
+        let query = &*crate::velesql::resolve_names(&query);
         // Thread the live indexed-field set and (for MATCH) the real graph
         // CollectionStats so the plan emits IndexLookup / a MatchTraversal node
         // with a calibrated strategy instead of a bare TableScan (backlog #14).

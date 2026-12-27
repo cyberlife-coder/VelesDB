@@ -41,9 +41,10 @@ pub fn execute_query(
         return Err(param_vector_unsupported_error());
     }
 
-    // Apply REPL session settings (the session's search quality into the AST
-    // WITH-options, max_results as the default LIMIT of a read written
-    // without one). What the user wrote always wins.
+    // Apply REPL session settings (the session's search quality, timeout_ms
+    // and rerank into the AST WITH-options of the SELECTs that read them,
+    // max_results as the default LIMIT of a read written without one). What
+    // the user wrote always wins.
     let default_limit = session.and_then(|session| {
         apply_session_settings(&mut parsed, session, db.config().search.max_results)
     });
@@ -51,7 +52,7 @@ pub fn execute_query(
     // Aggregation (GROUP BY / COUNT / SUM / ...) routes through the dedicated
     // aggregate engine; the standard SELECT projection path returns empty rows
     // for aggregate columns, so without this the REPL would print raw rows.
-    let result = if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
+    let result = if parsed.is_aggregation() {
         run_aggregation_query(db, &parsed, start)
     } else {
         run_row_query(db, &parsed, active_collection, start)
@@ -65,16 +66,15 @@ pub fn execute_query(
 /// Applies REPL session settings to a parsed query before execution, and
 /// returns the `LIMIT` it added, if any, for the REPL to announce.
 ///
-/// The session's search quality (its `ef_search` when set, else its `mode`
-/// when set) goes into the SELECT `WITH` options of a query that names none
-/// of its own (an inline `mode`, `quality` or `ef_search` always wins; a
-/// MATCH takes none). A read written without a `LIMIT` gets the session
-/// `max_results`, at most `ceiling` (the database's `search.max_results`),
-/// as core's [`Query::default_read_limit`] gives it: never one that turns
-/// an accepted statement into a refusal, none for a scalar aggregate or a
-/// statement that reads no rows. A `LIMIT` the user wrote is never changed:
-/// one above the ceiling is the database's to refuse. An `EXPLAIN` describes
-/// the statement the session would run.
+/// Every SELECT of the statement — the statement itself and each operand of
+/// a `UNION` / `INTERSECT` / `EXCEPT` — is given the session's options it
+/// reads ([`inject_session_with_options`]). A read written without a `LIMIT`
+/// gets the session `max_results`, at most `ceiling` (the database's
+/// `search.max_results`), as core's [`Query::default_read_limit`] gives it:
+/// never one that turns an accepted statement into a refusal, none for a
+/// scalar aggregate or a statement that reads no rows. A `LIMIT` the user
+/// wrote is never changed: one above the ceiling is the database's to
+/// refuse. An `EXPLAIN` describes the statement the session would run.
 ///
 /// [`Query::default_read_limit`]: velesdb_core::velesql::Query::default_read_limit
 pub fn apply_session_settings(
@@ -86,8 +86,13 @@ pub fn apply_session_settings(
     if let Some(IntrospectionStatement::Explain(inner)) = parsed.introspection.as_mut() {
         return apply_session_settings(inner, session, ceiling);
     }
-    if !parsed.is_match_query() {
-        inject_session_with_options(&mut parsed.select, session);
+    if parsed.is_select_query() {
+        let options = session_with_options(session);
+        let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
+        let selects = std::iter::once(&mut parsed.select).chain(operands.map(|(_, s)| s));
+        for select in selects {
+            inject_session_with_options(select, &options);
+        }
     }
     let wanted = u64::try_from(session.max_results().min(ceiling)).unwrap_or(u64::MAX);
     let limit = parsed.default_read_limit(wanted)?;
@@ -95,47 +100,108 @@ pub fn apply_session_settings(
     Some(limit)
 }
 
-/// Injects the session's search quality into the SELECT `WITH` options of a
-/// query that names none of its own. An inline `mode`, `quality` or
-/// `ef_search` of any value is the query's own, so the session adds nothing
-/// next to it, and one the validator refuses still fails the query instead
-/// of running at the session's (#2267, #2274). Otherwise the session adds
-/// the one setting it holds: its `ef_search` when set (`\set mode` resets
-/// it), else its `mode` when set. No query the REPL rewrites carries both, so
-/// none depends on which of the two wins. A session that set neither adds no
-/// quality, so the configured default applies wherever the engine honours it
-/// (the `[search]` of the `--config`/`VELESDB_CONFIG` file, else of
+/// One option a session adds to a statement's `WITH`: its key and value, and
+/// the inline keys that are the statement's own choice of the same thing.
+struct SessionOption {
+    key: &'static str,
+    value: velesdb_core::velesql::WithValue,
+    inline: &'static [&'static str],
+}
+
+impl SessionOption {
+    /// The option as the statement's `WITH` clause carries it.
+    fn to_with_option(&self) -> velesdb_core::velesql::WithOption {
+        velesdb_core::velesql::WithOption {
+            key: self.key.to_string(),
+            value: self.value.clone(),
+        }
+    }
+}
+
+/// The options this session adds, from what was `\set`: its search quality
+/// (its `ef_search` when set — `\set mode` resets it — else its `mode`), its
+/// `timeout_ms`, its `rerank`. A session that set none of them adds nothing,
+/// so the configured default applies wherever the engine honours it (the
+/// `[search]` of the `--config`/`VELESDB_CONFIG` file, else of
 /// `./velesdb.toml` when it exists, #2400; see #2430), as the configuration
 /// priority order says (#2303).
+fn session_with_options(session: &SessionSettings) -> Vec<SessionOption> {
+    use velesdb_core::velesql::WithValue;
+
+    const QUALITY: &[&str] = &["mode", "quality", "ef_search"];
+    let integer = |n: u64| WithValue::Integer(i64::try_from(n).unwrap_or(i64::MAX));
+    let quality = match (session.ef_search(), session.mode_str()) {
+        (Some(ef), _) => Some(("ef_search", integer(ef as u64))),
+        (None, Some(mode)) => Some(("mode", WithValue::String(mode))),
+        (None, None) => None,
+    };
+    let quality = quality.map(|(key, value)| SessionOption {
+        key,
+        value,
+        inline: QUALITY,
+    });
+    let timeout = session.timeout_ms().map(|ms| SessionOption {
+        key: "timeout_ms",
+        value: integer(ms),
+        inline: &["timeout_ms"],
+    });
+    let rerank = session.rerank().map(|rerank| SessionOption {
+        key: "rerank",
+        value: WithValue::Boolean(rerank),
+        inline: &["rerank"],
+    });
+    quality.into_iter().chain(timeout).chain(rerank).collect()
+}
+
+/// Adds to one SELECT the session options it reads and does not name.
+///
+/// "Reads" is core's answer (`velesql::reads_with_option`), the one the
+/// validator refuses an option by: a search quality or a `rerank` goes to a
+/// vector search only, so a session at `\set mode fast` does not turn a plain
+/// `SELECT` into a statement the engine refuses. An inline option of any
+/// value is the statement's own, so the session adds nothing next to it, and
+/// one the validator refuses still fails the query instead of running at the
+/// session's (#2267, #2274): an inline `mode`, `quality` or `ef_search`
+/// stands for the whole search quality, so no statement the REPL rewrites
+/// carries two of them and none depends on which wins.
+///
+/// Nor does the session make an option the statement already carries one
+/// the validator refuses: `rerank` is not read beside a search that runs
+/// `perfect` (an exhaustive exact scan has nothing to rerank), so a session
+/// `rerank` is not added next to a `perfect` mode, the statement's or the
+/// session's, and a session `perfect` is not added next to an inline
+/// `rerank`, which then runs at the configured quality. An inline
+/// `ef_search` wins over an inline `perfect`: that search walks the graph,
+/// reads the session's `rerank`, and is given it.
 fn inject_session_with_options(
     select: &mut velesdb_core::velesql::SelectStatement,
-    session: &SessionSettings,
+    options: &[SessionOption],
 ) {
-    use velesdb_core::velesql::{WithClause, WithOption, WithValue};
+    use velesdb_core::velesql::{reads_with_option, WithClause};
 
-    let names_its_own = select
-        .with_clause
-        .as_ref()
-        .is_some_and(|with| with.mode_value().is_some() || with.ef_search_value().is_some());
-    if names_its_own {
-        return;
-    }
-    let (key, value) = match (session.ef_search(), session.mode_str()) {
-        (Some(ef), _) => (
-            "ef_search",
-            WithValue::Integer(i64::try_from(ef).unwrap_or(i64::MAX)),
-        ),
-        (None, Some(mode)) => ("mode", WithValue::String(mode)),
-        (None, None) => return,
-    };
-    select
-        .with_clause
-        .get_or_insert_with(WithClause::new)
-        .options
-        .push(WithOption {
-            key: key.to_string(),
-            value,
+    for option in options {
+        let named = select.with_clause.as_ref().is_some_and(|with| {
+            let own = |key: &&str| with.get(key).is_some();
+            option.inline.iter().any(own)
         });
+        if named || !reads_with_option(select, option.key) {
+            continue;
+        }
+        let mut injected = select.clone();
+        injected
+            .with_clause
+            .get_or_insert_with(WithClause::new)
+            .options
+            .push(option.to_with_option());
+        let still_read = select
+            .with_clause
+            .iter()
+            .flat_map(|with| &with.options)
+            .all(|own| reads_with_option(&injected, &own.key));
+        if still_read {
+            *select = injected;
+        }
+    }
 }
 
 /// Returns `true` when a SELECT or MATCH `WHERE` references a `$parameter`

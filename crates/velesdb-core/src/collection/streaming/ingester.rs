@@ -1,16 +1,19 @@
-//! StreamIngester: bounded-channel ingestion with micro-batch drain.
+//! StreamIngester: ingestion through a bounded queue, drained in
+//! micro-batches.
 
 use crate::collection::types::Collection;
+use crate::error::Error;
 use crate::point::Point;
 
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tokio::sync::Notify;
 
 /// Configuration for the streaming ingestion pipeline.
 ///
-/// Controls channel capacity, micro-batch sizing, and flush timing.
+/// Controls queue capacity, micro-batch sizing, and flush timing.
 ///
 /// # Defaults
 ///
@@ -28,11 +31,12 @@ use tokio::sync::Notify;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct StreamingConfig {
-    /// Capacity of the bounded mpsc channel (backpressure threshold).
+    /// How many points may wait to be written (backpressure threshold).
     #[serde(default = "default_buffer_size")]
     pub buffer_size: usize,
 
-    /// Number of points that trigger an immediate micro-batch flush.
+    /// Number of waiting points that trigger an immediate micro-batch flush;
+    /// a full queue triggers one whatever this is.
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
 
@@ -66,19 +70,16 @@ impl Default for StreamingConfig {
 impl StreamingConfig {
     /// Checks the values the pipeline cannot run with.
     ///
-    /// The tokio channel and interval behind the drain task assert on them,
-    /// so before this check a REST, Python, Tauri or mobile caller could abort
-    /// the process with a zero `buffer_size`, one past
-    /// [`tokio::sync::Semaphore::MAX_PERMITS`], or a zero
-    /// `flush_interval_ms`. `batch_size` takes any value: 0 flushes every
-    /// point, and a size past memory is never reserved up front.
+    /// A queue of none takes no point, and the tokio interval behind the
+    /// drain task asserts on a zero `flush_interval_ms`; a `buffer_size` past
+    /// [`tokio::sync::Semaphore::MAX_PERMITS`] is refused as it has been
+    /// since the queue was a tokio channel. `batch_size` takes any value: 0
+    /// flushes every point, and no size is reserved up front.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Config`](crate::error::Error::Config) naming the
-    /// first field out of range.
+    /// Returns [`Error::Config`] naming the first field out of range.
     pub fn validate(&self) -> crate::error::Result<()> {
-        use crate::error::Error;
         if self.buffer_size == 0 || self.buffer_size > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(Error::Config(format!(
                 "streaming buffer_size must be between 1 and {}, got {}",
@@ -133,93 +134,104 @@ pub enum BackpressureError {
     /// names the refusal with core's code.
     #[error("invalid point: it fails the checks an upsert runs; nothing was queued")]
     InvalidPoint,
+
+    /// The collection this handle was opened for was dropped since —
+    /// deleted, or deleted and created again, or its database opened again:
+    /// nothing was queued, and the handle takes no write. Get the collection
+    /// again.
+    #[error(
+        "collection dropped since this handle was opened: nothing was queued; get the \
+         collection again"
+    )]
+    CollectionDropped,
 }
 
 /// Streaming ingestion handle for a single collection.
 ///
-/// Owns a bounded mpsc sender and a background drain task. Points sent via
-/// [`try_send`](Self::try_send) are accumulated into micro-batches and flushed
-/// to the collection's existing `upsert` pipeline.
+/// Points sent via [`try_send`](Self::try_send) wait in a queue; a
+/// background task has them written, in micro-batches, by the collection's
+/// `upsert` pipeline.
 ///
-/// # Shutdown
+/// # The end of a stream
 ///
-/// Call [`shutdown`](Self::shutdown) to gracefully drain remaining points.
-/// If dropped without shutdown, the drain task is aborted (points in the
-/// channel may be lost).
+/// The queue owns the points until the batch they are in is written, so the
+/// task is not needed to end it. Dropped — with the last handle on the
+/// collection — the ingester waits for the batch being written, if one is,
+/// and writes the rest itself, on the thread that drops it: when the drop
+/// returns nothing is left to write, whatever became of the runtime. It
+/// waits for nothing the runtime has to run. [`shutdown`](Self::shutdown)
+/// does the same on a blocking thread, awaited.
 pub struct StreamIngester {
-    sender: mpsc::Sender<Point>,
     config: StreamingConfig,
-    drain_handle: Option<tokio::task::JoinHandle<()>>,
-    shutdown: Arc<Notify>,
+    task: tokio::task::JoinHandle<()>,
+    queue: Arc<StreamQueue>,
 }
 
 impl StreamIngester {
     /// Creates a new streaming ingester for the given collection.
     ///
-    /// Spawns a background drain task that accumulates points and flushes
-    /// micro-batches via `Collection::upsert`.
+    /// Spawns the background task. `collection` must not hold the ingester:
+    /// the two would keep each other for ever.
     #[must_use]
     pub(crate) fn new(collection: Collection, config: StreamingConfig) -> Self {
-        let (tx, rx) = mpsc::channel(config.buffer_size);
-        let shutdown = Arc::new(Notify::new());
-
-        let drain_handle = tokio::spawn(drain_loop(
-            collection,
-            rx,
-            config.batch_size,
-            config.flush_interval_ms,
-            Arc::clone(&shutdown),
-        ));
-
+        let queue = Arc::new(StreamQueue::new(collection));
+        let task = tokio::spawn(drain_loop(Arc::clone(&queue), config.clone()));
         Self {
-            sender: tx,
             config,
-            drain_handle: Some(drain_handle),
-            shutdown,
+            task,
+            queue,
         }
     }
 
-    /// Attempts to send a point into the streaming channel.
+    /// Goes on under `config`: the points that wait stay, in their order,
+    /// for a new task.
+    pub(crate) fn reconfigure(&mut self, config: StreamingConfig) {
+        let task = tokio::spawn(drain_loop(Arc::clone(&self.queue), config.clone()));
+        std::mem::replace(&mut self.task, task).abort();
+        self.config = config;
+        self.queue.batch_waits.notify_one();
+    }
+
+    /// Attempts to send a point into the stream.
     ///
-    /// Returns immediately. If the channel is at capacity, returns
-    /// [`BackpressureError::BufferFull`]. If the drain task has exited
-    /// (channel closed), returns [`BackpressureError::DrainTaskDead`].
+    /// Returns immediately.
     ///
     /// # Errors
     ///
-    /// - [`BackpressureError::BufferFull`] — the bounded channel is at capacity.
-    /// - [`BackpressureError::DrainTaskDead`] — the drain task exited unexpectedly.
+    /// - [`BackpressureError::BufferFull`] — `buffer_size` points wait.
+    /// - [`BackpressureError::DrainTaskDead`] — the background task ended,
+    ///   with its runtime. The points that wait are written when the stream
+    ///   ends.
     pub fn try_send(&self, point: Point) -> Result<(), BackpressureError> {
-        self.sender.try_send(point).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => BackpressureError::BufferFull,
-            mpsc::error::TrySendError::Closed(_) => BackpressureError::DrainTaskDead,
-        })
+        self.try_send_batch(vec![point]).map(drop)
     }
 
-    /// Attempts to send a batch of points into the streaming channel.
+    /// Attempts to send a batch of points into the stream.
     ///
-    /// Sends points one by one through the bounded channel. If the channel
-    /// fills up mid-batch, returns [`BackpressureError::BufferFull`] — the
-    /// points already sent before the full condition are still queued and
-    /// will be drained normally. If the drain task has exited, returns
-    /// [`BackpressureError::DrainTaskDead`] on the first failed send.
+    /// If the queue fills up mid-batch, returns
+    /// [`BackpressureError::BufferFull`] — the points already queued stay
+    /// queued and are written.
     ///
     /// Returns the number of points successfully queued on success (all points).
     ///
     /// # Errors
     ///
-    /// - [`BackpressureError::BufferFull`] — the bounded channel filled mid-batch.
-    /// - [`BackpressureError::DrainTaskDead`] — the drain task exited unexpectedly.
-    pub fn try_send_batch(
-        &self,
-        points: Vec<crate::point::Point>,
-    ) -> Result<usize, BackpressureError> {
+    /// As [`try_send`](Self::try_send).
+    pub fn try_send_batch(&self, points: Vec<Point>) -> Result<usize, BackpressureError> {
+        if self.task.is_finished() {
+            return Err(BackpressureError::DrainTaskDead);
+        }
         let count = points.len();
-        for point in points {
-            self.sender.try_send(point).map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => BackpressureError::BufferFull,
-                mpsc::error::TrySendError::Closed(_) => BackpressureError::DrainTaskDead,
-            })?;
+        let mut waiting = self.queue.waiting.lock();
+        let room = self.config.buffer_size.saturating_sub(waiting.len());
+        waiting.extend(points.into_iter().take(room));
+        let batch_waits = waiting.len() >= batch_of(&self.config);
+        drop(waiting);
+        if batch_waits {
+            self.queue.batch_waits.notify_one();
+        }
+        if count > room {
+            return Err(BackpressureError::BufferFull);
         }
         Ok(count)
     }
@@ -230,147 +242,155 @@ impl StreamIngester {
         &self.config
     }
 
-    /// Gracefully shuts down the ingester, flushing any remaining buffered points.
-    ///
-    /// This notifies the drain loop to exit and awaits its completion.
-    pub async fn shutdown(mut self) {
-        self.shutdown.notify_one();
-        if let Some(handle) = self.drain_handle.take() {
-            // Ignore JoinError — the drain loop should not panic.
-            let _ = handle.await;
-        }
+    /// Gracefully shuts down the ingester, writing the points that wait: its
+    /// drop, on a blocking thread.
+    pub async fn shutdown(self) {
+        // A runtime that stops first drops the closure, and the ingester
+        // with it.
+        let _ = tokio::task::spawn_blocking(move || drop(self)).await;
+    }
+
+    /// Ends the stream of a collection that was deleted: the points that
+    /// wait are refused, and reported with their number. The collection is
+    /// closed when this returns, which its delete needs: Windows removes no
+    /// file that is mapped.
+    pub(crate) fn let_go(self) {
+        self.queue.close();
     }
 }
 
 impl Drop for StreamIngester {
     fn drop(&mut self) {
-        // Abort the drain task to prevent orphaned background tasks.
-        // For graceful shutdown with flush, call `shutdown()` before dropping.
-        if let Some(handle) = self.drain_handle.take() {
-            handle.abort();
+        self.task.abort();
+        // A drop must not unwind, least of all during a panic.
+        let write = || self.queue.write(batch_of(&self.config), 1);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).is_err() {
+            let points = self.queue.waiting.lock().len();
+            tracing::error!(points, "a write panicked at the end of a stream");
+        }
+        self.queue.close();
+    }
+}
+
+/// The points of a stream that are not written yet, and the collection they
+/// go to.
+struct StreamQueue {
+    /// In the order they were sent. A leaf: held to add points or to take
+    /// some, never across a write, so a producer waits for none.
+    waiting: Mutex<VecDeque<Point>>,
+    /// Told when a whole batch waits.
+    batch_waits: Notify,
+    /// The collection, or its name once the stream ended. Held from taking a
+    /// batch off `waiting` until it is written, so whoever ends the stream finds every
+    /// point either written or waiting. Taken on a thread that may block,
+    /// before the directory's life and every lock of the collection, which
+    /// the write takes ([`Self::writer`]).
+    collection: Mutex<Result<Collection, String>>,
+}
+
+impl StreamQueue {
+    fn new(collection: Collection) -> Self {
+        Self {
+            waiting: Mutex::default(),
+            batch_waits: Notify::new(),
+            collection: Mutex::new(Ok(collection)),
         }
     }
-}
 
-/// Background drain loop that accumulates points and flushes micro-batches.
-///
-/// Uses `tokio::select!` with three branches:
-/// 1. Shutdown notification — flush remaining batch and exit.
-/// 2. Timer tick — flush partial batch if non-empty.
-/// 3. Channel receive — push to batch; flush when `batch_size` reached.
-// Reason: tokio::select! macro expansion inflates cognitive complexity beyond
-// what the actual logic warrants. Each branch delegates to a helper function.
-#[allow(clippy::cognitive_complexity)]
-async fn drain_loop(
-    collection: Collection,
-    mut rx: mpsc::Receiver<Point>,
-    batch_size: usize,
-    flush_interval_ms: u64,
-    shutdown: Arc<Notify>,
-) {
-    // Grows with the points received. `flush_batch` takes the vector, so a
-    // reservation of `batch_size` only ever served the first batch, and a
-    // configured `batch_size` of `usize::MAX` aborted the process here.
-    let mut batch: Vec<Point> = Vec::new();
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(flush_interval_ms));
-    // The first tick completes immediately; consume it.
-    interval.tick().await;
+    /// [`Self::collection`], locked.
+    fn writer(&self) -> MutexGuard<'_, Result<Collection, String>> {
+        crate::lock_audit::assert_outside_every_write();
+        self.collection.lock()
+    }
 
-    loop {
-        tokio::select! {
-            // Branch 1: shutdown signal — drain remaining channel items in
-            // micro-batches (M-1: flush at batch_size to bound memory usage).
-            () = shutdown.notified() => {
-                drain_on_shutdown(&collection, &mut rx, &mut batch, batch_size).await;
-                break;
-            }
+    /// Lets the collection go, once the batch being written is.
+    fn close(&self) {
+        let mut writer = self.writer();
+        let Ok(name) = writer.as_ref().map(|open| open.config().name) else {
+            return;
+        };
+        let closed = std::mem::replace(&mut *writer, Err(name));
+        drop(writer);
+        drop(closed);
+    }
 
-            // Branch 2: timer tick — flush partial batch
-            _ = interval.tick() => {
-                flush_if_non_empty(&collection, &mut batch).await;
-            }
+    /// Writes the points that wait, `batch` at a time, while `least` wait.
+    fn write(&self, batch: usize, least: usize) {
+        while self.write_batch(batch, least) {}
+    }
 
-            // Branch 3: receive point from channel
-            msg = rx.recv() => {
-                if !handle_received_point(&collection, &mut batch, batch_size, &mut interval, msg).await {
-                    break;
-                }
-            }
+    /// Writes one batch, as an upsert does; answers whether there was one.
+    /// The observer, the caller's code, hears of it with nothing held.
+    fn write_batch(&self, batch: usize, least: usize) -> bool {
+        let writer = self.writer();
+        // All at once where they are all refused.
+        let batch = if writer.is_ok() { batch } else { usize::MAX };
+        let batch = self.take(batch, least);
+        let points = batch.len();
+        if points == 0 {
+            return false;
         }
-    }
-}
-
-/// Drains remaining channel items in micro-batches during shutdown.
-///
-/// Flushes at `batch_size` boundaries to bound memory usage, then
-/// flushes any remaining partial batch.
-async fn drain_on_shutdown(
-    collection: &Collection,
-    rx: &mut mpsc::Receiver<Point>,
-    batch: &mut Vec<Point>,
-    batch_size: usize,
-) {
-    while let Ok(point) = rx.try_recv() {
-        batch.push(point);
-        if batch.len() >= batch_size {
-            flush_batch(collection, batch).await;
-        }
-    }
-    flush_if_non_empty(collection, batch).await;
-}
-
-/// Flushes the batch only when it contains at least one point.
-async fn flush_if_non_empty(collection: &Collection, batch: &mut Vec<Point>) {
-    if !batch.is_empty() {
-        flush_batch(collection, batch).await;
-    }
-}
-
-/// Handles a single received point (or channel-closed signal).
-///
-/// Returns `true` to continue the drain loop, `false` to break.
-async fn handle_received_point(
-    collection: &Collection,
-    batch: &mut Vec<Point>,
-    batch_size: usize,
-    interval: &mut tokio::time::Interval,
-    msg: Option<Point>,
-) -> bool {
-    if let Some(point) = msg {
-        batch.push(point);
-        if batch.len() >= batch_size {
-            flush_batch(collection, batch).await;
-            // Reset the interval so the timer doesn't fire
-            // immediately after a batch-size flush.
-            interval.reset();
+        let written = match writer.as_ref() {
+            Ok(collection) => collection.upsert_untold(batch),
+            Err(name) => Err(Error::CollectionDropped(name.clone())),
+        };
+        drop(writer);
+        match written {
+            Ok(untold) => untold.tell(),
+            Err(e) => tracing::error!(points, "Streaming drain flush failed: {e}"),
         }
         true
-    } else {
-        // Channel closed (all senders dropped).
-        flush_if_non_empty(collection, batch).await;
-        false
+    }
+
+    /// Takes the first `batch` points, none when fewer than `least` wait.
+    fn take(&self, batch: usize, least: usize) -> Vec<Point> {
+        let mut waiting = self.waiting.lock();
+        let taken = if waiting.len() < least {
+            0
+        } else {
+            batch.min(waiting.len())
+        };
+        waiting.drain(..taken).collect()
     }
 }
 
-/// Flushes the accumulated batch via the collection's existing upsert pipeline.
-///
-/// Runs the blocking upsert on Tokio's blocking thread pool to avoid stalling
-/// the async runtime.
-async fn flush_batch(collection: &Collection, batch: &mut Vec<Point>) {
-    let points: Vec<Point> = std::mem::take(batch);
+/// How many points are written at once: `batch_size`, or as many as can
+/// wait.
+fn batch_of(config: &StreamingConfig) -> usize {
+    config.batch_size.clamp(1, config.buffer_size)
+}
 
-    let coll = collection.clone();
-    // spawn_blocking wraps the synchronous upsert call (which acquires
-    // multiple RwLocks and does mmap I/O) to prevent blocking the async runtime.
-    let result = tokio::task::spawn_blocking(move || coll.upsert(points)).await;
-    match result {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            tracing::error!("Streaming drain flush failed: {e}");
+/// The background task: has the points written each time a whole batch
+/// waits, and what waits every `flush_interval_ms`. It holds none of them.
+async fn drain_loop(queue: Arc<StreamQueue>, config: StreamingConfig) {
+    let batch = batch_of(&config);
+    let every = std::time::Duration::from_millis(config.flush_interval_ms);
+    let mut interval = tokio::time::interval(every);
+    // The first tick completes immediately; consume it.
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            () = queue.batch_waits.notified() => {
+                write_waiting(&queue, batch, batch).await;
+                // So that the timer does not fire right after.
+                interval.reset();
+            }
+            _ = interval.tick() => write_waiting(&queue, batch, 1).await,
         }
-        Err(e) => {
-            tracing::error!("Streaming drain task panicked: {e}");
-        }
+    }
+}
+
+/// [`StreamQueue::write`] on Tokio's blocking thread pool, so that it does
+/// not stall the async runtime. A pool that never runs it leaves the points
+/// where they are.
+async fn write_waiting(queue: &Arc<StreamQueue>, batch: usize, least: usize) {
+    if queue.waiting.lock().is_empty() {
+        return;
+    }
+    let queue = Arc::clone(queue);
+    let write = tokio::task::spawn_blocking(move || queue.write(batch, least));
+    if let Err(e) = write.await {
+        tracing::error!("Streaming drain task panicked: {e}");
     }
 }
 

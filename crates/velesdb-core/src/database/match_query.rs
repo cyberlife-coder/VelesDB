@@ -65,10 +65,13 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// The read gate's refusal, [`crate::error::Error::CollectionNotFound`]
+    /// A `LIMIT` above the ceiling, then what no engine runs (the clause's
+    /// validation, a text `MATCH` with no indexed text), before the gate is
+    /// asked; then the read gate's
+    /// refusal, [`crate::error::Error::CollectionNotFound`]
     /// for the target or an annotation naming no collection,
     /// [`crate::error::Error::Query`] for a non-finite threshold, or any error
-    /// of the MATCH itself (validation, guard rails, a dimension mismatch).
+    /// of the MATCH itself (guard rails, a dimension mismatch).
     pub fn match_query(
         &self,
         collection: &str,
@@ -79,7 +82,7 @@ impl Database {
         let ceiling = self.config.search.max_results;
         let limit = clause.return_clause.limit;
         // `search.max_results` bounds what a caller receives (#2591): the
-        // `RETURN` `LIMIT` before the gate is asked, the rows after the walk.
+        // `RETURN` `LIMIT` first, as for a statement, the rows after the walk.
         crate::guardrails::within_limit(
             limit,
             ceiling,
@@ -88,7 +91,8 @@ impl Database {
         )
     }
 
-    /// [`Self::match_query`] past its ceiling: the gate, then the walk.
+    /// [`Self::match_query`] past its ceiling: what no engine runs, the gate,
+    /// then the walk.
     fn run_match_query(
         &self,
         collection: &str,
@@ -96,6 +100,7 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         scoring: Option<MatchScoring<'_>>,
     ) -> Result<Vec<MatchResult>> {
+        crate::velesql::ensure_match_runnable(clause)?;
         self.authorize_match_clause(Some(collection), Some(clause), &GateDecisions::default())?;
         self.report_read(collection, || {
             let target = self.resolve_collection(collection)?;

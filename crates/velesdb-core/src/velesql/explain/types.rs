@@ -73,6 +73,9 @@ pub enum PlanNode {
     Aggregate(AggregatePlan),
     /// ORDER BY sort operation.
     Sort(SortPlan),
+    /// A `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` operand, planned as
+    /// the SELECT it is, combined with the rows before it.
+    SetOperation(SetOperationPlan),
 }
 
 /// Vector search plan details.
@@ -165,6 +168,30 @@ pub struct JoinPlanNode {
     pub join_type: String,
     /// Table/store being joined.
     pub table: String,
+}
+
+/// A set-operation operand's plan: how its rows combine with the rows
+/// before it, the collection it reads, and its own plan.
+///
+/// The planner builds it; a caller reads it and cannot build one, so a
+/// field can be added without breaking anyone:
+///
+/// ```compile_fail,E0639
+/// let _ = velesdb_core::velesql::SetOperationPlan {
+///     operator: String::new(),
+///     collection: String::new(),
+///     operand: unimplemented!(),
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SetOperationPlan {
+    /// The operator as written: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`.
+    pub operator: String,
+    /// The collection the operand reads.
+    pub collection: String,
+    /// The operand's own plan.
+    pub operand: Box<PlanNode>,
 }
 
 /// GROUP BY plan details.
@@ -338,9 +365,9 @@ pub struct ActualStats {
     pub edges_traversed: u64,
     /// Filter strategy the executor actually ran, recorded at the dispatch
     /// site itself — so this cannot drift from execution the way a re-derived
-    /// estimate could. Present for single SELECTs that went through the
-    /// filtered vector-search dispatch; `None` for MATCH, compound queries, and
-    /// arms where the pre/post-filter notion does not apply.
+    /// estimate could. When it is present is the rule of
+    /// `executed_filter_strategy` in `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE,
+    /// `actual_stats`), stated once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_filter_strategy: Option<FilterStrategy>,
 }
@@ -444,6 +471,16 @@ pub enum FilterStrategy {
     PreFilterExact,
     /// Post-filtering: filter after vector search (low selectivity).
     PostFilter,
+    /// The exact filter-first scan: the filter evaluated on every row the
+    /// search can reach (the members of its prefilter bitmap, else every
+    /// stored row), only the rows it passes scored. It runs when the cost
+    /// model finds scanning the rows cheaper than searching the index (a
+    /// small collection, a selective filter), and when a filtered search's
+    /// index answers left it short of its `LIMIT` while rows still matched.
+    /// Recorded by the executor when it runs; the plan-time estimate never
+    /// emits it. A secondary index on the filtered field bounds the scan by
+    /// the bitmap's members.
+    FilterFirstExact,
 }
 
 /// Logical operation of a flattened EXPLAIN [`PlanStep`].
@@ -476,6 +513,8 @@ pub enum PlanStepKind {
     Offset,
     /// MATCH graph traversal.
     MatchTraversal,
+    /// A set-operation operand combined with the rows before it.
+    SetOperation,
 }
 
 /// A flattened, structured EXPLAIN plan step.

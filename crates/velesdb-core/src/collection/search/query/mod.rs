@@ -34,7 +34,6 @@ mod aggregation;
 mod bounded_top_k;
 #[cfg(test)]
 mod component_scores_tests;
-pub(crate) use crate::velesql::condition_tree;
 mod early_return;
 mod execution_paths;
 mod extraction;
@@ -83,8 +82,6 @@ pub mod parallel_traversal;
 mod parallel_traversal_tests;
 pub mod projection;
 pub mod pushdown;
-#[cfg(test)]
-mod pushdown_tests;
 mod query_pipeline;
 pub(crate) mod row_universe;
 #[cfg(test)]
@@ -98,11 +95,12 @@ mod sparse_dispatch;
 pub(crate) mod text_match;
 #[cfg(test)]
 mod text_match_tests;
-mod validation;
 pub(crate) mod vector_group_by;
 mod where_eval;
 #[cfg(test)]
 mod with_options_tests;
+#[cfg(test)]
+mod with_reader_parity_tests;
 
 // Re-export for potential external use
 #[allow(unused_imports)]
@@ -195,9 +193,18 @@ impl Collection {
         if query.compound.is_none() {
             return self.execute_query_with_client(query, params, "default");
         }
+        self.execute_compound(&crate::velesql::resolve_names(query), params)
+    }
+
+    /// Runs a compound statement whose names are resolved.
+    fn execute_compound(
+        &self,
+        query: &crate::velesql::Query,
+        params: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<Vec<SearchResult>> {
         // The compound's own rules (an aggregation is no operand, `V019`)
         // before its operands run, each validated as the SELECT it is.
-        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::check_runnable(query)?;
         // Compound semantics are velesql's (`velesql::execute_compound`),
         // shared with the `Database` executor and WASM; each operand runs here.
         self.execute_compound_read(query, params, &mut |operand| {
@@ -207,6 +214,8 @@ impl Collection {
     }
 
     /// Runs a native compound using its first collection's ordering policy.
+    /// Its `LET` bindings are read on the combined rows, as a SELECT's are on
+    /// its own: for the ORDER BY, then for the page it leaves.
     pub(crate) fn execute_compound_read(
         &self,
         query: &crate::velesql::Query,
@@ -214,13 +223,19 @@ impl Collection {
         run_operand: &mut dyn FnMut(&crate::velesql::Query) -> Result<Vec<SearchResult>>,
     ) -> Result<Vec<SearchResult>> {
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
-        crate::velesql::execute_compound(
+        let bindings = &query.let_bindings;
+        let mut page = crate::velesql::execute_compound(
             query,
             higher_is_better,
             u64::try_from(MAX_LIMIT).unwrap_or(u64::MAX),
             run_operand,
-            |rows, order_by| self.apply_order_by(rows, order_by, params),
-        )
+            |rows, order_by| {
+                let bound = Self::evaluate_let_for_results(bindings, rows);
+                self.apply_order_by_with_let(rows, order_by, params, &bound, rows.len())
+            },
+        )?;
+        Self::publish_let_bindings(bindings, &mut page);
+        Ok(page)
     }
 
     /// Runs an operand and retains only the rank inputs its compound will order.
@@ -231,7 +246,7 @@ impl Collection {
         inputs: Vec<String>,
     ) -> Result<Vec<SearchResult>> {
         let mut ctx = self.prepare_query_context(query, "default")?;
-        ctx.window_rank_inputs = inputs;
+        ctx.window_rank_inputs = Some(inputs);
         self.execute_in_query_context(query, params, &ctx)
             .map(|(rows, _)| rows)
     }
@@ -250,7 +265,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         client_id: &str,
     ) -> Result<Vec<SearchResult>> {
-        self.execute_query_traced(query, params, client_id)
+        self.execute_query_traced(&crate::velesql::resolve_names(query), params, client_id)
             .map(|(results, _)| results)
     }
 
@@ -271,8 +286,9 @@ impl Collection {
         Ok(results)
     }
 
-    /// Like [`execute_query_with_client`](Self::execute_query_with_client),
-    /// additionally returning the filter strategy the executor actually ran
+    /// Like [`execute_query_with_client`](Self::execute_query_with_client) for
+    /// a statement whose names are resolved
+    /// ([`crate::velesql::resolve_names`]), additionally returning the filter strategy the executor actually ran
     /// (recorded through the query context's probe — `None` when the query
     /// did not go through the filtered vector-search dispatch, e.g. MATCH).
     /// Consumed by EXPLAIN ANALYZE at both the Collection and Database level.
@@ -317,9 +333,7 @@ impl Collection {
 
     /// The statement a SELECT runs, checked once before any row is read: a
     /// query vector this collection cannot score fails it here, whatever
-    /// plan, operator or row set would follow; its WHERE's shape is validated
-    /// as written — the one validation, which extraction relies on
-    /// ([`Self::validate_similarity_query_structure`]); then its scalar
+    /// plan, operator or row set would follow; then its scalar
     /// parameters are resolved, so every downstream conversion to a payload
     /// Filter sees bound values and a missing parameter errors here instead
     /// of silently degrading to NULL, and its text MATCH leaves are bound.
@@ -330,9 +344,6 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Option<crate::velesql::Query>> {
         self.check_select_query_vectors(&query.select, params)?;
-        if let Some(cond) = query.select.where_clause.as_ref() {
-            Self::validate_similarity_query_structure(cond)?;
-        }
         self.bind_query_where(query, params, text_match::WhereReader::Select)
     }
 
@@ -354,7 +365,7 @@ impl Collection {
 
         // A covering secondary index can supply the finished ORDER BY page.
         // The scan checks the filter and sort shape before applying OFFSET/LIMIT.
-        if let Some(results) = self.try_ordered_index_scan(query, stmt, &extracted, ctx)? {
+        if let Some(results) = self.try_ordered_index_scan(query, stmt, ctx)? {
             return Ok(ScoredSelect {
                 rows: results,
                 source: WindowScoreSource::Relevance,
@@ -401,15 +412,10 @@ impl Collection {
             }
         };
 
-        // Early-return paths or LET-binding guard for special query shapes.
-        if let Some(results) = self.try_early_return_or_guard_let(
-            query,
-            stmt,
-            params,
-            args.extracted,
-            args.fetch_limit,
-            args.ctx,
-        )? {
+        // The searches with a finalization of their own.
+        if let Some(results) =
+            self.try_early_return_path(query, params, args.extracted, args.fetch_limit, args.ctx)?
+        {
             return Ok(results);
         }
 
@@ -480,8 +486,8 @@ impl Collection {
         self.execute_query(&query, params)
     }
 
-    // NOTE: try_dispatch_match, compute_fetch_limit, try_early_return_or_guard_let,
-    // validate_let_binding_support, prepare_query_context, finalize_query_results,
+    // NOTE: try_dispatch_match, compute_fetch_limit,
+    // prepare_query_context, finalize_query_results,
     // extract_query_components, apply_vector_group_by,
     // check_guardrails_and_record, explain_analyze_query
     // → moved to query_pipeline.rs (NLOC/file reduction)
@@ -493,7 +499,7 @@ impl Collection {
     // finalize_ranked_results, resolve_fusion_strategy moved to sparse_dispatch.rs (T3-3)
 
     // NOTE: compute_cbo_strategy, dispatch_main_select, dispatch_match_query,
-    // analyze_join_pushdown, apply_select_postprocessing moved to select_dispatch.rs
+    // apply_select_postprocessing moved to select_dispatch.rs
 
     // NOTE: apply_distinct and compute_distinct_key moved to distinct.rs
     // (EPIC-061/US-003 refactoring), then to velesql/distinct_evaluator.rs

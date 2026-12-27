@@ -11,6 +11,11 @@ use super::graph_collection::GraphCollection;
 impl GraphCollection {
     /// Executes a parsed `VelesQL` query.
     ///
+    /// It reads this collection's rows alone: an aggregation (use
+    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// operand or a MATCH `@collection` on another collection are refused
+    /// with `VELES-010` — run those through the `Database`.
+    ///
     /// # Errors
     ///
     /// Returns an error if the query is invalid or execution fails.
@@ -21,11 +26,13 @@ impl GraphCollection {
     ) -> Result<Vec<SearchResult>> {
         // `search.max_results` bounds the caller-visible row count (#2591):
         // above it the request is refused; no `Database`, no ceiling.
+        let own = self.inner.own_read(query)?;
         self.inner
-            .within_ceiling(query, || self.inner.execute_query(query, params), Vec::len)
+            .within_ceiling(&own, || self.inner.execute_query(&own, params), Vec::len)
     }
 
-    /// Executes a query with instrumentation and returns plan + actual stats.
+    /// Executes a query with instrumentation and returns plan + actual stats:
+    /// `query`, or the read an `EXPLAIN` statement carries.
     ///
     /// Runs on this collection alone, as [`crate::Database::explain_analyze_query`]
     /// runs on the database: it hands back a plan and its statistics, not
@@ -33,7 +40,8 @@ impl GraphCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or execution fails.
+    /// What [`Self::execute_query`] refuses, with the same code; a statement
+    /// that is no read has no plan (`VELES-010`).
     pub fn explain_analyze_query(
         &self,
         query: &crate::velesql::Query,
@@ -43,6 +51,11 @@ impl GraphCollection {
     }
 
     /// Executes a raw VelesQL string, parsing it before execution.
+    ///
+    /// It reads this collection's rows alone: an aggregation (use
+    /// `execute_aggregate`), a scalar subquery, and a JOIN, a set-operation
+    /// operand or a MATCH `@collection` on another collection are refused
+    /// with `VELES-010` — run those through the `Database`.
     ///
     /// # Errors
     ///

@@ -167,6 +167,7 @@ impl Collection {
     /// race with incremental histogram updates (Bug #51). Returns `Ok(())`
     /// on success, or an I/O / serialisation error.
     pub fn write_stats_guarded(&self, stats: &CollectionStats) -> crate::error::Result<()> {
+        let _alive = self.alive()?;
         let stats_path = self.storage.path.join("collection.stats.json");
         let _guard = self.query.stats_io_mutex.lock();
 

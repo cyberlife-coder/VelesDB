@@ -216,3 +216,13 @@ fn the_hybrid_branch_depth_is_cores() {
         );
     }
 }
+
+#[test]
+fn test_unpaired_arrays_are_refused_with_the_core_error() {
+    // Core's `InvalidVector`, as every surface that pairs two arrays answers.
+    let err = sparse_vector("", &[10, 20], &[1.0]).expect_err("two indices, one value");
+    assert_eq!(
+        err,
+        "[VELES-005] Invalid vector: sparse vector has 2 indices but 1 values"
+    );
+}

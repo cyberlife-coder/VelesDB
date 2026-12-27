@@ -1,10 +1,10 @@
 //! Vector collection creation and retrieval operations.
 
-use crate::collection::VectorCollection;
+use crate::collection::{Collection, CollectionConfig, VectorCollection};
 use crate::index::hnsw::{HnswOverrides, HnswParams};
 use crate::{CollectionType, DistanceMetric, Result, StorageMode};
 
-use super::Database;
+use super::{Database, VectorSettings};
 
 impl Database {
     /// Resolves the HNSW parameters for a collection about to be created.
@@ -84,6 +84,13 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if a collection with the same name already exists.
+    ///
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection(
         &self,
         name: &str,
@@ -99,6 +106,13 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists
     /// or if the dimension exceeds the configured `max_dimensions` limit.
+    ///
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection_with_options(
         &self,
         name: &str,
@@ -106,26 +120,12 @@ impl Database {
         metric: DistanceMetric,
         storage_mode: StorageMode,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
-        self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
         // #2087: no per-collection HNSW argument here, so the `[hnsw]` section
-        // is the strongest level that applies. An untouched section resolves
-        // to `None` and takes the original constructor, so this path is
-        // byte-for-byte unchanged for anyone who did not configure `[hnsw]` —
-        // including the `hnsw_params: None` it persists.
-        let coll = match self.resolve_hnsw_params(dimension, None, None) {
-            Some(params) => VectorCollection::create_with_hnsw_params(
-                path,
-                dimension,
-                metric,
-                storage_mode,
-                params,
-            )?,
-            None => VectorCollection::create(path, name, dimension, metric, storage_mode)?,
-        };
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
-        Ok(())
+        // is the strongest level that applies; `None` is stored when it is
+        // untouched.
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = self.resolve_hnsw_params(dimension, None, None);
+        })
     }
 
     /// Creates a new vector collection with custom HNSW parameters.
@@ -152,9 +152,6 @@ impl Database {
         m: Option<usize>,
         ef_construction: Option<usize>,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
-        self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
         // #2087: each argument is resolved on its own — a caller that pins
         // only `m` still picks up `ef_construction` from `[hnsw]`.
         //
@@ -165,16 +162,14 @@ impl Database {
         let params = self
             .resolve_hnsw_params(dimension, m, ef_construction)
             .unwrap_or_else(|| HnswParams::auto(dimension));
-        let coll = VectorCollection::create_with_params(
-            path,
+        self.create_vector_collection_with_params(
+            name,
             dimension,
             metric,
             storage_mode,
             params,
             None,
-        )?;
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
-        Ok(())
+        )
     }
 
     /// Creates a new vector collection with the HNSW parameters the caller
@@ -213,8 +208,7 @@ impl Database {
                 storage_mode,
             );
         }
-        let params = overrides.apply_to(HnswParams::from_config(dimension, &self.config.hnsw));
-        params.validate()?;
+        let params = self.pinned_hnsw_params(dimension, overrides)?;
         self.create_vector_collection_with_params(
             name,
             dimension,
@@ -251,6 +245,13 @@ impl Database {
     ///
     /// Returns an error if a collection with the same name already exists
     /// or if the underlying directory cannot be created.
+    ///
+    /// Returns [`Error::CollectionUnopenable`](crate::Error::CollectionUnopenable)
+    /// if the name's directory holds a collection that could not be opened —
+    /// the message says why, and [`Database::delete_collection`] is the way
+    /// out — or is no collection: no `config.json`. The
+    /// message names the directory, which is left as it is; moving it away
+    /// frees the name.
     pub fn create_vector_collection_with_params(
         &self,
         name: &str,
@@ -260,88 +261,96 @@ impl Database {
         hnsw_params: HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<()> {
-        self.ensure_collection_name_available(name)?;
-        self.enforce_vector_dimension_limit(dimension)?;
-        let path = self.collection_dir(name)?;
-        let coll = VectorCollection::create_with_params(
-            path,
-            dimension,
-            metric,
-            storage_mode,
-            hnsw_params,
-            pq_rescore_oversampling,
-        )?;
-        self.register_vector_collection(name, &coll, dimension, metric, storage_mode);
-        Ok(())
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = Some(hnsw_params);
+            config.pq_rescore_oversampling = pq_rescore_oversampling;
+        })
     }
 
-    /// Registers a vector collection in the typed registry,
-    /// notifies the observer, and bumps the schema version.
-    fn register_vector_collection(
+    /// Creates a new vector collection with its settings, in one step: once
+    /// the collection can be seen, or is found after a crash, it has them all.
+    ///
+    /// HNSW parameters are resolved as
+    /// [`Self::create_vector_collection_with_overrides`] resolves them. With
+    /// no setting given, it is [`Self::create_vector_collection_with_options`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::Config`] for an HNSW parameter out of
+    /// range before anything is created, or any error of
+    /// [`Self::create_vector_collection_with_options`].
+    pub fn create_vector_collection_with_settings(
         &self,
         name: &str,
-        coll: &VectorCollection,
         dimension: usize,
         metric: DistanceMetric,
         storage_mode: StorageMode,
-    ) {
-        // Parity item E: thread the live LimitsConfig caps and guard-rails
-        // into the collection as it is shared, so direct Collection::upsert /
-        // search paths (used by every SDK/REST handler) enforce them.
-        self.admit_collection(name, &coll.inner, || {
-            self.vector_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
+        settings: VectorSettings,
+    ) -> Result<()> {
+        let pinned = if settings.hnsw.is_empty() {
+            None
+        } else {
+            Some(self.pinned_hnsw_params(dimension, settings.hnsw)?)
+        };
+        self.create_vector(name, dimension, metric, storage_mode, |config| {
+            if pinned.is_some() {
+                config.pq_rescore_oversampling = None;
+            }
+            config.hnsw_params = pinned.or_else(|| self.resolve_hnsw_params(dimension, None, None));
+            settings.lay_over(config);
+        })
+    }
 
-        if let Some(ref obs) = self.observer {
-            let kind = CollectionType::Vector {
+    /// The parameters `overrides` pins, over those of the `[hnsw]` section
+    /// and the auto-tuning for `dimension`.
+    fn pinned_hnsw_params(&self, dimension: usize, overrides: HnswOverrides) -> Result<HnswParams> {
+        let params = overrides.apply_to(HnswParams::from_config(dimension, &self.config.hnsw));
+        params.validate()?;
+        Ok(params)
+    }
+
+    /// Creates the vector collection `name` whose `config.json` is the
+    /// default one of its shape as `set` leaves it.
+    fn create_vector(
+        &self,
+        name: &str,
+        dimension: usize,
+        metric: DistanceMetric,
+        storage_mode: StorageMode,
+        set: impl FnOnce(&mut CollectionConfig),
+    ) -> Result<()> {
+        let mut reserved = self.reserve_collection_name(name)?;
+        self.enforce_vector_dimension_limit(dimension)?;
+        let path = reserved.directory()?;
+        let inner = Collection::create_configured(path, dimension, metric, storage_mode, set)?;
+        self.register_created(reserved, VectorCollection { inner }, || {
+            CollectionType::Vector {
                 dimension,
                 metric,
                 storage_mode,
-            };
-            obs.on_collection_created(name, &kind);
-        }
-
-        self.schema_version
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
     }
 
     /// Returns a `VectorCollection` by name.
     ///
-    /// Checks the typed registry first.  If not found there, falls back to
-    /// opening the collection directory from disk (e.g. for collections created
-    /// via the legacy `create_collection` API that were not registered in the
-    /// typed registry).  The opened instance is cached back into the registry
-    /// so subsequent calls avoid the disk round-trip.
-    ///
-    /// Returns `None` if the collection does not exist on disk.
+    /// A name its registry does not hold is looked for on disk, under the
+    /// name's lock: a collection directory put there while the database
+    /// runs is opened once, registered, and returned from the registry
+    /// afterwards. `None` when there is no such collection, when the one
+    /// on disk is of another kind or cannot be opened (logged once as an
+    /// error, and remembered: see [`Database::delete_collection`]), or
+    /// when its directory is open under another name.
     #[must_use]
     pub fn get_vector_collection(&self, name: &str) -> Option<VectorCollection> {
         // Bound before the `if let`: the guard would otherwise stay alive for
         // the whole expression, and the disk fallback below takes `vector_colls`
         // for WRITE — one refactor away from a self-deadlock on a non-reentrant
-        // `parking_lot` lock.
+        // `parking_lot` lock. A registered name is returned without its lock.
         let cached = self.vector_colls.read().get(name).cloned();
         if let Some(c) = cached {
             return Some(c);
         }
-        self.open_vector_collection_from_disk(name)
-    }
-
-    /// Disk fallback for `get_vector_collection`.
-    fn open_vector_collection_from_disk(&self, name: &str) -> Option<VectorCollection> {
-        let cfg = self.read_collection_config(name)?;
-        if cfg.graph_schema.is_some() || cfg.metadata_only {
-            return None;
-        }
-        let coll = VectorCollection::open(self.collection_dir(name).ok()?).ok()?;
-        // Parity item E: re-push runtime limits on disk-open (not persisted).
-        self.admit_collection(name, &coll.inner, || {
-            self.vector_colls
-                .write()
-                .insert(name.to_string(), coll.clone());
-        });
-        Some(coll)
+        self.open_from_disk(name)
     }
 }

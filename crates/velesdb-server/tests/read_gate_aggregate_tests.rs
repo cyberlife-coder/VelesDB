@@ -174,6 +174,30 @@ async fn aggregate_endpoints_count_only_the_scoped_rows() {
     }
 }
 
+/// GIVEN a MATCH statement
+/// WHEN it is sent to `/aggregate` and to `/query`
+/// THEN core's routing rule (`Query::is_aggregation`) reads it as no
+///      aggregation on both: `/aggregate` refuses it, `/query` runs it as a
+///      graph query and answers rows, not an aggregate `result`.
+#[tokio::test]
+async fn a_match_is_never_routed_as_an_aggregation() {
+    let (_dir, app, _observer) = setup().await;
+    let body =
+        || json!({"query": "MATCH (a) RETURN a LIMIT 3", "params": {"_collection": "items"}});
+
+    let (status, refused) = send(&app, "POST", "/aggregate", Some(body())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused.to_string().contains("Only aggregation queries"),
+        "{refused}"
+    );
+
+    let (status, rows) = send(&app, "POST", "/query", Some(body())).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(rows.get("result").is_none(), "{rows}");
+    assert!(rows["results"].is_array(), "{rows}");
+}
+
 /// GIVEN `items` scoped to `cat = 'a'`
 /// WHEN a `GROUP BY cat` is sent to `/aggregate`
 /// THEN only the `a` group comes back.

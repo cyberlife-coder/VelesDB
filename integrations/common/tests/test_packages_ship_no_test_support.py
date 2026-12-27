@@ -38,4 +38,4 @@ def test_the_suites_helpers_are_on_the_declared_path():
     declared = (INTEGRATIONS / "pytest.ini").read_text(encoding="utf-8")
     assert "pythonpath = common/tests/support\n" in declared
     assert {path.name for path in (INTEGRATIONS / "common/tests/support").glob("*.py")} == {
-        "velesdb_test_remedies.py", "velesdb_test_support.py"}
+        "velesdb_test_bindings.py", "velesdb_test_remedies.py", "velesdb_test_support.py"}

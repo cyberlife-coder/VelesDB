@@ -26,7 +26,8 @@ pub struct Layer {
     anchors: Vec<AtomicU32>,
     /// Whether this is the base layer, the one that records anchors.
     base: bool,
-    /// Flat CSR adjacency published for lock-free hot-path reads (#2075).
+    /// Flat CSR adjacency published for lock-free hot-path reads (#2075),
+    /// with the per-node stamps that decide which nodes it may serve.
     /// Empty on upper layers — only the base layer maintains it; the
     /// `Vec<RwLock>` write side stays authoritative everywhere.
     csr: CsrState,
@@ -39,7 +40,7 @@ impl Layer {
             neighbors: (0..capacity).map(|_| RwLock::new(Vec::new())).collect(),
             anchors: Vec::new(),
             base: false,
-            csr: CsrState::default(),
+            csr: CsrState::with_nodes(0),
         }
     }
 
@@ -50,7 +51,7 @@ impl Layer {
             neighbors: (0..capacity).map(|_| RwLock::new(Vec::new())).collect(),
             anchors: (0..capacity).map(|_| AtomicU32::new(NO_ANCHOR)).collect(),
             base: true,
-            csr: CsrState::default(),
+            csr: CsrState::with_nodes(capacity),
         }
     }
 
@@ -63,6 +64,7 @@ impl Layer {
             while self.anchors.len() <= node_id {
                 self.anchors.push(AtomicU32::new(NO_ANCHOR));
             }
+            self.csr.ensure_nodes(self.neighbors.len());
         }
     }
 
@@ -145,58 +147,64 @@ impl Layer {
     #[inline]
     pub(crate) fn set_neighbors(&self, node_id: NodeId, neighbors: Vec<NodeId>) {
         if node_id < self.neighbors.len() {
-            *self.neighbors[node_id].write() = neighbors;
-            self.record_csr_writes(1);
+            let mut guard = self.neighbors[node_id].write();
+            let changed = *guard != neighbors;
+            *guard = neighbors;
+            self.stamp_write(node_id, changed, &guard);
+            drop(guard);
         }
     }
 
-    /// Marks `count` real adjacency mutations on the CSR state (base layer
-    /// only — upper layers keep `csr` empty, so this is a no-op there).
-    /// Batches must report their actual count, never a flat 1 (#905).
+    /// Stamps a write to `node_id`'s list, now `list`, under its write
+    /// lock. Freshness and liveness follow content, not calls: a write that
+    /// left the list as it was — a presized slot a load touched without
+    /// linking, an edge already present, an eviction that kept the list —
+    /// is not a write any snapshot could miss, so it neither stamps nor
+    /// dirties the node; only a non-empty list makes it live.
     #[inline]
-    fn record_csr_writes(&self, count: u64) {
-        if self.base {
-            self.csr.record_writes(count);
+    fn stamp_write(&self, node_id: NodeId, changed: bool, list: &[NodeId]) {
+        if changed {
+            self.csr.mark_written(node_id, !list.is_empty());
         }
     }
 
-    /// The published CSR snapshot when it is safe to serve (base layer
-    /// only): `None` on upper layers, while never built, and while a
-    /// dirty-below-threshold rebuild is pending — callers fall back to the
-    /// lock path, which stays authoritative. At the threshold the reader
-    /// that observes it performs the rebuild under `build_lock`.
+    /// The published CSR snapshot (base layer only; `None` on upper layers
+    /// and before the first build). Never rebuilds — a writer's traversal
+    /// calls this too. It may predate some nodes' writes, which is why it
+    /// is only ever read through [`Self::with_neighbors_resolved`].
+    #[inline]
     pub(crate) fn csr_snapshot(&self) -> Option<Arc<CsrAdjacency>> {
+        self.csr.snapshot()
+    }
+
+    /// Reader-side CSR rebuild (base layer only), taken at query entry: a
+    /// rebuild runs once the nodes written since the last one reach the
+    /// amortization threshold, otherwise this costs a few loads. Writers
+    /// never call it, so a write never pays the O(live + E) rebuild.
+    pub(crate) fn refresh_csr(&self) {
         if self.base {
-            self.csr.fresh_snapshot(&self.neighbors)
-        } else {
-            None
+            self.csr.refresh(&self.neighbors);
         }
     }
 
-    /// Forced CSR rebuild (base layer only): end of `insert_batch_parallel`,
-    /// `remap_ids`, and graph load — the points where the O(N+E) cost is
-    /// amortized rather than paid per read.
+    /// Forced CSR rebuild (base layer only): `remap_ids` and graph load —
+    /// the points that already pay O(N + E) themselves.
     pub(crate) fn rebuild_csr(&self) {
         if !self.base {
             return;
         }
-        // Same non-blocking discipline as `fresh_snapshot`: a forced rebuild
-        // that *waited* on a contended neighbor lock could deadlock the
-        // caller (which may hold `Layers`). Contention leaves the snapshot
-        // dirty and readers fall back until the next rebuild point.
-        let Some(_build) = self.csr.build_lock.try_lock() else {
-            return;
-        };
-        if let Some(snapshot) = CsrAdjacency::build(&self.neighbors) {
-            self.csr.publish(snapshot);
-        }
+        // Non-blocking, as every build is: a forced rebuild that *waited*
+        // on a contended neighbor lock could deadlock the caller (which may
+        // hold `Layers`). Contention keeps the published snapshot, whose
+        // stamps still send every node written since to the lock path.
+        self.csr.rebuild(&self.neighbors);
     }
 
-    /// Reads a node's adjacency through the fresh CSR `snapshot` when it
-    /// covers the node, else through the per-node lock — one entry point so
-    /// the search helpers keep a single `NeighborSlice` body. `snapshot` is
-    /// hoisted by the caller once per traversal (zero atomics per node);
-    /// pass `None` for upper layers.
+    /// Reads a node's adjacency through the CSR `snapshot` when the node's
+    /// stamp says no write reached it since that snapshot's build, else
+    /// through the per-node lock — one entry point so the search helpers
+    /// keep a single `NeighborSlice` body. `snapshot` is hoisted by the
+    /// caller once per traversal; pass `None` for upper layers.
     #[inline]
     pub(crate) fn with_neighbors_resolved<R>(
         &self,
@@ -204,30 +212,51 @@ impl Layer {
         snapshot: Option<&CsrAdjacency>,
         f: impl FnOnce(NeighborSlice<'_>) -> R,
     ) -> Option<R> {
-        if let Some(csr) = snapshot {
-            if let Some(slice) = csr.neighbors(node_id) {
-                return Some(f(NeighborSlice::Csr(slice)));
-            }
+        if let Some(slice) = snapshot.and_then(|csr| self.csr.serve(csr, node_id)) {
+            return Some(f(NeighborSlice::Csr(slice)));
         }
         self.with_neighbors(node_id, |ns| f(NeighborSlice::Live(ns)))
     }
 
     /// Mutates the neighbors for a node in-place under a single write lock.
+    /// `f` returns its result and whether it changed the list: only a
+    /// change is stamped, so a write that kept the list keeps its node
+    /// served from the snapshot. Debug builds check the report.
     #[inline]
     pub(crate) fn with_neighbors_mut<R>(
         &self,
         node_id: NodeId,
-        f: impl FnOnce(&mut Vec<NodeId>) -> R,
+        f: impl FnOnce(&mut Vec<NodeId>) -> (R, bool),
     ) -> Option<R> {
         if node_id < self.neighbors.len() {
             let mut guard = self.neighbors[node_id].write();
-            let result = f(&mut guard);
+            #[cfg(debug_assertions)]
+            let before = guard.clone();
+            let (result, changed) = f(&mut guard);
+            #[cfg(debug_assertions)]
+            debug_assert!(changed || *guard == before, "an unreported change");
+            self.stamp_write(node_id, changed, &guard);
             drop(guard);
-            self.record_csr_writes(1);
             Some(result)
         } else {
             None
         }
+    }
+
+    /// [`Self::with_neighbors_mut`] for a writer whose only result is
+    /// whether it changed the list; returns that report (`false` for a node
+    /// out of range).
+    #[inline]
+    pub(crate) fn update_neighbors(
+        &self,
+        node_id: NodeId,
+        f: impl FnOnce(&mut Vec<NodeId>) -> bool,
+    ) -> bool {
+        self.with_neighbors_mut(node_id, |list| {
+            let changed = f(list);
+            (changed, changed)
+        })
+        .unwrap_or(false)
     }
 
     /// Remaps all neighbor IDs using the provided old-to-new mapping.
@@ -237,9 +266,40 @@ impl Layer {
     /// adjacency lists themselves so that slot `new_id` contains the neighbors
     /// of the node that was formerly at `old_id`.
     pub(crate) fn remap_ids(&mut self, old_to_new: &[usize]) {
-        let count = old_to_new.len();
+        self.rename_neighbor_ids(old_to_new);
+        self.permute_lists(old_to_new);
+        self.remap_anchors(old_to_new);
+        // Every list was rewritten without a stamp: the old snapshot's
+        // numbering goes whether or not the rebuild succeeds, and the
+        // epochs restart under this exclusive access, so a graph whose
+        // epochs ran out builds again.
+        self.restart_csr();
+    }
 
-        // Phase 1: Remap neighbor IDs within each adjacency list.
+    /// Restarts the CSR state (base layer only) over the nodes the lists
+    /// hold, once they were written wholesale — `remap_ids`, graph load —
+    /// then forces the rebuild: `live` is derived from the lists' content,
+    /// not from the writes that put it there.
+    pub(crate) fn restart_csr(&mut self) {
+        if self.base {
+            let live = self.populated_nodes();
+            self.csr.reset(live);
+        }
+        self.rebuild_csr();
+    }
+
+    /// One past the highest slot holding a non-empty list.
+    fn populated_nodes(&mut self) -> usize {
+        self.neighbors
+            .iter_mut()
+            .rposition(|list| !list.get_mut().is_empty())
+            .map_or(0, |last| last + 1)
+    }
+
+    /// Phase 1 of [`Self::remap_ids`]: renames every neighbor id within each
+    /// adjacency list.
+    fn rename_neighbor_ids(&mut self, old_to_new: &[usize]) {
+        let count = old_to_new.len();
         for lock in &self.neighbors {
             let mut neighbors = lock.write();
             for id in neighbors.iter_mut() {
@@ -248,12 +308,15 @@ impl Layer {
                 }
             }
         }
+    }
 
-        // Phase 2: Reorder the adjacency lists themselves.
-        // Extract all lists (releases write locks), then apply the old→new
-        // permutation in-place via cycle decomposition so that slot new_id
-        // ends up with the list that was at old_id — without allocating a
-        // second full-size Vec<Vec<NodeId>>.
+    /// Phase 2 of [`Self::remap_ids`]: reorders the adjacency lists
+    /// themselves. Extracts all lists (releases write locks), then applies
+    /// the old→new permutation in-place via cycle decomposition so that slot
+    /// `new_id` ends up with the list that was at `old_id` — without
+    /// allocating a second full-size `Vec<Vec<NodeId>>`.
+    fn permute_lists(&mut self, old_to_new: &[usize]) {
+        let count = old_to_new.len();
         let mut extracted: Vec<Vec<NodeId>> = self
             .neighbors
             .iter()
@@ -287,9 +350,6 @@ impl Layer {
         for (i, lock) in self.neighbors.iter().enumerate() {
             *lock.write() = std::mem::take(&mut extracted[i]);
         }
-
-        self.remap_anchors(old_to_new);
-        self.rebuild_csr();
     }
 
     /// Moves every anchor to its node's new id and renames the parent it
@@ -315,5 +375,29 @@ impl Layer {
                 *slot.get_mut() = renamed;
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Layer {
+    /// Rebuild accounting of this layer's CSR.
+    pub(crate) fn csr_stats(&self) -> super::csr_adjacency::CsrStats {
+        self.csr.stats()
+    }
+
+    /// This layer's CSR state as a test reads it: populated nodes served
+    /// now, `live`, stamp chunks, edges and accounting.
+    pub(crate) fn csr_probe(&self) -> super::csr_adjacency::CsrProbe {
+        self.csr.probe(&self.neighbors)
+    }
+
+    /// Opens the last CSR epoch, so no build can open another.
+    pub(crate) fn exhaust_csr_epochs(&self) {
+        self.csr.exhaust_epochs();
+    }
+
+    /// Drops the snapshot, so every read takes the lock path.
+    pub(crate) fn drop_csr_snapshot(&mut self) {
+        self.csr.invalidate();
     }
 }

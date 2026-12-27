@@ -6,7 +6,7 @@
 //! - Helper functions `read_u32_field` / `read_u64_field`
 
 use super::distance::DistanceEngine;
-use super::graph::{NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
+use super::graph::{Layers, NativeHnsw, DEFAULT_ALPHA, NO_ENTRY_POINT};
 use super::layer::Layer;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -326,36 +326,35 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
     // Same snapshot argument as `dump_vectors_file`: the layers guard spans
     // the dump so the written graph is internally consistent. The per-node
     // neighbour locks inside are released before each write.
-    #[expect(clippy::significant_drop_tightening)]
     fn dump_graph_file(&self, path: &Path, basename: &str, count: u64) -> std::io::Result<()> {
         let graph_path = path.join(format!("{basename}.graph"));
-        let layers = self.layers.read();
+        self.with_layers_read(|layers| {
+            // Reason: HNSW params are always small (<256 layers, <1024 connections).
+            #[allow(clippy::cast_possible_truncation)]
+            let header = GraphFileHeader {
+                num_layers: layers.len() as u32,
+                max_connections: self.max_connections as u32,
+                max_connections_0: self.max_connections_0 as u32,
+                ef_construction: self.ef_construction as u32,
+                entry_point: {
+                    let ep = self.entry_point.load(std::sync::atomic::Ordering::Acquire);
+                    if ep == NO_ENTRY_POINT {
+                        0
+                    } else {
+                        ep as u64
+                    }
+                },
+                max_layer: self.max_layer.load(std::sync::atomic::Ordering::Relaxed) as u32,
+                alpha: self.alpha,
+            };
 
-        // Reason: HNSW params are always small (<256 layers, <1024 connections).
-        #[allow(clippy::cast_possible_truncation)]
-        let header = GraphFileHeader {
-            num_layers: layers.len() as u32,
-            max_connections: self.max_connections as u32,
-            max_connections_0: self.max_connections_0 as u32,
-            ef_construction: self.ef_construction as u32,
-            entry_point: {
-                let ep = self.entry_point.load(std::sync::atomic::Ordering::Acquire);
-                if ep == NO_ENTRY_POINT {
-                    0
-                } else {
-                    ep as u64
-                }
-            },
-            max_layer: self.max_layer.load(std::sync::atomic::Ordering::Relaxed) as u32,
-            alpha: self.alpha,
-        };
-
-        // Same atomic + durable write as `dump_vectors_file` (audit #2590):
-        // a crash mid-dump leaves the previous complete `.graph`, never a
-        // torn one whose right-sized zero tail could pass `load`'s checks.
-        crate::storage::atomic_write::atomic_write_with(&graph_path, |writer| {
-            Self::write_graph_header(writer, &header, count)?;
-            Self::write_layer_data(writer, &layers)
+            // Same atomic + durable write as `dump_vectors_file` (audit #2590):
+            // a crash mid-dump leaves the previous complete `.graph`, never a
+            // torn one whose right-sized zero tail could pass `load`'s checks.
+            crate::storage::atomic_write::atomic_write_with(&graph_path, |writer| {
+                Self::write_graph_header(writer, &header, count)?;
+                Self::write_layer_data(writer, layers)
+            })
         })
     }
 
@@ -538,7 +537,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         let loaded = Self {
             distance,
             vectors: parking_lot::RwLock::new(vectors),
-            layers: parking_lot::RwLock::new(graph.layers),
+            layers: Layers::new(graph.layers),
             entry_point: std::sync::atomic::AtomicUsize::new(entry_point),
             max_layer: std::sync::atomic::AtomicUsize::new(graph.max_layer),
             promotion: parking_lot::Mutex::new(()),
@@ -925,9 +924,12 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         }
         // Load populated layer 0 through the write path — publish its CSR
         // snapshot once, up front, instead of letting the first threshold
-        // reader pay the O(N+E) rebuild (plan #2075 PR-A).
-        if let Some(base) = layers.first() {
-            base.rebuild_csr();
+        // reader pay the O(N+E) rebuild (plan #2075 PR-A). The file holds
+        // every presized slot, empty ones included, so the CSR state first
+        // restarts over the nodes the lists actually hold: the threshold,
+        // the stamps and the build then follow those, not the capacity.
+        if let Some(base) = layers.first_mut() {
+            base.restart_csr();
         }
 
         Ok(layers)

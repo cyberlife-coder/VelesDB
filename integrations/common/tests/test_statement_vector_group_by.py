@@ -12,14 +12,12 @@ It now applies the engine's exception with the binding's own predicates
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 import velesdb
 
-from velesdb_common import statements
 from velesdb_common.statements import AGGREGATE, READ, SELECT_AND_MATCH, classify, run_read_statement
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
 
 OWN = "docs"
 VECTOR = [1.0, 0.1, 0.0, 0.0]
@@ -38,20 +36,11 @@ AGGREGATIONS = [
 ]
 
 
-class _WithoutVerdicts:
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("read_collections", "is_aggregation"):
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
-
-
 @pytest.fixture(autouse=True)
-def fallback(monkeypatch):
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: _WithoutVerdicts(real(query_str)))
+def fallback():
+    """The binding names no collection a statement reads: the fallback decides."""
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 @pytest.mark.parametrize("statement", GROUPED_SEARCHES, ids=range(len(GROUPED_SEARCHES)))

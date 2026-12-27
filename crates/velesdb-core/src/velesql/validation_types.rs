@@ -50,6 +50,19 @@ impl ValidationError {
         )
     }
 
+    /// Two `vector NEAR` joined by `OR`: `V001` as before, with the form that
+    /// searches with several vectors. `AND` is no way out — a second `NEAR`
+    /// is refused wherever it sits (`V023`).
+    pub(crate) fn several_near_in_or() -> Self {
+        Self::new(
+            ValidationErrorKind::MultipleSimilarity,
+            None,
+            "vector NEAR ... OR vector NEAR ...",
+            "a statement ranks its rows by one vector NEAR; to search with several vectors \
+             write one fused predicate: vector NEAR_FUSED [$a, $b]",
+        )
+    }
+
     #[must_use]
     /// Builds an error for OR usage with similarity in strict modes.
     pub fn similarity_with_or(fragment: impl Into<String>) -> Self {
@@ -123,8 +136,9 @@ pub enum ValidationErrorKind {
     /// Subquery used in a WHERE clause; parsed but not yet executable.
     SubqueryNotExecutable,
     /// MATCH predicate in SELECT WHERE whose anchor (first node) alias is
-    /// missing, or whose implicit binding to the FROM rows violates a guard
-    /// (G1 inverted direction, G2 cross-predicate alias, G3 @collection).
+    /// missing, names a joined side, or whose implicit binding to the FROM
+    /// rows violates a guard (G1 inverted direction, G2 cross-predicate alias,
+    /// G3 @collection).
     GraphMatchAnchorMismatch,
     /// USING FUSION clause is misconfigured: applied to fewer than two fusable
     /// branches, weights that do not sum to 1.0 (RSF) or are negative, or a
@@ -159,81 +173,88 @@ pub enum ValidationErrorKind {
     /// and the aggregate engine runs one SELECT, so it would answer for the
     /// first operand alone.
     CompoundAggregation,
-    /// Vector groups need ranked base rows. A RIGHT or FULL JOIN can emit
-    /// rows without a base point to score.
-    UnscoredOuterGroup,
+    /// A vector or graph predicate in a MATCH `WHERE` that no MATCH runs: a
+    /// `vector NEAR` under `OR` / `NOT`, a second `NEAR`, a `NEAR` beside
+    /// `similarity()` or over a pattern with a relationship, a `NEAR_FUSED`,
+    /// a `SPARSE_NEAR`, or a graph `MATCH (...)` predicate. A single AND-ed
+    /// `NEAR` over a one-node pattern ranks the rows and is not refused.
+    UnsupportedMatchPredicate,
+    /// A `WITH` option the statement does not read — a key no statement
+    /// reads, or an option of another statement shape (`max_groups` without
+    /// a `GROUP BY`, `ef_search` without a vector search) — or a value the
+    /// option cannot take. `mode` and `ef_search` values keep `V013` and
+    /// `V014`.
+    InvalidWithOption,
+    /// A `vector NEAR` of a SELECT `WHERE` that cannot rank the rows: a
+    /// second `NEAR` (several vectors are one `NEAR_FUSED`), or a `NEAR`
+    /// under `NOT` (a ranking has no truth value to negate).
+    UnrankableNear,
     /// A `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT), the
     /// most rows any engine returns, or an `OFFSET` plus `LIMIT` past it:
     /// refused rather than cut to it.
     LimitAboveCeiling,
 }
 
+/// Writes the one `match` from each kind to its stable code and default
+/// message, from the rows below: a kind with no row is a non-exhaustive
+/// `match` (a compile error), a second row for one kind an unreachable
+/// pattern. The rows are the data; the macro only spells the `match` out.
+macro_rules! kind_texts {
+    ($($kind:ident => $code:literal, $message:literal;)*) => {
+        impl ValidationErrorKind {
+            /// What the kind says about itself: its code and its message.
+            const fn text(self) -> (&'static str, &'static str) {
+                match self {
+                    $(Self::$kind => ($code, $message),)*
+                }
+            }
+        }
+
+        /// Every kind, in the rows' order, for the sibling test file.
+        #[cfg(test)]
+        pub(super) const ALL_KINDS: &[ValidationErrorKind] = &[$(ValidationErrorKind::$kind),*];
+    };
+}
+
+// `validation_types_tests` checks the rows follow the declaration order
+// and the codes run `V001..`, V020 left unassigned.
+kind_texts! {
+    MultipleSimilarity => "V001", "Multiple similarity() conditions not supported";
+    SimilarityWithOr => "V002", "OR operator not supported with similarity()";
+    NotSimilarity => "V003", "NOT similarity() requires full scan";
+    ReservedKeyword => "V004", "Reserved keyword requires escaping";
+    StringEscaping => "V005", "Invalid string escaping";
+    SimilarityWithoutContext => "V006", "similarity() requires a vector search context (NEAR or similarity() in WHERE)";
+    UndeclaredAlias => "V007", "Qualified wildcard references an undeclared alias";
+    UnsupportedArithmeticSimilarity => "V008", "Parameterized similarity(field, $vec) inside arithmetic expressions is not yet supported";
+    InvalidLetBinding => "V009", "LET bindings are not supported with DDL or DML statements";
+    SubqueryNotExecutable => "V010", "Subqueries are parsed but not yet executable";
+    GraphMatchAnchorMismatch => "V011", "MATCH predicate must be anchored on the FROM collection";
+    FusionMisconfigured => "V012", "USING FUSION clause is misconfigured";
+    InvalidSearchMode => "V013", "Invalid search mode";
+    InvalidEfSearch => "V014", "Invalid ef_search value";
+    UnsupportedMatchOrderBy => "V015", "Unsupported MATCH ORDER BY expression";
+    OrderByNotInResult => "V016", "ORDER BY names no column of the grouped rows";
+    DuplicateOutputColumn => "V017", "Two output columns share a name";
+    InvalidHaving => "V018", "Invalid HAVING clause";
+    CompoundAggregation => "V019", "An aggregation cannot be an operand of a compound query";
+    UnsupportedMatchPredicate => "V021", "Vector or graph predicate a MATCH WHERE cannot run";
+    InvalidWithOption => "V022", "WITH option the statement does not read, or a value it cannot take";
+    UnrankableNear => "V023", "vector NEAR that cannot rank the rows";
+    LimitAboveCeiling => "V024", "LIMIT, or OFFSET plus LIMIT, is above the most rows any engine returns";
+}
+
 impl ValidationErrorKind {
     #[must_use]
     /// Stable error code.
     pub const fn code(&self) -> &'static str {
-        match self {
-            Self::MultipleSimilarity => "V001",
-            Self::SimilarityWithOr => "V002",
-            Self::NotSimilarity => "V003",
-            Self::ReservedKeyword => "V004",
-            Self::StringEscaping => "V005",
-            Self::SimilarityWithoutContext => "V006",
-            Self::UndeclaredAlias => "V007",
-            Self::UnsupportedArithmeticSimilarity => "V008",
-            Self::InvalidLetBinding => "V009",
-            Self::SubqueryNotExecutable => "V010",
-            Self::GraphMatchAnchorMismatch => "V011",
-            Self::FusionMisconfigured => "V012",
-            Self::InvalidSearchMode => "V013",
-            Self::InvalidEfSearch => "V014",
-            Self::UnsupportedMatchOrderBy => "V015",
-            Self::OrderByNotInResult => "V016",
-            Self::DuplicateOutputColumn => "V017",
-            Self::InvalidHaving => "V018",
-            Self::CompoundAggregation => "V019",
-            Self::UnscoredOuterGroup => "V020",
-            Self::LimitAboveCeiling => "V024",
-        }
+        self.text().0
     }
 
     #[must_use]
     /// Human-readable default message.
     pub const fn message(&self) -> &'static str {
-        match self {
-            Self::MultipleSimilarity => "Multiple similarity() conditions not supported",
-            Self::SimilarityWithOr => "OR operator not supported with similarity()",
-            Self::NotSimilarity => "NOT similarity() requires full scan",
-            Self::ReservedKeyword => "Reserved keyword requires escaping",
-            Self::StringEscaping => "Invalid string escaping",
-            Self::SimilarityWithoutContext => {
-                "similarity() requires a vector search context (NEAR or similarity() in WHERE)"
-            }
-            Self::UndeclaredAlias => "Qualified wildcard references an undeclared alias",
-            Self::UnsupportedArithmeticSimilarity => {
-                "Parameterized similarity(field, $vec) inside arithmetic expressions \
-                 is not yet supported"
-            }
-            Self::InvalidLetBinding => "LET bindings are not supported with DDL or DML statements",
-            Self::SubqueryNotExecutable => "Subqueries are parsed but not yet executable",
-            Self::GraphMatchAnchorMismatch => {
-                "MATCH predicate anchor must be an alias declared in FROM/JOIN"
-            }
-            Self::FusionMisconfigured => "USING FUSION clause is misconfigured",
-            Self::InvalidSearchMode => "Invalid search mode",
-            Self::InvalidEfSearch => "Invalid ef_search value",
-            Self::UnsupportedMatchOrderBy => "Unsupported MATCH ORDER BY expression",
-            Self::OrderByNotInResult => "ORDER BY names no column of the grouped rows",
-            Self::DuplicateOutputColumn => "Two output columns share a name",
-            Self::InvalidHaving => "Invalid HAVING clause",
-            Self::CompoundAggregation => "An aggregation cannot be an operand of a compound query",
-            Self::UnscoredOuterGroup => {
-                "Vector GROUP BY with RIGHT or FULL JOIN cannot rank rows without a base point"
-            }
-            Self::LimitAboveCeiling => {
-                "LIMIT, or OFFSET plus LIMIT, is above the most rows any engine returns"
-            }
-        }
+        self.text().1
     }
 }
 

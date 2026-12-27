@@ -59,6 +59,8 @@ mod ddl_options;
 pub mod distinct_evaluator;
 #[cfg(test)]
 mod distinct_evaluator_tests;
+#[cfg(test)]
+mod explain_read_shape_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod explain_tests;
 mod graph_pattern;
@@ -91,6 +93,7 @@ pub use ddl_options::{resolve_metric, resolve_storage_mode};
 mod dml_binding;
 pub use collection_target::{
     collection_param, collection_target, with_collection_param, COLLECTION_PARAM,
+    MATCH_TARGET_MISSING,
 };
 pub use dml_binding::{
     bind_insert_row, bind_update_assignments, check_dml_where, BoundAssignments, BoundInsertRow,
@@ -112,23 +115,42 @@ pub(crate) mod condition_tree;
 mod edge_query;
 mod hash_join;
 mod join_row;
+pub(crate) mod join_where;
 mod page_window;
 mod pattern_match;
+pub(crate) mod pushdown;
+mod quality_route;
 mod query_vectors;
+mod read_access;
 mod read_window;
+pub use read_access::{GateRead, ReadAccess};
+mod read_collections;
+pub(crate) use read_collections::ReadSite;
+mod show_collections;
+pub use show_collections::show_collections_rows;
+mod truncate_row;
+pub use truncate_row::truncate_row;
+mod runnable;
+pub use runnable::ensure_runnable;
+#[cfg(feature = "persistence")]
+pub(crate) use runnable::{check_runnable, ensure_aggregated, ensure_match_runnable, runnable};
 mod score_context;
 mod set_operation;
 mod side_qualifier;
+mod similarity_route;
 mod similarity_threshold;
+mod statement_names;
 pub(crate) mod text_match;
 mod vector_predicates;
 pub use compound_projection::{compound_rank_inputs, project_query_rows};
 #[cfg(feature = "persistence")]
 pub(crate) use edge_query::literal_id;
 pub use edge_query::EdgeQuery;
-pub use hash_join::{hash_join, JoinKeys};
+pub use hash_join::{hash_join, JoinKeys, JoinSide};
 pub use join_row::{merge_side, scope_base, side_alias};
 pub use pattern_match::{element_property, has_every_label, inline_properties_hold};
+#[cfg(feature = "persistence")]
+pub(crate) use quality_route::{ef_to_quality, quality_that_runs};
 pub use query_vectors::{match_query_vectors, select_query_vectors, QueryVectorTarget};
 pub use score_context::{
     evaluate_arithmetic, evaluate_let_bindings, is_builtin_score_variable, ScoreContext,
@@ -136,10 +158,12 @@ pub use score_context::{
 pub use set_operation::{
     compound_window, execute_compound, operand_queries, row_key, CompoundWindow,
 };
+pub(crate) use side_qualifier::resolve_base_qualifiers;
+pub use side_qualifier::{base_alias, base_side};
 #[cfg(feature = "persistence")]
-pub(crate) use side_qualifier::base_column;
-pub use side_qualifier::{base_alias, base_side, resolve_base_qualifiers};
+pub(crate) use similarity_route::needs_exact_similarity_scan;
 pub use similarity_threshold::{similarity_holds, SIMILARITY_EQ_TOLERANCE};
+pub use statement_names::resolve_names;
 pub use vector_predicates::{
     payload_vector, validate_vector_predicates, METADATA_MATCH_SCORE, PRIMARY_VECTOR_FIELD,
 };
@@ -152,6 +176,9 @@ mod planner_tests;
 mod projection_item;
 pub(crate) mod row_projection;
 pub use row_projection::project_vector_group;
+mod handle_read;
+#[cfg(test)]
+mod handle_read_tests;
 #[cfg(test)]
 mod projection_parser_tests;
 mod query_stats;
@@ -165,11 +192,25 @@ mod validation_limit;
 mod validation_match_order;
 #[cfg(test)]
 mod validation_match_order_tests;
+mod validation_match_where;
+#[cfg(test)]
+mod validation_match_where_tests;
+mod validation_near;
+#[cfg(test)]
+mod validation_near_tests;
 #[cfg(test)]
 mod validation_parity_tests;
+mod validation_subquery;
+#[cfg(test)]
+mod validation_subquery_tests;
 #[cfg(test)]
 mod validation_tests;
 mod validation_types;
+#[cfg(test)]
+mod validation_types_tests;
+mod validation_with;
+#[cfg(test)]
+mod validation_with_tests;
 pub mod window_evaluator;
 #[cfg(test)]
 mod window_function_tests;
@@ -366,11 +407,16 @@ pub use explain::{
     set_fallback_selectivity_threshold, ActualStats, AggregatePlan, ExplainOutput,
     FeedbackCalibration, FilterDecisionMode, FilterPlan, FilterStrategy, FusionInfo, GroupByPlan,
     IndexLookupPlan, IndexType, JoinPlanNode, LimitPlan, MatchTraversalPlan, NodeStats, OffsetPlan,
-    PlanNode, PlanStep, PlanStepKind, QueryPlan, SortPlan, TableScanPlan, VectorSearchPlan,
-    DEFAULT_FALLBACK_SELECTIVITY_THRESHOLD, EXACT_FULL_SCAN_MAX_SELECTIVITY,
+    PlanNode, PlanStep, PlanStepKind, QueryPlan, SetOperationPlan, SortPlan, TableScanPlan,
+    VectorSearchPlan, DEFAULT_FALLBACK_SELECTIVITY_THRESHOLD, EXACT_FULL_SCAN_MAX_SELECTIVITY,
     EXACT_POST_FILTER_MIN_SELECTIVITY,
 };
 pub use grouping::{row_field, GroupInput, GroupOutput, Grouper};
+#[cfg(feature = "persistence")]
+pub(crate) use handle_read::written_name;
+pub use handle_read::{
+    ensure_plannable, ensure_read_only, planned_statement, read_on_collection, scope_to_collection,
+};
 #[cfg(feature = "persistence")]
 pub(crate) use json_order::compare_number_literal;
 pub(crate) use json_order::compare_numbers;
@@ -381,3 +427,5 @@ pub use planner::{
 };
 pub use projection_item::{parse_projection_item, parse_property_path, ProjectionItem};
 pub use validation::{QueryValidator, ValidationConfig, ValidationError, ValidationErrorKind};
+pub use validation_match_where::{match_near, refuse_vector_beside_near};
+pub use validation_with::reads_with_option;

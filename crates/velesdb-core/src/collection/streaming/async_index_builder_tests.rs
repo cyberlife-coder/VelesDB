@@ -179,6 +179,36 @@ fn flush_sync_skips_while_another_flush_runs() {
     assert_eq!(index.len(), 0, "the index did not change");
 }
 
+/// A flush that finds another in progress leaves it in progress: the one
+/// after it is skipped too. Were the flag cleared by the first, the second
+/// would index the prefix the running flush is about to take off the queue.
+#[test]
+fn a_skipped_flush_does_not_end_the_running_one() {
+    let index = make_index(4);
+    let builder = AsyncIndexBuilder::new(default_config());
+    builder.enqueue([1, 2, 3]);
+    let ran_inside = std::cell::Cell::new(0);
+
+    let outcome = builder
+        .flush_sync(&index, &|ids| {
+            for _ in 0..2 {
+                let skipped = builder
+                    .flush_sync(&index, &|inner| {
+                        ran_inside.set(ran_inside.get() + 1);
+                        inner.to_vec()
+                    })
+                    .expect("test: a skipped flush");
+                assert_eq!(skipped, FlushOutcome::default());
+            }
+            ids.to_vec()
+        })
+        .expect("test: the running flush");
+
+    assert_eq!(ran_inside.get(), 0, "no flush ran inside the running one");
+    assert_eq!(outcome.indexed, 3);
+    assert!(builder.pending_ids().is_empty());
+}
+
 #[test]
 fn test_merge_threshold_accessor() {
     let config = AsyncIndexBuilderConfig {

@@ -87,7 +87,7 @@ pub mod transform;
 #[allow(clippy::pedantic)]
 pub mod wizard;
 
-pub use config::{MigrationConfig, MigrationOptions, SourceConfig};
+pub use config::{MigrationConfig, MigrationOptions, RunOverrides, SourceConfig};
 pub use connectors::{ExtractedBatch, ExtractedPoint, SourceConnector, SourceSchema};
 pub use error::{Error, Result};
 pub use pipeline::{MigrationStats, Pipeline};
