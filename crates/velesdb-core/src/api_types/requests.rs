@@ -93,29 +93,24 @@ pub struct CreateCollectionRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 4, nullable))]
     pub pq_rescore_oversampling: Option<u32>,
-    /// Deferred indexing configuration (`US-366`).
-    ///
-    /// When present, inserts are buffered in memory and batch-merged
-    /// into the HNSW index when the buffer reaches `merge_threshold`.
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::collection::streaming::DeferredIndexerConfig`.
+    /// Deferred indexing: with `enabled: true`, inserts are buffered in
+    /// memory and merged into the HNSW index in batches, when the buffer
+    /// reaches `merge_threshold`.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_indexing: Option<serde_json::Value>,
-    /// Async index builder configuration (Issue `#488` — Bulk Insert V2).
-    ///
-    /// When present, enables the `AsyncIndexBuilder` for deferred HNSW
-    /// insertion during bulk import. Accepted as a free-form JSON object
-    /// matching
-    /// `velesdb_core::collection::streaming::AsyncIndexBuilderConfig`.
+    pub deferred_indexing: Option<crate::collection::streaming::DeferredIndexerConfig>,
+    /// Async index builder: when present, a bulk import stores its vectors
+    /// first and indexes them in batches, whenever `merge_threshold` of them
+    /// wait.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub async_index_builder: Option<serde_json::Value>,
+    pub async_index_builder: Option<crate::collection::streaming::AsyncIndexBuilderConfig>,
     /// Graph schema (only for `collection_type = "graph"`).
     ///
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::GraphSchema`. `GraphSchema::schemaless()` is
-    /// used when the field is absent.
+    /// The graph is schemaless when the field is absent.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph_schema: Option<serde_json::Value>,
+    pub graph_schema: Option<crate::collection::graph::GraphSchema>,
 }
 
 // ============================================================================

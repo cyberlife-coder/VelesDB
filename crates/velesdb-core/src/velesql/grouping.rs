@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hasher;
+use std::num::NonZeroUsize;
 
 use rustc_hash::FxHasher;
 
@@ -62,20 +63,46 @@ pub(crate) const DEFAULT_MAX_GROUPS: usize = 10_000;
 /// `WITH (max_groups = N)` can lower its budget, never raise it past this.
 pub(crate) const SERVER_MAX_GROUPS_CEILING: usize = 1_000_000;
 
-/// The group budget of a SQL GROUP BY: `WITH (max_groups = N)` (or
-/// `group_limit`), at least 1 and clamped to [`SERVER_MAX_GROUPS_CEILING`],
-/// else [`DEFAULT_MAX_GROUPS`].
-pub(crate) fn max_groups(with: Option<&WithClause>) -> usize {
+/// The group budget a `max_groups` / `group_limit` value names: an integer
+/// of at least 1, `None` for any other value. The one owner of that bound:
+/// the validator refuses a value this reads as `None` (`V022`), and
+/// [`named_max_groups`] budgets by what it returns, so no later step clamps.
+pub(crate) fn group_budget(value: &WithValue) -> Option<NonZeroUsize> {
+    match value {
+        WithValue::Integer(n) => u64::try_from(*n)
+            .ok()
+            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+            .and_then(NonZeroUsize::new),
+        _ => None,
+    }
+}
+
+/// The group budget a statement names: `WITH (max_groups = N)` (or
+/// `group_limit`, either key in any letter case, the first given), as
+/// [`group_budget`] reads it, clamped to [`SERVER_MAX_GROUPS_CEILING`];
+/// `None` when it names none.
+fn named_max_groups(with: Option<&WithClause>) -> Option<usize> {
+    let names_the_budget = |key: &str| {
+        key.eq_ignore_ascii_case("max_groups") || key.eq_ignore_ascii_case("group_limit")
+    };
     with.into_iter()
         .flat_map(|with| &with.options)
-        .find(|opt| opt.key == "max_groups" || opt.key == "group_limit")
-        .and_then(|opt| match opt.value {
-            WithValue::Integer(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
-            _ => None,
-        })
-        .map_or(DEFAULT_MAX_GROUPS, |limit| {
-            limit.min(SERVER_MAX_GROUPS_CEILING)
-        })
+        .find(|opt| names_the_budget(&opt.key))
+        .and_then(|opt| group_budget(&opt.value))
+        .map(|limit| limit.get().min(SERVER_MAX_GROUPS_CEILING))
+}
+
+/// The group budget of a GROUP BY: the one the statement names
+/// ([`named_max_groups`]), whatever feeds the groups. A statement that
+/// names none gets [`DEFAULT_MAX_GROUPS`] for a SQL GROUP BY, and no budget
+/// for a vector GROUP BY, whose search results its `LIMIT` already bounds.
+pub(crate) fn max_groups(with: Option<&WithClause>, vector: bool) -> usize {
+    let unnamed = if vector {
+        usize::MAX
+    } else {
+        DEFAULT_MAX_GROUPS
+    };
+    named_max_groups(with).unwrap_or(unnamed)
 }
 
 /// The columns a statement's aggregates read, and how a row is read for
@@ -142,13 +169,19 @@ impl AggregateColumns {
 ///   as a search ranks; other groups by GROUP BY key, ascending, in ORDER BY's
 ///   value order ([`compare_json_values`]), then by id where keys compare
 ///   equal (two arrays do).
-/// - **Budget.** A SQL GROUP BY holds at most `WITH (max_groups = N)` groups,
-///   10 000 by default and 1 000 000 at most; a vector GROUP BY groups search
-///   results, already bounded by its LIMIT.
+/// - **Budget.** A GROUP BY holds at most `WITH (max_groups = N)` groups,
+///   1 000 000 at most. A SQL GROUP BY that names none holds 10 000; a
+///   vector GROUP BY that names none has no budget of its own, its search
+///   results being bounded by its LIMIT.
 #[derive(Debug)]
 pub struct Grouper<'s> {
+    /// The GROUP BY columns as written, the names of a group's keys, and what
+    /// each reads in a row ([`super::statement_names::group_sources`]).
     group_columns: &'s [String],
+    sources: Vec<&'s str>,
     selected: &'s [AggregateFunction],
+    /// What a DISTINCT keys the groups of a SQL GROUP BY by.
+    distinct: Option<&'s SelectColumns>,
     having: Option<&'s HavingClause>,
     columns: AggregateColumns,
     first_columns: FirstColumns<'s>,
@@ -195,17 +228,16 @@ impl<'s> Grouper<'s> {
                 .group_by
                 .as_ref()
                 .map_or(&[][..], |group_by| group_by.columns.as_slice()),
+            sources: super::statement_names::group_sources(stmt),
             selected,
+            distinct: (stmt.distinct == super::DistinctMode::All && !vector)
+                .then_some(&stmt.columns),
             having,
             columns: AggregateColumns::new(stmt, having),
             first_columns: FirstColumns::new(selected, having),
             higher_is_better,
             average_score: vector && vector_group_score_is_average(selected),
-            max_groups: if vector {
-                usize::MAX
-            } else {
-                max_groups(stmt.with_clause.as_ref())
-            },
+            max_groups: max_groups(stmt.with_clause.as_ref(), vector),
             index: HashMap::new(),
             groups: Vec::new(),
         })
@@ -221,9 +253,9 @@ impl<'s> Grouper<'s> {
         let vector = self.columns.vector;
         // The key is hashed and compared where the row holds it: a value is
         // cloned only when the row opens a group.
-        let key_value = |column: &String| read(&row, column, vector);
+        let key_value = |column: &str| read(&row, column, vector);
         let mut hasher = FxHasher::default();
-        for column in self.group_columns {
+        for column in &self.sources {
             hash_key_value(key_value(column).as_deref(), &mut hasher);
         }
         let hash = hasher.finish();
@@ -233,7 +265,7 @@ impl<'s> Grouper<'s> {
                 groups[slot]
                     .key
                     .iter()
-                    .zip(self.group_columns)
+                    .zip(&self.sources)
                     .all(|(stored, column)| same_key(stored, key_value(column).as_deref()))
             })
         });
@@ -248,7 +280,7 @@ impl<'s> Grouper<'s> {
             }
             let first_values = self.first_values(&row);
             let key = self
-                .group_columns
+                .sources
                 .iter()
                 .map(|column| key_value(column).map_or(serde_json::Value::Null, normalise))
                 .collect();
@@ -302,13 +334,18 @@ impl<'s> Grouper<'s> {
             .collect()
     }
 
-    /// Finish aggregation and HAVING, then rank the surviving groups using their
-    /// output fields. Vector groups also expose their search score; other groups
+    /// Finish aggregation and HAVING, drop the groups a DISTINCT finds equal
+    /// (the callers of a vector GROUP BY do it on its search results), then rank
+    /// the surviving ones using their output fields. Vector groups also expose their search score; other groups
     /// tie on `similarity()`. The result remains in group order until ORDER BY.
     #[must_use]
     pub fn finish_with_windows(self, windows: super::WindowFunctions<'_>) -> Vec<GroupOutput> {
         let (higher_is_better, vector_group) = (self.higher_is_better, self.columns.vector);
+        let distinct = self.distinct;
         let mut groups = self.finish();
+        if let Some(columns) = distinct {
+            groups = super::distinct_evaluator::distinct_groups(groups, columns);
+        }
         if !windows.is_empty() {
             super::window_evaluator::evaluate_group_windows(
                 &mut groups,
@@ -558,7 +595,7 @@ fn running_columns(selected: &[AggregateFunction], having: Option<&HavingClause>
     columns
 }
 
-pub(super) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
+pub(crate) fn select_aggregations(columns: &SelectColumns) -> &[AggregateFunction] {
     match columns {
         SelectColumns::Aggregations(aggregations) => aggregations,
         _ => columns

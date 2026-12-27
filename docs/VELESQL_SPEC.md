@@ -188,6 +188,14 @@ SELECT DISTINCT category FROM products WHERE price > 50
 SELECT DISTINCT category, status FROM products
 ```
 
+With a `GROUP BY`, DISTINCT applies to the groups that pass HAVING, compared on
+the selected group keys and aggregates, and keeps the first of equal ones:
+
+```sql
+-- The sizes a category has, each once
+SELECT DISTINCT COUNT(*) AS n FROM products GROUP BY category ORDER BY n
+```
+
 When combined with vector search, DISTINCT deduplicates based on payload values
 after the search results are returned:
 
@@ -254,6 +262,10 @@ Every engine groups the same way:
   ascending, `NULL` last. Groups an ORDER BY ties also fall back to that
   order, and groups whose keys compare equal (two arrays) come by their best
   row's id.
+- `LIMIT` and `OFFSET` bound the rows an aggregate returns, after its ORDER
+  BY: the groups of a `GROUP BY` — every one when it names no `LIMIT` — and
+  the one row of an aggregate without one, which `LIMIT 0` and `OFFSET 1`
+  leave out (a scalar subquery then reads `NULL`).
 - Rows are aggregated in point id order, so a float `SUM` or `AVG` is the
   same on every run. Core sums an aggregate without `GROUP BY` over more
   than 10,000 rows per 1,000-row chunk, then adds the chunk sums, so its
@@ -262,10 +274,11 @@ Every engine groups the same way:
 - A group key normalises a number (`1.0` is the key `1`); a number nested in
   an array or object key is compared as JSON, so `[1]` and `[1.0]` are two
   groups.
-- A SQL `GROUP BY` holds at most `WITH (max_groups = N)` groups, 10,000 by
-  default and 1,000,000 at most, in every engine; one more group fails the
-  query (`Too many groups`). A vector `GROUP BY` groups its search results,
-  which its LIMIT already bounds.
+- A `GROUP BY` holds at most `WITH (max_groups = N)` groups, 1,000,000 at
+  most, in every engine; one more group fails the query (`Too many
+  groups`). A SQL `GROUP BY` that names no budget holds 10,000; a vector
+  `GROUP BY` that names none has no budget of its own — it groups its
+  search results, which its LIMIT already bounds.
 
 ### Similarity Score in SELECT
 
@@ -287,7 +300,12 @@ and is required for self-joins. The `AS` keyword is optional: `FROM documents d`
 and `FROM documents AS d` are strictly equivalent. A bare alias may not be a
 reserved clause keyword (`WHERE`, `GROUP`, `HAVING`, `ORDER`, `LIMIT`, `OFFSET`,
 `WITH`, `USING`, `UNION`, `INTERSECT`, `EXCEPT`, `INNER`, `LEFT`, `RIGHT`,
-`FULL`, `OUTER`, `JOIN`, `ON`, `AS`); quote it (`` `limit` ``) to use one anyway.
+`FULL`, `OUTER`, `JOIN`, `ON`, `AS`) nor one of the join kinds VelesQL does
+not have (`CROSS`, `NATURAL`, `LATERAL`, `SEMI`, `ANTI`, `ASOF`), so
+`FROM a CROSS JOIN b` is a parse error at the keyword rather than a join
+under the alias `cross`. The reservation is the bare form's only: after `AS`
+any identifier is an alias (`FROM a AS cross`, `FROM a AS limit`), and a bare
+alias escapes it by quotes (`` FROM a `limit` ``).
 `FROM` names exactly one collection: a comma-separated list (`FROM a, b`, an
 implicit cross join) is a parse error — combine collections with `JOIN ... ON`.
 
@@ -334,12 +352,14 @@ FROM <table1> [[AS] <alias1>]
 > them equal (`1` and `1.0` are one number, `"1"` is not); `NULL` or an
 > absent value matches nothing. Every engine runs one algorithm,
 > `velesql::hash_join`, core and WASM alike. An INNER or LEFT join on `id`
-> or on a column with a secondary index takes a shortcut (see *JOIN
-> Optimizations*) that returns the same rows.
+> or on a column with a secondary index only reads fewer points for it (see
+> *JOIN Optimizations*).
 >
 > A JOIN's `ON` is oriented by which side names the joined collection: its
 > alias first, then its table name, so a self-join written
-> `FROM t JOIN t AS m ON t.boss = m.id` reads `m` as the joined side. When
+> `FROM t JOIN t AS m ON t.boss = m.id` reads `m` as the joined side. An `ON`
+> that names the table and not the alias, where an earlier side goes by that
+> name (`FROM t JOIN t AS m ON t.boss = t.id`), is refused (`VELES-010`). When
 > neither side names it, `ON base = joined` is read in the order written.
 
 ### Joined rows
@@ -355,6 +375,11 @@ payload carries each side twice:
 - **flat**, every field at the root, a later side overwriting an earlier one
   of the same name, so a bare `amount` still reads.
 
+A side's name names that side wherever it is read: a field that bears it — a
+joined side's `d` beside `FROM docs d`, or a field `o` of `docs` beside
+`JOIN orders o` — has no flat copy and reads under its own side (`o.d`,
+`d.o`), in `SELECT *` too.
+
 A LEFT or FULL row without a match carries every column of the joined
 collection as `null`, flat and under the alias, the alias's `id` included. A
 RIGHT or FULL row for a joined point no base row matched is that point's own
@@ -362,28 +387,58 @@ row: its id, score `0`, its fields flat and under its alias, and every
 earlier side's alias with a `null` id, so `WHERE o.id IS NULL` finds it.
 
 The FROM side is named by its alias, or by its table when it has none; an
-aliased table's own name names no side, as in SQL. A column that name
-qualifies is the base row's own column wherever it is read: `d.cat` in
-`FROM docs d JOIN tags t ON d.id = t.doc_id WHERE d.cat = 'y'` filters the
-base rows before the join as `cat` would, and `FROM docs JOIN tags t ON
-docs.id = t.doc_id WHERE docs.cat = 'y'` reads the joined row's `docs.cat`.
-Without a JOIN the same holds: `SELECT * FROM docs d WHERE d.cat = 'y'` and
-`SELECT COUNT(*) FROM docs d WHERE d.cat = 'y'` read the rows' `cat`
-(`velesql::resolve_base_qualifiers`, core and WASM). A qualifier naming no
-side is the payload path it spells — `meta.lang` reads a nested field —
-except in a JOIN's text `MATCH`, where it is refused (`VELES-010`).
+aliased table's own name names no side, as in SQL. Each side of a JOIN has a
+name of its own: two under one, an unaliased self-join (`FROM t JOIN t`)
+included, are refused (`VELES-010`) by the run and by `EXPLAIN`, and an alias
+tells them apart (`FROM t JOIN t AS m`). What a column name means
+depends on the FROM alone, never on the clause that reads it, and is decided
+once for the whole statement (`velesql::resolve_names`, core and WASM):
+
+- **Without a JOIN**, a name the FROM side's name qualifies is the row's own
+  column in every clause: in `FROM docs d`, `d.cat` reads what `cat` reads in
+  the SELECT list, WHERE, GROUP BY, HAVING, an aggregate, ORDER BY
+  (`similarity(d.emb, $v)` included), DISTINCT and a window. The output keeps
+  the name the statement writes: `SELECT d.cat, COUNT(d.x)` returns `d.cat`
+  and `count_d.x`, and `GROUP BY d.cat` a group keyed `d.cat`. The ORDER BY
+  of a set operation reads the first operand's columns, by its qualifier.
+- **In a JOIN**, a name one side qualifies is that side's column in every
+  clause. A name no side qualifies is the FROM side's own column in the WHERE,
+  under every type of join, and in every clause after the WHERE the joined
+  row's flat field, which a later side overwrites. So `WHERE x > 5` filters
+  on the FROM row's `x`, and holds for no row a RIGHT or FULL JOIN adds without
+  one; qualify a joined side's column to filter on it (`o.x > 5`).
+- **A qualifier naming no side** is no qualifier: the name is the payload path
+  it spells — `meta.lang` reads a nested field, and `zz.cat` a `cat` nested
+  under `zz`, `null` in a row without one — except in a JOIN's text `MATCH`,
+  where it is refused (`VELES-010`).
+- **In an `UPDATE` or a `DELETE`**, the table's name qualifies a column of the
+  WHERE as it does in a SELECT of that table: `docs.cat` in `DELETE FROM docs`
+  is the row's own `cat`.
+
+Without an ORDER BY, joined rows come in the order of the FROM rows, a row's
+matches by ascending point id, then a RIGHT or FULL join's points without a
+match by ascending id: the same rows under a LIMIT on every engine, with or
+without an index.
 
 As in SQL, WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and
-LIMIT (10 by default) apply to them, and an aggregate groups them. Only a
-predicate on the base collection alone filters the base rows before the
-join, and only when no join of the query is RIGHT or FULL (there it would
-hide the base row a joined point matches, so the whole WHERE holds on the
-joined rows); every predicate that reads a join side — an OR across two sides, a
-`NOT`, a predicate on a LEFT join's outer side — holds or fails on the joined
-row. A predicate on one INNER join side is also pushed below the join, to
-that side only, as an optimization. So `LEFT JOIN c ... WHERE c.id IS NULL`
+LIMIT (10 by default) apply to them, and an aggregate groups them. A search of
+the FROM side runs before the join under every type of join
+([below](#join-with-vector-search)). Of the other predicates, only one on the
+base collection alone filters the base rows before the join, and only when no
+join of the query is RIGHT or FULL (there it would hide the base row a joined
+point matches, so it holds on the joined rows); every predicate that reads a
+join side — an OR across two sides, a `NOT`, a predicate on a LEFT join's outer
+side — holds or fails on the joined row. A predicate on one INNER join side is also pushed below the join, to
+that side only, as an optimization, unless a RIGHT or FULL join follows it in
+the chain (the row it drops is one a later joined point matches). So `LEFT JOIN c ... WHERE c.id IS NULL`
 finds the rows without a match, `WHERE c.name = 'x'` keeps the rows whose
 match is named `x`, and `WHERE c.price > 10` drops the unmatched rows.
+
+OFFSET and LIMIT cut the rows of the whole chain of joins: `LIMIT 1` over
+three tables returns the first row that survives the last join. Each stage of a
+JOIN — the base read, then every join — holds at most `MAX_SELECT_LIMIT`
+(100,000) rows; a stage that reaches this ceiling is logged as a warning, since
+rows past it may be missing from the answer.
 
 ### ON Condition
 
@@ -441,9 +496,33 @@ WHERE similarity(p.embedding, $query) > 0.7
 LIMIT 20
 ```
 
+A vector predicate on the FROM side — `NEAR`, `NEAR_FUSED`, `SPARSE_NEAR`,
+`similarity()` compared with a threshold — and a text `MATCH` on it mean the
+same under every type of join. ANDed in the WHERE, they run on the FROM
+collection before the join: the joined rows carry that search's scores and its
+order, whatever the LIMIT. Such a predicate holds for no row without a FROM
+row, so a RIGHT or FULL JOIN beside one returns no row that a joined point
+supplies alone, and a vector `GROUP BY` over it groups the rows it returns.
+
+What the FROM side cannot decide alone is refused (`VELES-010`), by the run
+and by `EXPLAIN`: a vector predicate under `OR` or `NOT` beside a predicate of
+a joined side (`vector NEAR $v OR c.name = 'x'`) and, with a RIGHT or FULL
+JOIN, one beside an `IS NULL` or a negated `MATCH` (text or graph) that a
+missing FROM row makes true (`vector NEAR $v OR p.name IS NULL`,
+`vector NEAR $v OR NOT (p.body MATCH 'x')`). AND the vector predicate with the
+rest of the WHERE, or run one statement per alternative.
+
+`similarity()` of a joined side's field (`similarity(c.embedding, $query) > 0.7`)
+is a test of the joined row, on a vector the joined point stores in its
+payload. It ranks nothing, so beside it alone `similarity()` in SELECT or
+ORDER BY has no score (`V006`). A joined row carries no joined point's own
+vector: `similarity(c.vector, $query)`, in WHERE or ORDER BY, is refused
+(`VELES-010`). Make that side the FROM one, or store the vector in a payload
+field under another name.
+
 ### JOIN Optimizations (v1.12+)
 
-The query engine automatically applies two optimizations to cross-collection JOINs:
+The query engine automatically chooses which points of a joined collection a JOIN reads:
 
 **Filter Pushdown**: WHERE conditions that reference only one INNER-joined table (using qualified column names like `inventory.price > 100`) are also pushed down and evaluated before the joined collection's points are read into the join. This reduces memory usage and I/O for large joined collections; the condition is still evaluated on the joined row.
 
@@ -456,7 +535,7 @@ WHERE inventory.stock > 0
 
 **Lookup Join**: When an INNER or LEFT JOIN condition references the primary key (`id`) on both sides, the base side's `id` being the FROM row's own, and no pushdown filters apply, the engine uses direct `collection.get()` lookups instead of reading the whole joined collection, achieving O(K) instead of O(N) retrieval.
 
-**Indexed Join**: When the join-side column carries a secondary index (and the join is INNER or LEFT, with no pushdown filters), the engine resolves matches through the index — `secondary_index_lookup` per distinct key — instead of reading the whole joined collection, and emits one merged row per indexed match. Every other join reads the joined collection's points (cached while the collection is unchanged) into `velesql::hash_join`.
+**Indexed Join**: When the join-side column carries a secondary index (and the join is INNER or LEFT, with no pushdown filters), the engine reads only the points the index holds for the rows' keys — one lookup per distinct key — instead of the whole joined collection. Every other join reads the joined collection's points, cached while the collection is unchanged. So does a LEFT JOIN by lookup or index that has a row without a match, for the columns that row carries as `NULL`.
 
 ```sql
 -- Uses optimized lookup path (both sides reference id)
@@ -464,7 +543,7 @@ SELECT * FROM products
 JOIN inventory ON products.id = inventory.id
 ```
 
-Both optimizations are transparent and produce identical results to the non-optimized path.
+Whichever points are read, `velesql::hash_join` matches, merges and orders them, so the rows are those of a join that reads every point.
 
 ---
 
@@ -791,6 +870,9 @@ the text search, a graph predicate's post-filter, a scan, an aggregate
 (`COUNT(*)` with a `MATCH` counts the rows the SELECT returns), a JOIN's
 filters, a MATCH statement's WHERE (`d.content MATCH 'x'` tests the node
 `d` binds). The hit set is computed once per query (`velesql::text_match`).
+It is true or false, never unknown: a joined row whose side is absent (an
+outer JOIN's unmatched row) is no hit, so `NOT (d.content MATCH 'x')` keeps
+it. A graph predicate of a JOIN's WHERE follows the same rule.
 
 **Which MATCH ranks.** The one `MATCH` the WHERE AND-requires (reached from
 its root through `AND` and groups) ranks a SELECT: alone, by BM25, returning
@@ -978,6 +1060,26 @@ threshold under `OR`, which is a real predicate: `similarity(...) > 0.8 OR
 category = 'other'` returns the rows either side holds for, each scored by its
 real similarity and ranked by it (see `similarity()` semantics below).
 
+**One `NEAR` per statement, never negated.** A statement has one ranking, so
+a `WHERE` holds at most one `vector NEAR`, and never under `NOT`. Both shapes
+are refused at validation with `V023` (`UnrankableNear`), before any row is
+read, by `EXPLAIN` as by the statement itself, in core and in the browser
+engine alike:
+
+```velesql-error
+-- V023: a second NEAR. Several query vectors are one fused predicate
+-- (RRF unless it names another strategy): WHERE vector NEAR_FUSED [$a, $b]
+SELECT * FROM docs WHERE vector NEAR $a AND vector NEAR $b LIMIT 5
+
+-- V023: a ranking has no truth value to negate. Negate the conditions
+-- beside it, or bound the score: NOT similarity(vector, $v) > 0.8
+SELECT * FROM docs WHERE NOT (vector NEAR $v) LIMIT 5
+```
+
+Two `NEAR` joined by `OR` keep the code they always had, `V001`, with the
+same `NEAR_FUSED` hint. A `NEAR` beside a `similarity()` threshold is not a
+second ranking and stays valid: the `NEAR` ranks, the threshold filters.
+
 ### Sparse Vector Search (SPARSE_NEAR, v2.2+)
 
 Use `SPARSE_NEAR` for sparse vector similarity search (SPLADE, BM42, or custom
@@ -1019,11 +1121,13 @@ routing to the engine's multi-vector fusion (`multi_query_search`): each query
 vector runs its own search and the rankings are fused. `USING FUSION 'rrf'`
 (default, `k=60`), `'average'`, and `'maximum'` are honored; `'weighted'` and
 `'rsf'` are rejected at validation (see the strategy table below). An optional
-`AND <metadata>` predicate is applied as a pre-fusion filter.
+`AND <metadata>` predicate is applied as a pre-fusion filter, and an
+`AND MATCH (...)` graph predicate on the fused rows, before `LIMIT`.
 
 `NEAR_FUSED` must be the **only vector predicate** in the `WHERE`: combining it
 with `OR`/`NOT`, or with another `NEAR` / `similarity()` / `SPARSE_NEAR`, is
-rejected (it can only be `AND`-ed with a metadata filter).
+rejected (it can only be `AND`-ed with metadata filters and graph
+predicates).
 
 ```sql
 -- Two-vector fusion with RRF
@@ -1260,6 +1364,12 @@ an `IN (...)` list is a scalar like any other: `id IN ((SELECT MAX(id) FROM t))`
   the inner `(SELECT AVG(x) FROM s WHERE orders.id = 5)`). A dotted reference is
   only correlated when its prefix names an outer table/alias; a payload path such
   as `meta.cat` is not. Rewrite without the outer reference.
+- **A subquery in a graph clause** — a `MATCH` `WHERE` or node property, a
+  graph `MATCH` predicate in a `WHERE`, `SELECT EDGES`' `WHERE`. The graph
+  engine runs no subquery: it used to compare the unresolved subquery with
+  nothing (`=` never held, `!=` always did) without reading the collection it
+  names. Run the subquery as its own `SELECT` and pass its value as a
+  parameter.
 
 > **Surface note.** Scalar subqueries are resolved in `velesdb-core`, so the
 > REST `/query` endpoint and the CLI REPL support them. **WASM** uses a separate
@@ -1281,18 +1391,25 @@ any other scalar conditions.
 **Anchor rule (V011) — explicit and implicit.** The first node of the pattern
 (the *anchor*) must carry an alias. The pattern binds to the FROM rows:
 
-- **Explicitly** — when the anchor alias is one of the aliases declared by
-  `FROM` or a `JOIN`, the pattern is anchored on the rows of that table.
+- **Explicitly** — when the anchor alias is the name of the FROM side: its
+  alias or, without one, its table.
 - **Implicitly** — when **no** alias in the pattern matches a declared alias,
   the leftmost node binds to the FROM rows. Three guards apply:
   - **G1**: if a pattern alias *does* match a declared alias, the anchor must
-    be that alias (catches inverted pattern directions);
+    be the FROM alias (catches inverted pattern directions);
   - **G2**: the implicit anchor alias must not appear in another `MATCH`
     predicate of the same WHERE clause — chain into a single pattern instead,
     e.g. `MATCH (m)-[:R]->(f)-[:S]->(g)`;
   - **G3**: the anchor node must not carry a `@collection` override (it would
     resolve outside the FROM collection).
-- When `FROM` has no alias, any anchor alias is accepted.
+- When neither `FROM` nor a `JOIN` declares an alias, any anchor alias that
+  does not name a joined table is accepted.
+
+**Never on a joined side (V011).** A predicate walks the graph of the FROM
+collection, so an anchor that names a joined side — its alias or, without one,
+its table, in a self-join too — is refused. Anchor the pattern on the FROM
+side, or put the joined collection in the FROM. After the anchor, a node may
+carry a joined side's name: it is a node of the pattern, not that side's row.
 
 `NOT MATCH` applies the same rule uniformly (exact dual of the positive case).
 
@@ -1307,7 +1424,7 @@ annotated collection's properties with a standalone `MATCH` statement.
 > pattern exists *anywhere* in the graph.
 
 Violations are rejected at validation time with error code `V011`
-(`MATCH predicate anchor must be an alias declared in FROM/JOIN`):
+(`MATCH predicate must be anchored on the FROM collection`):
 
 ```sql
 -- OK: anchor 'd' matches the FROM alias (explicit)
@@ -1326,6 +1443,13 @@ LIMIT 10
 -- anchor the pattern on it instead, e.g. MATCH (d)-[:REL]->(w)
 SELECT * FROM docs AS d
 WHERE category = 'tech' AND MATCH (w)-[:REL]->(d)
+LIMIT 10
+```
+
+```velesql-error
+-- Rejected with V011: 'o' names a joined side; anchor the pattern on 'd'
+SELECT * FROM docs AS d JOIN owners AS o ON d.owner_id = o.id
+WHERE MATCH (o)-[:REL]->(x)
 LIMIT 10
 ```
 
@@ -1366,11 +1490,34 @@ WHERE vector NEAR $v
 LIMIT 10
 ```
 
+A filtered `NEAR` returns `min(LIMIT, matches)` rows, whatever the filter's
+selectivity and whatever `WITH` option it carries. The selectivity estimate
+sizes the first ask of the index only. While the answer is short of `LIMIT`,
+each further ask is sized by the pass rate the last answer measured, and the
+read switches to an exact **filter-first scan** as soon as that ask would cost
+more than the scan (or after a bounded number of asks):
+
+- **Trigger**: a filter passing fewer rows than the index answers find — a
+  rare value, or one passing nothing.
+- **Cost**: the scan reads only what the read can match. With an index on the
+  filtered field the filter is a bitmap, and the scan scores its members alone.
+  Without one, it reads the payload of every live row and scores the rows the
+  filter passes. A filter passing nothing pays that read before it answers
+  with no rows.
+- **Remedy**: a secondary index on the filtered field (`CREATE INDEX`).
+- `EXPLAIN ANALYZE` reports the scan as the executed filter strategy
+  `filter-first (exact scan of the rows the filter passes)`.
+
+The design and its prior art:
+[`docs/decisions/filtered-near-returns-every-match.md`](decisions/filtered-near-returns-every-match.md).
+
 ---
 
 ## GROUP BY Clause (v2.0+)
 
-Group results by one or more columns and apply aggregate functions.
+Group results by one or more columns and apply aggregate functions. The SELECT
+may name none, over a table or a JOIN: `SELECT category FROM products GROUP BY
+category` answers one row per group.
 
 ```sql
 -- Count by category
@@ -1534,8 +1681,8 @@ All three functions take no arguments; the `OVER (...)` clause is mandatory.
   of homogeneous distances retains distance units and ranks lowest first.
   An outer join retains the base search's score convention. In a native
   metadata scan a matched base row scores 1, and a row supplied solely by
-  the right side scores 0. The WASM JOIN scan assigns 0 to its base rows
-  as well, so those rows tie with unmatched right rows on this key.
+  the right side scores 0, in core and in the WASM executor alike
+  (`join_cases` J019, J020).
   Infinities retain their numeric order, signed zeros tie, and NaNs tie
   after all numbers in either direction. The statement's outer
   `ORDER BY similarity()` reads the primary score in the collection
@@ -1903,8 +2050,10 @@ Exceptions (no implicit `LIMIT 10`):
 - `MATCH ... RETURN` graph queries return all matching rows, bounded by the
   cardinality guard-rail (`max_cardinality`, 100 000 rows by default): a walk
   that would hold more rows is refused with `VELES-027`, never cut short. A
-  `LIMIT` stops the walk early only when no `ORDER BY` reorders the rows;
-  under an `ORDER BY` every row is ranked before the `LIMIT` applies;
+  `LIMIT` stops the walk early only when nothing reorders the rows: an
+  `ORDER BY` reorders them, and so does a `vector NEAR` in the `WHERE` (or
+  REST `/match`'s query vector), which ranks every matched node by its own
+  vector. Under either, every row is ranked before the `LIMIT` applies;
 - compound queries (`UNION` / `INTERSECT` / `EXCEPT`) evaluate their operands
   up to the same 100 000-row ceiling; only an explicit outer `LIMIT` caps the
   merged result.
@@ -1935,27 +2084,42 @@ LET <name> = <arithmetic_expression>
 - LET names take **highest priority** in variable resolution (overrides component scores).
 - Case-insensitive keyword (`LET`, `let`, `Let` all work).
 
+#### The rows a binding reads
+
+A binding is evaluated on the rows the statement's `ORDER BY` reads, before its
+`LIMIT` and `OFFSET`, and holds that value in the projection:
+
+- Over a JOIN, the joined rows its WHERE keeps. A bare field reads the
+  flat view of the row ([Joined rows](#joined-rows)). A binding named like a
+  field, or like a side, hides it in the projection, as it does a field of a
+  table.
+- Over a compound, the combined rows. The rows a set operator compares hold no
+  binding, so a `LET` never keeps two equal rows apart. An operand that keeps
+  its own `ORDER BY` reads the binding on its own rows there.
+- `DISTINCT` runs first, on a table as over a JOIN: it does not compare the
+  binding, a listed one included.
+- `similarity()` in a binding is the row's score, the one an
+  `ORDER BY similarity(field, $v)` computes when there is one.
+
 #### Unsupported query shapes
 
-LET bindings are evaluated in the SELECT finalization stage. Query shapes that
-take a dedicated early-return execution path bypass that stage, so the engine
-**rejects** (rather than silently dropping) a LET clause on any of these:
+A LET binding reads the rows a SELECT returns, or the groups of a vector
+`GROUP BY`, whatever its search: dense `NEAR`, `SPARSE_NEAR`, `NEAR_FUSED`,
+hybrid, text `MATCH '...'`, a `similarity()` threshold in any form, or a plain
+filter. Two shapes have no such row, and the engine **rejects** a LET clause
+on them:
 
 | Shape | Trigger | Error |
 |-------|---------|-------|
 | Graph pattern | `MATCH (...) RETURN ...` | `LET bindings are not supported with MATCH queries in this version` |
-| Sparse vector | `WHERE vector SPARSE_NEAR ...` | `LET bindings are not supported with SPARSE_NEAR queries in this version` |
-| Multi-vector fusion | `WHERE vector NEAR_FUSED ...` | `LET bindings are not supported with NEAR_FUSED queries in this version` |
-| Exhaustive similarity scan | `WHERE NOT similarity(...)`, `similarity(...) OR ...`, or, without `NEAR`, a first `similarity()` on a named vector or not of the form `> t` / `>= t` | `LET bindings are not supported with exhaustive similarity() scan queries in this version` |
+| Aggregate over a search | Aggregates or a SQL `GROUP BY` over a `SPARSE_NEAR`, a `NEAR_FUSED`, or an exhaustive `similarity()` scan (`NOT similarity(...)`, `similarity(...) OR ...`, or, without `NEAR`, a first `similarity()` on a named vector or not of the form `> t` / `>= t`) | `LET bindings are not supported beside an aggregate over a SPARSE_NEAR: it reads none of them` (or `a NEAR_FUSED`, `an exhaustive similarity() scan`) |
 
-LET **is** supported on dense `NEAR`, text `MATCH '...'`, hybrid `NEAR + MATCH`
-text, and scalar-filter SELECTs.
+Beside any other aggregate a LET is accepted and read by nothing.
 
-##### Ordering by a built-in score on the excluded shapes
+##### Ordering by a built-in score without a vector component
 
-These shapes reject only the `LET ... = ...` clause, but `ORDER BY` still runs
-in their own finalization. On the three `SELECT` shapes a **bare** built-in
-score variable in `ORDER BY` (`vector_score`, `bm25_score`, `sparse_score`,
+On a `SPARSE_NEAR`, a `NEAR_FUSED` or an exhaustive `similarity()` scan, a
+**bare** built-in score variable in `ORDER BY` (`vector_score`, `bm25_score`, `sparse_score`,
 `graph_score`, `fused_score`) ranks by the score the arithmetic form reads
 (see the table of [Score Variables](#score-variables): on a `SPARSE_NEAR` or
 `NEAR_FUSED` row every one of them reads the row's primary score, and a row
@@ -2018,12 +2182,11 @@ LIMIT 5
 --   -> Error: LET bindings are not supported with MATCH queries in this version
 -- Rank graph rows with RETURN ... ORDER BY instead.
 
--- Sparse vector queries also reject LET, but `ORDER BY` runs: rank by the
--- built-in sparse_score variable directly (the bare form resolves the component
--- score, just like the arithmetic form `ORDER BY sparse_score * 1.0 DESC`):
+-- A LET over a sparse search: rank by its score and a payload field
+LET boosted = sparse_score * 2 + priority
 SELECT * FROM docs
 WHERE vector SPARSE_NEAR $sparse
-ORDER BY sparse_score DESC
+ORDER BY boosted DESC
 LIMIT 5
 ```
 
@@ -2042,14 +2205,48 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 
 | Option | Type | Values | Description |
 |--------|------|--------|-------------|
-| `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` | Search quality preset: `fast`/`balanced`/`accurate` map to ef_search 96/160/512, `perfect` is an exhaustive scan capped by `limits.max_perfect_mode_vectors`, `autotune` derives an ef range from the collection's size, `custom:<ef>` sets the ef, `adaptive:<min_ef>:<max_ef>` runs the two-phase adaptive search, with `min_ef` at most `max_ef`. `custom`'s `ef` and `adaptive`'s `min_ef`/`max_ef` are each bounded to the same 16--4096 range as the dedicated `ef_search` option: an integer outside it fails the query with `V013`, naming the value (#2275). Names match in any letter case. Every value given for the mode is checked, even one another `mode` or `quality` entry shadows: any other value, or one that is not a string, fails the query with `V013`, naming the accepted forms, whatever the query's shape, in every build with `persistence` (the server, the CLI, Python, Tauri); the WASM executor reads no `WITH` option (#2267) |
+| `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` | Search quality preset: `fast`/`balanced`/`accurate` map to ef_search 96/160/512, `perfect` is an exhaustive scan capped by `limits.max_perfect_mode_vectors`, `autotune` derives an ef range from the collection's size, `custom:<ef>` sets the ef, `adaptive:<min_ef>:<max_ef>` runs the two-phase adaptive search, with `min_ef` at most `max_ef`. `custom`'s `ef` and `adaptive`'s `min_ef`/`max_ef` are each bounded to the same 16--4096 range as the dedicated `ef_search` option: an integer outside it fails the query with `V013`, naming the value (#2275). Names match in any letter case. Every value given for the mode is checked, even one another `mode` or `quality` entry shadows: any other value, or one that is not a string, fails the query with `V013`, naming the accepted forms, whatever the query's shape, in every engine (#2267) |
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
-| `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every build with `persistence`; the WASM executor reads no `WITH` option (#2274) |
-| `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422` |
-| `rerank` | boolean | `true`/`false` | Two-stage SIMD reranking (retrieves 4x candidates, re-ranks with exact distance) |
-| `quantization` | string | `f32`, `int8`, `dual`, `auto` | Quantization mode for search |
-| `oversampling` | float | >= 1.0 | Oversampling ratio for dual-precision mode |
-| `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget. Lowers the default (10,000); **clamped down** to the server ceiling of 1,000,000 — cannot raise it. See [GROUP BY](#group-by-clause-v20). |
+| `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every engine (#2274) |
+| `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422`. An integer of 0 or more: any other value is refused (`V022`) |
+| `rerank` | boolean | `true`/`false` | Forces two-stage reranking on or off (on: retrieves 4x candidates, re-ranks with exact distance); unset, the engine decides. A value that is not a boolean is refused (`V022`), and so is either value beside a search that runs `perfect` — `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode — whose exhaustive scan scores every vector exactly and leaves a rerank nothing to change. Beside `mode = 'perfect', ef_search = 64` the search walks the graph at ef 64, and its `rerank` runs |
+| `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget, of a SQL `GROUP BY` and of a vector `GROUP BY` alike. Lowers the default of a SQL `GROUP BY` (10,000); a value above 1,000,000 is **clamped down** to that server ceiling — it cannot raise it; a value below 1, or one that is not an integer, is refused (`V022`). See [GROUP BY](#group-by-clause-v20). |
+
+An option does what it says or the statement is refused: `WITH` accepts
+the options of this table only, each on the statements that read it, and
+refuses any other with `V022` (`InvalidWithOption`), before any row is
+read. A key matches in any letter case.
+
+| Option | Read by a `SELECT` that |
+|--------|-------------------------|
+| `timeout_ms` | returns rows, or aggregates over a `JOIN`. An aggregation over one collection runs without a time budget, so the option is refused there |
+| `mode`, `quality`, `ef_search`, `rerank` | returns rows from an HNSW search, which applies them: a `vector NEAR` — alone, beside metadata conditions, beside a text `MATCH` (the hybrid's dense branch) or beside a graph `MATCH` (the anchored search) — or, with no `NEAR`, a `similarity(vector, $v) > t` (or `>=`), which the index bounds, alone or AND-ed with metadata conditions. The options are refused on the shapes the exact scan runs, which reads none of them: a `similarity()` under `NOT`, under `OR` beside another condition, on a named vector (`similarity(embedding, $v)`) or bounded with `<`, `<=` or `=` with no `NEAR` beside it, and an `ORDER BY similarity()` with no `NEAR` or bounded `similarity()` in the `WHERE`. They are refused on a `SPARSE_NEAR` (alone or beside a `NEAR`) and a `NEAR_FUSED`, whose dense branches run at the configured quality, and on an aggregation |
+| `rerank` | the same, unless its search runs `perfect`: it asks for `mode = 'perfect'` (or `quality = 'perfect'`) and gives no `ef_search`, which wins over the mode, as the executor resolves it. The exhaustive scan scores every vector exactly, so `rerank = true` and `rerank = false` are both refused beside it — keep the mode or the rerank |
+| `max_groups`, `group_limit` | has a `GROUP BY` |
+
+Each `SELECT` of a `UNION` / `INTERSECT` / `EXCEPT` carries its own `WITH`
+and is checked alone. A `MATCH` statement takes no `WITH`. The keys
+`quantization` and `oversampling`, which earlier versions of this table
+listed, were never read by a query: they are refused like any unknown key
+(quantization is a property of the collection, set at `CREATE COLLECTION`).
+
+The executor routes a `similarity()` by the same rule the validator reads
+(`velesql::needs_exact_similarity_scan`), so an accepted option always
+reaches an index read. A plan that scores every candidate exactly instead —
+a small graph-anchor set, the GraphFirst scan the planner picks for a
+selective filter beside a `NEAR` (a full metadata scan scored by vector
+similarity), or an `ORDER BY` the index cannot cut — meets any quality and
+still refuses a `perfect` over `limits.max_perfect_mode_vectors`, as
+[Search Modes](guides/SEARCH_MODES.md) details. An `ef_search` beside the
+mode wins over it there too, and the plan runs.
+
+**Engines.** These rules are the validator's and hold in every engine. The
+WASM executor differs in two ways, both from how it runs: it accepts the
+recall hints (`mode`, `quality`, `ef_search`, `rerank`) where core reads
+them and changes nothing for them — every search there is an exact scan,
+which meets any of them — and it refuses `timeout_ms` by name, since a
+statement runs to completion on the calling thread and the executor keeps
+no clock for it.
 
 > **Query guard-rails.** Two hard limits protect the server from adversarial
 > queries. (1) A query is rejected before parsing if its length exceeds the
@@ -2073,10 +2270,6 @@ SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 WITH (ef_search = 512)
 -- Combined options
 SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
 WITH (mode = 'balanced', ef_search = 256, rerank = true)
-
--- Dual quantization with oversampling
-SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
-WITH (quantization = 'dual', oversampling = 2)
 
 -- quality alias for mode (v3.5+)
 SELECT * FROM docs WHERE vector NEAR $v LIMIT 10 WITH (quality = 'accurate')
@@ -2121,7 +2314,9 @@ USING FUSION(strategy = 'rrf', k = 60)
 > **USING FUSION requires at least two fusable branches** (e.g. `vector NEAR`
 > + `MATCH`, or `vector NEAR` + `vector SPARSE_NEAR`) or a single `NEAR_FUSED`
 > predicate. Applied to a single-branch query it is rejected at validation with
-> error code `V012` (`FusionMisconfigured`). The same code covers RSF weights
+> error code `V012` (`FusionMisconfigured`). Two `vector NEAR` are not two
+> branches: a second `NEAR` is refused with `V023` whatever follows it — write
+> `vector NEAR_FUSED [$a, $b]`. The same `V012` code covers RSF weights
 > that do not sum to 1.0, negative weights, and `weighted`/`rsf` on a
 > `NEAR_FUSED` predicate.
 > `dense_w`/`sparse_w` are accepted as short aliases of `dense_weight`/`sparse_weight`.
@@ -2290,6 +2485,50 @@ or arithmetic over a bare property identifier. An aggregate or a bare name
 validation with `V015`, before any traversal (see
 [Graph Patterns](guides/GRAPH_PATTERNS.md)).
 
+### Vector Predicates in WHERE
+
+A MATCH `WHERE` filters the rows the pattern binds. Two vector predicates run
+in it:
+
+| Predicate | What it does | Where |
+|-----------|--------------|-------|
+| `similarity(alias.field, $q) <op> t` | Compares one bound node's vector with a threshold; the row's score is its first `similarity()` leaf's | Any pattern, anywhere in the condition tree |
+| `vector NEAR $q` | **Ranks** the rows: every node the pattern and the rest of the `WHERE` keep is scored by its own vector in the collection's metric, best first | A pattern of one node, the `NEAR` AND-ed with the rest of the `WHERE`, once |
+
+```sql
+MATCH (d:Doc) WHERE d.category = 'tech' AND vector NEAR $q RETURN d LIMIT 10
+```
+
+A `NEAR` filters nothing by itself: without a `LIMIT` it returns every row,
+ordered. A RETURN `ORDER BY` overrides the score order and `LIMIT` applies
+last. A node that holds no vector is not returned.
+
+The ranking is a scan: the vector index does not serve it. Every node the
+pattern matches is scored, so the cost follows the pattern's match count, not
+`LIMIT`, and the walk is bounded by the `max_cardinality` guard-rail, which
+refuses the first row past it with `VELES-027` (`Cardinality exceeded`). On a
+large collection, narrow the pattern or use `SELECT ... WHERE vector NEAR $q`,
+which the index serves.
+
+Every other vector or graph predicate a MATCH `WHERE` can spell is refused at
+validation with `V021` (`UnsupportedMatchPredicate`), before any row is read,
+on both engines:
+
+- a `vector NEAR` under `OR` or `NOT`, a second `vector NEAR`, a `vector NEAR`
+  beside a `similarity()` (two rankings for one row), or a `vector NEAR` over
+  a pattern with a relationship or several nodes (`vector` does not say which
+  node it ranks);
+- `NEAR_FUSED` and `SPARSE_NEAR`;
+- a graph `MATCH (...)` predicate (a pattern belongs in the MATCH clause).
+
+A text `MATCH` (`d.title MATCH 'alpha'`) is not one of them: it filters,
+alone or beside a `NEAR`. Before this rule each refused predicate, and the
+`NEAR` itself, read TRUE and the query returned unranked rows.
+
+A request that carries its own query vector (REST `/match`'s `vector`, the
+SDKs' `vector=` argument) ranks the same way; giving one to a MATCH whose
+`WHERE` holds a `NEAR` is refused, since each would rank the rows.
+
 ### Pattern Syntax
 
 #### Node Patterns
@@ -2338,6 +2577,7 @@ When using `@collection`:
 - **WHERE, ORDER BY, RETURN and the pattern's inline properties** all read the union, during the walk: `WHERE w.price < 100` filters on the annotated collection, and three-valued logic applies to it as to any property.
 - **The node's own fields win a collision**, so an annotation adds properties and never overwrites the node's identity. Labels are always the graph's own: `(w:Product@inventory)` matches only nodes labelled `Product` in the graph.
 - A column without an alias (`WHERE price < 100`) reads the traversal target's own payload; qualify it (`w.price`) to read the annotation.
+- A qualifier that names nothing the pattern binds is no alias: `meta.lang = 'en'` reads the field nested under `meta` in the traversal target's payload. A text `MATCH` and a `similarity()` threshold read no such path, only a node's indexed text and its vector, so there a qualifier naming no node is refused (`VELES-010`): write `d.meta.title MATCH 'x'` or `title MATCH 'x'`.
 - RETURN projects with the alias prefix (`w.price`); `RETURN w` projects every property of the union.
 - An annotation naming no collection refuses the query (`VELES-002`), and the read gate decides every annotated collection as a graph-traversal read of its own. A denied one refuses the query.
 - REST `/collections/{name}/match` runs a bare clause the same way: the same gate, the same properties, the same ordering.
@@ -2547,7 +2787,7 @@ Returns an error if the collection does not exist.
 
 ### EXPLAIN
 
-Returns the query execution plan for a SELECT query without executing it.
+Returns the execution plan of a read without running it.
 
 ```sql
 -- Explain a simple query
@@ -2555,7 +2795,129 @@ EXPLAIN SELECT * FROM docs LIMIT 10
 
 -- Explain a complex query
 EXPLAIN SELECT * FROM docs WHERE vector NEAR $v LIMIT 10
+
+-- Explain a graph pattern
+EXPLAIN MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5
+
+-- Explain an edge listing
+EXPLAIN SELECT EDGES FROM docs
+
+-- Explain a set operation: every operand is planned
+EXPLAIN SELECT * FROM docs WHERE x < 3 UNION SELECT * FROM other WHERE x > 4
 ```
+
+#### The contract
+
+Core owns one EXPLAIN contract, and every surface answers it the same way:
+core (`Database::explain_query_with_params`, `explain_analyze_query`, and the
+statement text through `execute_query`), REST (`POST /query/explain`, and
+`/query` for the statement text), Python (`Database.explain`,
+`Database.explain_analyze`, and `Collection.explain` on the statement
+retargeted onto the handle), WASM (`executeQuery("EXPLAIN …")`) and the
+TypeScript SDK over either. The table
+`conformance/explain_contract_cases.json` lists the cases; a conformance test
+on each surface runs it.
+
+| Statement | Plan (`EXPLAIN`) | `EXPLAIN ANALYZE` | Statement text `EXPLAIN <it>` |
+|-----------|------------------|-------------------|-------------------------------|
+| SELECT, aggregation, GROUP BY, JOIN, scalar subquery | planned | runs it, reports what ran | one row holding the plan |
+| Compound (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`) | every operand planned, each under a `SetOperation` node | runs it | one row |
+| MATCH | planned on the statistics of the collection it reads (its `_collection`, or the collection of the handle it runs on); a MATCH that names no collection is planned on the default statistics | runs it; a MATCH that names no collection is refused (`VELES-010`, `MATCH query requires a target collection`) | one row |
+| SELECT EDGES | planned as a scan of the collection's edges | runs it | one row |
+| `EXPLAIN <read>` given to the API | the read it carries is planned (one level is unwrapped) | runs that read | syntax error (`EXPLAIN EXPLAIN`) |
+| INSERT, UPSERT, UPDATE, DELETE, INSERT/DELETE EDGE, CREATE, DROP, TRUNCATE, ALTER, CREATE/DROP INDEX, ANALYZE, FLUSH, TRAIN | refused: `EXPLAIN plans a read` | refused, nothing runs | syntax error |
+| DESCRIBE, SHOW | refused: `nothing to plan` | refused | syntax error |
+| A read no engine runs, whatever its parameters and rows (below) | refused, with the run's own code and words | refused, the same way | refused, the same way |
+| A read naming a collection that does not exist (its `FROM`, a JOIN's other side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's `_collection` or `@collection`, a SELECT EDGES collection) | refused: collection not found (`VELES-002`; REST answers 404 `VELESQL_COLLECTION_NOT_FOUND`) | refused, the same way | refused, the same way |
+
+Every engine answers a missing collection by one rule
+(`Query::ensure_reads_exist`): each collection the statement's read gate is
+asked about must exist. A collection handle (Python `Collection.explain`)
+reads its own collection only, so a read naming any other one, existing or
+not, is refused at the handle's boundary first, with `VELES-010`.
+
+What is refused before anything is read is what the statement alone decides,
+by one rule the run and the plan both ask (`velesql::ensure_runnable`), so
+`EXPLAIN` refuses such a statement exactly when its run does, with the same
+code and words, in core and in the WASM executor alike:
+
+- every `V0xx` rule, in the statement and in each scalar subquery it holds;
+- vector predicates no search runs together: a `NEAR_FUSED` beside another
+  vector predicate or under `OR` / `NOT`, two `SPARSE_NEAR` or one under
+  `NOT`, a text `MATCH` AND-ed with a ranking other than a lone `NEAR`, two
+  AND-ed text `MATCH`;
+- `LET` beside an aggregate over a `SPARSE_NEAR`, a `NEAR_FUSED` or an
+  exhaustive `similarity()` scan, or on a `MATCH` (given to
+  a plan API: after the word `EXPLAIN` the grammar takes no `LET`);
+- a JOIN with no single equality to match on (`USING (a, b)`), a text `MATCH`
+  naming none of its sides, a `similarity()` of a joined side's own vector, and
+  a vector predicate its FROM side cannot decide alone ([JOIN with Vector Search](#join-with-vector-search));
+- a scalar subquery that selects anything but one column, groups its rows, or
+  nests more than 8 deep;
+- a `SELECT EDGES` `WHERE` outside `source = N`, `target = N`, `label = 'X'`
+  and `AND`; in a `MATCH`, a text `MATCH` on a relationship or on an
+  `@collection` node, and a text `MATCH` or a `similarity()` threshold whose
+  qualifier names no node of the pattern.
+
+What a run refuses for a value or for what a collection holds stays with the
+run, and `EXPLAIN` plans the read: a parameter that is missing or cannot take
+its value (`VELES-038`), a query vector of another dimension (`VELES-004`) or
+on a collection without vectors (`VELES-015`), a `SPARSE_NEAR` on a
+collection without the sparse index, a scalar subquery that returns several
+rows or an array, a guard rail. A `MATCH` names its target by the
+`_collection` parameter, so one that names none is of this kind too: it is
+planned, and refused by the run, in core and in the browser engine (which
+first reads the collection `graph`, when there is one).
+
+The WASM executor also refuses, in a run and in its `EXPLAIN` alike, the
+shapes core runs and it does not — a scalar subquery (`wasm_text` in the
+table), a full-text `MATCH`, …
+([the list](guides/WASM_VELESQL.md#what-is-rejected-and-how)) — and a
+`SPARSE_NEAR` on a store without the index, which it knows without reading a
+row.
+
+Why writes are refused rather than planned: a write has no read plan, so a
+plan of it would describe nothing that runs, and EXPLAIN ANALYZE runs the
+statement it explains, so analyzing a write would perform the write. One rule
+covers both: EXPLAIN plans reads. DESCRIBE and SHOW read metadata through no
+planner path, so there is nothing to plan.
+
+Parameters: a plan binds none. A parameter the statement names but the call
+does not give is not an error for `EXPLAIN`, and a parameter the statement
+does not name is ignored. `EXPLAIN ANALYZE` runs the statement, so it binds
+the parameters the statement needs and fails with `VELES-038` when one is
+missing; extra parameters are ignored there too.
+
+Planned and executed path: plain `EXPLAIN` shows the path the planner
+chooses. `EXPLAIN ANALYZE` returns that same plan and, beside it in
+`actual_stats`, what ran: `actual_rows` is the number of rows the statement
+returns (after `LIMIT`), and `executed_filter_strategy` names the filter
+strategy the executor actually used (for example the exact pre-filter scan),
+which can differ from the plan's estimated `filter_strategy`. When it is
+reported is stated once, in `actual_stats` below.
+
+Read access: EXPLAIN is a read of every collection the plan names, so it
+passes the same read gate as the statement: a denied read refuses the plan
+before any statistics are looked up.
+
+Plan cache: running a SELECT caches its plan, and `cache_hit` says whether
+EXPLAIN found the plan there. A plan-only EXPLAIN caches nothing, nor does a
+MATCH or an aggregation, nor a statement holding a scalar subquery — neither
+as written nor as its resolution rewrites it: its plan depends on values its
+run resolves, so EXPLAIN of it is always a miss. EXPLAIN ANALYZE of a SELECT
+runs it, and that run caches its plan as any run does. Execution never reads the cache: every run
+plans its statement. A plan is
+cached under what it depends on: the statement as the planner reads it, the
+schema, and the write, index and analyze generations of the collections it
+reads — `CREATE INDEX` and `DROP INDEX`, through VelesQL or a collection's
+API, move the index generation, so the next plan reads the index set the
+collection has.
+A parameter is no part of a plan, except the `_collection` that names the
+collection a MATCH reads: two `_collection` values are two plans. The name a
+collection handle keeps for the `FROM` it scoped onto its collection is no
+part of a plan either, so a handle's read and the same read through the
+database share one cached plan; a column the statement qualifies with that
+name stays part of its text.
 
 #### Phase 2A enhancements (v1.13.0)
 
@@ -2622,13 +2984,18 @@ Executes the query with lightweight instrumentation and returns both the
 estimated plan and actual execution statistics side-by-side. Unlike `EXPLAIN`
 (which only plans), `EXPLAIN ANALYZE` runs the query to collect real metrics.
 
-> **Caution:** EXPLAIN ANALYZE executes the query. Use with care on write
-> queries (INSERT, UPDATE, DELETE) as they will modify data.
+EXPLAIN ANALYZE executes the query, so it accepts what `EXPLAIN` plans,
+reads only: a write is refused before anything runs (see **The contract**
+above). `Collection::explain_analyze_query` reads that collection's rows alone:
+it accepts what `Collection::execute_query` runs, or an `EXPLAIN` of it, and
+refuses a SELECT EDGES, an aggregation, a JOIN and a scalar subquery
+(`VELES-010`).
 
 #### Invocation
 
-`EXPLAIN ANALYZE` is **not a parsed VelesQL statement** — the grammar only
-accepts `EXPLAIN <select-query>`. ANALYZE mode is requested at the API level:
+`EXPLAIN ANALYZE` is **not a parsed VelesQL statement** — the grammar
+accepts `EXPLAIN <read>` (a SELECT or compound query, a MATCH, a SELECT
+EDGES). ANALYZE mode is requested at the API level:
 
 - REST: `POST /query/explain` with `"analyze": true` in the request body.
 - Rust API: `Database::explain_analyze_query(...)` /
@@ -2666,7 +3033,7 @@ The result includes the estimated plan (identical to `EXPLAIN`) plus:
 | `nodes_visited` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) graph-traversal node count (start nodes examined + nodes reached by following edges); 0 for non-MATCH queries |
 | `edges_traversed` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) count of edges followed during traversal; 0 for non-MATCH queries |
 | `traversal_counters_approximate` | bool | `true` when `nodes_visited` / `edges_traversed` are strategy-dependent approximations (a lower bound), not exact measured counts; `false` for non-graph queries where both counters are 0. |
-| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself (`"pre-filtering (high selectivity)"`, `"pre-filtering (exact, brute-force scan)"`, or `"post-filtering (low selectivity)"`). Present for single SELECTs that went through the filtered vector-search dispatch. **Omitted** for MATCH, compound queries, and arms where the pre/post-filter notion does not apply. Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
+| `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself: `"pre-filtering (high selectivity)"` (the index search restricted to the bitmap of the rows the filter's secondary indexes match), `"pre-filtering (exact, brute-force scan)"` (the rows of that bitmap scored exactly, no index search: the bitmap is that small), `"post-filtering (low selectivity)"` (the index search, the filter checked on its candidates), or `"filter-first (exact scan of the rows the filter passes)"` — the filter evaluated on every row, only the rows it passes scored, which runs when the cost model finds that cheaper than an index search (a small collection, a selective filter) and when a filtered search's index answers fall short of its `LIMIT`. **The rule** (every surface's field links here): present exactly when a single SELECT ran a vector search whose rows a predicate decides — a metadata filter, the anchors of a graph `MATCH` predicate (the anchors are the bitmap), a `similarity()` threshold the index search ranks (its candidates post-filtered), and the base read of a JOIN, whose `NEAR` is post-filtered by a `WHERE` the joined rows answer — at every collection size, an empty one included. **Omitted** when none ran: a SELECT without `NEAR` or with an exact `similarity()` scan, a `NEAR` without a filter, a `NEAR` fused with a text `MATCH` and no other filter (the `MATCH` boosts the fusion, it filters nothing), an aggregation (a `NEAR` ranks nothing there, no vector search runs), a `NEAR` whose rows an `ORDER BY` reads by scanning them in order rather than by a filtered search, a MATCH, a compound query (several SELECTs, no single strategy). Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
 
 > **Note:** `nodes_visited` / `edges_traversed` are an **approximate, best-effort
 > lower bound** on the graph traversal across all MATCH strategies — not exact
@@ -2989,8 +3356,12 @@ TRUNCATE docs;
 TRUNCATE COLLECTION docs;   -- optional COLLECTION keyword
 ```
 
-Returns a payload with `{"deleted_count": N}`. Truncating an empty collection
-succeeds with `deleted_count: 0`. The collection structure (config, indexes)
+Returns a payload with `{"deleted_count": N}`; on a graph collection,
+`{"deleted_nodes", "deleted_edges", "deleted_count"}`. Truncating an empty
+collection succeeds with `deleted_count: 0`. `TRUNCATE` names no row, so it
+asks no leave to read; how many rows it removed is a read all the same: to a
+caller the read gate denies the collection, or narrows with a scope's filter,
+it runs and returns no row. The collection structure (config, indexes)
 is preserved after truncation.
 
 ### ALTER COLLECTION (v3.5+)
@@ -3147,7 +3518,10 @@ DELETE FROM events WHERE status = 'expired' AND created_at < 1000
 a `SELECT` with the same `WHERE` reads: a vector collection's points with a
 vector, a metadata collection's rows, and every stored node of a graph — one
 with an embedding, a payload or both (`DELETE … WHERE id = …` removes the
-named ids whatever they store). A DML `WHERE` filters on metadata: a
+named ids whatever they store, and so does `… WHERE docs.id = …` on `docs`).
+A column a `SET` assigns is one name, never qualified: `SET docs.cat = 'x'` is
+a syntax error, and a quoted `` `docs.cat` `` a field of that literal name. A
+DML `WHERE` filters on metadata: a
 `similarity()`, `NEAR`, graph `MATCH` or full-text `MATCH` predicate is refused
 with `VELES-010`, checked before any `$name` is bound — so such a `WHERE` is
 `VELES-010` even when its parameter is unbound, and an unbound parameter of a
@@ -3174,6 +3548,35 @@ and no returned row carries sparse vectors. A `vector` the statement binds is al
 collection's dimension: an empty one is refused with `VELES-004`, on a graph
 as on a vector collection — only a row without the column is a row without a
 vector.
+
+**A VelesQL statement that selects what it writes reads its target.** The
+read gate decides it before anything is written, whatever the statement would
+have found:
+
+- An `UPDATE` or a `DELETE` selects rows, with a `WHERE` or without one: a
+  `SELECT` of the target. A denial refuses the statement with the observer's
+  error, as it refuses the `SELECT`. A scope joins the `WHERE`: a row outside
+  it is neither written nor counted, as if it were not there.
+- A `DELETE EDGE` selects an edge: the read `SELECT EDGES` makes. A denial
+  refuses it, and so does a scope with a filter (`VELES-009`), which edges
+  have no row to apply to.
+- An `INSERT` or an `UPSERT` states its rows and selects none, so the write
+  gate alone (`on_dml_mutation_request`) decides it. An `UPSERT` over a row
+  outside the caller's scope writes it: a refusal would say that the row
+  exists. `INSERT NODE` and `INSERT EDGE` select nothing either; the check
+  that an edge's endpoints exist (`VELES-022`) is on ids the caller states.
+- What a scalar subquery reads is decided on the collection it reads, in any
+  statement.
+
+What an `INSERT`, an `UPSERT` or an `UPDATE` returns of the rows it leaves
+stored is a read of whole rows. A caller the gate allows without a filter gets
+the rows; any other caller whose statement runs gets one row,
+`{"affected_count": N}`: the number of rows the statement wrote — those an
+`INSERT` states, those of the caller's scope an `UPDATE` selects — never a
+row, and never an error once the write is done. An observer that fails refuses
+the statement before anything is written. A `DELETE` returns no row in core.
+The WASM executor, whose gate allows or denies and has no scope, returns the
+count of every write that runs.
 
 ### INSERT EDGE (v3.3+)
 
@@ -3217,7 +3620,9 @@ WITH PROPERTIES accepts key-value pairs (strings, integers, or floats).
 
 ### DELETE EDGE (v3.3+)
 
-Remove an edge by its ID from a collection of any type.
+Remove an edge by its ID from a collection of any type. It reads the edge it
+removes: the read gate decides it as `SELECT EDGES` (see
+[Which rows DML reads and writes](#which-rows-dml-reads-and-writes)).
 
 ```sql
 DELETE EDGE 123 FROM knowledge;
@@ -3794,6 +4199,10 @@ On a row the engine tagged with no component (`SPARSE_NEAR`, `NEAR` +
 the row's primary score: see [Score Variables](#score-variables) for the table
 by statement.
 
+The rule is in [Score Variables](#score-variables): a component reads its own
+value, or `0`, only on a row a dense or BM25 search scored; any other row
+reads its primary score for every component.
+
 Wherever results are ranked by score without an `ORDER BY` (search, the
 exhaustive `similarity()` scan, MATCH, set operations), the best score comes
 first in the metric's direction and a NaN score ranks after every number,
@@ -4205,7 +4614,7 @@ query             = let_clause* (show_collections_stmt | describe_stmt
 
 show_collections_stmt = "SHOW" "COLLECTIONS" ;
 describe_stmt         = "DESCRIBE" ["COLLECTION"] identifier ;
-explain_stmt          = "EXPLAIN" compound_query ;
+explain_stmt          = "EXPLAIN" (match_query | select_edges_stmt | compound_query) ;
 
 (* ═══════════════════════════════════════════════════════ *)
 (* LET bindings (v3.2)                                    *)

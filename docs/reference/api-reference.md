@@ -102,7 +102,8 @@ List all collections.
 
 ### POST /collections
 
-Create a new collection.
+Create a new collection. A name already taken is refused with `409` and
+`VELES-001` (`CollectionExists`); nothing is replaced.
 
 **Request Body:**
 
@@ -117,6 +118,14 @@ Create a new collection.
 | hnsw_ef_construction | integer | No | Tuned HNSW: candidate list size during build |
 | hnsw_alpha | float | No | VAMANA neighbor-diversification factor (≥ 1.0) |
 | hnsw_max_elements | integer | No | Initial HNSW capacity (pre-size for bulk import) |
+| pq_rescore_oversampling | integer | No | Rescore oversampling factor of a quantized storage mode |
+| deferred_indexing | object | No | `enabled` (boolean), `merge_threshold` and `max_buffer_age_ms` (integers), each optional |
+| async_index_builder | object | No | `merge_threshold` and `segment_count` (integers), each optional |
+| graph_schema | object | No | The node and edge types of a `graph` collection (see the [REST tour](../guides/SERVER_REST_TOUR.md)); schemaless when left out |
+
+A field of the wrong type, those inside the three objects included, answers
+`422` with a plain-text body that names it, whatever the `collection_type`, and
+nothing is created.
 
 `storage_mode`, the `hnsw_*` fields and the advanced overrides apply to
 `vector` collections. A `graph` collection with `dimension` takes its node
@@ -801,7 +810,7 @@ The graph endpoints answer a core error, and a read the access gate denied, the 
 | 400 | Bad Request (invalid input) |
 | 404 | Not Found |
 | 408 | Request Timeout (the request's own `timeout_ms` ran out) |
-| 422 | Unprocessable Entity (a VelesQL statement the client got wrong) |
+| 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |
 | 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, the memory budget) |
@@ -1098,6 +1107,14 @@ Set `"analyze": true` to execute the query and add `actual_time_ms`,
 
 ## Graph API
 
+Every operation below runs on a graph collection (one created with
+`collection_type = "graph"`). A missing collection answers `404` with
+`VELES-002`; a collection of that name that is not a graph collection answers
+`409`. The two operations that add edges answer `409` for an edge id already
+stored as well (`VELES-019`, `EdgeExists`). The OpenAPI document declares
+both once, as the shared responses `NotAGraphCollection` and
+`GraphEdgeConflict`, and its base path is `/v1`.
+
 ### GET /collections/:name/graph/nodes
 
 List node IDs present in a graph collection.
@@ -1355,7 +1372,7 @@ Create a property index on a vector collection.
 ### DELETE /collections/:name/indexes/:label/:property
 
 Delete a property index. Returns `200` on success, `404` when the index or
-collection does not exist.
+collection does not exist, or the collection is not a vector collection.
 
 ---
 

@@ -41,6 +41,7 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     responses(
         (status = 201, description = "Collection created", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 409, description = "A collection of this name already exists (VELES-001 CollectionExists)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -126,12 +127,6 @@ fn create_vector_collection(
         )
     })?;
 
-    // Parse the advanced override fields up-front so a malformed JSON
-    // payload fails the request before any collection is created on
-    // disk. This avoids the half-initialised state where the base
-    // collection exists but the advanced fields are missing.
-    let advanced = parse_advanced_config(req)?;
-
     // Phase 1: create the base collection. Core resolves every HNSW field
     // the request leaves unset and refuses an out-of-range one (e.g.
     // `hnsw_alpha < 1.0`) before anything is created on disk.
@@ -148,6 +143,7 @@ fn create_vector_collection(
     }
 
     // Phase 2: persist advanced overrides if any were requested.
+    let advanced = advanced_overrides(req);
     if advanced.has_any() {
         return Ok(apply_advanced_with_rollback(state, &req.name, advanced));
     }
@@ -218,7 +214,6 @@ fn log_rollback_invariant(
 /// A local clippy allow is applied because the three-state semantics
 /// are the intended contract here.
 #[allow(clippy::option_option)]
-#[derive(Default)]
 struct AdvancedCreateOverrides {
     pq_rescore_oversampling: Option<Option<u32>>,
     deferred_indexing: Option<Option<velesdb_core::collection::streaming::DeferredIndexerConfig>>,
@@ -234,59 +229,13 @@ impl AdvancedCreateOverrides {
     }
 }
 
-/// Parses the advanced override JSON fields on `CreateCollectionRequest`
-/// into typed `CollectionConfig` fragments. A malformed JSON payload
-/// becomes a 400 response.
-#[allow(clippy::result_large_err)]
-fn parse_advanced_config(
-    req: &CreateCollectionRequest,
-) -> Result<AdvancedCreateOverrides, axum::response::Response> {
-    let mut overrides = AdvancedCreateOverrides {
+/// The advanced settings the request gives; one it leaves out stays as the
+/// base creation set it.
+fn advanced_overrides(req: &CreateCollectionRequest) -> AdvancedCreateOverrides {
+    AdvancedCreateOverrides {
         pq_rescore_oversampling: req.pq_rescore_oversampling.map(Some),
-        ..Default::default()
-    };
-
-    if let Some(ref value) = req.deferred_indexing {
-        let parsed: velesdb_core::collection::streaming::DeferredIndexerConfig =
-            serde_json::from_value(value.clone()).map_err(|e| {
-                error_response(
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid 'deferred_indexing' configuration: {e}"),
-                )
-            })?;
-        overrides.deferred_indexing = Some(Some(parsed));
-    }
-
-    if let Some(ref value) = req.async_index_builder {
-        let parsed: velesdb_core::collection::streaming::AsyncIndexBuilderConfig =
-            serde_json::from_value(value.clone()).map_err(|e| {
-                error_response(
-                    StatusCode::BAD_REQUEST,
-                    format!("Invalid 'async_index_builder' configuration: {e}"),
-                )
-            })?;
-        overrides.async_index_builder = Some(Some(parsed));
-    }
-
-    Ok(overrides)
-}
-
-/// Parses the optional `graph_schema` JSON field on
-/// `CreateCollectionRequest` into a typed `GraphSchema`. When the field
-/// is absent the schemaless default is returned, preserving backward
-/// compatibility with callers that relied on the previous behaviour.
-#[allow(clippy::result_large_err)]
-fn parse_graph_schema(
-    req: &CreateCollectionRequest,
-) -> Result<velesdb_core::GraphSchema, axum::response::Response> {
-    match req.graph_schema.as_ref() {
-        Some(value) => serde_json::from_value(value.clone()).map_err(|e| {
-            error_response(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid 'graph_schema' payload: {e}"),
-            )
-        }),
-        None => Ok(velesdb_core::GraphSchema::schemaless()),
+        deferred_indexing: req.deferred_indexing.clone().map(Some),
+        async_index_builder: req.async_index_builder.clone().map(Some),
     }
 }
 
@@ -303,7 +252,10 @@ fn dispatch_create(
             Ok(state.db.create_metadata_collection(&req.name))
         }
         "graph" | "knowledge_graph" | "kg" => {
-            let schema = parse_graph_schema(req)?;
+            let schema = req
+                .graph_schema
+                .clone()
+                .unwrap_or_else(velesdb_core::GraphSchema::schemaless);
             // `dimension` gives the nodes embeddings, indexed and searched
             // with `metric`; without it the graph has none, and `metric`
             // has nothing to apply to.

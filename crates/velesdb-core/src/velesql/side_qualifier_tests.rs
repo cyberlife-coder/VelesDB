@@ -28,7 +28,8 @@ fn every_leaf_column_the_base_qualifies_is_resolved() {
         &where_of(
             "SELECT * FROM docs d WHERE (d.cat = 'y' OR t.tag IN (1, 2)) \
              AND NOT d.n BETWEEN 1 AND 3 AND d.title LIKE 'a%' AND d.x IS NULL \
-             AND d.content MATCH 'apple' AND meta.lang = 'en'",
+             AND d.content MATCH 'apple' AND meta.lang = 'en' \
+             AND similarity(d.emb, $v) > 0.5 AND similarity(t.emb, $v) > 0.5",
         ),
         "d",
     );
@@ -36,7 +37,8 @@ fn every_leaf_column_the_base_qualifies_is_resolved() {
     let expected = where_of(
         "SELECT * FROM docs d WHERE (cat = 'y' OR t.tag IN (1, 2)) \
          AND NOT n BETWEEN 1 AND 3 AND title LIKE 'a%' AND x IS NULL \
-         AND content MATCH 'apple' AND meta.lang = 'en'",
+         AND content MATCH 'apple' AND meta.lang = 'en' \
+         AND similarity(emb, $v) > 0.5 AND similarity(t.emb, $v) > 0.5",
     );
     assert_eq!(resolved, expected);
 }

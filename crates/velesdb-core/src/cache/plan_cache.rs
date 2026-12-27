@@ -57,7 +57,10 @@ pub struct PlanKey {
     pub query_hash: u64,
     /// Monotonic counter incremented on every DDL operation.
     pub schema_version: u64,
-    /// Per-collection write generation, sorted by collection name.
+    /// Per-collection generation, sorted by collection name: the write
+    /// generation plus the index generation (bumped by every `CREATE INDEX`
+    /// and `DROP INDEX`, on any path). Both counters only grow, so the sum
+    /// moves whenever data is written or the index set a plan reads changes.
     pub collection_generations: SmallVec<[u64; 4]>,
     /// Per-collection analyze generation, sorted by collection name (issue #608).
     ///

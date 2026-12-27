@@ -131,7 +131,8 @@ pub(super) fn graph_read_preamble(
         (status = 200, description = "Edges retrieved successfully", body = EdgesResponse),
         (status = 400, description = "Missing required 'label' query parameter, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]
@@ -195,6 +196,7 @@ fn created_or_core_error<T>(
         (status = 201, description = "Edge added successfully"),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
+        (status = 409, response = crate::types::GraphEdgeConflict),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -258,6 +260,7 @@ fn build_edge(request: AddEdgeRequest) -> Result<GraphEdge, (StatusCode, Json<Er
         (status = 201, description = "Edges added successfully", body = AddEdgesBatchResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 404, description = "Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected", body = ErrorResponse),
+        (status = 409, response = crate::types::GraphEdgeConflict),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     ),
@@ -302,6 +305,7 @@ pub async fn add_edges_batch(
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection),
         (status = 422, response = crate::types::MalformedBody)
     ),
     tag = "graph"
@@ -387,7 +391,8 @@ pub async fn traverse_graph(
         (status = 200, description = "Degree retrieved successfully", body = DegreeResponse),
         (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
-        (status = 404, description = "Collection not found", body = ErrorResponse)
+        (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, response = crate::types::NotAGraphCollection)
     ),
     tag = "graph"
 )]

@@ -15,8 +15,8 @@
   },
   "servers": [
     {
-      "url": "/",
-      "description": "Local server"
+      "url": "/v1",
+      "description": "Local server, versioned API (the unversioned routes are deprecated)"
     }
   ],
   "paths": {
@@ -151,6 +151,16 @@
           },
           "400": {
             "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A collection of this name already exists (VELES-001 CollectionExists)",
             "content": {
               "application/json": {
                 "schema": {
@@ -602,6 +612,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -663,6 +676,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/GraphEdgeConflict"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -738,6 +754,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/GraphEdgeConflict"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -803,6 +822,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -857,6 +879,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "Internal server error",
@@ -919,6 +944,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
@@ -991,6 +1019,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
@@ -1087,6 +1118,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -1159,6 +1193,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -1221,6 +1258,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -1296,6 +1336,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -1370,6 +1413,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -1443,6 +1489,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/NotAGraphCollection"
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
@@ -1561,14 +1610,7 @@
             }
           },
           "409": {
-            "description": "Collection exists but is not a graph collection",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "$ref": "#/components/responses/NotAGraphCollection"
           }
         }
       }
@@ -1631,7 +1673,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "List all indexes on a collection.",
+        "summary": "List all indexes on a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "list_indexes",
         "parameters": [
           {
@@ -1656,7 +1699,7 @@
             }
           },
           "404": {
-            "description": "Collection not found",
+            "description": "Collection not found, or not a vector collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -1671,7 +1714,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "Create a property index on a graph collection.",
+        "summary": "Create a property index on a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "create_index",
         "parameters": [
           {
@@ -1716,7 +1760,7 @@
             }
           },
           "404": {
-            "description": "Collection not found",
+            "description": "Collection not found, or not a vector collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -1736,7 +1780,8 @@
         "tags": [
           "indexes"
         ],
-        "summary": "Delete a property index.",
+        "summary": "Delete a property index of a vector collection.",
+        "description": "Only a vector collection carries these indexes. For a graph or a\nmetadata-only collection the index endpoints answer `404`, as they do for\na name that does not exist.",
         "operationId": "delete_index",
         "parameters": [
           {
@@ -1779,7 +1824,7 @@
             }
           },
           "404": {
-            "description": "Index or collection not found",
+            "description": "Index or collection not found, or the collection is not a vector collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -3904,7 +3949,7 @@
           "query"
         ],
         "summary": "Explain a VelesQL query, optionally executing it with instrumentation.",
-        "description": "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics.",
+        "description": "When `analyze` is false (default), returns the estimated plan only.\nWhen `analyze` is true, executes the query and returns actual statistics.\n\nA read is planned: a SELECT, a MATCH, a SELECT EDGES, or the read an\n`EXPLAIN` statement carries. A write is refused (`422`), with `analyze`\ntoo, so it never runs; so are `DESCRIBE` and `SHOW`, which have nothing\nto plan.",
         "operationId": "explain",
         "requestBody": {
           "content": {
@@ -4048,7 +4093,7 @@
               "string",
               "null"
             ],
-            "description": "Filter strategy the executor actually ran, recorded at the dispatch\nsite (see `FilterStrategy::as_str`). Present for single SELECTs that\nwent through the filtered vector-search dispatch; absent for MATCH,\ncompound queries, and arms where pre/post-filter does not apply."
+            "description": "Filter strategy the executor actually ran (`FilterStrategy::as_str`).\nWhen it is present is the rule of `executed_filter_strategy` in\n`docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), stated once."
           },
           "loops": {
             "type": "integer",
@@ -4179,6 +4224,25 @@
             "type": "number",
             "format": "double",
             "description": "Query execution time in milliseconds."
+          }
+        }
+      },
+      "AsyncIndexBuilderConfig": {
+        "type": "object",
+        "description": "Configuration for the async index builder.",
+        "properties": {
+          "merge_threshold": {
+            "type": "integer",
+            "description": "Number of buffered vectors that triggers a build (default: 10000).",
+            "minimum": 0
+          },
+          "segment_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Reserved: accepted and kept, and changes nothing.",
+            "minimum": 0
           }
         }
       },
@@ -4543,7 +4607,15 @@
         ],
         "properties": {
           "async_index_builder": {
-            "description": "Async index builder configuration (Issue `#488` — Bulk Insert V2).\n\nWhen present, enables the `AsyncIndexBuilder` for deferred HNSW\ninsertion during bulk import. Accepted as a free-form JSON object\nmatching\n`velesdb_core::collection::streaming::AsyncIndexBuilderConfig`."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AsyncIndexBuilderConfig",
+                "description": "Async index builder: when present, a bulk import stores its vectors\nfirst and indexes them in batches, whenever `merge_threshold` of them\nwait."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "collection_type": {
             "type": "string",
@@ -4551,7 +4623,15 @@
             "example": "vector"
           },
           "deferred_indexing": {
-            "description": "Deferred indexing configuration (`US-366`).\n\nWhen present, inserts are buffered in memory and batch-merged\ninto the HNSW index when the buffer reaches `merge_threshold`.\nAccepted as a free-form JSON object matching\n`velesdb_core::collection::streaming::DeferredIndexerConfig`."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeferredIndexerConfig",
+                "description": "Deferred indexing: with `enabled: true`, inserts are buffered in\nmemory and merged into the HNSW index in batches, when the buffer\nreaches `merge_threshold`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "dimension": {
             "type": [
@@ -4563,7 +4643,15 @@
             "minimum": 0
           },
           "graph_schema": {
-            "description": "Graph schema (only for `collection_type = \"graph\"`).\n\nAccepted as a free-form JSON object matching\n`velesdb_core::GraphSchema`. `GraphSchema::schemaless()` is\nused when the field is absent."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GraphSchema",
+                "description": "Graph schema (only for `collection_type = \"graph\"`).\n\nThe graph is schemaless when the field is absent."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "hnsw_alpha": {
             "type": [
@@ -4653,6 +4741,27 @@
           }
         }
       },
+      "DeferredIndexerConfig": {
+        "type": "object",
+        "description": "Whether vectors are buffered before they are indexed, how many, and for how long.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether deferred indexing is enabled (default: `false`)."
+          },
+          "max_buffer_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum age (milliseconds) of the oldest buffered vector before a\ntime-based merge is triggered (default: 5000).\n\nThe age is checked when a vector is written: there is no background\ntimer, so an expired buffer merges on the next write, not by itself.\n`0` makes every write trigger a merge.",
+            "minimum": 0
+          },
+          "merge_threshold": {
+            "type": "integer",
+            "description": "Number of buffered vectors that triggers a merge into HNSW (default:\n1024).",
+            "minimum": 0
+          }
+        }
+      },
       "DegreeResponse": {
         "type": "object",
         "description": "Response for node degree query.",
@@ -4716,6 +4825,39 @@
           "target": {
             "type": "string",
             "description": "Target node ID."
+          }
+        }
+      },
+      "EdgeType": {
+        "type": "object",
+        "description": "Definition of an edge type in the graph schema.",
+        "required": [
+          "name",
+          "from_type",
+          "to_type"
+        ],
+        "properties": {
+          "from_type": {
+            "type": "string",
+            "description": "The type of the nodes its edges start from."
+          },
+          "name": {
+            "type": "string",
+            "description": "The label of its edges."
+          },
+          "properties": {
+            "type": "object",
+            "description": "The type of each property, by name. Absent means none declared, the\nsame as `{}`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValueType"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "to_type": {
+            "type": "string",
+            "description": "The type of the nodes its edges end at."
           }
         }
       },
@@ -5103,6 +5245,33 @@
             "type": "string",
             "description": "Fusion strategy: \"rrf\", \"`weighted_rrf`\", \"rsf\" (alias\n\"`relative_score`\"), \"average\" (alias \"avg\"), \"maximum\" (alias\n\"max\"), or \"weighted\", case-insensitive — the grammar of\n`FusionStrategy::from_name`.",
             "example": "rrf"
+          }
+        }
+      },
+      "GraphSchema": {
+        "type": "object",
+        "description": "Schema for a graph collection.\n\nSupports two modes:\n- **Strict mode**: Only predefined node/edge types are allowed.\n- **Schemaless mode**: Any node/edge type is accepted.",
+        "required": [
+          "schemaless"
+        ],
+        "properties": {
+          "edge_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EdgeType"
+            },
+            "description": "The types an edge may have. Absent means none declared, as for\n`node_types`."
+          },
+          "node_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeType"
+            },
+            "description": "The types a node may have. Absent means none declared, so `{\"schemaless\": true}` is a whole\nschema; a strict schema with no node types still admits none."
+          },
+          "schemaless": {
+            "type": "boolean",
+            "description": "Whether nodes and edges of any type are accepted."
           }
         }
       },
@@ -5809,6 +5978,29 @@
           "node_label": {
             "type": "string",
             "description": "Node label (e.g. `VectorSearch`, `Filter`, `Limit`)."
+          }
+        }
+      },
+      "NodeType": {
+        "type": "object",
+        "description": "Definition of a node type in the graph schema.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "properties": {
+            "type": "object",
+            "description": "The type of each property, by name. Absent means none declared, the\nsame as `{}`.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ValueType"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },
@@ -6758,6 +6950,17 @@
           }
         }
       },
+      "ValueType": {
+        "type": "string",
+        "description": "Value types supported for node and edge properties.",
+        "enum": [
+          "string",
+          "integer",
+          "float",
+          "boolean",
+          "vector"
+        ]
+      },
       "VelesqlErrorDetail": {
         "type": "object",
         "description": "Standardized `VelesQL` semantic/runtime error detail.",
@@ -6799,12 +7002,32 @@
       }
     },
     "responses": {
+      "GraphEdgeConflict": {
+        "description": "A collection of this name exists but is not a graph collection, or an edge of this id is already stored (VELES-019 EdgeExists).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "MalformedBody": {
         "description": "A body the server cannot deserialise: a field of the wrong type, or JSON that does not match the request schema.",
         "content": {
           "text/plain": {
             "schema": {
               "type": "string"
+            }
+          }
+        }
+      },
+      "NotAGraphCollection": {
+        "description": "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
             }
           }
         }

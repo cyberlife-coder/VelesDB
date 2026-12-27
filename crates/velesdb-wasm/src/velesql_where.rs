@@ -6,11 +6,11 @@
 //! [`Filter::matches_point`] tests a point. A predicate therefore answers in
 //! the browser what it answers on the server — in SQL's three-valued logic,
 //! so `x != 'a'` excludes a payload without `x` as `x = 'a'` does, LIKE honours `\` escapes and its guardrails, numbers compare
-//! by exact value. This module only decides the WASM scope: the conditions
-//! the executor does not evaluate as a row filter are refused by name.
+//! by exact value.
 //!
-//! Vector/graph/fusion conditions are NOT evaluated here — the executor
-//! dispatches them before calling this matcher (see `velesql_select.rs`).
+//! The conditions this executor does not evaluate as a row filter never
+//! reach it: `velesql_admission` refuses them by name before the statement
+//! runs, and the executor scores the vector leaves itself.
 
 use velesdb_core::filter::Filter;
 use velesdb_core::velesql::{bind_query_condition, Condition};
@@ -27,11 +27,9 @@ impl WhereFilter {
     ///
     /// # Errors
     ///
-    /// Names a condition outside the WASM row-filter scope, a parameter that
-    /// is missing or bound to an array or object, or a construct core cannot
-    /// lower to a row filter.
+    /// A parameter that is missing or bound to an array or object, or a
+    /// construct core cannot lower to a row filter.
     pub(crate) fn compile(cond: &Condition, params: &Params) -> Result<Self, ExecError> {
-        reject_out_of_scope(cond)?;
         let bound = bind_query_condition(cond, params)?;
         // Core's `try_from_where` reports its refusal as a bare message (a
         // scope it cannot lower); it carries no core code to keep.
@@ -120,53 +118,6 @@ fn fold_both(
     combine: fn(Option<bool>, Option<bool>) -> Option<bool>,
 ) -> Result<Option<bool>, ExecError> {
     Ok(combine(fold_truth(left, leaf)?, fold_truth(right, leaf)?))
-}
-
-/// Refuses, depth-first, the first condition the WASM executor does not
-/// evaluate as a row filter, by name.
-fn reject_out_of_scope(cond: &Condition) -> Result<(), ExecError> {
-    match cond {
-        Condition::Comparison(_)
-        | Condition::In(_)
-        | Condition::Between(_)
-        | Condition::Like(_)
-        | Condition::IsNull(_) => Ok(()),
-        Condition::And(l, r) | Condition::Or(l, r) => {
-            reject_out_of_scope(l)?;
-            reject_out_of_scope(r)
-        }
-        Condition::Not(inner) | Condition::Group(inner) => reject_out_of_scope(inner),
-        other => Err(out_of_scope(other)),
-    }
-}
-
-/// The refusal of a leaf the WASM executor does not evaluate as a row
-/// filter, naming what it is.
-fn out_of_scope(cond: &Condition) -> ExecError {
-    let what = match cond {
-        Condition::VectorSearch(_)
-        | Condition::VectorFusedSearch(_)
-        | Condition::SparseVectorSearch(_) => {
-            "Vector NEAR clauses are handled by the SELECT dispatcher, not by the WHERE filter"
-        }
-        Condition::Similarity(_) => "similarity() threshold filters are not supported in WASM",
-        Condition::GraphMatch(_) => "Graph MATCH predicates are not supported in WASM",
-        Condition::Match(_) => "MATCH (BM25) conditions are not supported in WASM",
-        Condition::Contains(_) | Condition::ContainsText(_) => {
-            "CONTAINS / CONTAINS_TEXT conditions are not supported in WASM"
-        }
-        Condition::GeoDistance(_) | Condition::GeoBbox(_) => {
-            "Geospatial conditions are not supported in WASM"
-        }
-        // Defensive catch-all: `Condition` is `#[non_exhaustive]`; any new
-        // variant added upstream is rejected until explicitly mapped here.
-        _ => {
-            return ExecError::refused(format!(
-                "Unsupported condition variant in WASM WHERE clause: {cond:?}"
-            ))
-        }
-    };
-    ExecError::refused(what)
 }
 
 #[cfg(test)]

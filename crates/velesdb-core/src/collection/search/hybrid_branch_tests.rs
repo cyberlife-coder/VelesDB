@@ -139,7 +139,14 @@ fn an_anchored_hybrid_fuses_only_its_anchors() {
     let anchors = HashSet::from([4, 5]);
 
     let hits = collection
-        .hybrid_search_with_anchors_clause(&[1.0, 0.0], "apple", 2, None, &anchors, None)
+        .hybrid_search_with_anchors_clause(
+            &[1.0, 0.0],
+            "apple",
+            2,
+            &crate::collection::search::query::QuerySearchOptions::default(),
+            &anchors,
+            None,
+        )
         .expect("test: anchored hybrid");
 
     let mut found = ids(&hits);

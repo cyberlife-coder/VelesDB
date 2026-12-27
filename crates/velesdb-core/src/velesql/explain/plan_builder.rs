@@ -14,7 +14,10 @@ use super::types::{
     TableScanPlan, VectorSearchPlan,
 };
 use crate::collection::stats::CollectionStats as CoreCollectionStats;
-use crate::velesql::ast::{Condition, LetBinding, SelectStatement, DEFAULT_SELECT_LIMIT};
+use crate::velesql::ast::{
+    Condition, DmlStatement, LetBinding, SelectEdgesStatement, SelectStatement,
+    DEFAULT_SELECT_LIMIT,
+};
 use crate::velesql::match_planner::{MatchExecutionStrategy, MatchGraphStats, MatchQueryPlanner};
 use crate::velesql::MatchClause;
 
@@ -55,7 +58,7 @@ impl QueryPlan {
     /// [`DEFAULT_SELECT_LIMIT`] is surfaced as a Limit node when the statement
     /// has no explicit LIMIT. Plain SELECT statements pass `true`; MATCH and
     /// compound queries pass `false` (no implicit limit applies to them).
-    fn build_select_plan(
+    pub(super) fn build_select_plan(
         stmt: &SelectStatement,
         indexed_fields: &HashSet<String>,
         stats: Option<&CoreCollectionStats>,
@@ -129,13 +132,29 @@ impl QueryPlan {
         let mut plan = if let Some(ref match_clause) = query.match_clause {
             let default_stats = MatchGraphStats::default();
             Self::from_match(match_clause, match_stats.unwrap_or(&default_stats))
+        } else if let Some(DmlStatement::SelectEdges(edges)) = &query.dml {
+            Self::from_select_edges(edges)
         } else {
             // Compound queries have no implicit default LIMIT either.
             let implicit_limit = query.compound.is_none();
-            Self::build_select_plan(&query.select, indexed_fields, stats, implicit_limit)
+            let mut plan =
+                Self::build_select_plan(&query.select, indexed_fields, stats, implicit_limit);
+            plan.append_set_operations(query, indexed_fields, stats);
+            plan
         };
         plan.let_bindings = Self::format_let_bindings(&query.let_bindings);
         plan
+    }
+
+    /// The plan of `SELECT EDGES`: a scan of the collection's edges, its
+    /// `WHERE` (`source`, `target`, `label`) filtering them, then its
+    /// `LIMIT` — no implicit limit, as the statement lists every edge.
+    fn from_select_edges(edges: &SelectEdgesStatement) -> Self {
+        let mut scan = SelectStatement::empty();
+        scan.from.clone_from(&edges.collection);
+        scan.where_clause.clone_from(&edges.where_clause);
+        scan.limit = edges.limit;
+        Self::build_select_plan(&scan, &HashSet::new(), None, false)
     }
 
     /// Creates a new query plan from a MATCH clause (EPIC-046 US-004).

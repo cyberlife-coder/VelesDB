@@ -111,3 +111,16 @@ fn a_node_degree_names_its_node_by_string() {
         HASHED_STR
     );
 }
+
+/// A traverse request that sets neither `maxDepth` nor `limit` runs with
+/// core's traversal defaults, not a copy of them.
+#[test]
+fn test_traverse_request_defaults_are_core_traversal_defaults() {
+    let request: TraverseGraphRequest =
+        serde_json::from_value(json!({ "collection": "kg", "source": 1 }))
+            .expect("test: a traverse request with only a source deserializes");
+    let core = velesdb_core::collection::graph::TraversalConfig::default();
+
+    assert_eq!(request.max_depth, core.max_depth);
+    assert_eq!(request.limit, core.limit);
+}

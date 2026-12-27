@@ -119,11 +119,7 @@ impl Collection {
                 cached_stats: Arc::new(Mutex::new(None)),
                 stats_io_mutex: Arc::new(Mutex::new(())),
             },
-            generations: crate::collection::types::GenerationCounters {
-                write_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                analyze_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-                inserts_since_last_hnsw_save: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            },
+            generations: crate::collection::types::GenerationCounters::default(),
             streaming: crate::collection::types::StreamingState {
                 #[cfg(feature = "persistence")]
                 stream_ingester: Arc::new(RwLock::new(None)),

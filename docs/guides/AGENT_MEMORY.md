@@ -504,7 +504,9 @@ Each subsystem is backed by a regular VelesDB collection (`_semantic_memory`,
 against it via three bridges on `AgentMemory`: `query_semantic`,
 `query_episodic`, and `query_procedural`. They support vector similarity
 (`WHERE vector NEAR $v`), payload filters, `ORDER BY`, `LIMIT`, and `WITH`
-options — anything `execute_query_str` accepts. This is the retrieval surface to
+options — anything `execute_query_str` accepts on the subsystem's own
+collection (a subquery, an aggregation or a read of another collection is
+refused). This is the retrieval surface to
 reach when the high-level helpers (`query`/`recall`/`recent`) are not expressive
 enough, e.g. range filters on `timestamp` or thresholds on `confidence`.
 

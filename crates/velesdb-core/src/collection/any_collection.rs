@@ -164,7 +164,9 @@ impl AnyCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the query is invalid or aggregation computation fails.
+    /// `VELES-010` for a JOIN or a scalar subquery, which only the `Database`
+    /// runs. Returns an error if the query is invalid or aggregation
+    /// computation fails.
     pub fn execute_aggregate(
         &self,
         query: &crate::velesql::Query,

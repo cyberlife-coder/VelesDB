@@ -16,8 +16,9 @@
 //! the row's own vector, another field the payload's named vector
 //! ([`velesdb_core::velesql::payload_vector`]). A row without one has a null
 //! key, last under `ASC` and first under `DESC`. It needs the rows' collection
-//! ([`OrderVectors`]); where the rows are no collection's points (groups) it
-//! is refused, as is an aggregate ORDER BY outside an aggregation.
+//! ([`OrderVectors`]); over rows that are no collection's points (groups) the
+//! statement's admission has refused it, as it has an aggregate ORDER BY
+//! outside an aggregation (`velesql_admission`).
 
 use std::cmp::Ordering;
 
@@ -104,7 +105,6 @@ impl<'a> RowOrder<'a> {
         ctx: &OrderContext<'_>,
     ) -> Result<Self, ExecError> {
         let specs = stmt.order_by.as_deref().unwrap_or_default();
-        validate_order_by(specs, ctx.vectors.is_some())?;
         Ok(Self {
             specs,
             keys: similarity_keys(specs, rows, ctx)?,
@@ -248,38 +248,6 @@ fn field_similarity(
     metric.checked_calculate(vector, query)
 }
 
-/// Rejects ORDER BY expressions WASM cannot evaluate before sorting begins.
-fn validate_order_by(specs: &[SelectOrderBy], has_vectors: bool) -> Result<(), ExecError> {
-    for spec in specs {
-        match &spec.expr {
-            OrderByExpr::Similarity(_) if !has_vectors => {
-                return Err(ExecError::refused(
-                    "ORDER BY similarity(field, $vec) needs the rows of a collection: it is not \
-                     supported over grouped rows. Use ORDER BY similarity() (the search score) \
-                     or a column.",
-                ));
-            }
-            OrderByExpr::Similarity(_) => {}
-            // Core sorts such a key as a tie; WASM refuses it rather than
-            // silently ignore it. No core rule to raise.
-            OrderByExpr::Aggregate(_) => {
-                return Err(ExecError::refused(
-                    "ORDER BY aggregate is only valid in an aggregation (GROUP BY) query",
-                ));
-            }
-            OrderByExpr::Field(_) | OrderByExpr::SimilarityBare | OrderByExpr::Arithmetic(_) => {}
-            // `OrderByExpr` is non_exhaustive: any future variant is unproven
-            // on the WASM surface, so reject rather than silently no-op.
-            _ => {
-                return Err(ExecError::refused(
-                    "ORDER BY expression is not supported in WASM",
-                ))
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Strict total order used by `sort_by` over a multi-key ORDER BY. `keys`
 /// holds the precomputed `similarity(field, $v)` keys, indexed by row
 /// (`ia`, `ib` for `a`, `b`), a null key ordered as core orders it
@@ -321,8 +289,8 @@ fn compare_with_spec(a: &SearchResult, b: &SearchResult, spec: &SelectOrderBy) -
             let vb = eval_arithmetic(expr, b);
             compare_f32(va, vb)
         }
-        // `compare_rows` handles similarity keys. `validate_order_by`
-        // rejects aggregates and unsupported variants before sorting.
+        // `compare_rows` handles similarity keys; the admission refused
+        // aggregates and unsupported variants (`velesql_admission`).
         _ => Ordering::Equal,
     }
 }

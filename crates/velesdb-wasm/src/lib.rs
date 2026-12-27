@@ -88,13 +88,13 @@ mod vector_store;
 mod vector_store_persistence;
 mod velesql;
 mod velesql_admin;
+mod velesql_admission;
 mod velesql_aggregate;
 mod velesql_ddl;
 mod velesql_delete;
 mod velesql_exec;
 mod velesql_explain;
 mod velesql_fused;
-mod velesql_fusion;
 mod velesql_graph;
 mod velesql_helpers;
 mod velesql_insert;
@@ -105,6 +105,7 @@ mod velesql_match;
 mod velesql_match_core;
 mod velesql_match_nodes;
 mod velesql_match_orderby;
+mod velesql_match_rows;
 mod velesql_match_score;
 mod velesql_match_sources;
 mod velesql_orderby;
@@ -257,6 +258,24 @@ mod coverage_v3_tests;
 #[cfg(test)]
 #[path = "point_id_wire_tests.rs"]
 mod point_id_wire_tests;
+
+#[cfg(test)]
+#[path = "explain_contract_tests.rs"]
+mod explain_contract_tests;
+
+#[cfg(test)]
+#[path = "velesql_exec_read_gate_dml_tests.rs"]
+mod velesql_exec_read_gate_dml_tests;
+
+#[cfg(test)]
+#[path = "graph_nodes_tests.rs"]
+mod graph_nodes_tests;
+
+// Host-only: compares the read gate with a real core `Database`, which needs
+// core's `persistence` feature (see `quantization_parity_tests` below).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "read_gate_conformance_tests.rs"]
+mod read_gate_conformance_tests;
 
 // Host-only: compares against a `velesdb-core` collection, which needs core's
 // `persistence` feature — enabled by a dev-dependency that does not exist on

@@ -40,10 +40,10 @@ pub(crate) fn has_aggregate_columns(cols: &SelectColumns) -> bool {
     }
 }
 
-/// Groups `rows`, applies HAVING, then orders the groups: a vector GROUP BY
-/// as core orders its search results (`velesql_vector_group`), any other
-/// GROUP BY by the row fields its ORDER BY names. `higher_is_better` is the
-/// collection metric's direction.
+/// Groups `rows`, applies HAVING, then orders and pages the groups: a vector
+/// GROUP BY's as core does its search results (`velesql_vector_group`), any
+/// other aggregate's by core's `SelectStatement::window_groups`.
+/// `higher_is_better` is the collection metric's direction.
 ///
 /// # Errors
 ///
@@ -69,17 +69,9 @@ pub(crate) fn apply(
             score_higher_first,
         );
     }
-    let mut json_rows: Vec<serde_json::Value> = groups
-        .into_iter()
-        .map(|group: GroupOutput| group.row)
-        .collect();
-    // Without GROUP BY the aggregates collapse into one row: there is nothing
-    // to order, and core ignores that ORDER BY too. Without ORDER BY the
-    // grouper's order (GROUP BY key ascending) stands.
-    if stmt.group_by.is_some() && stmt.order_by.is_some() {
-        sort_aggregate_rows(&mut json_rows, stmt)?;
-    }
-    crate::velesql_select::apply_limit_offset(stmt, json_rows, u64::MAX)
+    let groups = groups.into_iter().map(|group| group.row).collect();
+    stmt.window_groups(groups)
+        .map_err(velesdb_core::Error::from)?
         .into_iter()
         .map(QueryResultRow::synthetic)
         .collect()
@@ -134,47 +126,6 @@ fn bind_having(having: &HavingClause, params: &Params) -> Result<HavingClause, E
         conditions,
         operators: having.operators.clone(),
     })
-}
-
-/// Sorts grouped aggregate rows by the SELECT's ORDER BY, resolved to row
-/// fields by core's `SelectStatement::grouped_sort_keys` — the resolution
-/// core's own aggregate executor sorts through, GROUP BY columns last. The
-/// sort is stable: groups tied on every key (two array keys) keep the
-/// grouper's order, by best row id, as in core.
-///
-/// # Errors
-///
-/// Returns core's `V016` message for an ORDER BY item that names no field of
-/// the grouped rows, rather than leaving them in scan order.
-fn sort_aggregate_rows(
-    rows: &mut [serde_json::Value],
-    stmt: &SelectStatement,
-) -> Result<(), ExecError> {
-    let keys = stmt
-        .grouped_sort_keys()
-        .map_err(velesdb_core::Error::from)?;
-    if !keys.is_empty() {
-        rows.sort_by(|a, b| compare_aggregate_rows(a, b, &keys));
-    }
-    Ok(())
-}
-
-/// Total order over two aggregate rows for the resolved `(field, descending)`
-/// keys, in core's ORDER BY value order (`velesql::compare_json_values`), the
-/// one every ORDER BY path uses in both engines.
-fn compare_aggregate_rows(
-    a: &serde_json::Value,
-    b: &serde_json::Value,
-    keys: &[(String, bool)],
-) -> std::cmp::Ordering {
-    for (field, descending) in keys {
-        let ord = velesdb_core::velesql::compare_json_values(a.get(field), b.get(field));
-        let ord = if *descending { ord.reverse() } else { ord };
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-    }
-    std::cmp::Ordering::Equal
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ pub(crate) fn execute(
     match stmt {
         DdlStatement::CreateCollection(s) => create_collection(db, s).map(|()| Vec::new()),
         DdlStatement::DropCollection(s) => drop_collection(db, s).map(|()| Vec::new()),
-        DdlStatement::Truncate(s) => truncate(db, s).map(|()| Vec::new()),
+        DdlStatement::Truncate(s) => truncate(db, s),
         DdlStatement::Analyze(s) => analyze(db, s).map(|row| vec![row]),
         other => note_or_refuse(other).map(|row| vec![row]),
     }
@@ -111,8 +111,24 @@ fn drop_collection(
 /// removes the entry from `collections` so the old `Rc` is no longer
 /// reachable via `get_collection`. A subsequent `CREATE` with the same
 /// name creates a *new* store that is distinct from the dropped one.
-fn truncate(db: &mut DatabaseInner, stmt: &TruncateStatement) -> Result<(), ExecError> {
+///
+/// # What it answers
+///
+/// Core's row ([`velesdb_core::velesql::truncate_row`]): how many rows it
+/// removed, withheld from a caller the read gate denies the collection. The
+/// gate is asked before anything is cleared.
+fn truncate(
+    db: &mut DatabaseInner,
+    stmt: &TruncateStatement,
+) -> Result<Vec<QueryResultRow>, ExecError> {
+    let readable = db
+        .check_query_access(
+            &stmt.collection,
+            crate::observer::WasmQueryOperationKind::Select,
+        )
+        .is_ok();
     let handle = db.get_shared_store(&stmt.collection)?;
+    let rows = handle.borrow().ids.len();
     // Clear the inner store in place. This wipes ids, data buffers,
     // payloads, and any sparse index; dimension/metric/storage_mode
     // are preserved on the struct.
@@ -120,7 +136,10 @@ fn truncate(db: &mut DatabaseInner, stmt: &TruncateStatement) -> Result<(), Exec
     // Graph store lives in a separate map; clear it too so graph DML
     // issued against the same name does not survive the truncate.
     db.clear_graph_store(&stmt.collection);
-    Ok(())
+    velesdb_core::velesql::truncate_row(readable, rows, None)
+        .into_iter()
+        .map(QueryResultRow::synthetic)
+        .collect()
 }
 
 /// `ANALYZE` returns synthetic statistics about the target collection: its

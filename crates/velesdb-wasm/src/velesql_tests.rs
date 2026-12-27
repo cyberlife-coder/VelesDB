@@ -251,3 +251,48 @@ fn given_a_vector_group_by_when_parsed_then_it_is_not_an_aggregation() {
             .is_aggregation()
     );
 }
+
+// === Collections a statement reads (core's AST walk) ===
+
+#[test]
+fn test_read_collections_is_the_engine_s_reading() {
+    for (sql, expected) in [
+        (
+            "SELECT * FROM own WHERE x = (SELECTid FROM other)",
+            &["own", "other"][..],
+        ),
+        (
+            "SELECT * FROM own WHERE x = 1 UNIONSELECT * FROM other",
+            &["own", "other"],
+        ),
+        (
+            "SELECT * FROM own AS o JOINother ON o.id = other.id",
+            &["own", "other"],
+        ),
+        ("MATCH (a)<--(b@other) RETURN b LIMIT 10", &["other"]),
+        ("MATCH (a)<--(b) RETURN a LIMIT 5", &[]),
+        ("SELECTEDGES FROM own", &["own"]),
+    ] {
+        assert_eq!(parsed(sql).read_collections(), expected, "{sql}");
+    }
+}
+
+#[test]
+fn test_select_edges_is_no_dml() {
+    for sql in ["SELECTEDGES FROM own", "LET a = 1 SELECT EDGES FROM own"] {
+        assert!(!parsed(sql).is_dml(), "{sql}");
+    }
+    assert!(parsed("DELETE FROM own WHERE id = 1").is_dml());
+}
+
+// ParsedQuery.isSelectEdges — core's `Query::is_select_edges_query`: how a
+// JS caller finds the `SELECT EDGES` read now that `isDml` is false for it.
+#[test]
+fn test_select_edges_has_its_own_getter() {
+    for sql in ["SELECT EDGES FROM own", "SELECTEDGES FROM own"] {
+        assert!(parsed(sql).is_select_edges(), "{sql}");
+    }
+    for sql in ["SELECT * FROM own", "DELETE EDGE 7 FROM own"] {
+        assert!(!parsed(sql).is_select_edges(), "{sql}");
+    }
+}

@@ -61,22 +61,28 @@ const DEFAULT_MAX_BUFFER_AGE_MS: u64 = 5000;
 /// assert_eq!(config.merge_threshold, 1024);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(
+    feature = "openapi",
+    schema(description = "Whether vectors are buffered before they are indexed, \
+                          how many, and for how long.")
+)]
 pub struct DeferredIndexerConfig {
     /// Whether deferred indexing is enabled (default: `false`).
     #[serde(default)]
     pub enabled: bool,
 
-    /// Number of buffered vectors that triggers a merge into HNSW.
+    /// Number of buffered vectors that triggers a merge into HNSW (default:
+    /// 1024).
     #[serde(default = "default_merge_threshold")]
     pub merge_threshold: usize,
 
     /// Maximum age (milliseconds) of the oldest buffered vector before a
-    /// time-based merge is triggered.
+    /// time-based merge is triggered (default: 5000).
     ///
-    /// The age is checked at write time (`push`/`extend`) and by
-    /// [`DeferredIndexer::should_merge`] — there is no background timer, so
-    /// an expired buffer merges on the next write or explicit check, not
-    /// spontaneously. `0` makes every write signal a merge.
+    /// The age is checked when a vector is written: there is no background
+    /// timer, so an expired buffer merges on the next write, not by itself.
+    /// `0` makes every write trigger a merge.
     #[serde(default = "default_max_buffer_age_ms")]
     pub max_buffer_age_ms: u64,
 }

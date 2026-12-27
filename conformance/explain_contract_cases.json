@@ -1,0 +1,352 @@
+{
+  "description": "The EXPLAIN contract, one table for every surface (docs/VELESQL_SPEC.md, EXPLAIN). Each engine opens docs and other (dimension 4, points 1..6 with payload {cat, x}, cat 'a' for even ids and 'b' for odd ones, x = id, an edge 1 -> 2 labelled REL in each) and runs each case with its `params` (else `default_params`). `plan` is the outcome of the plan-only API (core explain_query_with_params, REST POST /query/explain, Python Database.explain), `analyze` of EXPLAIN ANALYZE (core explain_analyze_query, REST analyze=true, Python explain_analyze), `text` of running the statement text `EXPLAIN <sql>` (core execute_query, REST /query, WASM executeQuery). Outcomes: ok; syntax (a parse error); write (refused: EXPLAIN plans a read, and ANALYZE never runs a write); nothing (refused: DESCRIBE and SHOW read metadata, there is nothing to plan); unbound (VELES-038, a parameter the statement needs is missing); missing (collection not found: VELES-002, on REST a 404 VELESQL_COLLECTION_NOT_FOUND; a collection the read names does not exist: its FROM, a MATCH target or `@collection`, a SELECT EDGES collection, a JOIN's other side, a set-operation operand, a scalar subquery's FROM); invalid (refused with VELES-010 and the words of the case's `refusal`: a statement no engine runs, whatever its parameters and rows, which its plan refuses as its run does, or a MATCH that names no collection, which only its run refuses). `actual_rows` is what EXPLAIN ANALYZE reports: the rows the statement returns. `tree_mentions` are collections the plan tree names. `wasm_text`, where a case has one, is what the WASM executor answers for `text` instead: it resolves no scalar subquery, so it refuses the statement (refused, an executor refusal with no core code) and its EXPLAIN alike, after the read gate and a missing collection. After every case, docs still holds its 6 points: no case writes.",
+  "default_params": {
+    "v": [
+      1.0,
+      0.1,
+      0.0,
+      0.0
+    ],
+    "_collection": "docs"
+  },
+  "cases": [
+    {
+      "name": "select",
+      "sql": "SELECT * FROM docs WHERE x > 2 LIMIT 3",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 3,
+      "text": "ok"
+    },
+    {
+      "name": "explain-text",
+      "sql": "EXPLAIN SELECT * FROM docs LIMIT 2",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "syntax"
+    },
+    {
+      "name": "explain-explain",
+      "sql": "EXPLAIN EXPLAIN SELECT * FROM docs",
+      "plan": "syntax",
+      "analyze": "syntax",
+      "text": "syntax"
+    },
+    {
+      "name": "insert",
+      "sql": "INSERT INTO docs (id, x) VALUES (99, 99)",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "update",
+      "sql": "UPDATE docs SET x = 0 WHERE x > 0",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "delete",
+      "sql": "DELETE FROM docs WHERE x > 0",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "drop",
+      "sql": "DROP COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "create",
+      "sql": "CREATE COLLECTION fresh (dimension = 4, metric = 'cosine')",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "truncate",
+      "sql": "TRUNCATE COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "train",
+      "sql": "TRAIN QUANTIZER ON docs WITH (m = 2, k = 4)",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "flush",
+      "sql": "FLUSH docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "analyze-collection",
+      "sql": "ANALYZE COLLECTION docs",
+      "plan": "write",
+      "analyze": "write",
+      "text": "syntax"
+    },
+    {
+      "name": "describe",
+      "sql": "DESCRIBE COLLECTION docs",
+      "plan": "nothing",
+      "analyze": "nothing",
+      "text": "syntax"
+    },
+    {
+      "name": "show",
+      "sql": "SHOW COLLECTIONS",
+      "plan": "nothing",
+      "analyze": "nothing",
+      "text": "syntax"
+    },
+    {
+      "name": "compound",
+      "sql": "SELECT * FROM docs WHERE x < 3 UNION SELECT * FROM other WHERE x > 4",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 4,
+      "text": "ok",
+      "tree_mentions": [
+        "docs",
+        "other"
+      ]
+    },
+    {
+      "name": "aggregation",
+      "sql": "SELECT COUNT(*) FROM docs",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "group-by",
+      "sql": "SELECT cat, COUNT(*) FROM docs GROUP BY cat",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
+    },
+    {
+      "name": "subquery",
+      "sql": "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok",
+      "wasm_text": "refused"
+    },
+    {
+      "name": "join",
+      "sql": "SELECT * FROM docs JOIN other ON docs.id = other.id LIMIT 4",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 4,
+      "text": "ok",
+      "tree_mentions": [
+        "other"
+      ]
+    },
+    {
+      "name": "match",
+      "sql": "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "select-edges",
+      "sql": "SELECT EDGES FROM docs",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "select-missing",
+      "sql": "SELECT * FROM nowhere LIMIT 2",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "match-missing-target",
+      "sql": "MATCH (a)-[:REL]->(b) RETURN a, b LIMIT 5",
+      "params": {
+        "_collection": "nowhere"
+      },
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "match-missing-annotation",
+      "sql": "MATCH (a)-[:REL]->(b@nowhere) RETURN a, b LIMIT 5",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "select-edges-missing",
+      "sql": "SELECT EDGES FROM nowhere",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "join-missing",
+      "sql": "SELECT * FROM docs JOIN nowhere ON docs.id = nowhere.id LIMIT 4",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "compound-operand-missing",
+      "sql": "SELECT * FROM docs UNION SELECT * FROM nowhere",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "subquery-missing",
+      "sql": "SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM nowhere)",
+      "plan": "missing",
+      "analyze": "missing",
+      "text": "missing"
+    },
+    {
+      "name": "param-missing",
+      "sql": "SELECT * FROM docs WHERE vector NEAR $q LIMIT 2",
+      "params": {},
+      "plan": "ok",
+      "analyze": "unbound",
+      "text": "ok"
+    },
+    {
+      "name": "param-extra",
+      "sql": "SELECT * FROM docs WHERE vector NEAR $v LIMIT 2",
+      "params": {
+        "v": [
+          1.0,
+          0.1,
+          0.0,
+          0.0
+        ],
+        "unused": 7
+      },
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
+    },
+    {
+      "name": "limit-applies",
+      "sql": "SELECT * FROM docs LIMIT 1",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 1,
+      "text": "ok"
+    },
+    {
+      "name": "group-by-without-aggregate",
+      "sql": "SELECT cat FROM docs GROUP BY cat",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 2,
+      "text": "ok"
+    },
+    {
+      "name": "join-using-two-columns",
+      "sql": "SELECT * FROM docs JOIN other USING (id, x)",
+      "refusal": "must use ON condition or USING(single_column)",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "two-sparse-near",
+      "sql": "SELECT * FROM docs WHERE vector SPARSE_NEAR {1: 0.5} AND vector SPARSE_NEAR {2: 0.5}",
+      "refusal": "2 SPARSE_NEAR clauses",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "near-fused-beside-near",
+      "sql": "SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $v] AND similarity(vector, $v) > 0.5",
+      "refusal": "NEAR_FUSED must be the only vector predicate",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "two-text-matches",
+      "sql": "SELECT * FROM docs WHERE cat MATCH 'a' AND cat MATCH 'b'",
+      "refusal": "ANDs 2 text MATCH clauses",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "let-beside-near-fused",
+      "sql": "LET s = 1.0 SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $v]",
+      "plan": "ok",
+      "analyze": "ok",
+      "actual_rows": 6,
+      "text": "syntax"
+    },
+    {
+      "name": "let-beside-an-aggregate-over-near-fused",
+      "sql": "LET s = 1.0 SELECT COUNT(*) FROM docs WHERE vector NEAR_FUSED [$v, $v]",
+      "refusal": "LET bindings are not supported beside an aggregate over a NEAR_FUSED",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "syntax"
+    },
+    {
+      "name": "subquery-of-two-columns",
+      "sql": "SELECT * FROM docs WHERE x = (SELECT cat, x FROM other)",
+      "refusal": "scalar subquery must select exactly one column",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "match-text-on-a-relationship",
+      "sql": "MATCH (a)-[r:REL]->(b) WHERE r.note MATCH 'a' RETURN a",
+      "refusal": "'r' is a relationship",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "select-edges-range",
+      "sql": "SELECT EDGES FROM docs WHERE source > 1",
+      "refusal": "only supports '=' operator",
+      "plan": "invalid",
+      "analyze": "invalid",
+      "text": "invalid"
+    },
+    {
+      "name": "match-without-target",
+      "sql": "MATCH (a)-[:REL]->(b) RETURN a",
+      "refusal": "MATCH query requires a target collection",
+      "plan": "ok",
+      "analyze": "invalid",
+      "text": "ok",
+      "params": {}
+    }
+  ]
+}

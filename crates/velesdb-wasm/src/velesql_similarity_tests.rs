@@ -14,6 +14,12 @@ fn normalized(sql: &str) -> Condition {
     push_not_inward(parse_cond(sql))
 }
 
+/// `cond` without its `similarity()` leaves: the strip pass on the leaf the
+/// SELECT path used to take out for its fused branch.
+fn strip_similarity(cond: Option<&Condition>) -> Option<Condition> {
+    strip_condition_if(cond, &|c| matches!(c, Condition::Similarity(_)))
+}
+
 fn params(json: &str) -> Params {
     parse_params(Some(json)).expect("test: params")
 }
@@ -62,7 +68,7 @@ fn a_clause_without_similarity_needs_no_evaluator() {
 }
 
 /// A query vector the collection cannot score is the SELECT's refusal, raised
-/// once before any row is read (`velesql_select::check_select`); the
+/// once before any row is read (`velesql_select::check_query_vectors`); the
 /// evaluator built after it does not refuse it again, and leaves a row it
 /// cannot score UNKNOWN rather than reaching the kernel's length assertion.
 #[test]

@@ -8,6 +8,11 @@
 //! - WITH (oversampling = N) for dual-precision
 //! - Invalid quantization values
 //! - Combined options
+//!
+//! The two getters are deprecated (no query reads the keys, which the
+//! validator refuses); these tests keep what they return for a caller that
+//! still builds a `WithClause` by hand.
+#![allow(deprecated)]
 
 use crate::velesql::{Parser, QuantizationMode, WithClause};
 

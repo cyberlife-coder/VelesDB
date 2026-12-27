@@ -5,8 +5,9 @@
 //! rule in `validation_anchor.rs` and the V015 MATCH `ORDER BY` rule in
 //! `validation_match_order.rs`, to keep each file under the 500 NLOC limit.
 
-use super::ast::{ArithmeticExpr, Condition, DmlStatement, OrderByExpr, Query, SelectColumns};
+use super::ast::{ArithmeticExpr, Condition, OrderByExpr, Query, SelectColumns};
 use super::error::{ParseError, ParseErrorKind};
+use super::validation_subquery::{reject_graph_subqueries, reject_subqueries};
 
 // Re-export types so that existing `use crate::velesql::validation::*` paths
 // continue to work without changes.
@@ -44,8 +45,25 @@ impl QueryValidator {
         query: &Query,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        // Subqueries parse but are not executable; reject them in any WHERE
-        // clause (SELECT, compound operands, or DML) before further validation.
+        // The statement an EXPLAIN carries is a statement: it is held to
+        // the rules it would be held to when run, so a plan is never shown
+        // for a statement that is refused.
+        if let Some(explained) = query.explained() {
+            Self::validate_with_config(explained, config)?;
+        }
+        Self::validate_names(&super::resolve_names(query), config)
+    }
+
+    /// [`Self::validate`] for a statement whose names are resolved
+    /// ([`super::resolve_names`]).
+    pub(super) fn validate_resolved(query: &Query) -> Result<(), ValidationError> {
+        Self::validate_names(query, &ValidationConfig::default())
+    }
+
+    fn validate_names(query: &Query, config: &ValidationConfig) -> Result<(), ValidationError> {
+        // The scalar subqueries the database cannot resolve — a correlated
+        // one, one in a graph clause — before any other rule
+        // (`validation_subquery.rs`).
         reject_subqueries(query)?;
 
         if let Some(ref match_clause) = query.match_clause {
@@ -105,11 +123,19 @@ impl QueryValidator {
     ///
     /// # Errors
     ///
-    /// Returns [`ValidationErrorKind::UnsupportedMatchOrderBy`] (`V015`) for
+    /// Returns [`ValidationErrorKind::SubqueryNotExecutable`] (`V010`) for a
+    /// scalar subquery in the clause, which no MATCH runs
+    /// (`validation_subquery.rs`),
+    /// [`ValidationErrorKind::UnsupportedMatchOrderBy`] (`V015`) for
     /// an `ORDER BY` the MATCH executor cannot sort by (the rule lives in
-    /// `validation_match_order.rs`).
+    /// `validation_match_order.rs`), and
+    /// [`ValidationErrorKind::UnsupportedMatchPredicate`] (`V021`) for a
+    /// vector or graph predicate in its `WHERE` that no MATCH runs
+    /// (`validation_match_where.rs`).
     pub fn validate_match_clause(clause: &super::MatchClause) -> Result<(), ValidationError> {
-        super::validation_match_order::validate_match_order_by(clause)
+        reject_graph_subqueries(&clause.read_sites())?;
+        super::validation_match_order::validate_match_order_by(clause)?;
+        super::validation_match_where::match_near(clause).map(|_| ())
     }
 
     /// Validates a single SELECT statement (main or compound operand).
@@ -117,82 +143,42 @@ impl QueryValidator {
         stmt: &super::ast::SelectStatement,
         config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        if let Some(ref condition) = stmt.where_clause {
-            Self::validate_condition(condition, stmt.limit, config)?;
-        }
-        Self::validate_similarity_context(stmt)?;
+        Self::validate_vector_predicates(stmt, config)?;
         Self::validate_qualified_wildcards(stmt)?;
         Self::validate_aggregation(stmt)?;
         super::validation_fusion::validate_fusion(stmt)?;
-        #[cfg(feature = "persistence")]
-        Self::validate_with_options(stmt)?;
+        super::validation_with::validate_with(stmt)?;
         stmt.where_clause.as_ref().map_or(Ok(()), |condition| {
             // V011 anchor rule (explicit and implicit binding, guards
             // G1/G2/G3) lives in `validation_anchor.rs`.
-            super::validation_anchor::walk_graph_match_anchors(condition, &stmt.from_alias)
+            super::validation_anchor::walk_graph_match_anchors(condition, stmt)
         })
     }
 
-    /// Validates the search options `WITH (...)` gives, before any dispatch:
-    /// the mode (`V013`), then `ef_search` (`V014`).
-    #[cfg(feature = "persistence")]
-    fn validate_with_options(stmt: &super::ast::SelectStatement) -> Result<(), ValidationError> {
-        Self::validate_search_mode(stmt)?;
-        Self::validate_ef_search(stmt)
-    }
-
-    /// Validates the search mode `WITH (mode = ...)` asks for, before any
-    /// dispatch. Every query shape passes here, including those that return
-    /// before the main search (union, `SPARSE_NEAR`, `NEAR_FUSED`) and
-    /// EXPLAIN, so a mode the parser rejects never runs at the default
-    /// quality (#2267).
-    #[cfg(feature = "persistence")]
-    fn validate_search_mode(stmt: &super::ast::SelectStatement) -> Result<(), ValidationError> {
-        let Some(with) = stmt.with_clause.as_ref() else {
-            return Ok(());
-        };
-        with.search_quality().map(|_| ()).map_err(|message| {
-            ValidationError::new(
-                ValidationErrorKind::InvalidSearchMode,
-                None,
-                "mode",
-                message,
-            )
-        })
-    }
-
-    /// Validates the `ef_search` `WITH (ef_search = ...)` asks for, before
-    /// any dispatch. Every query shape passes here, mirroring
-    /// [`Self::validate_search_mode`]: a value that is not an integer, or an
-    /// integer outside the documented `[16, 4096]` range — `-1`, which casts
-    /// to near `usize::MAX` and runs an uncapped graph traversal — never
-    /// reaches the search path (#2274).
-    ///
-    /// Gated like [`Self::validate_search_mode`]: the WASM executor reads no
-    /// `WITH` option, so it neither applies nor checks `ef_search` either.
-    #[cfg(feature = "persistence")]
-    fn validate_ef_search(stmt: &super::ast::SelectStatement) -> Result<(), ValidationError> {
-        let Some(with) = stmt.with_clause.as_ref() else {
-            return Ok(());
-        };
-        with.ef_search().map(|_| ()).map_err(|message| {
-            ValidationError::new(
-                ValidationErrorKind::InvalidEfSearch,
-                None,
-                "ef_search",
-                message,
-            )
-        })
-    }
-
-    /// Validates that `similarity()` in SELECT or ORDER BY has a score context.
-    fn validate_similarity_context(
+    /// The rules on what ranks and scores a SELECT, in the order their
+    /// codes are reported: several `similarity()` or `NEAR` under one `OR`
+    /// (`V001`), a second `NEAR` or one under `NOT` (`V023`,
+    /// `validation_near.rs`), then a `similarity()` with nothing to score
+    /// it (`V006`).
+    fn validate_vector_predicates(
         stmt: &super::ast::SelectStatement,
+        config: &ValidationConfig,
     ) -> Result<(), ValidationError> {
-        let has_score_context = stmt
-            .where_clause
-            .as_ref()
-            .is_some_and(Self::has_score_producing_condition);
+        if let Some(ref condition) = stmt.where_clause {
+            Self::validate_condition(condition, stmt.limit, config)?;
+        }
+        super::validation_near::validate_near(stmt)?;
+        Self::validate_similarity_context(stmt, stmt.where_clause.as_ref())
+    }
+
+    /// Validates that `similarity()` in SELECT or ORDER BY has a score
+    /// context: a vector predicate in `searched`, the WHERE that scores the
+    /// rows of `stmt` (its own, or the part a JOIN's base read answers).
+    pub(crate) fn validate_similarity_context(
+        stmt: &super::ast::SelectStatement,
+        searched: Option<&Condition>,
+    ) -> Result<(), ValidationError> {
+        let has_score_context = searched.is_some_and(Self::has_score_producing_condition);
 
         if !has_score_context && Self::select_uses_similarity(&stmt.columns) {
             return Err(ValidationError::new(
@@ -430,6 +416,9 @@ impl QueryValidator {
     ) -> Result<(), ValidationError> {
         let similarity_count = Self::count_similarity_conditions(condition);
         if similarity_count > 1 && Self::has_multiple_similarity_in_or(condition) {
+            if super::validation_near::joins_two_near_by_or(condition) {
+                return Err(ValidationError::several_near_in_or());
+            }
             return Err(ValidationError::multiple_similarity(
                 "Multiple similarity() in OR are not supported. Use AND instead.",
             ));
@@ -583,71 +572,6 @@ fn requires_select_validation(query: &Query) -> bool {
         && !query.is_train()
         && !query.is_introspection_query()
         && !query.is_admin_query()
-}
-
-/// Rejects **correlated** subqueries in any WHERE or HAVING clause.
-///
-/// Scalar (non-correlated) subqueries are now executed and substituted as
-/// literals before validation runs (EPIC-039), so a well-formed predicate like
-/// `WHERE price > (SELECT AVG(price) FROM products)` is accepted. A *correlated*
-/// subquery (one referencing an outer column) is not yet executable and is
-/// rejected here so it never silently evaluates to NULL.
-fn reject_subqueries(query: &Query) -> Result<(), ValidationError> {
-    let in_where = where_clauses(query)
-        .iter()
-        .any(|(scope, cond)| cond.has_correlated_subquery(scope));
-    if in_where || query.has_correlated_having_subquery() {
-        return Err(ValidationError::new(
-            ValidationErrorKind::SubqueryNotExecutable,
-            None,
-            "subquery",
-            "correlated subqueries (referencing an outer column) are not supported; \
-             rewrite the predicate without a reference to the outer query",
-        ));
-    }
-    Ok(())
-}
-
-/// Collects every WHERE clause in the query — the main SELECT, compound operands
-/// (UNION/INTERSECT/EXCEPT), and DML statements (UPDATE/DELETE/SELECT EDGES) —
-/// each paired with its **outer-table scope** (the names a nested subquery would
-/// have to reference to be correlated).
-fn where_clauses(query: &Query) -> Vec<(Vec<&str>, &Condition)> {
-    let mut clauses: Vec<(Vec<&str>, &Condition)> = query
-        .select
-        .where_clause
-        .as_ref()
-        .map(|c| (query.select.outer_table_scope(), c))
-        .into_iter()
-        .collect();
-    if let Some(ref compound) = query.compound {
-        clauses.extend(compound.operations.iter().filter_map(|(_, stmt)| {
-            stmt.where_clause
-                .as_ref()
-                .map(|c| (stmt.outer_table_scope(), c))
-        }));
-    }
-    clauses.extend(dml_where_clauses(query.dml.as_ref()));
-    clauses
-}
-
-/// Returns the WHERE clauses carried by a DML statement, each paired with the
-/// target table as its outer-table scope.
-fn dml_where_clauses(dml: Option<&DmlStatement>) -> Vec<(Vec<&str>, &Condition)> {
-    match dml {
-        Some(DmlStatement::Update(u)) => u
-            .where_clause
-            .iter()
-            .map(|c| (vec![u.table.as_str()], c))
-            .collect(),
-        Some(DmlStatement::Delete(d)) => vec![(vec![d.table.as_str()], &d.where_clause)],
-        Some(DmlStatement::SelectEdges(s)) => s
-            .where_clause
-            .iter()
-            .map(|c| (vec![s.collection.as_str()], c))
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Returns `Ok(())` if there are no LET bindings, otherwise rejects.

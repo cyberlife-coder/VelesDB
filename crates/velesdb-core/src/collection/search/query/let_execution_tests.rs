@@ -308,47 +308,33 @@ fn test_let_with_offset_and_limit() {
     );
 }
 
-/// LET + NOT similarity() (the exhaustive scan) returns an explicit error
-/// (not silent wrong results).
+/// LET beside a search of its own finalization — here the exhaustive
+/// `similarity()` scan, for each form no index bounds — binds each row the
+/// same statement returns without it.
 #[test]
-fn test_let_with_not_similarity_returns_error() {
+fn test_let_beside_an_exhaustive_similarity_scan_binds_its_rows() {
     let (_dir, col) = setup_let_collection();
     let mut params = HashMap::new();
     params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
 
-    let result = col.execute_query_str(
-        "LET s = 1.0 SELECT * FROM docs WHERE NOT similarity(vector, $v) > 0.8 LIMIT 5",
-        &params,
-    );
-
-    assert!(result.is_err());
-    let msg = result.unwrap_err().to_string();
-    assert!(
-        msg.contains("exhaustive similarity() scan"),
-        "expected the similarity scan refusal, got: {msg}"
-    );
-}
-
-/// LET + a similarity() OR-ed with metadata (the exhaustive scan) returns
-/// an explicit error.
-#[test]
-fn test_let_with_union_query_returns_error() {
-    let (_dir, col) = setup_let_collection();
-    let mut params = HashMap::new();
-    params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
-
-    let result = col.execute_query_str(
-        "LET s = 1.0 SELECT * FROM docs \
-         WHERE similarity(vector, $v) > 0.5 OR category = 'tech' LIMIT 5",
-        &params,
-    );
-
-    assert!(result.is_err());
-    let msg = result.unwrap_err().to_string();
-    assert!(
-        msg.contains("exhaustive similarity() scan"),
-        "expected the similarity scan refusal, got: {msg}"
-    );
+    for search in [
+        "NOT similarity(vector, $v) > 0.99",
+        "similarity(vector, $v) > 0.99 OR idx = 0",
+        "similarity(vector, $v) < 0.99",
+    ] {
+        let tail = format!("SELECT * FROM docs WHERE {search} LIMIT 5");
+        let plain = col.execute_query_str(&tail, &params).expect("test: plain");
+        let bound = col
+            .execute_query_str(&format!("LET s = idx * 2 {tail}"), &params)
+            .expect("test: LET");
+        assert!(!plain.is_empty(), "{search}");
+        assert_eq!(bound.len(), plain.len(), "{search}");
+        for (bound, plain) in bound.iter().zip(&plain) {
+            assert_eq!((bound.point.id, bound.score), (plain.point.id, plain.score));
+            let row = bound.point.payload.as_ref().expect("test: payload");
+            assert_eq!(row["s"].as_f64(), Some(plain.point.id as f64 * 2.0));
+        }
+    }
 }
 
 /// LET + WITH (mode='fast') combined.
@@ -667,24 +653,4 @@ fn test_let_binding_in_qualified_wildcard_mixed_select() {
             "idx (from wildcard expansion) should be present"
         );
     }
-}
-
-/// LET + a threshold no index bounds (a named vector) takes the same scan,
-/// so it is refused too rather than answered without the LET.
-#[test]
-fn test_let_with_named_vector_threshold_returns_error() {
-    let (_dir, col) = setup_let_collection();
-    let mut params = HashMap::new();
-    params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
-
-    let result = col.execute_query_str(
-        "LET s = 1.0 SELECT * FROM docs WHERE similarity(title_embedding, $v) > 0.5 LIMIT 5",
-        &params,
-    );
-
-    let msg = result.expect_err("refused").to_string();
-    assert!(
-        msg.contains("exhaustive similarity() scan"),
-        "expected the similarity scan refusal, got: {msg}"
-    );
 }

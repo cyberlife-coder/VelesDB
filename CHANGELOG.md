@@ -9,6 +9,794 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (WASM): every read of a collection handle asks the read gate,
+  `dimension` included** (WASM, 2026-12-18). `WasmCollectionHandle.dimension`
+  read the collection's metadata without asking the registered observer
+  that `search` and `len` asked, so a caller the observer denied still
+  learned the dimension. After: each read the handle answers — `search`,
+  and the `len`, `is_empty` and `dimension` properties — goes through one
+  gated accessor, and a denied read throws `VELES-037` before the store is
+  touched. A test classifies every method of the handle as a gated read or
+  a write, so an accessor added without the gate fails it. Migration: a
+  JavaScript read of `dimension` on a database with a read-path observer
+  can now throw, so handle it as a read of `len` is handled; Rust code
+  calling `velesdb-wasm` gets `Result<usize, JsValue>` from `dimension()`
+  in place of `usize`.
+
+- **BREAKING (REST, core types): the structured settings of a collection
+  creation are read with the request** (REST, 2026-12-26). `POST /collections`
+  took `deferred_indexing`, `async_index_builder` and `graph_schema` as any
+  JSON and read them a second time: one of the wrong shape answered `400`
+  where every other field of the body answers `422`, one the collection type
+  does not use was ignored whatever it held, and `docs/openapi.json` did not
+  say what they hold. After: they are typed fields of
+  `api_types::CreateCollectionRequest`. One of the wrong shape answers the
+  `422` of a malformed body, in plain text naming the field, for every
+  collection type, and nothing is created. The OpenAPI document describes
+  `DeferredIndexerConfig`, `AsyncIndexBuilderConfig` and `GraphSchema` with
+  its node, edge and value types. A valid request is answered as before,
+  except that a key repeated inside one of the three objects is refused, as
+  one repeated in the body is.
+  Migration: a client that read the `400` JSON error of a malformed setting
+  reads the `422` as it does for any other field; Rust code that builds a
+  `CreateCollectionRequest` gives the config types in place of a
+  `serde_json::Value`, and has the three fields under the `persistence`
+  feature.
+
+- **BREAKING (core, REST, Python, WASM): a VelesQL statement that selects
+  what it writes reads its target, and a write returns its rows only to a
+  caller who may read them** (core, every surface, 2026-12-22). No read gate
+  was asked about a write. Under an observer that denied reads and allowed
+  writes, `UPDATE docs SET y = 1 WHERE x > 2` returned every matched row's
+  payload, and its count alone said how many rows a private predicate
+  matched; an observer's row scope narrowed neither `UPDATE` nor `DELETE`,
+  which wrote rows outside it; `DELETE EDGE` said whether an edge existed,
+  and `TRUNCATE` how many rows there were. It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (DML, Which rows DML reads and writes) states, for
+  a VelesQL statement on every surface: the read gate is asked before
+  anything is written. `UPDATE` and `DELETE` are a `SELECT` of their target:
+  a denial refuses them with the observer's error (`VELES-037`), and a scope
+  joins their `WHERE`, so a row outside it is neither written nor counted.
+  `DELETE EDGE` is decided as `SELECT EDGES`: a denial refuses it, and so
+  does a scope with a filter (`VELES-009`). `INSERT` and `UPSERT` select
+  nothing and run; they, and a scoped `UPDATE`, return one row,
+  `{"affected_count": N}`, to a caller who may not read the whole
+  collection. `TRUNCATE` runs and returns no row to such a caller.
+  `Query::read_collections()` and the bindings' `read_collections()` list
+  the target of `UPDATE`, `DELETE` and `DELETE EDGE`. The typed deletes
+  (`delete`, REST `DELETE` routes, a WASM handle's `remove`) are not VelesQL
+  statements and are as before. Migration: allow `on_query_request` on the
+  collection (`Select`; `GraphTraversal` for `DELETE EDGE`) to a principal
+  who may run these statements — one meant to write without reading keeps
+  `INSERT` and `UPSERT`; do not count on a scoped principal's `UPDATE` or
+  `DELETE` to reach rows outside its scope: run that as a principal without
+  one; read `affected_count` from the one row a scoped `UPDATE`, or an
+  `INSERT` under a denial, returns; read `TRUNCATE`'s counts only when it
+  returns a row; make sure `on_query_request` answers for a collection that
+  is written: an observer whose hook fails (`Err`) now refuses the write.
+
+- **`TRUNCATE` answers its count in WASM** (WASM, 2026-12-22). `executeQuery`
+  returned no row for `TRUNCATE`. After: core's row, `{"deleted_count": N}`
+  (`velesql::truncate_row`, additive), or none to a caller the read gate
+  denies.
+
+- **BREAKING (WASM): `SHOW COLLECTIONS` answers core's row, and `INSERT
+  EDGE` refuses an endpoint that is no node** (WASM, 2026-12-21). WASM's
+  `SHOW COLLECTIONS` row carried each collection's `dimension`, a read the
+  gate decides elsewhere, without asking it; and VelesQL `INSERT EDGE`
+  stored an edge whose source or target was no node, which core and the
+  WASM `addEdge` refuse. It was so in 8.2.0. After: the row is core's
+  (`velesql::show_collections_rows`, additive), `{"name", "type"}`, the
+  rows sorted by name with their position as `id`, and `INSERT EDGE`
+  refuses a missing endpoint with `VELES-022`, as core.
+  Migration: read a collection's dimension with `DESCRIBE COLLECTION`;
+  write the nodes (`INSERT` into the collection, or `INSERT NODE`) before
+  the edges that join them.
+
+- **An `EXPLAIN` of a `UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT` plans
+  every operand** (core, REST, Python, WASM, 2026-12-18). The plan showed
+  the first operand only, so `EXPLAIN SELECT * FROM docs UNION SELECT *
+  FROM other` named no read of `other`, and WASM drew each operator as a
+  `Filter` row `Combine with right-hand SELECT (Union)` with no plan
+  behind it. After: each right-hand operand is planned as a SELECT is, on
+  its own collection's statistics, under a new `SetOperation` plan node
+  (`PlanNode::SetOperation`, `SetOperationPlan`, additive) whose cost is
+  the operand's; the tree prints `UNION` (or the operator) above the
+  operand's plan, and the REST step list gains a `SetOperation` step per
+  operand (additive to the `operation` vocabulary). WASM reads the same
+  steps from core and no longer emits its `Combine` rows: a caller
+  matching that text reads the `SetOperation` step instead.
+
+- **BREAKING (core, REST, Python, WASM, TypeScript SDK): one EXPLAIN
+  contract — EXPLAIN plans reads, and EXPLAIN ANALYZE never runs a write**
+  (core, every surface, 2026-12-18). Each surface answered EXPLAIN its own
+  way. Core's `explain_query` planned an `INSERT`, `DELETE`, `DROP` or
+  `FLUSH` as if it were a SELECT on its collection, and
+  `explain_analyze_query` (REST `POST /query/explain` with
+  `"analyze": true`, Python `Database.explain_analyze`) **ran** it: a
+  `DELETE` deleted, a `DROP COLLECTION` dropped. `DESCRIBE` and `SHOW`
+  got a plan of nothing, and an `EXPLAIN …` text given to the API was
+  planned as the wrapper; REST's `query_type` and `collection` came from
+  the wrapper (empty
+  for a MATCH named by `_collection`). It was so in 8.2.0. After, as
+  `docs/VELESQL_SPEC.md` (EXPLAIN, The contract) states and
+  `conformance/explain_contract_cases.json` pins on core, REST, Python and
+  WASM: EXPLAIN plans a read — SELECT (compound, JOIN, scalar subquery,
+  aggregation), MATCH, SELECT EDGES — and the API unwraps one `EXPLAIN`
+  level (`velesql::planned_statement`, additive); a write is refused with
+  `VELES-010` `EXPLAIN plans a read …` by the plan and by EXPLAIN ANALYZE,
+  which runs nothing; `DESCRIBE` and `SHOW` are refused as `nothing to
+  plan`; a plan binds no parameter (a missing one is not an error, an extra
+  one is ignored) while EXPLAIN ANALYZE binds what the statement needs
+  (`VELES-038`); `actual_rows` is the rows the statement returns. REST's
+  `query_type` and `collection` name the planned read. A read naming a
+  collection that does not exist anywhere in it — a JOIN's other side, a
+  set-operation operand and a scalar subquery's `FROM` included — is
+  refused with `VELES-002` by the plan, by EXPLAIN ANALYZE and by the
+  statement text on every surface, through one core rule
+  (`Query::ensure_reads_exist`, additive), where the plan used to name a
+  collection it could not read. A statement no engine runs, whatever its
+  parameters and rows, is refused by the plan as by the run (the entry
+  below), and WASM, which admits an `EXPLAIN` as it admits the read (one
+  admission), refuses in both a scalar subquery, which it does not
+  resolve. Plain EXPLAIN shows the planned path; EXPLAIN ANALYZE reports what
+  ran beside it (`executed_filter_strategy`). Migration: run a write,
+  `DESCRIBE` or `SHOW` through the query entry point (`execute_query`, REST
+  `/query`, `Database.execute_query`, `executeQuery`) instead of EXPLAIN; a
+  caller that relied on EXPLAIN ANALYZE to perform a write performs it
+  there; a WASM caller planning a statement with a scalar subquery runs the
+  subquery first and passes its value as a parameter.
+
+- **BREAKING (core, REST, Python, WASM): a statement no engine runs is
+  refused before anything is read, by its run and by its `EXPLAIN` alike**
+  (core, every surface, 2026-12-23). `EXPLAIN` planned statements every run
+  refuses: a `NEAR_FUSED` beside another vector predicate or under `OR` /
+  `NOT`, two `SPARSE_NEAR` or one under `NOT`, a text `MATCH` AND-ed with a
+  ranking other than a lone `NEAR`, two AND-ed text `MATCH`, `LET` on a
+  `MATCH`, a `JOIN … USING (a, b)`, a
+  scalar subquery of several columns, a `SELECT EDGES` predicate other than
+  `=`. Core ran two of them: a `LET` beside an aggregate over an exhaustive
+  `similarity()` scan, a `SPARSE_NEAR` or a `NEAR_FUSED` (`LET k = 1.0
+  SELECT COUNT(*) FROM docs WHERE vector SPARSE_NEAR $s`) was ignored, and
+  so was the window function of a scalar subquery selecting one beside its
+  aggregate (`x = (SELECT MIN(x), ROW_NUMBER() OVER (ORDER BY x) …)`). WASM
+  ignored a `LET` on a `MATCH`, and answered no row, over an empty
+  collection, to shapes its executor refuses once it reaches a row (a graph
+  or full-text `MATCH` predicate, `CONTAINS`, a geospatial predicate, a
+  variable-length relationship). A Rust collection handle's `execute_query`
+  ignored a `SELECT EDGES` predicate other than `source = N`, `target = N`,
+  `label = 'X'` and `AND` and returned the collection's points; it refuses it
+  now. It was so in 8.2.0. After: one core
+  rule decides what the statement alone does (`velesql::ensure_runnable`,
+  additive), asked by the run and the plan of every surface — a bare `MATCH`
+  clause (`Database::match_query`, REST `/match`) included — before the read
+  gate and before any collection is looked up, with the code and words the
+  run gave (`VELES-010`); WASM's one admission adds the shapes core runs and
+  it does not, for `executeQuery`, its `EXPLAIN` and `executeMatch`,
+  whatever the collection holds. What a run refuses for a value or for what
+  a collection holds — a missing parameter, a vector of another dimension, a
+  missing sparse index in core, a subquery returning several rows, a `MATCH`
+  that names no collection — is planned, as `docs/VELESQL_SPEC.md` (EXPLAIN)
+  lists. Migration: an `EXPLAIN` that now throws names what the run refuses,
+  so fix the statement as for a run; drop the `LET` of an aggregate over one
+  of these searches, which nothing read, and in WASM that of a `MATCH`;
+  select the aggregate alone in a scalar subquery; in WASM, expect a refusal
+  in place of an empty answer for the shapes
+  `docs/guides/WASM_VELESQL.md` lists as rejected.
+
+- **BREAKING (core, every surface): a search of the FROM side means the same
+  under every type of JOIN** (core, 2026-12-23). In 8.2.0 a `NEAR`,
+  `NEAR_FUSED`, `SPARSE_NEAR`, `similarity()` threshold or text `MATCH`
+  beside a `RIGHT` or `FULL JOIN` ranked the joined rows, then added at score
+  0 every joined point it had matched with none of them, one whose FROM row
+  the search had rejected included; and under `OR` or `NOT` beside a
+  predicate of the joined side the predicate was read as part of a search
+  that could not hold the other side: `vector NEAR $v OR o.x = 1` answered
+  the `NEAR`'s rows whatever `o.x`, `similarity(vector, $v) > 0.5 OR o.x = 1`
+  only the similar ones, never those of the other alternative. After: ANDed
+  in the WHERE, each runs on the FROM collection before the join, whatever
+  its type; the joined rows carry the search's scores and order, and a row
+  without a FROM row, for which no such predicate holds, is not returned. A
+  vector predicate the FROM side cannot decide alone — under `OR` or `NOT`
+  beside a predicate of a joined side or, with a RIGHT or FULL JOIN, beside
+  an `IS NULL` or a negated `MATCH` (text or graph) that a missing FROM row
+  makes true — is refused with `VELES-010`,
+  by the run and by `EXPLAIN` (`docs/VELESQL_SPEC.md`, JOIN with Vector
+  Search); so is `similarity()` selected or sorted by when only a joined
+  side's threshold is there to score it (`V006`). Migration: for the rows a
+  joined point supplies alone, run a second statement without the search
+  (`… RIGHT JOIN o … WHERE d.id IS NULL`); for a `NEAR` or a `SPARSE_NEAR`
+  under `OR`, drop the alternative, which filtered nothing; for a
+  `similarity()` threshold, run one statement per alternative and merge
+  their rows.
+
+- **BREAKING (core, every surface): a graph predicate anchored on a joined
+  side is refused** (core, WASM, 2026-12-24). `FROM c AS q JOIN d AS r ON
+  q.k = r.id WHERE MATCH (r)-[:R]->(x)` was accepted, and tested the node of
+  `q` in the graph of `c`: a `MATCH` predicate in a WHERE walks the graph of
+  the FROM collection, never a joined one's, so the rows were those of
+  `MATCH (q)-[:R]->(x)`. After: an anchor that names a joined side — by its
+  alias, or by its table when it has none, a self-join included — is refused
+  with `V011` (`VELES-010`) by the run, by `EXPLAIN` and in WASM. Migration: to
+  keep the rows, anchor the pattern on the FROM side, `MATCH (q)-[:R]->(x)`;
+  to walk the joined collection's graph, put that collection in the FROM.
+
+- **BREAKING (core, every surface): a column the WHERE of a JOIN does not
+  qualify is the FROM side's own, under every type of JOIN** (core, WASM,
+  2026-12-23). Its meaning depended on the statement around it. In 8.2.0 core
+  read a bare name on the FROM side, but answered no row to a nested path
+  (`meta.lang = 'en'`) and, over an unaliased table, to a bare name under `OR`
+  beside a qualified one (`docs.x > 9 OR x > 5`); WASM read every bare name on
+  the joined row, where a later side overwrites an earlier one. After: one
+  rule on both engines (`docs/VELESQL_SPEC.md`, Joined rows): the FROM side's
+  own in the WHERE, nested paths included, and the joined row's flat field in
+  every clause after it, as before.
+  Migration: qualify the joined side's column the WHERE filters on
+  (`WHERE o.total > 40`, `WHERE o.meta.lang = 'en'`).
+
+- **BREAKING (core, every surface): the row scope an observer sets narrows the
+  rows as they are read, never the statement's names** (core, 2026-12-24). The
+  `filter` of an `AllowWithScope` on the FROM collection of a JOIN was AND-ed
+  to the statement's `WHERE`, which holds on joined rows: a `RIGHT` or `FULL
+  JOIN` returned no joined point whose FROM row is out of scope. After: the
+  scope of a JOIN's FROM side narrows its base read, in a statement, an
+  aggregate and an operand of a `UNION`, `INTERSECT` or `EXCEPT`, so every
+  statement answers what it answers over a copy of the collection holding only
+  the rows in scope (a text `MATCH` still scores by the whole collection's term
+  statistics). A scope whose column names a joined collection is refused with
+  `VELES-009`, whatever alias the statement gives it. Migration: under a scope
+  a `RIGHT` or `FULL JOIN` also returns the joined points left without a FROM
+  row; use an `INNER` or a `LEFT JOIN` for the matched ones alone. The scope of
+  the joined collection is its own, and is refused as before.
+
+- **BREAKING (core, every surface): a `LET` beside a JOIN or a compound reads
+  the rows the `ORDER BY` reads** (core, REST, Python, CLI, 2026-12-24). In
+  8.2.0 it was evaluated before: over a JOIN, on the FROM table's rows, so a
+  field of the joined side read `0`, and `LET x = …` lost to a field `x` of
+  that side; over a `UNION`, `INTERSECT` or `EXCEPT`, on the first operand's
+  rows only, so the others held no binding and the `ORDER BY` of the combined
+  rows did not sort by it. After: on the joined rows the WHERE keeps, and on
+  the combined rows; `DISTINCT` compares them without it, as over a table.
+  Migration: over a JOIN, a bare field in a binding is the last side's that
+  holds it, as in the projection, so read a FROM table's field the other sides
+  hold too under a name they do not; and name no binding like a side whose
+  columns the statement projects.
+
+- **BREAKING (core, every surface): a column the table's name qualifies in the
+  WHERE of an `UPDATE` or a `DELETE` is the row's own** (core, REST, Python,
+  CLI, WASM, 2026-12-24). `UPDATE docs SET seen = true WHERE docs.x = 1` read a
+  field `x` nested under one named `docs`, in 8.2.0 too: it wrote the rows
+  that hold one, not those a `SELECT` with that WHERE reads, and `WHERE docs.x
+  IS NULL` wrote every row without one. So did a `DELETE`, which 8.2.0 refused
+  unless it named bare ids. After: such a WHERE selects the rows the `SELECT`
+  reads, on core and WASM, and `DELETE FROM docs WHERE docs.id = 3` or `docs.id
+  IN (…)` removes the points it names as `id = 3` does. A column a `SET`
+  assigns is one name, as before: `SET docs.x = 1` is a syntax error.
+  Migration: a field nested under a key equal to the table's name reads as
+  `docs.docs.x`.
+
+- **BREAKING (core, every surface): two sides of a JOIN under one name are
+  refused** (core, REST, Python, CLI, WASM, 2026-12-24). In `FROM docs JOIN docs
+  ON docs.parent = docs.id`, `FROM docs d JOIN tags d ON …` or a chain that
+  names a side twice, a column that name qualifies was read on one side or the
+  other by the clause that read it, and the joined row carried one side only
+  under it. The run and `EXPLAIN` refuse them with `VELES-010`, on core and
+  WASM, naming the side to alias. On a collection handle a self-join written on
+  the nominal `FROM` name keeps that name, as the `FROM` does. Migration: give
+  one side an alias of its own (`FROM docs JOIN docs AS p ON docs.parent =
+  p.id`).
+
+- **BREAKING (core, every surface): an aliased joined table is named by its
+  alias alone** (core, REST, Python, CLI, WASM, 2026-12-25). The WHERE also
+  read its table's name as that side: `FROM c JOIN d AS o ON c.k = o.id WHERE
+  d.x = 3` filtered `o`. The name is now a path of the FROM side's payload,
+  under every type of JOIN. An `ON` may still name the table, unless an earlier
+  side goes by that name: `FROM c JOIN c AS o ON c.id = c.k` ran as `ON o.id =
+  c.k`, taking one of the two columns of the FROM side for the joined one's,
+  and is refused with `VELES-010`. Migration: qualify with the alias (`o.x`).
+
+- **BREAKING (core, Rust): a collection handle's `execute_aggregate` reads its
+  own rows alone, and no handle runs a JOIN** (core, 2026-12-23).
+  `execute_aggregate` on a `VectorCollection` or an `AnyCollection` dropped a
+  `JOIN` and left a scalar subquery unresolved: `SELECT COUNT(*) FROM docs
+  JOIN other ON docs.id = other.id` counted the rows of `docs`, and `WHERE x <
+  (SELECT MIN(x) FROM other)` counted none. It refuses both with `VELES-010`,
+  as `execute_query` does. And `execute_query` returned the collection's own
+  rows for a JOIN of the collection to itself, which joined nothing: both
+  refuse it. Migration: run such a statement through
+  `Database::execute_statement`, `execute_query` or `execute_aggregate`. The
+  Python, mobile and WASM handles run a self-join through the database, and
+  are unchanged.
+
+- **BREAKING (core, Rust): a collection's own query API refuses a statement
+  that is neither a SELECT nor a MATCH** (core, 2026-12-25). Given a parsed
+  `DELETE FROM docs WHERE id = 1`, `VectorCollection::execute_query` answered
+  the rows of the collection and deleted nothing; an `UPDATE`, a `SELECT
+  EDGES`, a `DESCRIBE` or an `EXPLAIN` answered the same rows, on every
+  collection type. After: `VELES-010`. `explain_analyze_query` on a collection
+  counted those rows too, and those of a JOIN, a scalar subquery or an
+  aggregation it did not run: it refuses what `execute_query` refuses, and
+  analyzes the read an `EXPLAIN` carries. And a `Query` built by hand that
+  holds two statements is refused by every entry point: one of them ran without
+  its checks. A SELECT beside a MATCH runs on none: `execute_aggregate` refuses
+  what is no SELECT. Migration: run such a statement through
+  `Database::execute_statement`, `Database::execute_query` or
+  `Database::explain_analyze_query`.
+
+- **BREAKING (core, every surface): `similarity()` of a joined side's own
+  vector is refused** (core, REST, Python, CLI, WASM, 2026-12-23). A joined
+  row carries that side's payload, not its vector, so `SELECT * FROM docs d
+  JOIN tags t ON d.id = t.id WHERE similarity(t.vector, $v) > 0.5` answered
+  no row and `ORDER BY similarity(t.vector, $v)` sorted by nothing. Both are
+  refused with `VELES-010`, by the run and by `EXPLAIN`. A payload field
+  named `vector` on a joined side is refused too, as `similarity(vector, …)`
+  is the point's own on a table. Migration: make `tags` the FROM side, or
+  compare a vector it stores in its payload under another name
+  (`similarity(t.embedding, $v)`), which runs as before.
+
+- **BREAKING (core, every surface): in a `MATCH` statement, a text `MATCH` or
+  a `similarity()` threshold whose qualifier names no node is refused** (core,
+  REST, Python, CLI, WASM, 2026-12-23). In 8.2.0 `MATCH (d:Doc) WHERE
+  similarity(zz.vector, $v) > 0.5 RETURN d` compared the vector of the row's
+  last node, as if the qualifier were not there, a relationship's alias
+  included; `zz.title MATCH 'java'` answered no row, and `meta.title MATCH
+  'java'` searched the field nested under `meta`, where a text `MATCH` now
+  reads the index. After: both are refused with
+  `VELES-010`, by the run and by `EXPLAIN`, naming the nodes the pattern
+  binds. Every other predicate reads such a name as the payload path it
+  spells, as before (`meta.lang = 'en'`), so one that is a typo still
+  answers no row. Migration: qualify the column by a node's alias
+  (`d.meta.title MATCH 'java'`), or drop the qualifier for the last node.
+
+- **BREAKING (core, REST, CLI, Python): a `GROUP BY` without an aggregate
+  function answers one row per group** (core, 2026-12-23). In 8.2.0
+  `SELECT cat FROM docs GROUP BY cat`, over a table or a JOIN, with or
+  without a window function, returned one row per point, the grouping
+  ignored, and `execute_aggregate` refused it. After: it is grouped as in
+  SQL and as the browser engine did, its `HAVING`, window functions, ORDER BY
+  and LIMIT applied to the groups; it is an aggregation, which core answers
+  through `Database::execute_statement` or `Database::execute_aggregate` and
+  Python through a collection's `query`. Called for window functions with
+  neither an aggregate nor a `GROUP BY`, `execute_aggregate` answered one
+  object that held no row's values (`{}`); it now refuses them.
+  Migration: drop the `GROUP BY` for one row per point; run a windowed
+  `SELECT` through `execute_query`.
+
+- **BREAKING (core, every surface): a JOIN answers the same rows whether or
+  not an index, or the ids, let it read fewer points** (core, 2026-12-24). An
+  INNER or LEFT join on `id`, or on a column with a secondary index, was
+  matched and merged by code of its own. In 8.2.0:
+  - a later join of a chain read its key on the wrong side:
+    `docs d JOIN other o ON d.j = o.j JOIN third t ON d.k = t.k`, with an
+    index on `third.k`, paired `third` by `other`'s `k` when it has one;
+  - a LEFT join dropped the row whose only match by the index had expired;
+  - a LEFT row without a match had no joined column, so a bare name both
+    sides have kept the FROM side's value, where a join on another column
+    returned every joined column as `NULL`;
+  - an index named like a path (`meta.k`) answered no row for a join on that
+    nested field.
+
+  After: the ids and the index only choose which points are read, and
+  `velesql::hash_join` joins them, so the pairs are those the `ON` names, the
+  row is kept, and its joined columns are `NULL`, flat and under the alias.
+  Migration: read a FROM column of a LEFT JOIN by its qualified name
+  (`d.x`) where the joined side has one of that name.
+
+- **BREAKING (WASM): a row's matches in a JOIN come by ascending point id**
+  (core, WASM, 2026-12-24). In 8.2.0 the browser returned them in the order
+  the joined points were inserted; core returned them by ascending id, and
+  still does, as well as the points a RIGHT or FULL JOIN adds without a match.
+  After: one order on both engines, decided where they are joined
+  (`velesql::JoinSide`), so a `LIMIT` without an ORDER BY keeps the same
+  matches. Migration: add an ORDER BY where another order is wanted.
+
+- **BREAKING (core, REST, CLI, Rust): `LIMIT` and `OFFSET` bound the one row
+  of an aggregate without a `GROUP BY`** (core, 2026-12-24). In 8.2.0
+  `SELECT COUNT(*) FROM docs LIMIT 0`, and the same with `OFFSET 1`, still
+  answered the row, over a table or a JOIN, where a `GROUP BY` and the browser
+  engine answered none; a scalar subquery cut that way
+  (`(SELECT MIN(price) FROM docs LIMIT 0)`) read the value. After: no row, on
+  every engine — `Database::execute_aggregate` and REST's `result` are an
+  empty array instead of an object, and the subquery is `NULL`. One function
+  orders and pages an aggregate's rows for core and WASM
+  (`SelectStatement::window_groups`, additive). Migration: drop the `LIMIT 0`
+  or the `OFFSET` where the value is wanted.
+
+- **BREAKING (Python): `Collection.explain` and `GraphCollection.explain`
+  return `Database.explain`'s plan, and take `params`** (python,
+  2026-12-18). The handle built its own plan dict from the AST
+  (`build_explain_dict`) with four keys, on statistics it recomputed by
+  walking the column store on every call, and `GraphCollection.explain`
+  asked no read gate; so it could answer differently from
+  `Database.explain` for the same read. It was so in 8.2.0. After: the
+  statement is scoped to the handle (core's `Database::scope_handle_read`)
+  and planned by core's `Database::explain_query_with_params`, the method
+  behind `Database.explain`, so both return the same dict for the same
+  retargeted statement, through the same read gate and plan cache. Key
+  mapping: `tree`, `estimated_cost_ms`, `filter_strategy` and `index_used`
+  are unchanged; `cache_hit` and `plan_reuse_count` are new. The
+  statistics are the collection's stored ones (from `ANALYZE`), as
+  `Database.explain` uses, no longer a fresh walk per call. `explain(sql,
+  params=None)` takes the parameters `Database.explain` takes; a plan binds
+  none. A read of another collection, a write, `DESCRIBE` and `SHOW` are
+  refused as before. Migration: a caller that compared the dict's keys
+  with a fixed set of four adds the two cache keys; a caller of
+  `GraphCollection.explain` under an observer that denies the read now gets
+  the refusal `Database.explain` gives.
+
+- **BREAKING (core, Python, mobile, WASM, REST): a collection handle reads
+  its own collection only, and `read_collections()` says which collections
+  a statement reads** (core, Python, mobile, WASM, server, 2026-12-18). A
+  handle's read retargeted every `UNION` / `INTERSECT` / `EXCEPT` operand to
+  the handle's collection, so
+  `docs.query("SELECT * FROM docs UNION SELECT * FROM other")` read `docs`
+  twice and no row of `other` appeared, silently; a `JOIN`, a scalar
+  subquery, a MATCH `@collection`, `DESCRIBE COLLECTION other` or
+  `SHOW COLLECTIONS` read another collection through a handle scoped to
+  one; core's `VectorCollection` / `GraphCollection` / `MetadataCollection`
+  / `AnyCollection` `execute_query` and `execute_query_str` ran such a
+  statement on their own rows; and REST `POST /collections/{name}/match`
+  (TypeScript `matchQuery` over REST) read a MATCH `@other`. After: core's
+  `velesql::scope_to_collection` (additive) is the one owner, applied by
+  `read_on_collection`, `Database::execute_handle_read` and the new
+  `Database::scope_handle_read` (additive), by the core collection APIs and
+  by the `/match` route. It refuses with `VELES-010`, naming the collection
+  and the database entry point to run it through, a statement reading
+  another collection — a `JOIN`, a subquery, a compound operand, a MATCH
+  `@collection`, a `DESCRIBE` — and `SHOW COLLECTIONS`; a handle's
+  `DESCRIBE` of its own collection runs. An operand, a self-join or a
+  subquery written with the handle's own name or its `FROM`'s is retargeted
+  as before; a `FROM` naming another collection that exists is refused
+  (a placeholder name no collection has stays usable), once the read gate
+  has allowed the read of that name: a caller it denies gets the denial
+  (`VELES-037`) whether the collection exists or not. The core
+  collection APIs also refuse an aggregation (pointing to
+  `Database::execute_aggregate`) and any subquery, which only the database
+  resolves; agent memory's `query_velesql` runs through them. Python
+  `Collection.query` / `explain` / `explain_analyze` / `match_query`, the
+  graph collection's, and mobile `query` all apply it; Python `explain`
+  also refuses a write, as `query` does, and answers `DESCRIBE` / `SHOW`
+  with "nothing to plan" (core's `velesql::ensure_plannable`, additive). The walk is one
+  function, `Query::read_collections()` (additive): the `FROM`, each `JOIN`,
+  every subquery in any clause, every compound operand, every MATCH
+  `@collection`, the collection of `SELECT EDGES`, the target of a
+  `DESCRIBE`, what an `EXPLAIN` carries — exposed as
+  `ParsedStatement.read_collections()` in Python and
+  `ParsedQuery.readCollections` in WASM; the read gate and the subquery
+  resolver walk the same sites. `Query::is_dml_write()` (additive) is a
+  DML statement that writes: Python `ParsedStatement.is_dml()` and WASM
+  `isDml` now read it, so they are false for `SELECT EDGES`, a read, which
+  Python `ParsedStatement.is_select_edges()` and WASM `isSelectEdges`
+  (additive, core's `Query::is_select_edges_query`) find. Migration: run a
+  statement that reads several collections, `SHOW COLLECTIONS`, an
+  aggregation or a subquery through `Database.execute_query` /
+  `execute_statement` / `VelesDatabase.executeQuery`, or REST `/query`;
+  test `is_dml() or is_select_edges()` where `SELECT EDGES` was counted as
+  DML.
+
+- **BREAKING (core, mobile): `Database::execute_query` refuses an
+  aggregation** (core, mobile, 2026-12-17). It answered `SELECT COUNT(*)
+  FROM docs` with the rows the count counts — ten rows, no count — since
+  only `execute_statement` and `execute_aggregate` route an aggregation to
+  the aggregate engine. After: it fails with `VELES-010` naming
+  `Database::execute_statement` (a malformed aggregation keeps its own
+  code, a compound's `V019` among them), and mobile's database-level
+  `VelesDatabase.executeQuery` routes through `execute_statement` as its
+  collection-level `query` does, so an aggregation returns one row per
+  group holding the aggregate's object. Migration: call
+  `execute_statement` (or `execute_aggregate`) for an aggregation.
+
+- **BREAKING (VelesQL): a `NEAR` beside a text or graph `MATCH` runs with
+  its `WITH` search options** (core, 2026-12-14). `WITH (mode, quality,
+  ef_search, rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on
+  `vector NEAR $v AND MATCH (d:Doc)`, and ignored: the hybrid's dense
+  branch and the graph-anchored search read the index at the collection's
+  configured quality, and a filtered `NEAR` dropped `rerank`. After: every
+  dense stream reads the index through one `IndexRead` built from the
+  statement's options — alone, filtered, the hybrid's dense branch
+  (filtered or not, under any `USING FUSION`) and the anchored bitmap
+  search — so `mode = 'perfect'` over `limits.max_perfect_mode_vectors` is
+  refused there as on a `NEAR` alone, and `rerank` reranks or not as it
+  says. An exact plan the executor picks for a `NEAR` (a selective
+  filter's scan, a small anchor set, an ordered scan) reads them too: it
+  ranks every admitted row exactly, which meets any quality, and refuses a
+  `perfect` over the cap the same way. A test runs every `SELECT` shape
+  past the validator and checks that the executor reads the options
+  exactly where `velesql::reads_with_option` accepts them.
+  Breaking for a statement that ran before: `mode = 'perfect'` (or
+  `quality`) over `limits.max_perfect_mode_vectors` is now refused (a
+  capacity `GuardRail` error) beside a text `MATCH`, on the graph-anchored
+  search, on a small anchor set scored exactly and on the GraphFirst scan
+  the planner picks for a selective filter — each ran at the configured
+  quality and answered — and `rerank` now applies on the filtered and
+  bitmap reads, so their scores, and the order of rows near a tie, can
+  change. Migration: give an `ef_search` beside `perfect` (it wins over the
+  mode: the search walks the graph at that ef, and its `rerank` runs), ask
+  for a lower mode, or raise `limits.max_perfect_mode_vectors`; leave
+  `rerank` unset to keep the engine's choice.
+
+- **BREAKING (Tauri): the `query` command returns an aggregation one row
+  per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
+  its own aggregation test and shape: a `GROUP BY` answered one row whose
+  `columnData` held an array of every group, where the Python and mobile
+  bindings return one row per group. After: the command runs core's
+  routing, `Database::execute_statement` (additive), and returns an
+  aggregation as every binding does (`HandleRead::into_rows`): one row per
+  group of a `GROUP BY`, else one row, each with its object in
+  `columnData` (`nodeId` `"0"`, `fusedScore` `0`). `columnData` is an
+  object or `null`, never an array. The routing test is core's
+  `Query::is_aggregation` (additive), which REST `/query` and `/aggregate`,
+  the CLI, the Python bindings and WASM's `isAggregation` now read in place
+  of five copies of the predicate (a MATCH is never one, whatever its
+  `RETURN`). Migration from 8.2.0: read `results.map(r => r.columnData)`
+  where you read `results[0].columnData` for a `GROUP BY`; an ungrouped
+  aggregate is unchanged.
+
+- **BREAKING (core, WASM, every binding): `rerank` beside `mode = 'perfect'`
+  is refused** (core, 2026-12-14). `mode = 'perfect'` (or `quality`) scores
+  every vector exactly, yet an explicit `rerank = true` or `rerank = false`
+  beside it turned that exhaustive scan into an HNSW walk on the unfiltered
+  and post-filtered paths, and changed nothing on the bitmap paths: one
+  statement, two searches, by plan. After: the `WITH` reader
+  (`velesql::reads_with_option`, the validator's one rule) does not read
+  `rerank` beside a search that runs `perfect`, so the statement fails with
+  `V022` naming `rerank`, in core and in the WASM executor alike. "Runs
+  `perfect`" is the executor's own resolution, one function for both
+  (`quality_that_runs`): an `ef_search` wins over the mode, so `mode =
+  'perfect', ef_search = 64, rerank = true` walks the graph at ef 64 with its
+  rerank, and runs. The CLI REPL asks
+  the same reader before it adds a session option: a session `rerank` is not
+  added to a statement whose search runs `perfect` (its own mode or the
+  session's, with no `ef_search`), and a
+  session `\set mode perfect` is not added to a statement that writes its
+  own `rerank`, so a session setting still never turns a valid statement
+  into a refused one. Migration from 8.2.0: drop `rerank` from a statement
+  that asks for `mode = 'perfect'`; the exhaustive scan is exact without it.
+
+- **BREAKING (VelesQL): a `SELECT` ranks by one `vector NEAR`; a second
+  `NEAR`, or a `NEAR` under `NOT`, is refused (`V023`)** (core, WASM,
+  2026-12-14). `WHERE vector NEAR $a AND vector NEAR $b` ranked by `$a` and
+  read the second `NEAR` as TRUE; under `USING FUSION` core still answered
+  for `$a` alone while the WASM executor fused the two. `WHERE NOT (vector
+  NEAR $v)` returned no row in core and every row in WASM. After: both are
+  refused at validation with the new code `V023` (`UnrankableNear`), before
+  any row is read, on both executors — the refusal is the `NEAR`'s, with or
+  without a `USING FUSION` clause. Two `NEAR` joined by `OR` keep `V001`;
+  its hint said "use AND" and now names the fused form. `EXPLAIN
+  <statement>` validates the statement it carries, so it no longer shows a
+  plan for a statement that is refused when run (any validation code, not
+  only `V023`). The WASM executor no longer fuses a single `NEAR` with a
+  made-up metadata branch: the one `USING FUSION` that reaches it beside a
+  `NEAR` without a `SPARSE_NEAR` needs a text `MATCH`, and is refused by
+  name. Migration from 8.2.0: to search with several query vectors write
+  one predicate, `vector NEAR_FUSED [$a, $b]`; replace
+  `NOT (vector NEAR $v)` by the condition meant — a negated metadata
+  predicate beside the `NEAR`, or `NOT similarity(vector, $v) > t` to keep
+  the rows under a score.
+
+- **BREAKING (CLI REPL): `\set timeout_ms` and `\set rerank` reach the
+  query, and `\set <unknown key>` is refused** (cli, 2026-12-14). The REPL
+  stored `timeout_ms` and `rerank`, printed them in `\show` and noted that
+  nothing applied them; any other key was stored too (`\set not_an_option 512`
+  printed `not_an_option = 512` and changed nothing), and the session's `mode`
+  was added to the first `SELECT` of a statement only, whatever it was.
+  After: each setting the session holds is added as a `WITH` option to
+  every `SELECT` of the statement that reads it and names none of its own
+  — each operand of a `UNION` / `INTERSECT` / `EXCEPT` included —
+  `timeout_ms` to a `SELECT` that returns rows (or aggregates over a
+  `JOIN`), the search quality (`ef_search`, else `mode`) and `rerank` to a
+  `SELECT` that returns rows from an HNSW search (a `NEAR`, beside a text
+  or graph `MATCH` included, or a `similarity(vector, $v) > t` the index
+  bounds), as core's `velesql::reads_with_option` answers, so
+  a session setting never turns a
+  valid statement into one refused with `V022`. A session that set no
+  `timeout_ms` or `rerank` adds none: `\show` prints
+  `unset (the collection's limit)` and `unset (the engine decides)` where
+  it printed `30000` and `true`. `\set` and `\reset` refuse a key that
+  names no setting, naming the settings. A MATCH takes no `WITH` and is
+  left as written. Migration from 8.2.0: remove `\set` lines for keys other
+  than `mode`, `ef_search`, `timeout_ms` (or `timeout`), `rerank` and
+  `max_results` from REPL scripts — they exit with an error now; a script
+  that set `timeout_ms` or `rerank` for display only now changes how its
+  queries run.
+
+- **BREAKING (VelesQL): a `WITH` option is read by its statement or
+  refused (`V022`)** (core, WASM, 2026-12-14). `WITH` took any
+  `key = value`: an unknown key (`not_an_option = 512`), `quantization` and
+  `oversampling` (documented, read by no query), and a real option on a
+  statement that does not read it (`max_groups` without a `GROUP BY`,
+  `ef_search` on a `SELECT` with no vector search, `mode` on a
+  `NEAR_FUSED`, `timeout_ms` on an aggregation over one collection) were
+  accepted and changed nothing; `rerank = 1` and `timeout_ms = 'soon'` were
+  read as absent, `max_groups = 0` as 1. After: validation refuses each
+  with `V022` (`InvalidWithOption`), naming the option and what reads it,
+  before any row is read. The accepted options are `timeout_ms` (a `SELECT`
+  that returns rows, or an aggregation over a `JOIN`), `mode` / `quality` /
+  `ef_search` / `rerank` (a `SELECT` that returns rows from an HNSW search:
+  a `NEAR` — alone, or beside metadata conditions, a text `MATCH` or a graph
+  `MATCH` — or, with no `NEAR`, a `similarity(vector, $v) > t` or `>= t`,
+  which the index bounds) and `max_groups` / `group_limit`
+  (a `GROUP BY`); core's `velesql::reads_with_option` (additive) answers for
+  one statement. Also: `max_groups` is honoured on a vector `GROUP BY`
+  (`NEAR` + `GROUP BY`), which dropped it, and its key is read in any
+  letter case like every other option (`MAX_GROUPS = 5` applied the
+  default); the `mode` and `ef_search` value rules (`V013`, `V014`) are
+  compiled into every build, so the WASM executor no longer runs
+  `WITH (mode = 'warp')`. WASM accepts the recall hints where core reads
+  them (its exact scan meets them) and refuses `timeout_ms` by name, having
+  no clock to keep it. Migration from 8.2.0: remove `quantization`,
+  `oversampling` and any other key from `WITH`; remove `mode`, `ef_search`
+  and `rerank` from statements that run no vector search, from aggregations,
+  from `SPARSE_NEAR`, `NEAR_FUSED` and `NEAR` + `SPARSE_NEAR` statements
+  (they run at the configured quality, as before) and from the `similarity()`
+  shapes the exact scan runs — under `NOT`, under `OR` beside a condition,
+  on a named vector or bounded with `<` / `<=` / `=` with no `NEAR`, and an
+  `ORDER BY similarity()` with no such search — which `WHERE similarity()`
+  accepted and `ORDER BY similarity()` refused (the executor's route,
+  `velesql::needs_exact_similarity_scan`, is the reader's); remove
+  `timeout_ms` from an aggregation over one collection (it never applied)
+  and from any statement
+  sent to the WASM executor; a `max_groups` on a `NEAR` + `GROUP BY` now
+  fails the query past its budget (`Too many groups`).
+
+- **BREAKING (mobile, Python): a collection handle's `query` is one core
+  rule — read-only, scoped to its collection at every level, an aggregation
+  returned as one** (core, mobile, Python, Tauri, 2026-12-14). Mobile
+  `VelesCollection.query` parsed the statement and ran it as written:
+  `docs.query("DROP COLLECTION other")` dropped `other`, and
+  `docs.query("SELECT * FROM other")` read `other`. Python had the gate and
+  a private rewrite of the top-level `FROM`, which left a qualified column
+  matching nothing (`FROM other WHERE other.price > 0` returned `[]`), a
+  subquery or self-join on the same name reading the other collection or
+  failing, and `SELECT EDGES FROM kg2` and the statement under an `EXPLAIN`
+  read as written. After: core owns `velesql::ensure_read_only`,
+  `velesql::read_on_collection` and `Database::execute_handle_read`
+  (additive), and Python, mobile and Tauri's `read_query` gate call them;
+  Python's private rewrite is removed. Retargeted to the handle's
+  collection: a top-level `FROM` naming no other collection and every
+  `UNION` / `INTERSECT` / `EXCEPT` operand's (the written name stays usable
+  as an alias, so `other.price` still resolves), a `JOIN` or scalar
+  subquery on that same written name, `SELECT EDGES`, a `MATCH` (whatever a
+  `_collection` parameter says) and the statement an `EXPLAIN` carries. A
+  statement reading another collection is refused (the entry above). An
+  aggregation through a handle is routed as one: Python `collection.query`
+  returns its dicts (unchanged), and mobile `query` returns one row per
+  group — one without `GROUP BY` — instead of the rows the aggregate read
+  (its `payload` is the aggregate's JSON object, id `0`, score `0`); Python
+  `query_ids` refuses an aggregation (`ValueError`), which has no point
+  ids, and names `query`. Migration from 8.2.0: on mobile, run DDL and DML
+  through `VelesDatabase.executeQuery`, and name the collection you mean to
+  read through its own handle; in Python, a `collection.query` that relied
+  on a subquery, a self-join, `SELECT EDGES` or `EXPLAIN` reaching another
+  collection through the handle addresses that collection's handle, or
+  `Database.execute_query`; call `query` for an aggregation's rows.
+
+- **BREAKING (VelesQL): a `vector NEAR` in a MATCH `WHERE` ranks the rows,
+  and every other vector predicate there is refused (`V021`)** (core, WASM,
+  2026-12-14). A MATCH `WHERE` read each `vector NEAR`, `NEAR_FUSED`,
+  `SPARSE_NEAR` and graph `MATCH (...)` predicate as TRUE: `MATCH (d:Doc)
+  WHERE vector NEAR $q RETURN d LIMIT 5` returned five nodes in scan order,
+  whatever `$q` — on every surface, since the guide's Quick Start used it.
+  After: one `vector NEAR`, AND-ed with the rest of the `WHERE`, over a
+  pattern of one node, scores every node the pattern matches by its own
+  vector and returns them best first, each row carrying the score (a RETURN
+  `ORDER BY` overrides the order, `LIMIT` applies last), with the same ids
+  and scores on the core and WASM executors (`match_near_cases`). Every
+  other shape is refused at validation with the new code `V021`
+  (`UnsupportedMatchPredicate`) before any row is read: a `NEAR` under `OR`
+  / `NOT`, a second `NEAR`, a `NEAR` beside `similarity()`, a `NEAR` over a
+  pattern with a relationship, `NEAR_FUSED`, `SPARSE_NEAR` and a graph
+  `MATCH (...)` predicate. A text predicate (`d.title MATCH 'alpha'`) is not
+  refused. A request vector (REST `/match`'s `vector`, `match_query(...,
+  vector=)`) beside a `NEAR` is refused too: each would rank the rows.
+  Migration from 8.2.0: a MATCH that relied on the predicate being ignored
+  drops it; on a pattern with a relationship, write `similarity(alias.field,
+  $q) > threshold` to filter and `ORDER BY similarity()` to rank. The ranking
+  is a scan, not an index lookup: every node the pattern matches is scored,
+  so the statement is bounded by the `max_cardinality` guard-rail and fails
+  with `VELES-027` (`Cardinality exceeded`) past it instead of returning the
+  unranked rows it used to — narrow the pattern, or use `SELECT ... WHERE
+  vector NEAR $q`, which the index serves (the index-served MATCH path is
+  registered in `docs/TECH_DEBT_REGISTRY.md`). The WASM executor also stops
+  collapsing a one-node pattern with an unnamed node into one row: `MATCH
+  (:Doc) RETURN *` has a row per `Doc`, as in core.
+
+- **BREAKING (VelesQL): a scalar subquery in a graph clause is refused
+  (`V010`)** (core, 2026-12-18). The database resolves the scalar subqueries
+  of a `SELECT` and of a write before the statement runs; one in a graph
+  clause — a MATCH `WHERE` or node property, a graph `MATCH (...)` predicate,
+  `SELECT EDGES`' `WHERE` — reached the graph engine unresolved, which
+  compared it with nothing: `MATCH (a) WHERE a.x = (SELECT MAX(x) FROM c)`
+  returned no row and `!=` returned every row, without reading `c` or asking
+  the read gate for it, while `Query::read_collections()` listed `c`. After:
+  the statement is refused at validation (`SubqueryNotExecutable`), naming
+  the collection the subquery reads, before any row is read — on
+  `Database::execute_query`, a handle's `query` / `match_query` and REST
+  `/match` alike. Migration from 8.2.0: run the subquery as its own `SELECT`
+  and pass its value as a parameter (`WHERE a.x = $max`).
+
+- **BREAKING (Python): the three `GraphStore` traversals take one calling
+  form** (python, 2026-12-14). `traverse_bfs` and `traverse_dfs` were
+  keyword-only (`source=`, `max_depth=`, …) while `traverse_bfs_streaming`
+  took `(start_node, config)`, and the guide called all three with a
+  `StreamingConfig`: `store.traverse_dfs(100, config)` raised `TypeError`.
+  After: each is `(source, config=None, *, max_depth=None, limit=None,
+  relationship_types=None, timeout_ms=None)` (`traverse_bfs` keeps
+  `direction=`) — a `StreamingConfig`, or the keyword options, an option
+  left out taking `StreamingConfig`'s default (the values the keyword form
+  already used); a config and keyword options together raise `TypeError`
+  rather than drop one. Migration from 8.2.0: the first parameter of
+  `traverse_bfs_streaming` is named `source`, so a call that passed it by
+  keyword — `traverse_bfs_streaming(start_node=1, config=cfg)` — becomes
+  `traverse_bfs_streaming(source=1, config=cfg)` or passes it positionally.
+  Every other call form of 8.2.0 keeps working.
+
+- **BREAKING (Python): `VelesQL.parse` and `VelesQL.is_valid` are the
+  engine's parser** (python, 2026-12-14). The facade rewrote a query with
+  three regular expressions before parsing it — a bare `USING FUSION rrf`
+  into the parenthesised form, `FROM t a` into `FROM t AS a` — so
+  `VelesQL.is_valid` answered `True` for a statement `execute_query`, the
+  REST server and every other binding refuse as a syntax error. After: both
+  methods hand the text to the engine's parser unchanged (which reads a
+  bare alias itself). Migration from 8.2.0: write the fusion clause as the
+  grammar has it, `USING FUSION (strategy = 'rrf')`; a bare strategy name
+  after `USING FUSION` is a syntax error, as it is everywhere else.
+
+- **BREAKING (`velesdb-migrate`): a run flag is read by the command it is
+  given to, or refused** (migrate, 2026-12-14). `--dry-run`, `--verbose` and
+  `--batch-size` were root-only options: `velesdb-migrate run --config
+  migration.yaml --dry-run` — the command `detect` itself prints as its next
+  step — was a parse error, and the docs carried the workaround. They are
+  now read on either side of the subcommand. The same flags were also
+  accepted and ignored: `velesdb-migrate --dry-run init --source qdrant`
+  wrote its file, and `velesdb-migrate --dry-run wizard` ran a real
+  migration with the wizard's fixed batch size. After: `run`, `wizard` and
+  the bare `--config` form honour `--dry-run` and `--batch-size` (one
+  `RunOverrides::apply`, used by both); `validate`, `schema`, `init` and
+  `detect` run no migration and refuse either flag with an error that names
+  the command. A root `--config` given beside a subcommand (`velesdb-migrate
+  --config a.yaml validate --config b.yaml`) was ignored the same way and is
+  refused the same way: it belongs to the form without a subcommand.
+  `--batch-size 0` is refused when the command line is parsed, on every form
+  that reads it (`run` refused it only once its file loaded, the wizard
+  never), and the wizard validates the configuration it builds as `run`
+  validates the one it loads. Migration from 8.2.0: drop `--dry-run` /
+  `--batch-size` from a `validate`, `schema`, `init` or `detect` invocation,
+  where they never did anything, and move a root `--config` after the
+  subcommand's name. Library: `Transformer::quantize_sq8` and
+  `Transformer::quantize_binary` are removed — a second, private quantizer
+  no command, flag or pipeline step called, whose bytes were not the ones
+  `velesdb-core` stores; a caller that wants quantized storage sets
+  `destination.storage_mode` and lets the engine quantize.
+
+- **BREAKING (`velesdb-migrate`): `Transformer::normalize_vector` is
+  removed** (migrate, 2026-12-14). Like the quantizers above, it was a
+  public helper no command, flag or pipeline step called: a migration never
+  rescaled a vector through it, and the engine normalises where the metric
+  needs it (cosine). Migration from 8.2.0: a library caller that wants unit
+  vectors divides each component by the vector's Euclidean norm before
+  handing the point on; `velesdb-migrate` itself behaves exactly as before.
+
+- **Deprecated (core): `WithClause::get_quantization` and
+  `WithClause::get_oversampling`** (core, 2026-12-14). The validator refuses
+  `quantization` and `oversampling` in `WITH` (`V022`), so neither accessor
+  returns a value on a statement that runs. Both stay for 8.2.0
+  compatibility; quantization is a property of the collection, set at
+  `CREATE COLLECTION`.
+
+- **BREAKING (core, WASM, every binding): the join kinds VelesQL does not
+  have are not bare aliases** (core, 2026-12-14). `SELECT * FROM a CROSS
+  JOIN b ON a.id = b.id` parsed as `FROM a AS cross JOIN b`: an inner join
+  under a table alias named `cross`, where the statement asked for a join
+  kind VelesQL does not have. `ANTI JOIN` read the same way and returned the
+  rows an anti join excludes; so did `NATURAL`, `LATERAL`, `SEMI` and `ASOF`.
+  After: the six words are reserved where a bare alias is read, in FROM and
+  in JOIN, so each of these statements is a parse error at the keyword.
+  Migration from 8.2.0: only the bare form changed. An alias really named
+  `cross`, `natural`, `lateral`, `semi`, `anti` or `asof` written after `AS`
+  (`FROM a AS cross`) parses as before; written bare, it takes `AS` or
+  quotes (`` FROM a `anti` ``).
+
 - **BREAKING (core, VelesQL, REST server, mobile, WASM): a `SparseVector` is
   checked wherever it enters: when it is deserialized, stored or searched
   with** (core, VelesQL, REST server, mobile, WASM, 2026-12-22).
@@ -1221,9 +2009,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `t`, which the join overwrote, and read nothing either. After: the FROM
   side goes by its alias, or its table's name when it has none
   (`velesql::base_side`), and every WHERE column that name qualifies is the
-  base row's column (`velesql::resolve_base_qualifiers`), in a SELECT and an
-  aggregate, with or without a JOIN, in core and the WASM executor — the one
-  resolver the JOIN text-`MATCH` qualifier rule uses. A qualifier naming no
+  base row's column, in a SELECT and an aggregate, with or without a JOIN, in
+  core and the WASM executor; the other clauses follow (the entry "the FROM
+  side's qualifier names the row's own column"). A qualifier naming no
   side is still the payload path it spells (`meta.lang`), and still refused
   in a JOIN's text `MATCH`. Migration: a payload field nested under a key
   equal to the FROM side's name reads as `name.key.field`.
@@ -1282,7 +2070,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `execute_aggregate`): a second AND-required `MATCH` where one would rank,
   an AND-required `MATCH` beside `SPARSE_NEAR`, `NEAR_FUSED`, or a `NEAR`
   with a `similarity()` threshold, a `MATCH` on a MATCH statement's
-  relationship alias, and a `SPARSE_NEAR` under `NOT`, which ran without its
+  relationship alias or on a node annotated with an `@collection`, and a `SPARSE_NEAR` under `NOT`, which ran without its
   negation. Migration: expect BM25 hits (case-folded words) where a graph
   post-filter, an aggregate, a JOIN or a MATCH statement matched substrings
   — use `CONTAINS_TEXT` for a substring test; qualify a JOIN's `MATCH` by a
@@ -2172,7 +2960,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pushed predicate filtered every join side. WASM projected, ordered and
   windowed nothing (rows were the raw joined object, id 0, unlimited). Now,
   in both engines (`velesql::scope_base` / `merge_side`):
-  - each side reads flat and under its alias, with its `id`;
+  - each side reads flat and under its alias, with its `id`. A side's
+    name names that side alone (core, WASM, 2026-12-24): a field of another
+    side that bears it (`docs.b` beside `JOIN orders b`) reads under its own
+    side, where 8.2.0's flat row held it under `b`;
   - WHERE filters the joined rows, then DISTINCT, ORDER BY, OFFSET and LIMIT
     (10 by default) apply to them, and GROUP BY / aggregates group them; the
     base rows are filtered before the join only by the predicates on the base
@@ -2323,6 +3114,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports pass `--continue-on-error` to restore the old shape, now with an
   explicit error summary instead of silence.
 
+- **Python, CLI, TypeScript: an unset traversal depth or limit is core's
+  default** (python, cli, core, TypeScript SDK, 2026-12-14).
+  `DEFAULT_MAX_DEPTH` (3) and `DEFAULT_TRAVERSAL_LIMIT` (100) were copied as literals into the
+  Python `traverse` configuration, the Python `StreamingConfig` signature,
+  the Python facade's `bfs` / `dfs`, the CLI's `.graph traverse` and
+  `graph traverse` flags, the TypeScript SDK's traverse requests and the
+  query planner's cost estimate, so a change of core's default would have
+  left those surfaces on the old one. Each now reads
+  `TraversalConfig::default()` (or the constants), or leaves the bound
+  unset for the engine to apply: the facade's `bfs(start)` passes `None`,
+  and the TypeScript SDK omits `max_depth` / `limit` it was not given,
+  which the server fills with core's defaults.
+  `tests/traversal_defaults_guard.rs` reads the Rust, Python and
+  TypeScript sources under `crates/` and `sdks/` and fails on a literal
+  default reintroduced beside a `max_depth` — a fallback, a parameter
+  default or a clap flag default. `StreamingConfig(max_depth=None)` is
+  accepted and means core's default; every call of 8.2.0 behaves as before.
+  The Python stubs (`__init__.pyi`) declare the graph collection's
+  traversal `max_depth` / `limit` as `None`, as the binding's signature
+  does, and the docstrings quote each default by core's name and value; the
+  guard reads an `Optional[int]` default too.
+
+- **CLI: `.help` lists the session settings from the settings table**
+  (cli, 2026-12-17). The `\set` settings `.help` printed were written out
+  beside the table every other command reads (`session.rs`'s `SETTINGS`),
+  so the two could drift; `.help` now prints each settable row with its
+  own description, and `ef_search`'s says it wins over `mode` and states
+  the range read from core's `MIN_EF_SEARCH` / `MAX_EF_SEARCH`.
+
 - **CI: a scheduled run no longer re-tests a commit that already passed**
   (CI, 2026-12-17). `perf-gate-e2e` and `tsan-concurrency` ran night after
   night on an unchanged `develop`, green every time. The
@@ -2426,6 +3246,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   duplicate key and keys that differ only in case.
 
 ### Added
+
+- **`LET` runs beside every SELECT search** (core, REST, Python, CLI,
+  2026-12-23). A `LET` beside a `SPARSE_NEAR`, a `NEAR_FUSED`, or a
+  `similarity()` threshold under `OR` or `NOT` was refused with `VELES-010`,
+  although the statement's window functions already read those rows. Its
+  bindings are now evaluated on them, over a table or a JOIN and on the
+  groups of a vector `GROUP BY`, in the projection and in `ORDER BY`. Beside
+  an aggregate over such a search, which reads no binding, a `LET` is
+  refused.
+
+- **`EXPLAIN MATCH …` and `EXPLAIN SELECT EDGES …` parse, through the
+  grammar** (core, every surface, 2026-12-18). The grammar took
+  `EXPLAIN <select or compound>` only, so the statement text
+  `EXPLAIN MATCH (a)-[:REL]->(b) RETURN a, b` was a syntax error while the
+  API planned the same MATCH. `explain_stmt` now admits every read the
+  engine runs — a SELECT or compound query, a MATCH, a SELECT EDGES — and
+  nothing else, so one planner path serves both; `EXPLAIN EXPLAIN …`,
+  `EXPLAIN DESCRIBE …` and `EXPLAIN <write>` stay syntax errors. A
+  `SELECT EDGES` is planned as a scan of the collection's edges (it was
+  planned as an empty SELECT with no collection). The parser conformance
+  case P088 now expects `EXPLAIN MATCH` to parse.
+
+- **Python: `ParsedStatement.is_aggregation()`, core's aggregation verdict**
+  (python, 2026-12-18). Core's `Query::is_aggregation` — the test
+  `Database.execute_query` refuses an aggregation by and every surface
+  routes one to the aggregate engine by — is a method on the parsed
+  statement, with its stub: `COUNT` / `SUM` / `AVG` / `MIN` / `MAX`, a
+  `GROUP BY` or a `HAVING` is one; a column named `count`, an aggregate in
+  a subquery only, a vector `GROUP BY` over a `NEAR` search (it groups
+  search hits) and a `MATCH … RETURN count(…)` are not. WASM's
+  `ParsedQuery.isAggregation` reads the same verdict.
 
 - **The getting-started REST tutorial runs as pasted** (docs, 2026-12-14).
   `docs/getting-started.md` created `my_documents` with dimension 384 and
@@ -2726,6 +3577,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING (core, every surface): a graph predicate of a `WHERE` asks the
+  read gate about the graph it walks** (core, REST, Python, CLI, 2026-12-24).
+  Under an observer that scopes a collection's rows, 8.2.0 refuses a `MATCH`
+  statement on it, since no row filter narrows a traversal, but ran
+  `SELECT … FROM c WHERE MATCH (c)-[:R]->(x {salary: 100})`: a caller learned,
+  a guess at a time, the properties and the relationships of nodes out of the
+  scope, through a row in scope that reaches them. A policy that denies graph
+  reads was not asked. After: the observer receives one more question for such
+  a statement, `GraphTraversal` on the collection whose graph the predicate
+  walks, once per statement, beside the question about its rows. A denial
+  denies the statement, and a scope with a filter refuses it with
+  `VELES-009`, the error a `MATCH` gives, before the graph is walked: in
+  a SELECT, an aggregate, an operand of a `UNION`, `INTERSECT` or `EXCEPT`, a
+  JOIN, a scalar subquery of any statement, `EXPLAIN` and `EXPLAIN ANALYZE`.
+  Without an observer nothing changes. Migration: an observer that scopes
+  `Select` reads and may let a caller walk the whole graph answers `Allow` to
+  `GraphTraversal`; the scope then still narrows the rows returned.
+
+- **WASM: every read asks the gate first, through core's one walk of the
+  statement** (WASM, 2026-12-18). The gate was asked in each executor
+  branch, so the branches drifted: a scalar subquery's collection was
+  never asked (`SELECT * FROM docs WHERE x = (SELECT MAX(x) FROM other)`
+  read `other` for a caller the observer refuses on it), the `EXPLAIN` of a
+  subquery asked about the outer collection only, and an `EXPLAIN` of a
+  MATCH asked nothing. After: `executeQuery` asks the gate once, before
+  any collection is looked up, about every collection the statement reads
+  — a `SELECT`, every compound operand, a `JOIN`, a scalar subquery, a
+  MATCH's target and every `@collection`, `SELECT EDGES`, the read an
+  `EXPLAIN` / `EXPLAIN ANALYZE` carries, `ANALYZE`, `DESCRIBE` — each
+  with the operation kind core asks with. The list comes from core's
+  `Query::gate_reads` (additive), the walk core's own gate, resolver and
+  `read_collections()` use; the operation kind from core's `ReadAccess`
+  (additive), the classification core's `derive_operation_kind` now reads.
+  A differential test runs the read-gate corpus
+  (`conformance/read_gate_corpus.json`) through core and WASM with a
+  recording observer and requires the same authorized set per statement,
+  and a denying observer must see every statement refused with
+  `VELES-037` before any collection is looked up, an empty database
+  included. `SHOW COLLECTIONS` and `listCollections` stay ungated, as in
+  core.
+
+- **TypeScript SDK: `matchQuery` over WASM reads the collection it names,
+  nothing else** (WASM, TypeScript SDK, 2026-12-18). The WASM backend ran
+  `matchQuery(collection, …)` through the database-level `executeMatch`
+  with `_collection` set, so a node `@other` in the pattern read and merged
+  the rows of `other`, which REST's `POST /collections/{name}/match`
+  refuses. After: the new `WasmDatabase.executeCollectionMatch(name, sql,
+  params, vector, threshold)` (additive) scopes the statement with core's
+  `velesql::scope_to_collection`, the owner of core's collection-handle
+  reads, and refuses a read of another collection with `VELES-010`; the
+  TypeScript SDK calls it and surfaces that refusal as a `QueryError`. A
+  binding without `executeCollectionMatch` (one built before this change)
+  gets the WASM backend's graph methods refused with `NOT_SUPPORTED`, as
+  any binding without the graph API is.
+
 - **The WASM read gate is asked before a collection's rows, counts or edges
   are read, and before it is looked up** (WASM, 2026-12-13). The `EXPLAIN`
   of a `SELECT` or of a set operation, and `ANALYZE`, ran no gate at all:
@@ -2826,6 +3732,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config and the daemon unchecked, so a `file://` value was read as a local
   file. Anything else is now a usage error (exit 2).
 
+### Deprecated
+
+- **Core: `collection::search::query::execute_join`, `JoinedResult` and
+  `JOIN_ROW_CEILING` leave the public API in 9.0.0** (core library,
+  2026-12-24). No JOIN of the engine runs `execute_join` or builds a
+  `JoinedResult`. `JOIN_ROW_CEILING` is the 100,000-row ceiling the engine
+  holds each stage of a JOIN to: its public name leaves, the ceiling stays
+  (`docs/VELESQL_SPEC.md`, Joined rows). Migration: run the JOIN as a
+  statement (`Database::execute_query`).
+
 ### Removed
 
 - **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
@@ -2844,6 +3760,358 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **An `ORDER BY` on an indexed column applies the whole WHERE** (core, every
+  surface, 2026-12-24). The page read in the order of the index tested the
+  metadata conditions of the WHERE and dropped a text `MATCH` or a
+  `NEAR_FUSED` beside them: with an index on `x`,
+  `WHERE body MATCH 'apple' AND k = 1 ORDER BY x` returned rows without the
+  word, and a row found by either came without its score. Under an observer's
+  row scope, which joins the WHERE, a `MATCH` alone lost its word too. After:
+  the index serves an `ORDER BY` whose WHERE a row filter evaluates whole, and
+  any other statement answers as it does without the index.
+
+- **A `NOT` around a graph, vector or text predicate keeps every row it holds
+  for** (core, every surface, 2026-12-24). The metadata conditions of a WHERE
+  narrow the rows a search or a scan reads, and were taken out of a `NOT` as
+  out of an `AND`: `NOT (k = 3 AND MATCH (d)-[:R]->(x))` read the rows of
+  `NOT (k = 3)` alone, and lost those with `k = 3` that start no pattern, from
+  a plain SELECT, a `NEAR`, a `SPARSE_NEAR`, a `NEAR_FUSED` and a JOIN, while
+  `COUNT(*)` counted them. After: a condition under a `NOT` narrows the read
+  only when no row the WHERE holds for is left out, so
+  `NOT (k = 3 OR MATCH …)` still reads the rows of `NOT (k = 3)`.
+
+- **A `NEAR` or a `SPARSE_NEAR` within a graph pattern looks past its `LIMIT`
+  when another pattern stands under `NOT` or `OR`** (core, every surface,
+  2026-12-24). `vector NEAR $v AND MATCH (d)-[:S]->(x) AND NOT MATCH
+  (d)-[:R]->(y) LIMIT 2` read the two nearest rows of the first pattern, then
+  dropped those the second one excludes: a short page, or an empty one, while
+  rows matched. After: it reads more candidates before the second pattern
+  drops any. A `NEAR` reads the over-fetch window of `docs/VELESQL_SPEC.md`,
+  so its page is short only where the rows the second pattern keeps rank
+  beyond that window; a `SPARSE_NEAR` reads up to 100 000 candidates.
+
+- **The FROM side of a JOIN anchors a pattern by its table's name when only
+  the joined side has an alias** (core, WASM, 2026-12-24). `FROM c JOIN d AS o
+  ON c.k = o.id WHERE MATCH (c)-[:R]->(o)` was refused with `V011`, as was
+  `MATCH (c)-[:R]->(x) AND MATCH (c)-[:S]->(y)`: `c` was taken for a name no
+  side declares, though it names the FROM side everywhere else in the
+  statement. After: it is the explicit anchor `FROM c AS c` makes it.
+
+- **An index on a dotted field answers for the nested value** (core, every
+  surface, 2026-12-24). `CREATE INDEX ON docs (`meta.x`)` indexed a payload
+  key spelled `meta.x`, dot included, while a WHERE reads `x` inside `meta`:
+  with the index, `WHERE meta.x = 1` returned no row of a collection whose
+  payloads nest the field, alone or beside a `NEAR` or a text `MATCH`. After:
+  the index holds the value the WHERE reads, and an equality, a range and a
+  JOIN on that field use it as any other index. A payload key that contains a
+  dot is indexed by none, as no WHERE reads one; an `ORDER BY`, which does
+  before it follows the path, sorts such a field without the index. Nothing to
+  migrate: an index is rebuilt from the payloads when a collection opens.
+
+- **A graph predicate beside a `NEAR_FUSED` filters its rows** (core, every
+  surface, 2026-12-24). `vector NEAR_FUSED [$a, $b] AND MATCH (d)-[:R]->(x)`
+  returned the fused rows whether or not they start the pattern: the fusion
+  applied the metadata conditions alone. After: the predicate is tested on
+  every fused row before `LIMIT`, as beside a `NEAR`.
+
+- **A graph predicate of a JOIN's WHERE tests the FROM side's row, never the
+  joined point's id** (core, every surface, 2026-12-24). The unmatched row of
+  a `RIGHT` or `FULL JOIN` carries the joined point's id, and
+  `WHERE MATCH (c)-[:R]->(x)` looked that id up among the nodes of `c`: the
+  row was kept or dropped by an edge of an unrelated node, one the observer's
+  scope may hide included. After: a row with no FROM side starts no pattern,
+  so `MATCH` is false for it and `NOT MATCH` true, as a text `MATCH` is
+  (`docs/VELESQL_SPEC.md`, What a MATCH selects).
+
+- **`LIMIT` and `OFFSET` cut the rows of the whole chain of joins** (core,
+  2026-12-23). `LIMIT + OFFSET` also bounded the rows of every join before
+  the last one, so `FROM a JOIN b ... JOIN c ... LIMIT 1` could answer no row
+  when the first pair of `a` and `b` had no match in `c`, and a `RIGHT` or
+  `FULL JOIN` in the chain returned as unmatched a point whose row the bound
+  had cut. After: the page bounds the last join alone; an earlier one is held
+  to the 100,000-row ceiling of a JOIN stage, and a stage that reaches it is
+  logged as a warning (`docs/VELESQL_SPEC.md`, Joined rows).
+
+- **A predicate on an INNER side no longer makes a later `RIGHT` or `FULL
+  JOIN` return matched points as unmatched** (core, 2026-12-23). It was
+  pushed below its join whatever followed, so in
+  `FROM a JOIN b ... RIGHT JOIN c ... WHERE b.x IS NULL` a point of `c` whose
+  row held another `b.x` came back alone, its other sides `null`. After:
+  nothing is pushed below a join that a RIGHT or FULL one follows.
+
+- **A condition on a side named like the table of a later, aliased side reads
+  that side alone** (core, 2026-12-25). In `FROM c JOIN c AS o ON o.id = c.k
+  WHERE c.x = 3`, or `FROM c AS d JOIN d AS o …`, the condition filtered the
+  rows of `o`, not those of the side it names. `extract_join_tables` returns
+  one name for each side: its alias, or its table when it has none.
+
+- **The `NOT` of an ordering against another type holds in WASM** (WASM,
+  2026-12-24). `WHERE NOT (id <= 'a')` returned no row: the executor read it
+  as `id > 'a'`, false for a number as well. A value of another type is known
+  different, so the comparison is false and its negation true, as in core.
+
+- **`DISTINCT` applies to the groups of a `GROUP BY`** (core, every surface,
+  2026-12-23). `SELECT DISTINCT COUNT(*) AS n FROM docs GROUP BY category`
+  returned one row per category, in core and in WASM: only a vector
+  `GROUP BY` honoured the DISTINCT. Over a JOIN, core applied it to the FROM
+  side's rows instead, before the join, so the counts were short, without a
+  `GROUP BY` too. Groups equal on every selected field are now one row, the
+  first by `GROUP BY` key, after `HAVING` and before window functions,
+  `ORDER BY`, `OFFSET` and `LIMIT`.
+
+- **The FROM side's qualifier names the row's own column in every clause of a
+  SELECT** (core, REST, Python, CLI, WASM, 2026-12-23). Only the WHERE read it.
+  In `FROM docs d`, `SELECT d.cat` returned `null`, `GROUP BY d.cat` one `null`
+  group, `COUNT(d.x)` `0`, `MAX(d.x)` `null`, `SELECT DISTINCT d.cat` one row,
+  and `ORDER BY d.x`, `ORDER BY similarity(d.emb, $v)`, a `HAVING` and a
+  window's `PARTITION BY` / `ORDER BY` read nothing; `WHERE similarity(d.emb,
+  $v) > 0.7` answered no row, with or without a JOIN. It was so in 8.2.0.
+  After: a statement's names are resolved once, where it enters
+  (`velesql::resolve_names`, additive), for every clause, each operand of a
+  set operation and each scalar subquery; the output keeps the name the
+  statement writes (`d.cat`, `count_d.x`). In a JOIN, `ORDER BY
+  similarity(d.vector, $v)` ranks by the FROM row's own vector, and a
+  threshold on a joined side's field (`similarity(o.emb, $v) > 0.7`) is tested
+  on the joined row, where an INNER or LEFT JOIN answered no row. A scalar
+  subquery selecting `id`, qualified or not, returns the point id: it was
+  `NULL`, so `x = (SELECT id FROM other LIMIT 1)` matched no row. A qualifier
+  naming no side is still the payload path it spells. Migration: a payload
+  field nested under a key equal to the FROM side's name reads as
+  `name.key.field`, in every clause.
+
+- **A statement naming a collection that does not exist answers `VELES-002`
+  when it runs, as its `EXPLAIN` does** (core, REST, Python, 2026-12-22). A
+  `MATCH` that named no target and annotated a node with a missing
+  `@collection` was refused for the target (`VELES-010`) by a run and for
+  the collection by `EXPLAIN` and WASM. After: a run asks the rule they ask
+  (`Query::ensure_reads_exist`) before it resolves its target, on every
+  entry point; the read gate still answers first. A write's own target is
+  looked up after the write gate, so a caller refused the write is not told
+  whether the collection exists.
+
+- **The plan cache keys a plan by the index set it reads, caches no
+  statement holding a subquery, and keeps a value under a map key named
+  `from_alias`** (core, REST, Python, 2026-12-21). A plan stayed cached
+  after `CREATE INDEX` or `DROP INDEX`, so `EXPLAIN` answered a hit with a
+  plan that ignored, or still read, the index; a statement holding a scalar
+  subquery was cached, as written and as its resolution rewrote it, though
+  its plan depends on values its run resolves; and the key dropped every
+  map entry named `from_alias`, so two `NEAR_FUSED` statements differing
+  only in a fusion parameter of that name shared one key. After: each
+  collection carries an index generation that creating or dropping an
+  index moves, on every path (VelesQL and the collection API), and the key
+  reads it; a statement with a subquery is never cached, so `EXPLAIN` of it
+  is a miss; only the names the statement's `FROM`s go by are cleared from
+  the keyed statement; and a plan is stored only under a key that held while
+  it was built, so an index created in between never leaves a plan built
+  without it cached as that index's. Tests in
+  `tests/plan_cache_contract.rs` and `tests/plan_cache_key_edges.rs`.
+
+- **`executed_filter_strategy` is reported for every filtered vector search
+  that ran** (core, REST, Python, 2026-12-21). `EXPLAIN ANALYZE` reported
+  none for a `NEAR` beside a graph `MATCH` predicate, for an indexed
+  `similarity()` threshold beside a metadata filter, and for the base read
+  of a JOIN whose `WHERE` the joined rows answer, though each ran one.
+  After: the anchored search reports the exact anchor scan or the
+  restricted index search (and its filter-first fallback), the threshold
+  search reports post-filtering, and the JOIN reports post-filtering when
+  its base `NEAR` ran unfiltered. The rule is stated once, in
+  `docs/VELESQL_SPEC.md` (EXPLAIN ANALYZE, `actual_stats`), which the REST
+  schema, the OpenAPI document and the TypeScript type link to; a test runs
+  every statement shape at sizes 0 to 5000.
+
+- **Docs: the plan cache guide says what the cache does** (core docs,
+  2026-12-18). `docs/guides/CORE_QUERY_PLAN_CACHE.md` and the guides index
+  said repeated queries skip parsing and planning, and that `cache_hit:
+  true` meant both were skipped; a miss was said to insert the plan. No
+  execution reads the cache: every run plans its statement. After: the guide
+  states that a SELECT run stores its plan, that `EXPLAIN` reads it
+  (`cache_hit`, `plan_reuse_count` — the `EXPLAIN` lookups that found it)
+  and caches nothing, that the hit and miss metrics count `EXPLAIN` lookups,
+  what increments each generation in the key, and that the parse cache is a
+  separate per-collection cache behind `execute_query_str`; the
+  micro-benchmark it pointed to is labelled as the parse cache's. Tests in
+  `tests/plan_cache_key.rs` pin what fills the cache, what reads it and
+  what its counters count.
+
+- **`EXPLAIN` of a MATCH that names its collection through `_collection`
+  is planned on that collection** (core, REST, Python, 2026-12-18). The
+  planner read the statistics of the statement's empty `FROM`, so a MATCH
+  addressed by `_collection` was planned on the default statistics whatever
+  it read — the depth of a `VectorFirst` seed search was the same for every
+  collection — and its plan cache key ignored the parameter, so two
+  collections with equal generations had one key. After: the planner reads
+  the MATCH with its `_collection` written into its `FROM`, as a collection
+  handle scopes it, so the MATCH is planned on that collection's graph
+  statistics and keyed under that collection. No other parameter is part of
+  a plan key (a plan binds none), so a cached plan keeps its hit whatever a
+  `NEAR` binds. No plan was reused across collections before: execution
+  does not cache a MATCH plan.
+
+- **A collection handle's read and the database's read of the same
+  statement share one cached plan** (core; Python and mobile collection
+  handles, 2026-12-18). A handle scopes a statement onto its collection and
+  keeps the name its `FROM` was written with as an alias (`SELECT * FROM
+  vectors …` on `docs`), and the plan key serialised that alias, so
+  `Database.explain` reported `cache_hit: false` for the read a handle had
+  just run, and a handle's `explain` missed the plan the database had
+  cached. After: the key leaves out the names the `FROM` and JOIN sides go
+  by (`SelectStatement::from_alias`), which no plan reads, and
+  `Database::build_plan_key` returns one key for two statements that
+  differ in them alone. A column the statement qualifies with such a name
+  stays in its text, and in its key.
+
+- **WASM: `EXPLAIN` of a MATCH or `SELECT EDGES` on a missing collection is
+  `VELES-002`** (WASM, 2026-12-18). WASM checked the collections of a
+  SELECT before planning it, and none for a MATCH or a `SELECT EDGES`:
+  `EXPLAIN MATCH …` with `{"_collection": "nowhere"}`, a MATCH whose pattern
+  names `@nowhere`, and `EXPLAIN SELECT EDGES FROM nowhere` returned a
+  plan, where core and REST refuse them. After: `EXPLAIN` resolves what the
+  read resolves before its first row — a MATCH's `@collection`s and
+  `_collection`, as `executeMatch` resolves them, a `SELECT EDGES`
+  collection — and answers `VELES-002` for one that does not exist. A MATCH
+  that names no collection is still planned, as core plans it. The EXPLAIN
+  contract table (`conformance/explain_contract_cases.json`) gains four
+  rows — a missing `FROM`, MATCH `_collection`, `@collection` and `SELECT
+  EDGES` collection — that core, REST, Python and WASM each run.
+
+- **`EXPLAIN ANALYZE` reports the filter-first scan at every collection
+  size** (core, REST, Python, 2026-12-18). When the cost model chose to
+  scan the rows a `NEAR`'s filter passes rather than search the index — a
+  small collection, a selective filter — the executor recorded nothing, so
+  `executed_filter_strategy` was absent on a six-point collection for
+  `NEAR $v AND x > 4`. After: that scan reports `"filter-first (exact scan
+  of the rows the filter passes)"`, as the fallback of a filtered search
+  left short already did. The field is absent exactly when no filtered
+  vector search ran — no `NEAR`, a `NEAR` without a filter, rows an `ORDER
+  BY` reads by an ordered scan, a MATCH, a compound query — as
+  `docs/VELESQL_SPEC.md` now states.
+
+- **A plan asks the read gate for every collection the statement reads**
+  (core, 2026-12-18). A plan-only `Database::explain_query` now asks the gate
+  for the operands of a `UNION` / `INTERSECT` / `EXCEPT` and the subqueries of
+  each, before it plans on their statistics. The gate and
+  `Query::read_collections()` walk the same sites (one exhaustive walk,
+  `Query::read_sites`), so the collections the gate is asked for are the ones
+  `read_collections()` lists.
+
+- **`EXPLAIN ANALYZE` of an aggregation runs the aggregate engine**
+  (core, 2026-12-18). `Database::explain_analyze_query` ran an aggregation
+  as a row read, so its actual rows were the rows scanned, not the
+  aggregate's answer. After: it routes the aggregation as
+  `execute_statement` does, and `actual_rows` is the rows the statement
+  returns — one for a scalar aggregate, one per group for a `GROUP BY`.
+
+- **VelesQL: a filtered `NEAR` returns every match its `LIMIT` allows**
+  (core, 2026-12-18). A filter passing few rows lost matches: with 6 of
+  3 000 points matching, `NEAR $v AND rare = 'x' LIMIT 5` returned 2, and
+  with any `WITH` option (`mode = 'accurate'`, `rerank`, `ef_search = 512`)
+  none — asking for a higher quality returned fewer rows. The read settled
+  once it had judged as many live candidates as the selectivity estimate
+  asked for — and without statistics that estimate takes a filter to pass
+  half the rows — or once a walk restricted to the filter's bitmap answered
+  short (3 of the 6 members it was restricted to). After: the estimate
+  sizes the first ask only. A read short of `LIMIT` asks again at the depth
+  the pass rate measured on the last answer predicts, and switches to an
+  exact filter-first scan as soon as that ask would cost more than the scan
+  (or after a bounded number of asks), so it returns `min(LIMIT, matches)`
+  rows at every selectivity and under every option. **Cost:** the scan
+  reads only what the read can match — a bitmap's members when an index
+  answers the filter; otherwise every live row's payload, scoring only the
+  rows the filter passes — so a rare filter on an unindexed field, or one
+  passing nothing, pays a payload read of the collection. **Remedy:** a
+  secondary index on the filtered field (`CREATE INDEX`). `EXPLAIN ANALYZE`
+  reports the scan as the executed filter strategy (new
+  `FilterStrategy::FilterFirstExact`, additive on the non-exhaustive enum).
+  Design and prior art (arXiv:2508.16263, ACORN arXiv:2403.04871):
+  `docs/decisions/filtered-near-returns-every-match.md`; trigger, cost and
+  remedy in `VELESQL_SPEC.md`, `SEARCH_MODES.md` and `TUNING_GUIDE.md`.
+  `tests/filtered_near_recall.rs` checks the probe shapes against brute
+  force.
+
+- **VelesQL: an `ORDER BY` beside a `NEAR` keeps the scores of the search
+  it orders** (core, 2026-12-17). Once `rerank` applied on the filtered,
+  bitmap and graph-anchored reads, the ordered scan's score predictors
+  still scored at the plan's quality without it, so a `NEAR … ORDER BY
+  idx` scored 384 of 510 rows differently from the same `NEAR` without
+  the `ORDER BY` under `rerank = true`. After: each predictor
+  (`filtered_row_scores`, the native index scores, the anchored scan) takes
+  its score source from the read's own `IndexRead` options
+  (`IndexRead::row_scores`), one owner for the search and its ordered
+  scan; `tests/ordered_scan_score_source.rs` compares every row's score
+  with and without the `ORDER BY`, rerank on and off, on the filtered,
+  bitmap and anchored paths.
+
+- **WASM VelesQL: a joined row carries the score core gives it, and a
+  `MATCH` that names no collection is refused as in core** (WASM,
+  2026-12-14). The base rows of a WASM `JOIN` scored 0, so they tied with
+  the rows a `RIGHT` / `FULL JOIN` supplies from its right side alone;
+  they score 1 — a metadata match, as in core — and `ORDER BY similarity()`
+  or a `RANK() OVER (ORDER BY similarity() DESC)` over a join now orders
+  the two as core does (`join_cases` J019, J020). A `MATCH` sent without a
+  `_collection` to a database with no `graph` store answered `VELES-002`,
+  `Collection 'graph' not found`, for a name the caller never wrote; it
+  answers core's `VELES-010`, `MATCH query requires a target collection`
+  (`rejected_cases` R050). A `_collection` that names no collection is
+  still `VELES-002`. Core exports the message as
+  `velesql::MATCH_TARGET_MISSING` (additive).
+
+- **Docs: the index endpoints name the collections they address, and `k`
+  is not bounded by `ef_search`** (server, docs, 2026-12-14). The REST
+  reference and the OpenAPI document said `POST /collections/{name}/indexes`
+  creates a property index "on a graph collection"; the three index
+  endpoints resolve a vector collection, and answer `404` (`VELES-002`) for
+  a graph or a metadata-only collection as for a name that does not exist.
+  Both now say so, and a server test pins it. `SEARCH_MODES.md` said `k`
+  "must be ≤ `ef_search`": a pool smaller than `k` is raised to `k`. No
+  behaviour changes.
+
+- **Specification: the score variables say what a row without a breakdown
+  reads** (docs, 2026-12-14). The score-variable tables promised `0` for
+  the components a `SPARSE_NEAR` query does not produce and a populated
+  `graph_score` on a graph `MATCH`. Neither is what the engine does: a row
+  carries a per-component breakdown only when a dense or BM25 search scored
+  it, and any other row — metadata match, `SPARSE_NEAR`, `NEAR_FUSED`,
+  graph `MATCH` without `similarity()` — reads its primary score for every
+  component variable; `graph_score` is reserved and never populated. Both
+  tables and the paragraph between them state that rule, and a core test
+  pins it (`ORDER BY vector_score DESC` on a `SPARSE_NEAR` query sorts as
+  `ORDER BY sparse_score DESC`). No behaviour changes.
+
+- **REST: the OpenAPI document declares the `409`s the server answers, and
+  its base path is `/v1`** (server, 2026-12-14). Every graph operation
+  answers `409` for a collection that exists but is not a graph collection;
+  one of the fourteen documented it, so a client generated from the document
+  had no type for the response of the other thirteen. `POST /collections`
+  answers `409` (`VELES-001`) for a name already taken and documented none.
+  The `servers` entry was `/`, the unversioned routes that answer with a
+  deprecation header. After: two shared `components/responses` entries —
+  `NotAGraphCollection`, and `GraphEdgeConflict` for the two operations that
+  add edges (not a graph collection, or `VELES-019` `EdgeExists`) — are
+  referenced by every graph operation, each carrying the one `ErrorResponse`
+  schema by reference; `POST /collections` documents its `409`; the base
+  path is `/v1`. `docs/openapi.json` and `docs/openapi.yaml` are
+  regenerated. No route or status changes: a generated client gains the
+  types and the versioned base.
+
+- **One owner for the traversal defaults and two REST error codes** (core,
+  server, Tauri, 2026-12-14). The REST server and the Tauri plugin each
+  restated the default depth and limit of a traversal (`3`, `100`), and two
+  REST handlers spelled the codes `VELES-004` and `VELES-027` as text. Core
+  exports `DEFAULT_TRAVERSAL_LIMIT` beside `DEFAULT_MAX_DEPTH`;
+  `TraversalConfig::default()`, the REST traverse request and the Tauri
+  traverse request read the same two constants, and the two handlers read
+  the code from the core error they report. No value changes.
+
+- **CLI: `data export --help` names the flag it means, and no help text
+  restates a partial list of storage modes** (cli, 2026-12-14). The
+  `--format` help said the format was inferred from `--output`, which is the
+  global output-format flag; the file flag is `--output-file`. The
+  `--storage-mode` help of `import` listed three of the five modes by hand
+  beside the complete list clap prints from the enum. Both are corrected, as
+  are the two export examples of the CLI command reference, which used
+  `--output` for the file.
 
 - **Sequential HNSW inserts are no longer quadratic** (core, 2026-12-18).
   Since the layer-0 CSR snapshot (#2674), an insert's own traversal rebuilt
@@ -3797,8 +5065,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows of a 10/20/30/40/50 collection instead of the three at or below the
   average, and a `UNION` lost the operand's rows, with no error. After:
   every operand's WHERE and HAVING are resolved, each against its own FROM
-  scope, by `Database::execute_query`. `Collection::execute_query` and the
-  WASM executor resolve no subquery at all, as before.
+  scope, by `Database::execute_query`. A collection's own `execute_query` and
+  the WASM executor resolve no subquery: they refuse a statement that holds
+  one.
 
 - **`(SELECT id FROM …)` as a scalar subquery reads the point id** (core,
   2026-12-14). The subquery read its one column from the payload alone, so
@@ -4923,8 +6192,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now groups the rows that survive an inner or left join and its filters. Each matching
   partner contributes to aggregates, and `FIRST` uses the best surviving
   hit. `HAVING`, ordering and pagination apply to the resulting groups.
-  Ranked groups with a right or full join return `V020`: a right-side row
-  without a matching base point has no vector distance.
+  A right or full join groups the rows it joins, none of them without a
+  matching base point: a search holds for no such row.
 
 - **A sparse vector with no terms no longer leaves a phantom document in the
   sparse index** (core, WASM, 2026-12-09). An upsert carrying an empty sparse
@@ -6542,7 +7811,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   join; the column-store copy it built per joined collection, which also
   dropped any field whose type varied across points, is gone. A query with a
   RIGHT or FULL join reads every base row and holds its whole WHERE on the
-  joined rows, so a joined point is unmatched only when no base row matches
+  joined rows, a bare column being the FROM side's own — a search of the FROM side excepted, whose entry is "a search
+  of the FROM side means the same under every type of JOIN" —, so a joined
+  point is unmatched only when no base row matches
   it, whatever the LIMIT or the WHERE; a join after it never takes the id
   lookup, whose rows for unmatched points carry the joined point's id. A
   qualified join key reads its own side only, and nested keys match as
@@ -6585,7 +7856,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UPDATE ... SET vector = $v` replaces the embedding, as core's does, instead
   of refusing it (D008).
 
-- **A `similarity()` threshold filters the whole collection** (core,
+- **BREAKING (core, every binding): a `similarity()` threshold filters the
+  whole collection, and the row carries the score it is ranked by** (core,
   2026-11-15). It filtered a window of `LIMIT × 10` points nearest the query
   vector, so a selective metadata filter returned fewer rows than `LIMIT`
   (often none), and a threshold on a named vector filtered points chosen by
@@ -6597,8 +7869,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searched until `LIMIT` rows pass or no closer point remains, and every
   other shape is one exact scan through the shared WHERE evaluator, ranked by
   the first `similarity()`, each leaf read on its own vector. The scan keeps
-  the 5 000 000-vector ceiling of the former `NOT` scan; the LET refusal
-  names it "exhaustive similarity() scan".
+  the 5 000 000-vector ceiling of the former `NOT` scan. The score
+  differs from 8.2.0 for the same rows: a lone threshold on a named
+  vector returned its rows in the order of the point's own vector, and a
+  threshold beside a `NEAR` replaced the `NEAR`'s score by its own; the rows
+  now come back by the score they carry, the `NEAR`'s when there is one.
+  Migration: to read a threshold's own score beside a `NEAR`, run the
+  threshold as its own query.
 
 - **Window functions run on every SELECT path** (core, 2026-11-16). The
   sparse, `NEAR_FUSED` and exact `similarity()` paths finalized their rows
@@ -6779,6 +8056,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer reports every official build as NOT VERIFIED.
 
 ### Performance
+
+- **Core: a JOIN on the `id` of an earlier side reads by id** (core, REST,
+  Python, CLI, 2026-12-24). In `a JOIN b ON a.k = b.id JOIN c ON b.id = c.id`,
+  the points of `c` were all read, because `b` is not the FROM table; those
+  the rows name are now read, as for `a.id`. Answers do not change.
+
+- **Core: a joined collection with expiring points is cached** (core, REST,
+  Python, CLI, 2026-12-24). A JOIN keeps the points of the collection it joins
+  until that collection changes; one point with a TTL disabled it, so every
+  JOIN read them all again. They are now kept until the first of them expires.
+  Answers do not change.
 
 - **Core: `LruCache` is O(1)** (core, 2026-11-19). It kept recency order in
   an `IndexMap`, so `get`, `remove` and eviction shifted every later entry:

@@ -22,21 +22,12 @@ use crate::exec_error::ExecError;
 use crate::store_state::StoreState;
 use crate::velesql_value::Params;
 
-/// The condition with every `similarity()` leaf removed.
-///
-/// `cond` must already be De-Morgan-normalized ([`push_not_inward`](crate::velesql_logic::push_not_inward)), so the
-/// strip pass only sees bare `Similarity(_)` leaves — a `NOT` wrapping one
-/// has been pushed into its flipped operator. Without that, a compound like
-/// `NOT (sim > 0.5 AND x = 1)` would leave `NOT(x = 1)` behind, i.e.
-/// `sim > 0.5 AND NOT(x = 1)` instead of `sim <= 0.5 OR x != 1`.
-pub(crate) fn strip_similarity(cond: Option<&Condition>) -> Option<Condition> {
-    strip_condition_if(cond, &|c| matches!(c, Condition::Similarity(_)))
-}
-
 /// Recursively strips any sub-condition that satisfies `should_remove`.
 ///
-/// Shared by both `strip_similarity` and `velesql_select::strip_vector_search`
-/// so the And/Or/Not/Group fan-out logic lives in a single place. Returns
+/// `velesql_select::strip_vector_search` takes the vector leaves out with
+/// it. `cond` must already be De-Morgan-normalized
+/// ([`push_not_inward`](crate::velesql_logic::push_not_inward)), so the pass
+/// only sees bare leaves. Returns
 /// `None` when the whole tree would collapse to nothing after removals.
 pub(crate) fn strip_condition_if<F>(
     cond: Option<&Condition>,

@@ -32,7 +32,11 @@ console.log(match.matchRelationshipCount);  // 1
 `collectionName`, `columns`, `hasDistinct`, `hasWhereClause`, `hasOrderBy`,
 `hasGroupBy`, `hasJoins`, `hasFusion`, `offset`, `orderBy`, `groupBy` and
 `joinCount` — all **properties**, not calls. `limit` and `offset` are
-`bigint | undefined`.
+`bigint | undefined`. `isDml` is false for `SELECT EDGES`, a read, and
+`readCollections` lists every collection the statement reads — its `FROM`,
+each `JOIN`, the `FROM` of every subquery and compound operand, each MATCH
+`@collection` — in the order they first appear, as core's
+`Query::read_collections` returns them.
 
 ## Executing queries
 
@@ -59,9 +63,23 @@ console.log(r.kind, r.rowCount, r.rowsJson);  // rows 1 [{"title":"world"}]
 
 `EXPLAIN` uses the same plan vocabulary as the REST server (core's
 `QueryPlan::to_plan_steps()`), so a plan captured in the browser is comparable
-to a server plan. It answers as the read it explains would: a registered
-observer that refuses the read refuses its plan, and a collection the read
-names that does not exist is `Collection '…' not found`, not a plan:
+to a server plan, and it follows core's EXPLAIN contract
+([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN): it plans a read — a SELECT,
+every operand of a compound query, a MATCH, a SELECT EDGES — and the grammar
+admits nothing else after `EXPLAIN`. It is admitted as the read it explains
+is — `executeQuery` has one admission for both, so what the run refuses before
+it reads a value or a row, `EXPLAIN` refuses too: a registered observer that
+refuses the read refuses its plan, a
+collection the read names that does not exist — a `FROM`, a `JOIN`'s other
+side, a set-operation operand, a scalar subquery's `FROM`, a MATCH's
+`_collection` or `@collection`, a `SELECT EDGES` collection — is `Collection
+'…' not found` (`VELES-002`, core's rule, `Query::ensure_reads_exist`), and a
+read this executor does not run — every shape under
+[What is rejected, and how](#what-is-rejected-and-how) — is refused with the
+run's own refusal, not a plan. A shape is refused before any row is read, so
+the refusal does not depend on what the collection holds. What only the run
+can refuse is planned: a parameter that is missing or cannot take its value,
+and a `MATCH` with no graph to read (below):
 
 ```javascript
 const plan = db.executeQuery('EXPLAIN SELECT title FROM docs WHERE views > 10', null);
@@ -78,9 +96,14 @@ VelesQL without declaring a `vector` column.
 
 A `MATCH` reads one graph: the `_collection` param, else the default `graph`
 (MATCH has no `FROM`). A `_collection` that is not a non-empty string is core's
-`VELES-038`, and one naming no collection is `VELES-002`. As in core, the points of the collection with that name
+`VELES-038`, and one naming no collection is `VELES-002`. A `MATCH` with no
+`_collection` in a database that has no `graph` is refused as core refuses a
+`MATCH` without a target: `VELES-010`, `MATCH query requires a target
+collection`. As in core, the points of the collection with that name
 are its nodes (payload as properties, `_labels` as labels), and its edges come
-from `INSERT EDGE`. The walk is core's:
+from `INSERT EDGE`, which, as core's, joins two nodes of the collection — a
+point of it or a node `INSERT NODE` wrote — and refuses an endpoint that is
+neither with `VELES-022`. The walk is core's:
 
 - a pattern node needs **every** label it lists, a relationship **any** type it
   lists (`[:A|B]`);
@@ -96,7 +119,9 @@ from `INSERT EDGE`. The walk is core's:
   RETURN alike; an annotation naming no collection refuses the MATCH.
 
 An `executeQuery` MATCH row carries the walk's target as its id and, as its
-score, the `similarity()` score or else `1 / (hops + 1)`, as core's rows do.
+score, the `similarity()` or `vector NEAR` score or else `1 / (hops + 1)`, as
+core's rows do. A pattern of one node has a row per matching node, named or
+not (`MATCH (:Doc) RETURN *` has a row for every `Doc`), as in core.
 
 `executeQuery` returns one alias-keyed object per MATCH row. `executeMatch`
 runs the same MATCH and returns a JSON string of rows in core's
@@ -114,6 +139,40 @@ const rows = JSON.parse(db.executeMatch(
 //    "projected": { "cited": "world", "b.id": 2 } }]
 ```
 
+`executeCollectionMatch(name, sql, params, vector, threshold)` is the same
+call on one collection, as REST `POST /collections/{name}/match` is: it reads
+`name` alone, scoped by core's `velesql::scope_to_collection`, so a node
+`@other` naming another collection is refused with `VELES-010` instead of
+reading it. The TypeScript SDK's WASM backend runs `matchQuery` through it.
+
+Before any collection is looked up, `executeQuery`, `executeMatch` and
+`executeCollectionMatch` ask a registered observer about every collection the
+statement reads — compound operands, `JOIN`s, scalar subqueries, a MATCH's
+target and `@collection`s, the read an `EXPLAIN` carries, the target of an
+`UPDATE`, a `DELETE` or a `DELETE EDGE` — through core's
+`Query::gate_reads`, the walk core's own gate uses. A collection handle from
+`getCollection` asks the observer registered when it was handed out, about
+its collection, before every read it answers: `search`, and the `len`,
+`is_empty` and `dimension` properties. A handle's write asks the read gate
+nothing, so a delete reports what it removed to a caller the gate denies
+reads: the handle's `remove` whether the id was there, `removePoints` how many
+ids were, `removeEdge` whether the edge was. Core does the same: a
+collection's `delete_counted` counts the ids that existed. A VelesQL
+statement that writes follows core's rule
+([VELESQL_SPEC.md](../VELESQL_SPEC.md#which-rows-dml-reads-and-writes)): an
+`UPDATE`, a `DELETE` or a `DELETE EDGE` selects what it writes, so a caller
+the gate denies is refused with `VELES-037` before anything is written; an
+`INSERT` or an `UPSERT` states its rows and runs. Each write that runs returns
+its count (`rowCount`). `TRUNCATE` runs, and answers core's row,
+`{"deleted_count": N}`, or no row to a caller the gate denies. A write of
+another dimension is
+refused with `VELES-004` naming the collection's dimension, to a caller the
+gate denies reads as to any other: a caller who may write a collection may
+learn the shape of what it writes. `SHOW COLLECTIONS` answers core's row,
+`{"name", "type"}`, and asks the gate nothing, as core: it reads no
+collection, so it carries nothing a read answers — a collection's dimension
+is `DESCRIBE COLLECTION`'s, a gated read.
+
 Each `bindings` node id is its exact decimal string, as REST `/match` sends it
 (a JSON number rounds a `u64` past 2^53). `projected` keeps core's VelesQL row
 contract, shared with `executeQuery` and REST `/query`: an `alias.id` there is
@@ -122,6 +181,18 @@ a number.
 `projected` follows core's RETURN rules: `alias.property` under its `AS` alias or
 its text, `alias.id` for the element id, a bare alias as every `alias.key` plus
 `alias.id`, and `*` for every bound node.
+
+A `vector NEAR` in the WHERE ranks the rows, by core's rule
+(`velesql::match_near`): one `NEAR`, AND-ed with the rest of the WHERE, over a
+pattern of one node — `MATCH (d:Doc) WHERE vector NEAR $v AND d.year > 2020
+RETURN d LIMIT 5` — scores every node the pattern matches by its own vector
+and returns them best first; a RETURN `ORDER BY` overrides that order, and
+`executeMatch`'s own `vector` beside it is refused (two rankings). Every node
+the pattern matches is scored — no index serves the ranking — so the walk is
+bounded by the cardinality guard-rail (`VELES-027`), not by `LIMIT`. Any other
+vector predicate in a MATCH WHERE — a `NEAR` under `OR` / `NOT`, a second
+`NEAR`, a `NEAR` beside `similarity()` or over a pattern with a relationship,
+`NEAR_FUSED`, `SPARSE_NEAR` — is refused with `V021`, as in core.
 
 The nodes' vectors score `similarity()` as in core. `WHERE similarity(b.embedding,
 $v) > 0.8` scores the node `b` binds (a bare field: the row's last node), and
@@ -203,28 +274,37 @@ core's `QueryValidator` first, so a refusal carries the same `[Vnnn]` code.
 
 | Family | WASM vs core | Pinned by |
 |---|---|---|
-| `WHERE`: comparisons, `IN`, `BETWEEN`, `LIKE` / `ILIKE`, `IS NULL`, `AND` / `OR` / `NOT` | Same rows — core's payload filter runs in both | `cases` X001–X020, `number_cases`, `join_cases` J015 (`IS NULL`) |
-| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N034, `cases` X021–X022 |
+| `WHERE`: comparisons, `IN`, `BETWEEN`, `LIKE` / `ILIKE`, `IS NULL`, `AND` / `OR` / `NOT` | Same rows — core's payload filter runs in both | `cases` X001–X020 and X023, `number_cases`, `join_cases` J015 (`IS NULL`) |
+| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N036, `cases` X021–X022 |
 | `NEAR_FUSED` + `USING FUSION` `rrf` / `average` / `maximum` | Same ids and scores; `weighted` / `rsf` refused by both (V012) | `fusion_cases`, `rejected_cases` |
 | `SPARSE_NEAR` alone, or beside a `NEAR` with or without `USING FUSION` | Same ids and scores | `velesql_sparse_parity_tests.rs` (against a core `Database`) |
 | `ORDER BY`, `DISTINCT`, `LIMIT` / `OFFSET`, nulls ordering | Same order; a NaN score ranks last, as in core | `cases`, `null_order_cases`, `near_cases`; NaN: `vector_ops_tests.rs`, `velesql_match_rank_tests.rs` |
-| Projection, aliases, window functions | Same rows | `projection_cases` P001–P009 |
-| `GROUP BY` / `HAVING` / aggregates, vector `GROUP BY` | Same groups and values | `aggregate_cases` G001–G027, `vector_group_cases` V001–V010 |
+| Projection, aliases, window functions | Same rows | `projection_cases` P001–P098 |
+| `GROUP BY` / `HAVING` / aggregates, vector `GROUP BY` | Same groups and values | `aggregate_cases` G001–G033, `vector_group_cases` V001–V011 |
 | `UNION` / `INTERSECT` / `EXCEPT` | Same ids, in order | `setops_cases` S001–S008 |
-| `JOIN` (`INNER` / `LEFT` / `RIGHT` / `FULL`, any column) | Same joined rows | `join_cases` J001–J018 |
+| `JOIN` (`INNER` / `LEFT` / `RIGHT` / `FULL`, any column) | Same joined rows | `join_cases` J001–J022 |
 | `INSERT` / `UPSERT` / `UPDATE` / `DELETE` | Same effect; a row and a `SET` list are bound by core's DML binder (`velesql::bind_insert_row`, `bind_update_assignments`), so the same refusals in the same words, an `UPDATE` or a `DELETE` resolves its collection, then refuses a WHERE holding a `similarity()`, `NEAR`, graph or full-text `MATCH` predicate with core's `VELES-010` before any `$name` is bound (`velesql::check_dml_where`), then an `UPDATE` binds before it reads a row (an unbound `$v` refuses it whatever its WHERE matches; a WHERE matching no row updates none), and a `DELETE` binds its WHERE before it reads the ids it names (`id = $id`, `id IN ($a, $b)`); a bound `vector` has the collection's dimension — one of another dimension refused with `VELES-004`, an empty one with `VELES-016`, every row of a vector collection storing a vector | `dml_cases` W001–W012, `velesql_exec_error_code_tests.rs` |
 | Fixed-length `MATCH`: hops, anonymous nodes, inline properties, `WHERE`, `ORDER BY` | Same rows; edges are stored beside the collection rather than on it (D004, storage only) | `match_cases` M001–M006; labels, relationship properties, repeated aliases and `@collection` against core's semantics in `velesql_match_parity_tests.rs` |
-| Shapes core's validator refuses; DML vector parameters of the wrong type; a query vector of another dimension, whatever the operator, boolean position, ORDER BY or MATCH plan; an unbound `DELETE … WHERE id = $id`; an `UPDATE` on a missing collection | Same `[Vnnn]` code; same `VELES-038` / `VELES-004` / `VELES-002`, carried as core's error | `rejected_cases` R001–R031 |
+| `vector NEAR` in a `MATCH` `WHERE` | Same ids and scores, on a similarity and on a distance metric; the same `V021` refusals | `match_near_cases` MN001–MN006, `rejected_cases` R034–R040 |
+| Shapes core's validator refuses; DML vector parameters of the wrong type; a query vector of another dimension, whatever the operator, boolean position, ORDER BY or MATCH plan; an unbound `DELETE … WHERE id = $id`; an `UPDATE` on a missing collection | Same `[Vnnn]` code; same `VELES-038` / `VELES-004` / `VELES-002`, carried as core's error | `rejected_cases` R001–R032, R041–R053 |
 | `NOW()` / `INTERVAL` | Same — `NOW()` reads the page's clock | `crates/velesdb-wasm/tests/velesql_temporal_web.rs` |
 
 What WASM does **not** run, refused by name (the next section lists the
 messages): multi-pattern and variable-length `MATCH`, scalar subqueries, `LET`,
 BM25 `MATCH` / `CONTAINS` / geospatial predicates in `WHERE`,
 `ALTER COLLECTION`, graph collections in DDL and `TRAIN QUANTIZER`. A
-weight-sensitive `USING FUSION` beside a single `NEAR` is refused too (D013):
-its only second branch in WASM would be synthetic. One divergence is silent:
-`WITH (mode = …, ef_search = …)` is not read, since WASM searches exactly by
-brute force and has no HNSW recall to tune.
+`USING FUSION` over a `NEAR` and a text `MATCH` is refused by name (D013):
+there is no text search to fuse with. A `NEAR` fuses with a `SPARSE_NEAR`,
+and several query vectors are one `NEAR_FUSED`, as in core.
+
+`WITH` options follow core's rule — an option on a statement that does not
+read it, or an unknown key, is refused with `V022` — with two differences
+that follow from how this engine runs. The recall hints (`mode`, `quality`,
+`ef_search`, `rerank`) are accepted where core reads them and change
+nothing: every search here is an exact scan, which meets any of them; their
+values are still checked (`V013`, `V014`). `timeout_ms` is refused by name:
+a statement runs to completion on the calling thread and the executor keeps
+no clock for it. `max_groups` is honoured as in core.
 
 Outside VelesQL, two JavaScript entry points differ from core by design:
 `VectorStore.textSearch` is a case-insensitive substring match with no score,
@@ -233,20 +313,25 @@ not BM25, and `hybrid_search` blends that match linearly with the dense score
 
 ## What is rejected, and how
 
-Every query first goes through `velesdb-core`'s own `QueryValidator`, the one
-the server and the CLI run, so a query core refuses is refused here with the
-same `[Vnnn]` message rather than answered differently.
+Every query first goes through `velesdb-core`'s own `velesql::ensure_runnable`,
+the rule core's runs and its `EXPLAIN` ask, so a statement no engine runs is
+refused here with core's code and message (its `[Vnnn]` when a validation rule
+refuses it) rather than answered differently: a `LET` on a `MATCH`, a
+`JOIN … USING (a, b)`, two `SPARSE_NEAR`, …
+([VELESQL_SPEC.md](../VELESQL_SPEC.md), EXPLAIN, lists them). The table below is
+what core runs and this engine does not.
 
-Every unsupported shape is a **loud rejection**. WASM never returns a
-quietly-wrong result for a query it cannot honour, with one exception: the
-executor reads no `WITH` option (`mode`, `ef_search`, `rerank`, …), so a query
-carrying one runs as if it had none. The messages below are a historical
+Every unsupported shape is a **loud rejection**: WASM never returns a
+quietly-wrong result for a query it cannot honour. A `WITH (timeout_ms = …)`
+is one of them (`WITH (timeout_ms = ...) is not available in the browser
+engine`); the recall hints are accepted because an exact scan meets them
+(see above). The messages below are a historical
 reference from `@wiscale/velesdb-wasm@4.0.0`.
 
 | Shape | Message |
 |---|---|
 | `LET` score bindings | `LET bindings are not supported in WASM` |
-| Scalar subqueries | `Subqueries are not supported in WASM` |
+| Scalar subqueries | `scalar subqueries are not supported by the WASM executor: run the subquery first and pass its value as a parameter` |
 | Multi-pattern `MATCH` | `Multi-pattern MATCH is not yet supported in WASM (N patterns in this query)` |
 | Variable-length relationship (`[*1..3]`) | `Variable-length relationships (e.g. [*1..3]) are not yet supported in WASM` |
 | `ALTER COLLECTION` | `ALTER COLLECTION is not supported in WASM yet` |
@@ -257,6 +342,9 @@ reference from `@wiscale/velesdb-wasm@4.0.0`.
 | Geospatial conditions | `Geospatial conditions are not supported in WASM` |
 | Inline vectors in `INSERT` | `… inline vectors are not supported in WASM INSERT` |
 | An aggregate `ORDER BY` in a `MATCH` | `MATCH ORDER BY aggregate expression is not supported …` (as in core) |
+| A `NEAR` over the rows of a `JOIN` | `Vector NEAR clauses over joined rows are not supported in WASM` |
+| A `similarity()` threshold over the rows of a `JOIN` | `similarity() threshold filters over joined rows are not supported in WASM` |
+| A `JOIN` or an aggregation in a set-operation operand | `a JOIN or an aggregation in a UNION / INTERSECT / EXCEPT operand is not supported in WASM` |
 
 One case deserves more than a one-liner:
 

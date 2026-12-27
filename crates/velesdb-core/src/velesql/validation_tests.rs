@@ -459,7 +459,8 @@ fn create_simple_query() -> Query {
 #[test]
 fn test_validate_vector_search_near_with_or_detected() {
     // BUG-001 regression: VectorSearch (NEAR) was not being validated
-    // EPIC-044 US-001: Updated - multiple NEAR with OR should fail, AND should pass
+    // Two NEAR joined by OR keep V001; a second NEAR under AND is V023
+    // (validation_near_tests).
     use crate::velesql::ast::VectorSearch;
 
     let near1 = Condition::VectorSearch(VectorSearch {

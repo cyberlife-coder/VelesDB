@@ -85,11 +85,11 @@ pub enum GraphAction {
         /// Traversal algorithm (bfs, dfs)
         #[arg(long, value_enum, default_value = "bfs")]
         algorithm: TraverseAlgo,
-        /// Maximum depth
-        #[arg(short = 'd', long, default_value = "3")]
+        /// Maximum depth (core's traversal default when omitted)
+        #[arg(short = 'd', long, default_value_t = velesdb_core::collection::graph::DEFAULT_MAX_DEPTH)]
         max_depth: u32,
-        /// Maximum number of results
-        #[arg(short = 'l', long, default_value = "100")]
+        /// Maximum number of results (core's traversal default when omitted)
+        #[arg(short = 'l', long, default_value_t = velesdb_core::collection::graph::DEFAULT_TRAVERSAL_LIMIT)]
         limit: usize,
         /// Filter by relationship types (comma-separated)
         #[arg(short = 'r', long)]

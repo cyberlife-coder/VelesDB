@@ -24,42 +24,22 @@ import pytest
 from velesdb_common import statements
 from velesdb_common.graph_ops_base import GraphOpsBase
 from velesdb_common.statements import SELECT_AND_MATCH, SELECT_ONLY, admit_read_statement
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+from velesdb_test_remedies import ListsOnly
 
 OWN = "docs"
 
 
-class _WithoutVerdicts:
-    """The binding's parse without ``read_collections()`` or ``is_aggregation()``."""
-
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("read_collections", "is_aggregation"):
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
-
-
-class _ListsOnly(_WithoutVerdicts):
-    """A binding whose parse names the collections it reads, and no aggregation verdict."""
-
-    def read_collections(self) -> List[str]:
-        return [OWN]
-
-
-def _parsed_as(monkeypatch, double) -> None:
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: double(real(query_str)))
+@pytest.fixture
+def fallback():
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 @pytest.fixture
-def fallback(monkeypatch):
-    _parsed_as(monkeypatch, _WithoutVerdicts)
-
-
-@pytest.fixture
-def lists_only(monkeypatch):
-    _parsed_as(monkeypatch, _ListsOnly)
+def lists_only():
+    with parsed_as(ListsOnly):
+        yield
 
 
 #: What the fallback refuses in a SELECT, and the change its remedy names.

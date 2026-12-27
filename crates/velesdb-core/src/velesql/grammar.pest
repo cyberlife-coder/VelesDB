@@ -30,8 +30,12 @@ show_collections_stmt = { ^"SHOW" ~ ^"COLLECTIONS" }
 // being parsed as COLLECTION + "_data" (same pattern as flush_full_kw).
 describe_stmt = { ^"DESCRIBE" ~ collection_kw? ~ identifier }
 
-// EXPLAIN <query> — returns the query execution plan without executing
-explain_stmt = { ^"EXPLAIN" ~ compound_query }
+// EXPLAIN <read> — returns the plan of a read without executing it: a
+// MATCH, a SELECT EDGES or a SELECT (compound included). A write, DESCRIBE,
+// SHOW and EXPLAIN itself have no read plan and do not parse here
+// (VELESQL_SPEC, EXPLAIN). select_edges_stmt before compound_query, as in
+// `query`: both start with SELECT.
+explain_stmt = { ^"EXPLAIN" ~ (match_query | select_edges_stmt | compound_query) }
 
 // ANALYZE [COLLECTION] name — computes CBO statistics for query optimizer
 analyze_stmt = { ^"ANALYZE" ~ collection_kw? ~ identifier }
@@ -236,11 +240,17 @@ as_kw = @{ ^"AS" ~ !(ASCII_ALPHANUMERIC | "_") }
 // Bare (AS-less) table alias: any identifier that is not a reserved clause
 // keyword. Silent so its identifier surfaces directly in from_alias /
 // alias_clause pairs, keeping alias extraction identical for both forms.
+//
+// The second line reserves the join kinds `join_type` does not have: read as
+// an alias, `FROM a CROSS JOIN b` became an inner join of `a AS cross`.
+// `ASOF` stands before `AS`: the choice is ordered and commits to the first
+// word that matches, so `AS` first would read `ASOF` as `AS` + `OF` and fail.
 bare_alias = _{ !reserved_alias_kw ~ identifier }
 reserved_alias_kw = @{
     (^"WHERE" | ^"GROUP" | ^"HAVING" | ^"ORDER" | ^"LIMIT" | ^"OFFSET"
     | ^"WITH" | ^"USING" | ^"UNION" | ^"INTERSECT" | ^"EXCEPT" | ^"INNER"
-    | ^"LEFT" | ^"RIGHT" | ^"FULL" | ^"OUTER" | ^"JOIN" | ^"ON" | ^"AS")
+    | ^"LEFT" | ^"RIGHT" | ^"FULL" | ^"OUTER" | ^"JOIN" | ^"ON"
+    | ^"CROSS" | ^"NATURAL" | ^"LATERAL" | ^"SEMI" | ^"ANTI" | ^"ASOF" | ^"AS")
     ~ !(ASCII_ALPHANUMERIC | "_")
 }
 

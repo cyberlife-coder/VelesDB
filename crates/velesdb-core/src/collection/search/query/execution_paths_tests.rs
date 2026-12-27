@@ -75,6 +75,60 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
     assert_eq!(graph_first[0].point.id, 1, "closest point ranks first");
 }
 
+/// GIVEN a filtered collection holding more vectors than its
+///       `max_perfect_mode_vectors` cap
+/// WHEN the GraphFirst scan runs with `mode = 'perfect'`
+/// THEN it is refused as every exact plan refuses a perfect over the cap —
+///      though the scan itself ranks every admitted row exactly — while the
+///      same scan runs with no mode, and with an `ef_search` beside the
+///      perfect mode, which wins over it.
+#[test]
+fn test_graph_first_refuses_a_perfect_mode_over_the_cap() {
+    let (_dir, col) = setup_parallel_fixture();
+    col.set_runtime_limits(crate::collection::RuntimeLimits {
+        max_vectors_per_collection: 1_000,
+        max_payload_size: 1_048_576,
+        max_perfect_mode_vectors: 5,
+    });
+    let run = |quality: Option<crate::SearchQuality>, ef_search: Option<usize>| {
+        let opts = QuerySearchOptions {
+            quality,
+            ef_search,
+            ..Default::default()
+        };
+        col.dispatch_vector_with_strategy(
+            &[1.0, 0.0, 0.0, 0.0],
+            &tech_filter(),
+            ExecutionStrategy::GraphFirst,
+            10,
+            3,
+            &opts,
+        )
+    };
+
+    let err = run(Some(crate::SearchQuality::Perfect), None)
+        .expect_err("a perfect GraphFirst scan over the cap is refused");
+    assert!(
+        matches!(
+            err,
+            crate::error::Error::GuardRail {
+                kind: crate::error::GuardRailKind::Capacity,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("max_perfect_mode_vectors"),
+        "{err}"
+    );
+
+    assert_eq!(ids_of(&run(None, None).expect("test: no mode")), [1, 2, 3]);
+    let with_ef = run(Some(crate::SearchQuality::Perfect), Some(64))
+        .expect("test: an ef_search wins over the perfect mode");
+    assert_eq!(ids_of(&with_ef), [1, 2, 3]);
+}
+
 /// GIVEN a filtered collection
 /// WHEN dispatching with a FORCED `ExecutionStrategy::VectorFirst`
 /// THEN the result equals the filtered-HNSW `search_with_filter_and_opts`

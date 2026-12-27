@@ -10,18 +10,23 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
 
-use super::{pushdown, ExtractedComponents, MAX_LIMIT};
+use super::{ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
-/// Names retained for compound ordering and the primary score's source.
+/// Names a set operand retains for its compound's ordering, `None` for a
+/// statement of its own, and the primary score's source.
 #[derive(Clone, Copy)]
 pub(crate) struct WindowRankInputs<'a> {
-    names: &'a [String],
+    names: Option<&'a [String]>,
     pub(super) source: super::WindowScoreSource,
 }
 
 impl<'a> WindowRankInputs<'a> {
-    pub(crate) fn new(source: super::WindowScoreSource, names: &'a [String]) -> Self {
+    pub(crate) fn new(
+        source: super::WindowScoreSource,
+        ctx: &'a crate::guardrails::QueryContext,
+    ) -> Self {
+        let names = ctx.window_rank_inputs.as_deref();
         Self { names, source }
     }
 }
@@ -191,8 +196,34 @@ impl Collection {
         (plan.strategy, over_fetch)
     }
 
+    /// How the main SELECT fetches its candidates, decided before anything
+    /// is read ([`MainSelectFetch`]).
+    fn plan_main_select(
+        &self,
+        stmt: &crate::velesql::SelectStatement,
+        extracted: &ExtractedComponents,
+        limit: usize,
+    ) -> MainSelectFetch {
+        let (strategy, over_fetch) =
+            self.compute_cbo_strategy(stmt, extracted.filter_condition.as_ref(), limit);
+        MainSelectFetch {
+            execution_limit: main_select_execution_limit(extracted, limit),
+            reads_all_candidates: Self::graph_or_reads_all_candidates(stmt, extracted),
+            strategy,
+            over_fetch,
+        }
+    }
+
     /// Dispatches the main SELECT query path and returns the candidate count
     /// alongside the rows admitted by its graph predicates.
+    ///
+    /// GraphFirst by anchor ids: AND-required MATCH predicates are evaluated
+    /// FIRST so retrieval is exhaustive within the graph matches instead of
+    /// bounded by an over-fetch window. The cache carries the computed anchor
+    /// sets into the exact post-filter. `fetch_anchor_candidates` hydrates
+    /// anchors in ascending-id order up to the candidate window chosen by
+    /// `Collection::select_fetch_window`. A statement with no anchors
+    /// fetches as [`Self::plan_main_select`] decides.
     pub(super) fn dispatch_main_select(
         &self,
         stmt: &crate::velesql::SelectStatement,
@@ -201,83 +232,67 @@ impl Collection {
         limit: usize,
         search_opts: &super::QuerySearchOptions,
     ) -> Result<(usize, Vec<SearchResult>)> {
-        let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
-        let skip_metadata_prefilter_for_graph_or =
-            Self::graph_or_reads_all_candidates(stmt, extracted);
-        let execution_limit = main_select_execution_limit(extracted, limit);
-        let (cbo_strategy, cbo_over_fetch) =
-            self.compute_cbo_strategy(stmt, extracted.filter_condition.as_ref(), limit);
-
-        // GraphFirst by anchor ids: AND-required MATCH predicates are
-        // evaluated FIRST so retrieval is exhaustive within the graph
-        // matches instead of bounded by an over-fetch window. The cache
-        // carries the computed anchor sets into the exact post-filter.
-        //
-        // `fetch_anchor_candidates` hydrates anchors in ascending-id order
-        // up to the candidate window chosen by `Collection::select_fetch_window`.
+        let fetch = self.plan_main_select(stmt, extracted, limit);
         let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
-        let anchored = self.try_anchored_fetch(stmt, params, extracted, limit, &mut graph_cache)?;
-
-        let mut results = self.resolve_initial_results(
-            anchored,
+        let anchored = self.try_anchored_fetch(
             stmt,
             params,
             extracted,
-            execution_limit,
-            skip_metadata_prefilter_for_graph_or,
+            limit,
             search_opts,
-            cbo_strategy,
-            cbo_over_fetch,
             &mut graph_cache,
         )?;
-
+        let results = match anchored {
+            Some(results) => results,
+            None => self.resolve_initial_results(
+                &fetch,
+                stmt,
+                params,
+                extracted,
+                search_opts,
+                &mut graph_cache,
+            )?,
+        };
         let fetched = results.len();
-        if has_graph_predicates {
-            results = self.post_filter_graph_where(stmt, params, results, &mut graph_cache)?;
+        if extracted.graph_match_predicates.is_empty() {
+            return Ok((fetched, results));
         }
-
-        Ok((fetched, results))
+        let admitted = self.post_filter_graph_where(stmt, params, results, &mut graph_cache)?;
+        Ok((fetched, admitted))
     }
 
-    /// Resolves the initial result set from the anchored, hybrid-anchored,
-    /// or fallback vector-query path.
-    #[allow(clippy::too_many_arguments)]
+    /// Resolves the initial result set of a statement with no graph
+    /// anchors: the prepared prefilter, the hybrid-anchored, or the
+    /// fallback vector-query path, as `fetch` plans it.
     fn resolve_initial_results(
         &self,
-        anchored: Option<Vec<SearchResult>>,
+        fetch: &MainSelectFetch,
         stmt: &crate::velesql::SelectStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
-        execution_limit: usize,
-        skip_metadata_prefilter_for_graph_or: bool,
         search_opts: &super::QuerySearchOptions,
-        cbo_strategy: crate::velesql::ExecutionStrategy,
-        cbo_over_fetch: usize,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Vec<SearchResult>> {
-        if let Some(results) = anchored {
-            return Ok(results);
-        }
-        // The window planner already resolved this VectorFirst NEAR's
-        // metadata restriction when distinguishing f32 from ADC scores.
-        if let Some((vector, prepared)) = extracted
-            .vector_search
-            .as_deref()
-            .zip(extracted.ordered_prefilter.as_ref())
-        {
-            let depth = super::fetch_window::filtered_search_depth(execution_limit, cbo_over_fetch);
-            let bitmap =
-                super::super::vector_filter::SearchBitmap::Prepared(prepared.bitmap.as_ref());
-            return self
-                .search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
-                .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e));
+        if let Some(prefiltered) = self.search_prepared_prefilter(
+            extracted,
+            fetch.execution_limit,
+            fetch.over_fetch,
+            search_opts,
+        ) {
+            return prefiltered;
         }
         // Anchored hybrid: graph MATCH + text MATCH + NEAR vector.
         // The standard anchored path skips text-MATCH shapes; handle
         // them here by restricting hybrid fusion to the anchor set so
         // relevant anchors outside the global top-K are not missed.
-        let hybrid_anchored =
-            self.try_anchored_hybrid_fetch(stmt, params, extracted, execution_limit, graph_cache)?;
+        let hybrid_anchored = self.try_anchored_hybrid_fetch(
+            stmt,
+            params,
+            extracted,
+            fetch.execution_limit,
+            search_opts,
+            graph_cache,
+        )?;
         if let Some(r) = hybrid_anchored {
             return Ok(r);
         }
@@ -286,13 +301,35 @@ impl Collection {
             extracted.similarity_conditions.first(),
             &extracted.similarity_conditions,
             extracted.filter_condition.as_ref(),
-            execution_limit,
-            skip_metadata_prefilter_for_graph_or,
+            fetch.execution_limit,
+            fetch.reads_all_candidates,
             search_opts,
-            cbo_strategy,
-            cbo_over_fetch,
+            fetch.strategy,
+            fetch.over_fetch,
         )
         .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
+    }
+
+    /// The VectorFirst NEAR whose metadata restriction the window planner
+    /// already resolved (when distinguishing f32 from ADC scores), searched
+    /// within that prepared bitmap; `None` when the query has no such NEAR.
+    fn search_prepared_prefilter(
+        &self,
+        extracted: &ExtractedComponents,
+        execution_limit: usize,
+        cbo_over_fetch: usize,
+        search_opts: &super::QuerySearchOptions,
+    ) -> Option<Result<Vec<SearchResult>>> {
+        let (vector, prepared) = extracted
+            .vector_search
+            .as_deref()
+            .zip(extracted.ordered_prefilter.as_ref())?;
+        let depth = super::fetch_window::filtered_search_depth(execution_limit, cbo_over_fetch);
+        let bitmap = super::super::vector_filter::SearchBitmap::Prepared(prepared.bitmap.as_ref());
+        Some(
+            self.search_projected_with_filter(vector, depth, &prepared.filter, search_opts, bitmap)
+                .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e)),
+        )
     }
 
     pub(super) fn graph_or_reads_all_candidates(
@@ -308,7 +345,7 @@ impl Collection {
 
     /// Applies the exact WHERE post-filter when graph predicates are present,
     /// reusing the warmed anchor cache.
-    fn post_filter_graph_where(
+    pub(super) fn post_filter_graph_where(
         &self,
         stmt: &crate::velesql::SelectStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
@@ -318,14 +355,8 @@ impl Collection {
         let Some(cond) = stmt.where_clause.as_ref() else {
             return Ok(results);
         };
-        self.apply_where_condition_to_results_with_cache(
-            results,
-            cond,
-            params,
-            &stmt.from_alias,
-            graph_cache,
-        )
-        .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
+        self.apply_where_condition_to_results_with_cache(results, cond, params, graph_cache)
+            .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
     }
 
     /// Attempts the GraphFirst anchored fetch for the main SELECT path.
@@ -342,6 +373,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
+        search_opts: &super::QuerySearchOptions,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Option<Vec<SearchResult>>> {
         let Some(cond) = stmt.where_clause.as_ref() else {
@@ -350,9 +382,7 @@ impl Collection {
         if !anchored_fetch_applies(extracted, cond) {
             return Ok(None);
         }
-        let Some(anchor_ids) =
-            self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)?
-        else {
+        let Some(anchor_ids) = self.compute_required_anchor_ids(cond, params, graph_cache)? else {
             return Ok(None);
         };
         let results = match extracted.vector_search.as_ref() {
@@ -360,16 +390,10 @@ impl Collection {
                 vector,
                 &anchor_ids,
                 extracted.filter_condition.as_ref(),
-                limit,
+                anchored_near_window(extracted, cond, limit),
+                search_opts,
             )?,
-            None => self.fetch_anchor_candidates(
-                &anchor_ids,
-                cond,
-                params,
-                &stmt.from_alias,
-                graph_cache,
-                limit,
-            )?,
+            None => self.fetch_anchor_candidates(&anchor_ids, cond, params, graph_cache, limit)?,
         };
         Ok(Some(results))
     }
@@ -391,6 +415,7 @@ impl Collection {
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
+        search_opts: &super::QuerySearchOptions,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Option<Vec<SearchResult>>> {
         let (Some(vector), Some(cond)) =
@@ -408,9 +433,7 @@ impl Collection {
         if !Self::graph_predicates_are_and_required(cond) {
             return Ok(None);
         }
-        let Some(anchor_ids) =
-            self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)?
-        else {
+        let Some(anchor_ids) = self.compute_required_anchor_ids(cond, params, graph_cache)? else {
             return Ok(None);
         };
 
@@ -424,7 +447,7 @@ impl Collection {
             vector,
             &text_query,
             limit,
-            stmt.fusion_clause.as_ref(),
+            search_opts,
             &anchor_ids,
             filter.as_ref(),
         )?;
@@ -436,38 +459,6 @@ impl Collection {
     /// anchor restriction is exhaustive.
     fn graph_predicates_are_and_required(cond: &crate::velesql::Condition) -> bool {
         !Self::condition_contains_or(cond)
-    }
-
-    /// Analyzes JOIN pushdown opportunities (EPIC-031 US-006).
-    ///
-    /// Returns a [`PushdownAnalysis`](pushdown::PushdownAnalysis) classifying
-    /// WHERE conditions by data source so the caller can route each filter to
-    /// the correct execution stage.
-    #[allow(clippy::unused_self)]
-    pub(super) fn analyze_join_pushdown(
-        &self,
-        stmt: &crate::velesql::SelectStatement,
-    ) -> pushdown::PushdownAnalysis {
-        if stmt.joins.is_empty() {
-            return pushdown::PushdownAnalysis::default();
-        }
-        let Some(ref cond) = stmt.where_clause else {
-            return pushdown::PushdownAnalysis::default();
-        };
-        let graph_vars: std::collections::HashSet<String> = crate::velesql::base_alias(stmt)
-            .map(str::to_owned)
-            .into_iter()
-            .collect();
-        let join_tables = pushdown::extract_join_tables(&stmt.joins);
-        let analysis = pushdown::analyze_for_pushdown(cond, &graph_vars, &join_tables);
-        tracing::debug!(
-            column_store_filters = analysis.column_store_filters.len(),
-            graph_filters = analysis.graph_filters.len(),
-            post_join_filters = analysis.post_join_filters.len(),
-            has_pushdown = analysis.has_pushdown(),
-            "JOIN pushdown analysis complete"
-        );
-        analysis
     }
 
     /// Applies vector GROUP BY and HAVING, DISTINCT, window functions, ORDER BY, OFFSET, LIMIT, and
@@ -528,13 +519,10 @@ impl Collection {
         }
         results.truncate(limit);
 
-        // Issue #473: Inject LET binding values into result payloads so they
-        // appear in SELECT projection and API responses.
-        if !let_bindings.is_empty() {
-            let per_result_let = Self::evaluate_let_for_results(let_bindings, &results);
-            inject_let_into_payloads(&mut results, &per_result_let);
+        // A set operand's bindings are its compound's to publish.
+        if rank_inputs.names.is_none() {
+            Self::publish_let_bindings(let_bindings, &mut results);
         }
-
         inputs.publish(&mut results, &stmt.columns, skip);
         Ok(results)
     }
@@ -560,36 +548,37 @@ impl Collection {
                 stmt,
                 results,
                 &mut keys.window,
-                rank_inputs.names,
+                rank_inputs.names.unwrap_or_default(),
                 rank_inputs.source.higher_first(metric),
             );
         }
         if order_by.is_empty() {
             return Ok(keys.window);
         }
-        let per_result_let = if let_bindings.is_empty() {
-            Vec::new()
-        } else {
-            Self::evaluate_let_for_results(let_bindings, results)
-        };
+        let per_result_let = Self::evaluate_let_for_results(let_bindings, results);
         self.apply_prepared_order(results, order_by, &mut keys, &per_result_let, leading);
         Ok(keys.window)
     }
 
-    /// Check the base query's LET restrictions when a JOIN will evaluate its
-    /// bindings on the joined rows; the base executor no longer carries them.
-    pub(crate) fn validate_deferred_let(
-        stmt: &crate::velesql::SelectStatement,
-        params: &std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<()> {
-        Self::validate_let_binding_support(&Self::extract_query_components(stmt, params)?)
+    /// Writes the value of each LET binding into the payload of each result,
+    /// where the projection and the API responses read it (issue #473).
+    pub(super) fn publish_let_bindings(
+        let_bindings: &[crate::velesql::LetBinding],
+        results: &mut [SearchResult],
+    ) {
+        let per_result_let = Self::evaluate_let_for_results(let_bindings, results);
+        inject_let_into_payloads(results, &per_result_let);
     }
 
-    /// Evaluates LET bindings for every result, producing per-result binding maps.
+    /// Evaluates LET bindings for every result, producing per-result binding
+    /// maps: none without a binding.
     pub(super) fn evaluate_let_for_results(
         let_bindings: &[crate::velesql::LetBinding],
         results: &[SearchResult],
     ) -> Vec<Vec<(String, f32)>> {
+        if let_bindings.is_empty() {
+            return Vec::new();
+        }
         results
             .iter()
             .map(|r| {
@@ -605,23 +594,6 @@ impl Collection {
     }
 }
 
-/// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
-/// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
-///
-/// Graph predicates are evaluated AFTER the vector fetch
-/// (`apply_where_condition_to_results`), so the fetch over-samples to leave
-/// the graph filter enough surviving candidates. The previous blanket
-/// `MAX_LIMIT` (100k) hydrated up to 100k points per query and drove the
-/// downstream oversampling clamp into a `min > max` panic for filtered
-/// vector searches. Bound it to 10x the requested limit, capped at 10_000
-/// candidates (never below the user limit). Trade-off: graph-matching rows
-/// ranked beyond the over-fetch window are not surfaced; exhaustive
-/// retrieval should pre-filter by graph anchor ids instead.
-///
-/// Unranked metadata/scan fetches must NOT use this bound: they iterate in
-/// storage order, so a capped window would silently drop graph matches based
-/// on insertion order (those paths keep `MAX_LIMIT`, the pre-existing
-/// behavior).
 /// Whether the GraphFirst anchored fetch covers this query shape: graph
 /// predicates present, and no similarity() cascade or BM25 text-MATCH
 /// fusion (those keep their dedicated scoring pipelines).
@@ -632,6 +604,31 @@ fn anchored_fetch_applies(
     !extracted.graph_match_predicates.is_empty()
         && extracted.similarity_conditions.is_empty()
         && Collection::extract_match_query(cond).is_none()
+}
+
+/// The window an anchored NEAR reads: the statement's, unless a graph predicate
+/// the anchors do not decide is still to drop some of the rows read.
+fn anchored_near_window(
+    extracted: &ExtractedComponents,
+    cond: &crate::velesql::Condition,
+    limit: usize,
+) -> usize {
+    if super::graph_prefilter::has_residual_graph_predicate(cond) {
+        main_select_execution_limit(extracted, limit)
+    } else {
+        limit
+    }
+}
+
+/// How the main SELECT fetches its candidates, decided before anything is
+/// read: the candidate window, whether a graph `OR` reads every candidate
+/// (so no metadata prefilter narrows them), and the cost-based strategy with
+/// its over-fetch.
+struct MainSelectFetch {
+    execution_limit: usize,
+    reads_all_candidates: bool,
+    strategy: crate::velesql::ExecutionStrategy,
+    over_fetch: usize,
 }
 
 /// Fetch window for the main SELECT path.
@@ -655,6 +652,23 @@ pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit
     }
 }
 
+/// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
+/// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
+///
+/// Graph predicates are evaluated AFTER the vector fetch
+/// (`apply_where_condition_to_results`), so the fetch over-samples to leave
+/// the graph filter enough surviving candidates. The previous blanket
+/// `MAX_LIMIT` (100k) hydrated up to 100k points per query and drove the
+/// downstream oversampling clamp into a `min > max` panic for filtered
+/// vector searches. Bound it to 10x the requested limit, capped at 10_000
+/// candidates (never below the user limit). Trade-off: graph-matching rows
+/// ranked beyond the over-fetch window are not surfaced; exhaustive
+/// retrieval should pre-filter by graph anchor ids instead.
+///
+/// Unranked metadata/scan fetches must NOT use this bound: they iterate in
+/// storage order, so a capped window would silently drop graph matches based
+/// on insertion order (those paths keep `MAX_LIMIT`, the pre-existing
+/// behavior).
 fn graph_overfetch_limit(limit: usize) -> usize {
     const GRAPH_OVERFETCH_CAP: usize = 10_000;
     limit.max(limit.saturating_mul(10).min(GRAPH_OVERFETCH_CAP))

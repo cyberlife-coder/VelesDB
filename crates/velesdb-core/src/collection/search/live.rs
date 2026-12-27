@@ -10,38 +10,45 @@
 //! as the collection would once every expired row had been swept: a dead
 //! candidate (no vector, or an expired payload) takes no place among the
 //! `k` results, nor among the `budget` live candidates a filtered search
-//! asks the index for.
+//! first asks the index for.
 //!
 //! The index is asked for `budget` candidates (`k` unfiltered, the
 //! filter's oversampling filtered) and judged under the storage read guards.
-//! While fewer than `k` are accepted and fewer than `budget` live, and the
-//! answer did not hold every vector the read can reach ([`Reach`]: every
-//! stored one, or the members of the set its search is restricted to), it
-//! is asked again for twice as many — however short the answer was: an HNSW
-//! walk returns fewer candidates than asked past the tombstones overwrites
-//! and deletes leave in its graph, which it filters itself, so they never
-//! reach the read as dead candidates, and a walk dying among them is no sign
-//! the index ran out. One short answer settles the read as it stands: a
-//! restricted search's, holding no dead candidate, from a graph holding no
-//! tombstone — a walk keeps only the set's members among the nodes it
-//! visits, so a short answer is the index's own at its quality, which no
-//! dead row shrank. That doubling is bounded
-//! ([`Nearest::next_ask`]): once it would pass [`MAX_ASK`] or reach the
-//! number of vectors the read can reach — where an index walk visits most
-//! of them anyway — the read scores every stored vector exactly instead
-//! ([`Collection::score_current`], one chunk per hold of the vector guard)
-//! and walks them best first with the ranked admission
-//! (`collection/search/ranked.rs`): the exact `k` nearest live rows the
-//! read accepts, at `O(n)` memory for the scores, never for the vectors.
+//! While fewer than `k` are accepted, and the answer did not hold every
+//! vector the read can reach ([`Reach`]: every stored one, or the members of
+//! the set its search is restricted to), it is asked again — a filtered
+//! read is answered with `min(k, matches)` rows, never cut at its first
+//! budget (`docs/decisions/filtered-near-returns-every-match.md`) — however
+//! short the answer was: an HNSW walk returns fewer candidates than asked
+//! past the tombstones overwrites and deletes leave in its graph, which it
+//! filters itself, so they never reach the read as dead candidates, and a
+//! walk dying among them is no sign the index ran out; a walk restricted to
+//! a small set — a selective filter's bitmap, an anchor set — reaches only
+//! some of its members, and its short answer is no sign the set ran out
+//! either.
+//!
+//! Each ask after the first is sized by what the previous answer measured
+//! ([`Judged::needed`]: the depth at which its pass rate finds the rows
+//! still missing), never blindly doubled, and the read switches to the
+//! exact scan as soon as that ask would cost more than scanning what the
+//! read can match ([`Nearest::next_ask`], [`Judged::scan_cost`]), past
+//! [`MAX_ASK`] candidates or after [`MAX_ASKS`] asks. The scan
+//! (`live_exact.rs`) reads only what the read can match — a restricted
+//! read's set members, a filtered read's rows the filter passes, evaluated
+//! first — scored on what storage holds now and walked best first with the
+//! ranked admission (`collection/search/ranked.rs`): the exact `k` nearest
+//! live rows the read accepts.
 
-use crate::collection::search::query::row_universe::RowUniverse;
-use crate::collection::search::ranked::{Admission, Ranked};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
+use crate::guardrails::ExecutedStrategyCell;
 use crate::point::SearchResult;
 use crate::scored_result::ScoredResult;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+
+#[path = "live_exact.rs"]
+mod exact;
 
 /// The most candidates a vector read asks the index for when it asks again
 /// past dead ones; beyond it the read scores every stored vector exactly.
@@ -49,37 +56,58 @@ use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStora
 /// than the scan.
 pub(super) const MAX_ASK: usize = crate::collection::search::query::MAX_LIMIT;
 
+/// The most times a vector read asks the index: past them the read scans
+/// what it can match exactly. Each ask after the first is sized by the pass
+/// rate the previous ones measured, so a read still short after this many
+/// is one whose estimate keeps missing — a walk dying among tombstones, a
+/// restricted walk reaching few of its set's members — and the scan, whose
+/// cost the read can bound, answers it.
+pub(super) const MAX_ASKS: usize = 4;
+
+/// What one more index candidate costs the read against the scan, in rows
+/// visited: the walk computes its distance and the read judges its payload,
+/// where the filter-first scan reads each reachable row's payload once and
+/// scores only the rows the filter passes.
+const ASK_COST_PER_CANDIDATE: usize = 2;
+
 /// The vectors a read's index search can reach: what an answer short of
-/// what was asked is measured against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reach {
+/// what was asked is measured against, and what its exact scan scans.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Reach<'q> {
     /// Every stored vector: the search is not restricted.
     Stored,
     /// The members of the set the search is restricted to — a prefilter
-    /// bitmap, an anchor set: this many ids.
-    Within(usize),
+    /// bitmap, an anchor set.
+    Within(&'q roaring::RoaringBitmap),
 }
 
-/// What a vector read asks for: the `k` nearest live rows it accepts among
-/// the `budget` nearest live rows (`k` when it accepts every live row), and
-/// the vectors its index search can reach.
+/// What a vector read asks for: the `k` nearest live rows it accepts, the
+/// `budget` of candidates it asks the index for first (`k` when it accepts
+/// every live row), the vectors its index search can reach, and where it
+/// records that it fell back to the filter-first scan (`EXPLAIN ANALYZE`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Nearest<'q> {
     pub(super) query: &'q [f32],
     pub(super) metric: DistanceMetric,
     pub(super) k: usize,
     pub(super) budget: usize,
-    pub(super) reach: Reach,
+    pub(super) reach: Reach<'q>,
+    /// Whether the read accepts only the rows a filter passes.
+    filtered: bool,
+    probe: Option<&'q ExecutedStrategyCell>,
 }
 
 impl<'q> Nearest<'q> {
     /// The `k` nearest live rows of `query`, every live row accepted.
     pub(super) fn rows(query: &'q [f32], metric: DistanceMetric, k: usize) -> Self {
-        Self::judging(query, metric, k, k)
+        Self {
+            filtered: false,
+            ..Self::judging(query, metric, k, k)
+        }
     }
 
-    /// The `k` nearest live rows of `query` a filter accepts, among the
-    /// `budget` nearest live rows (never fewer than `k`).
+    /// The `k` nearest live rows of `query` a filter accepts, the index
+    /// asked for `budget` candidates first (never fewer than `k`).
     pub(super) fn judging(
         query: &'q [f32],
         metric: DistanceMetric,
@@ -92,16 +120,35 @@ impl<'q> Nearest<'q> {
             k,
             budget: budget.max(k),
             reach: Reach::Stored,
+            filtered: true,
+            probe: None,
         }
     }
 
-    /// The same read, its index search restricted to a set of `members`
-    /// ids: an answer holding every stored one settles it, however short.
-    pub(super) fn within(self, members: u64) -> Self {
+    /// The same read, judging its rows by a filter: the index asked for
+    /// `budget` candidates first (never fewer than `k`).
+    pub(super) fn asking(self, budget: usize) -> Self {
         Self {
-            reach: Reach::Within(usize::try_from(members).unwrap_or(usize::MAX)),
+            budget: budget.max(self.k),
+            filtered: true,
             ..self
         }
+    }
+
+    /// The same read, its index search restricted to the `members` of a
+    /// set: an answer holding every stored one settles it, however short,
+    /// and its exact scan scans them alone.
+    pub(super) fn within(self, members: &'q roaring::RoaringBitmap) -> Self {
+        Self {
+            reach: Reach::Within(members),
+            ..self
+        }
+    }
+
+    /// The same read, recording into `probe` the filter-first scan when it
+    /// falls back to it ([`crate::velesql::FilterStrategy::FilterFirstExact`]).
+    pub(super) fn recording(self, probe: Option<&'q ExecutedStrategyCell>) -> Self {
+        Self { probe, ..self }
     }
 
     /// How many vectors the read's index search can reach, of the `stored`
@@ -109,56 +156,88 @@ impl<'q> Nearest<'q> {
     pub(super) fn reachable(&self, stored: usize) -> usize {
         match self.reach {
             Reach::Stored => stored,
-            Reach::Within(members) => members.min(stored),
+            Reach::Within(members) => usize::try_from(members.len())
+                .unwrap_or(usize::MAX)
+                .min(stored),
         }
     }
 
-    /// How many candidates to ask the index for after `asked` left too few:
-    /// twice as many, unless that passes [`MAX_ASK`] or reaches the
-    /// `reachable` vectors — `None`, the exact scan.
-    pub(super) fn next_ask(asked: usize, reachable: usize) -> Option<usize> {
-        let next = asked.saturating_mul(2);
-        (next <= MAX_ASK && next < reachable).then_some(next)
+    /// How many candidates to ask the index for after `asked` left the read
+    /// short: the depth the last answer's pass rate says `k` needs
+    /// ([`Judged::needed`]), at least `k` deeper than `asked` so every ask
+    /// goes further — or `None`, the exact scan, when that ask passes
+    /// [`MAX_ASK`] or costs more than the `scan` (the rows the read can
+    /// reach plus those its filter is estimated to pass,
+    /// [`Judged::scan_cost`]): a selectivity-based switch from the walk to
+    /// the filter-first scan, made as soon as the measured rate predicts it.
+    pub(super) fn next_ask(&self, asked: usize, needed: usize, scan: usize) -> Option<usize> {
+        let next = needed.max(asked.saturating_add(self.k));
+        (next <= MAX_ASK && next.saturating_mul(ASK_COST_PER_CANDIDATE) < scan).then_some(next)
     }
 }
 
 /// What judging one answer of the index found, under one hold of the
-/// storage read guards: the candidates accepted, how many were live, how
-/// many were dead, and how many store a vector, live or expired.
+/// storage read guards: the candidates accepted, how many were judged, how
+/// many of those were live, and how many store a vector, live or expired.
 struct Judged {
     accepted: Vec<(u64, f32)>,
+    seen: usize,
     live: usize,
-    dead: usize,
     stored: usize,
 }
 
 impl Judged {
-    /// Whether the answer settles the read: `k` accepted, `budget` live rows
-    /// judged, an answer holding every vector the read can reach of the
-    /// `stored` ones ([`Nearest::reachable`]) — the index has no more to
-    /// give — or an answer short of what was asked `at_quality` (a
-    /// restricted search's, from a graph holding no tombstone) with no dead
-    /// candidate in it: the index's own answer at its quality, which no dead
-    /// row took a place in, as it would answer once every expired row is
-    /// swept.
+    /// Whether the answer settles the read: `k` accepted, or an answer
+    /// holding every vector the read can reach of the `stored` ones
+    /// ([`Nearest::reachable`]) — the index has no more to give.
     ///
-    /// Any other short answer settles nothing. An HNSW walk returns fewer
+    /// A short answer settles nothing. An HNSW walk returns fewer
     /// candidates than asked past the tombstones overwrites leave in its
     /// graph: it filters them itself, so the read never sees them as dead
     /// candidates, and the few rows it found — dead ones, or none at all —
     /// were taken for all the index held, and the read returned nothing
-    /// while live rows matched.
-    fn settles(&self, want: &Nearest<'_>, at_quality: bool, stored: usize) -> bool {
-        self.accepted.len() >= want.k
-            || self.live >= want.budget
-            || self.stored >= want.reachable(stored)
-            || (at_quality && self.dead == 0)
+    /// while live rows matched. A walk restricted to a set settled the read
+    /// on its own short answer: restricted to the 6 members of a selective
+    /// filter's bitmap among 3 000 points, it reached 3 of them, and the
+    /// read returned 3 rows for a `LIMIT 5`.
+    ///
+    /// Judging `budget` live candidates settles nothing either: the budget
+    /// is the first ask, sized by an estimate of how many rows the filter
+    /// passes. A filter passing fewer than estimated left the read short of
+    /// `k` while matches remained — 2 of 5, or none, for a filter passing 6
+    /// of 3 000 points — so a filtered read asks again until it has `k`, the
+    /// index has no more to give, or the exact scan answers.
+    fn settles(&self, want: &Nearest<'_>, stored: usize) -> bool {
+        self.accepted.len() >= want.k || self.stored >= want.reachable(stored)
+    }
+
+    /// The depth the read needs at the rate this answer measured: the
+    /// `seen` candidates judged, and as many more again per row still
+    /// missing as the answer judged per row it accepted. An answer that
+    /// accepted none rates the filter below one in `seen + 1`.
+    fn needed(&self, want: &Nearest<'_>) -> usize {
+        let missing = want.k.saturating_sub(self.accepted.len());
+        let more = match self.accepted.len() {
+            0 => missing.saturating_mul(self.seen.saturating_add(1)),
+            accepted => missing.saturating_mul(self.seen).div_ceil(accepted),
+        };
+        self.seen.saturating_add(more)
+    }
+
+    /// What the exact scan of the `reachable` rows costs, in rows visited:
+    /// each one's payload read once, then the rows the filter is estimated
+    /// to pass at this answer's rate scored ([`Nearest::next_ask`]).
+    fn scan_cost(&self, reachable: usize) -> usize {
+        let rate_num = self.accepted.len().saturating_add(1);
+        let rate_den = self.seen.saturating_add(1);
+        let matches = reachable.saturating_mul(rate_num) / rate_den;
+        reachable.saturating_add(matches.min(reachable))
     }
 }
 
 /// Judges `candidates`, best first, under the caller's storage guards: a
-/// candidate without a vector or with an expired payload is dead, counted
-/// apart and skipped; a live one counts, and is kept when `accept` takes it — until
+/// candidate without a vector or with an expired payload is dead and
+/// skipped; a live one counts, and is kept when `accept` takes it — until
 /// `k` are kept. Every candidate the index returned is judged, however many
 /// live ones that makes: a search merging pending points unfiltered returns
 /// more than it asked for, and the filter may refuse those nearest.
@@ -174,22 +253,21 @@ fn judge(
 ) -> Judged {
     let mut judged = Judged {
         accepted: Vec::new(),
+        seen: 0,
         live: 0,
-        dead: 0,
         stored: 0,
     };
     for candidate in candidates {
         if judged.accepted.len() >= want.k {
             break;
         }
+        judged.seen += 1;
         if !vector_storage.contains(candidate.id) {
-            judged.dead += 1;
             continue;
         }
         judged.stored += 1;
         let payload = payload_storage.retrieve(candidate.id).ok().flatten();
         if crate::collection::expiry::is_payload_expired(payload.as_ref(), now_secs) {
-            judged.dead += 1;
             continue;
         }
         judged.live += 1;
@@ -253,8 +331,8 @@ impl Collection {
         self.nearest_live_where(want, |_, _| true, nearest)
     }
 
-    /// The `k` nearest live rows `accept` takes among the `budget` nearest
-    /// live rows `nearest(n)` finds, projected by `T` ([`Self::nearest_live_rows`]).
+    /// The `k` nearest live rows `accept` takes of those `nearest(n)` finds,
+    /// projected by `T` ([`Self::nearest_live_rows`]).
     ///
     /// # Errors
     ///
@@ -284,8 +362,8 @@ impl Collection {
         self.nearest_live(want, nearest)
     }
 
-    /// The `k` nearest live rows `accept` takes among the `budget` nearest
-    /// live rows `nearest(n)` finds, best first, handed to `finish` under the
+    /// The `k` nearest live rows `accept` takes of those `nearest(n)` finds,
+    /// best first, handed to `finish` under the
     /// storage read guards they were judged under (module doc). `nearest(n)`
     /// asks the index for its `n` nearest candidates, the pending points
     /// merged; it is asked again for more while its answer leaves too few
@@ -297,9 +375,7 @@ impl Collection {
     ///
     /// What `nearest` returns.
     ///
-    /// LOCK ORDER: what `nearest` takes, released; then, for an answer short
-    /// of what was asked, the index's id mappings, released
-    /// ([`Self::short_is_at_quality`]); then vector_storage(2) →
+    /// LOCK ORDER: what `nearest` takes, released; then vector_storage(2) →
     /// payload_storage(3), both read, per answer judged.
     pub(super) fn nearest_live_rows<T>(
         &self,
@@ -308,11 +384,11 @@ impl Collection {
         nearest: impl Fn(usize) -> Result<Vec<ScoredResult>>,
         finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
     ) -> Result<T> {
-        let mut asked = want.budget;
+        let (mut asked, mut asks) = (want.budget, 0);
         loop {
+            asks += 1;
             let mut candidates = nearest(asked)?;
             index_answered();
-            let at_quality = candidates.len() < asked && self.short_is_at_quality(want);
             super::resolve::sort_scored_by_metric(&mut candidates, want.metric.higher_is_better());
             let vector_storage = self.storage.vector_storage.read();
             let payload_storage = self.storage.payload_storage.read();
@@ -325,66 +401,20 @@ impl Collection {
                 &payload_storage,
                 now,
             );
-            if judged.settles(want, at_quality, vector_storage.len()) {
+            if judged.settles(want, vector_storage.len()) {
                 return Ok(finish(judged.accepted, &vector_storage, &payload_storage));
             }
             drop(payload_storage);
             drop(vector_storage);
-            match Nearest::next_ask(asked, want.reachable(self.vector_count())) {
+            let reachable = want.reachable(self.vector_count());
+            let next = (asks < MAX_ASKS)
+                .then(|| want.next_ask(asked, judged.needed(want), judged.scan_cost(reachable)))
+                .flatten();
+            match next {
                 Some(next) => asked = next,
                 None => return Ok(self.exact_nearest_live(want, &accept, finish)),
             }
         }
-    }
-
-    /// Whether an answer short of what `want` asked is the index's own at its
-    /// quality: a restricted search's ([`Reach::Within`]) — a walk keeps only
-    /// the set's members among the nodes it visits — from a graph holding no
-    /// tombstone, so no deleted or overwritten row cut the walk short. An
-    /// unrestricted walk over a graph holding more vectors than asked answers
-    /// short only past such tombstones.
-    ///
-    /// LOCK ORDER: the index's id mappings, released; no storage guard held.
-    fn short_is_at_quality(&self, want: &Nearest<'_>) -> bool {
-        matches!(want.reach, Reach::Within(_)) && self.storage.index.tombstone_count() == 0
-    }
-
-    /// The exact `k` nearest live rows `accept` takes: every stored vector
-    /// scored on what storage holds for it now, one chunk per hold of the
-    /// vector guard ([`Self::score_current`]), then walked best first —
-    /// a tie by ascending id — with the ranked admission, a batch of
-    /// candidates per hold (`Collection::walk_admitted`). What a vector read
-    /// falls back to once the index's answers left too few past
-    /// [`Nearest::next_ask`]'s bound. It judges every live row it needs, not
-    /// only the `budget` nearest: the exact answer of a filtered read.
-    ///
-    /// LOCK ORDER: vector_storage(2), read, released; then as
-    /// `Collection::walk_admitted`.
-    // Keep the exhaustive fallback out of each specialized ANN search path.
-    #[inline(never)]
-    fn exact_nearest_live<T>(
-        &self,
-        want: &Nearest<'_>,
-        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
-        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
-    ) -> T {
-        #[cfg(test)]
-        EXACT_SCANS.with(|count| count.set(count.get() + 1));
-        let ids = self.storage.vector_storage.read().ids();
-        let scored = self
-            .score_current(want.query, &ids)
-            .into_iter()
-            .map(|result| (result.id, result.score))
-            .collect();
-        let ranked = Ranked::by_metric(scored, want.metric.higher_is_better());
-        let admission = Admission {
-            rows: RowUniverse::Vectors,
-            within: |_| true,
-            accept,
-        };
-        self.walk_admitted(ranked, want.k, &admission, |kept, vectors, payloads, _| {
-            finish(kept, vectors, payloads)
-        })
     }
 }
 
@@ -424,5 +454,21 @@ pub(super) fn exact_scans() -> u32 {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many rows this thread's exact scans scored.
+    static EXACT_SCORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many rows this thread's exact scans have scored.
+#[cfg(test)]
+pub(super) fn exact_scored() -> usize {
+    EXACT_SCORED.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
 #[path = "live_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "live_plan_tests.rs"]
+mod plan_tests;

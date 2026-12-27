@@ -256,11 +256,16 @@ results = collection.match_query(
 # Query returning only IDs and scores (faster, no payload)
 ids = collection.query_ids("SELECT * FROM docs WHERE price > 100 LIMIT 5")
 
-# Explain query execution plan
+# Explain query execution plan: the same dict as db.explain() of the
+# statement retargeted onto this collection (same plan cache, same keys)
 plan = collection.explain("SELECT * FROM docs WHERE category = 'tech' LIMIT 10")
 print(plan["tree"])            # execution plan tree
 print(plan["estimated_cost_ms"])
 print(plan["filter_strategy"]) # "seq_scan", "index_scan", etc.
+print(plan["cache_hit"], plan["plan_reuse_count"])
+plan = collection.explain(
+    "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5", params={"v": query_embedding}
+)  # params are accepted like db.explain(); a plan binds none of them
 
 # Index management
 collection.create_property_index("Document", "category")  # O(1) equality lookup

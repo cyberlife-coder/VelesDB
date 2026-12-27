@@ -11,9 +11,9 @@
 //!   faithfully (it already is a strict substring predicate) and stays legal.
 //! * A `$param` or subquery value in a scope is not a policy value — it
 //!   would bind to the caller's params or lower to NULL.
-//! * A scope column qualified with a JOIN table (`other.col`) would be
-//!   pushdown-classified onto the join side, where a LEFT JOIN keeps every
-//!   base row anyway — the base leaks unscoped.
+//! * A scope column qualified with a collection the statement joins
+//!   (`other.col`) names rows the read of the scoped collection cannot
+//!   narrow.
 
 #![cfg(feature = "persistence")]
 
@@ -129,20 +129,24 @@ fn a_subquery_scope_is_refused() {
 
 /// GIVEN an observer that scopes `c` by a JOIN-table-qualified column
 /// (`d.tenant`) and a statement reading `c LEFT JOIN d`
-/// WHEN the gate folds the scope into the base WHERE
-/// THEN it refuses rather than push the scope to the join side — a LEFT JOIN
-/// keeps every base row, so the base would be returned unscoped.
+/// WHEN the gate decides the read of `c`
+/// THEN it refuses, whatever name the statement gives `d`: read on `c`'s own
+/// rows, which hold no `d.tenant`, a negated scope would keep every one.
 #[test]
 fn a_join_qualified_scope_is_refused() {
-    let (_dir, db) = db_with(ScopeObserver::scoped("d.tenant = 'a'"));
-    let query = Parser::parse("SELECT * FROM c LEFT JOIN d ON c.id = d.id WHERE cat = 'x'")
-        .expect("test: join query parses");
-
-    let outcome = db.execute_query(&query, &HashMap::new());
-    assert!(
-        outcome.is_err(),
-        "a JOIN-qualified scope must be refused, got {outcome:?}"
-    );
+    for scope in ["d.tenant = 'a'", "id > 0 AND NOT (d.tenant = 'b')"] {
+        let (_dir, db) = db_with(ScopeObserver::scoped(scope));
+        for sql in [
+            "SELECT * FROM c LEFT JOIN d ON c.id = d.id WHERE cat = 'x'",
+            "SELECT * FROM c RIGHT JOIN d AS y ON c.id = y.id",
+            "SELECT * FROM d UNION SELECT * FROM c JOIN d ON c.id = d.id",
+        ] {
+            let query = Parser::parse(sql).expect("test: join query parses");
+            let outcome = db.execute_query(&query, &HashMap::new());
+            let refusal = outcome.expect_err("a JOIN-qualified scope must be refused");
+            assert_eq!(refusal.code(), "VELES-009", "{scope}: {sql}: {refusal}");
+        }
+    }
 }
 
 /// GIVEN the same observer
@@ -158,6 +162,52 @@ fn an_unqualified_scope_still_applies_with_a_join() {
         .execute_query(&query, &HashMap::new())
         .expect("test: unqualified scope applies");
     assert_eq!(results.len(), 1);
+}
+
+/// GIVEN `d` rows that hold the tenant the scope asks for, or another, and
+/// a `d` point no `c` row matches
+/// WHEN a JOIN of any type reads the scoped `c`
+/// THEN the scope reads `c`'s own `tenant`, under whatever name the statement
+/// gives `c`, whatever `d` holds; and a RIGHT or FULL JOIN keeps each `d`
+/// point the scope left without a match, as it does over no such row.
+#[test]
+fn a_scope_reads_the_from_rows_of_every_join() {
+    for (scope, kept) in [
+        ("tenant = 'a'", 1),
+        ("c.tenant = 'a'", 1),
+        ("tenant = 'b'", 0),
+        ("tenant = 'b' OR tenant = 'z'", 0),
+    ] {
+        let (_dir, db) = db_with(ScopeObserver::scoped(scope));
+        let tenant = |id| {
+            let payload = serde_json::json!({"tenant": "b"});
+            Point::new(id, vec![1.0, 0.0, 0.0, 0.0], Some(payload))
+        };
+        let joined = db.get_vector_collection("d").expect("test: get d");
+        joined
+            .upsert([tenant(1), tenant(2)])
+            .expect("test: upsert d");
+        for kind in ["INNER", "LEFT", "RIGHT", "FULL"] {
+            let outer = matches!(kind, "RIGHT" | "FULL");
+            for from in [
+                "c {} JOIN d ON c.id = d.id",
+                "c x {} JOIN d y ON x.id = y.id",
+            ] {
+                let from = from.replace("{}", kind);
+                let query = Parser::parse(&format!("SELECT * FROM {from}")).expect("test: parse");
+                let rows = db
+                    .execute_query(&query, &HashMap::new())
+                    .expect("test: a scoped join runs");
+                let of_c = rows.iter().filter(|row| {
+                    let payload = row.point.payload.as_ref();
+                    let c = payload.and_then(|p| p.get("c").or_else(|| p.get("x")));
+                    c.is_some_and(|c| !c["id"].is_null())
+                });
+                assert_eq!(of_c.count(), kept, "{scope}: {from}");
+                assert_eq!(rows.len(), if outer { 2 } else { kept }, "{scope}: {from}");
+            }
+        }
+    }
 }
 
 /// GIVEN a database whose observer denies every read

@@ -29,6 +29,7 @@ impl CostEstimator<'_> {
                 let c = self.estimate_plan_cost(n);
                 Cost::new(acc.io_cost + c.io_cost, acc.cpu_cost + c.cpu_cost)
             }),
+            PlanNode::SetOperation(set) => self.estimate_plan_cost(&set.operand),
             PlanNode::Limit(_)
             | PlanNode::Offset(_)
             | PlanNode::Join(_)

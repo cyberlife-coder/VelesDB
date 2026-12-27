@@ -51,8 +51,11 @@ pub(crate) fn deadline_reached(deadline: Option<Instant>, nodes_since_check: &mu
     deadline_exceeded(deadline)
 }
 
-/// Default maximum depth for unbounded traversals.
-pub const DEFAULT_MAX_DEPTH: u32 = 3;
+/// The traversal defaults (`DEFAULT_MAX_DEPTH`, `DEFAULT_TRAVERSAL_LIMIT`):
+/// [`TraversalConfig::default`] uses them, and every surface that fills a
+/// request's missing depth or `limit` reads them, so they cannot drift.
+/// Defined where the persistence-free cost model reads them too.
+pub use crate::collection::traversal_defaults::{DEFAULT_MAX_DEPTH, DEFAULT_TRAVERSAL_LIMIT};
 
 /// Safety cap for maximum depth to prevent runaway traversals.
 /// Only applied when user requests unbounded traversal (*).
@@ -134,7 +137,7 @@ impl Default for TraversalConfig {
         Self {
             min_depth: 1,
             max_depth: DEFAULT_MAX_DEPTH,
-            limit: 100,
+            limit: DEFAULT_TRAVERSAL_LIMIT,
             rel_types: Vec::new(),
             deadline: None,
         }

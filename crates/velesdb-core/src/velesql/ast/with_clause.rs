@@ -126,7 +126,6 @@ impl WithClause {
     ///
     /// Returns the message to report for the first value given for the mode
     /// that is not a string or names none of the accepted forms.
-    #[cfg(feature = "persistence")]
     pub fn search_quality(&self) -> Result<Option<crate::SearchQuality>, String> {
         let qualities = self
             .mode_values()
@@ -136,7 +135,6 @@ impl WithClause {
     }
 
     /// Reads one value given for the mode as a search quality.
-    #[cfg(feature = "persistence")]
     fn parse_mode_value(value: &WithValue) -> Result<crate::SearchQuality, String> {
         let Some(mode) = value.as_str() else {
             return Err(format!(
@@ -230,6 +228,12 @@ impl WithClause {
     /// Gets quantization mode if specified (EPIC-055 US-005).
     ///
     /// Supported values: 'f32', 'int8', 'dual', 'auto'.
+    #[deprecated(
+        since = "8.3.0",
+        note = "no query reads `WITH (quantization = ...)`: the validator refuses the key \
+                (V022), so a validated statement never carries it. Quantization is a \
+                property of the collection, set at CREATE COLLECTION."
+    )]
     #[must_use]
     pub fn get_quantization(&self) -> Option<QuantizationMode> {
         self.get("quantization")
@@ -240,6 +244,11 @@ impl WithClause {
     /// Gets oversampling ratio if specified (EPIC-055 US-005).
     ///
     /// Used with dual-precision mode to control candidate pool size.
+    #[deprecated(
+        since = "8.3.0",
+        note = "no query reads `WITH (oversampling = ...)`: the validator refuses the key \
+                (V022), so a validated statement never carries it."
+    )]
     #[must_use]
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     pub fn get_oversampling(&self) -> Option<usize> {
