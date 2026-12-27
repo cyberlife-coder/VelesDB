@@ -43,6 +43,7 @@
 //!
 //! [`ContiguousVectors`]: crate::perf_optimizations::ContiguousVectors
 
+use crate::storage::locked_file::LockedFile;
 use memmap2::{MmapMut, MmapOptions};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -84,11 +85,12 @@ pub(crate) const DATA_OFFSET: usize = 4096;
 ///   the same bytes — undefined behaviour that `ContiguousVectors`'
 ///   `unsafe impl Send`/`Sync` would then carry across threads. The lock is
 ///   what makes the uniqueness those impls assume actually true, so it is
-///   taken before the mapping and released only when `file` closes.
+///   taken before the mapping and released only when `file` is dropped.
 /// - `path` is kept for diagnostics and for reopening after a grow.
 pub(crate) struct FileArena {
     map: MmapMut,
-    file: File,
+    /// After `map`, so unlocked once nothing is mapped any more.
+    file: LockedFile,
     path: PathBuf,
     /// The data-region pointer, derived once per mapping.
     ///
@@ -101,7 +103,7 @@ pub(crate) struct FileArena {
 
 // SAFETY: `FileArena` is `Send` because everything it owns is, and the raw
 // pointer it caches addresses memory the kernel owns rather than this thread.
-// - Condition 1: `MmapMut`, `File` and `PathBuf` are all `Send`.
+// - Condition 1: `MmapMut`, `LockedFile` and `PathBuf` are all `Send`.
 // - Condition 2: `data` points into `map`, whose address is assigned by the
 //   kernel and unaffected by moving this struct, so the pointer stays valid
 //   wherever the arena goes.
@@ -197,7 +199,7 @@ impl FileArena {
         byte_len: usize,
         existing: ExistingBytes,
     ) -> io::Result<Self> {
-        Self::lock_exclusive(&file, &path)?;
+        let file = Self::lock_exclusive(file, &path)?;
         let total = Self::size_locked_file(&file, byte_len, existing)?;
         let mut map = Self::map(&file, total)?;
         let data = Self::derive_data_ptr(&mut map)?;
@@ -260,8 +262,8 @@ impl FileArena {
     ///
     /// [`io::ErrorKind::WouldBlock`], naming the path, when another holder has
     /// it. Callers surface that as a locked-resource error, not a retry.
-    fn lock_exclusive(file: &File, path: &Path) -> io::Result<()> {
-        fs2::FileExt::try_lock_exclusive(file).map_err(|e| {
+    fn lock_exclusive(file: File, path: &Path) -> io::Result<LockedFile> {
+        LockedFile::lock(file).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 format!(

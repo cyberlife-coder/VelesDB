@@ -24,6 +24,7 @@ mod guard;
 mod histogram;
 #[cfg(test)]
 mod kept_tail_tests;
+pub(crate) mod locked_file;
 mod log_payload;
 mod log_payload_io;
 mod log_readers;

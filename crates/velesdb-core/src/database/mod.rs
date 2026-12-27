@@ -17,6 +17,7 @@
 use crate::collection::{GraphCollection, MetadataCollection, VectorCollection};
 use crate::observer::DatabaseObserver;
 use crate::simd_dispatch;
+use crate::storage::locked_file::LockedFile;
 use crate::{Error, Result};
 
 /// Shared out-cell for the executed filter strategy, threaded from the
@@ -79,6 +80,8 @@ mod guardrails_wiring_tests;
 mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod kept_life_tests;
+#[cfg(test)]
+mod lock_release_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -220,7 +223,7 @@ pub struct Database {
     /// The last field, so the last dropped: the drop of the registries writes
     /// what the streams still hold, and a database opened by then would write
     /// the same files.
-    _lock_file: std::fs::File,
+    _lock_file: LockedFile,
 }
 
 #[cfg(feature = "persistence")]
@@ -322,7 +325,7 @@ impl Database {
         let lock_path = data_dir.join("velesdb.lock");
         let lock_file = std::fs::File::create(&lock_path)
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", lock_path.display())))?;
-        fs2::FileExt::try_lock_exclusive(&lock_file)
+        let lock_file = LockedFile::lock(lock_file)
             .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
 
         // Before a link led its path here, a handle kept was elsewhere.
@@ -352,7 +355,7 @@ impl Database {
     /// collection yet.
     fn with_no_collection(
         data_dir: std::path::PathBuf,
-        lock_file: std::fs::File,
+        lock_file: LockedFile,
         config: crate::config::VelesConfig,
         observer: Option<std::sync::Arc<dyn DatabaseObserver>>,
     ) -> Self {

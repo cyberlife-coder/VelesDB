@@ -4187,6 +4187,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before that one, or with none, and an `UPDATE` or a `DELETE` takes that for
   what the row holds.
 
+- **A closed database can be opened again at once** (core, REST server, CLI,
+  Python, Node, mobile, Tauri, memory, 2026-12-27). Before, as in 8.2.0: the
+  lock of the data directory was left to the closing of its file. A program
+  that started another process while it closed the database could be refused
+  the next open with `VELES-031`, by a database nobody held: the new process
+  has a copy of the file until it runs its own program. After: the close gives
+  the lock back itself. The file a collection's vectors are mapped from does
+  the same.
+
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
   in 8.2.0, on a collection with the async index builder: a flush that
