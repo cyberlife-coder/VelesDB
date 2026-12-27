@@ -814,7 +814,7 @@ The graph endpoints answer a core error, and a read the access gate denied, the 
 | 403 | Forbidden (the access policy or the origin guard refuses the request) |
 | 404 | Not Found |
 | 408 | Request Timeout (the request's own `timeout_ms` ran out) |
-| 409 | Conflict (what is created exists: a collection, `VELES-001` or `VELES-039`, or an edge, `VELES-019`; the collection of a write was deleted meanwhile, `VELES-040`; or a stream insert into a collection where streaming is not enabled) |
+| 409 | Conflict (what is created exists: a collection, `VELES-001` or `VELES-039`, or an edge, `VELES-019`; the collection of a write was deleted meanwhile, `VELES-040`; a stream insert into a collection where streaming is not enabled; or a graph request on a collection that is not a graph) |
 | 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |

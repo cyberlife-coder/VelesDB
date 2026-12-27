@@ -128,15 +128,12 @@ design — see entry 2 history and `notify_auto_reindex_after_bulk`).
 - The V2 bulk path in `crud_bulk.rs::upsert_bulk_v2_path` uses
   `async_index_builder` when configured.
 
-**What is missing** (re-verified 2026-06-12):
-- No way to **configure** either subsystem via `VelesConfig` (TOML). The
-  REST `POST /collections` request now accepts `deferred_indexing` and
-  `async_index_builder` objects (applied via `apply_advanced_config`), so
-  the gap is the embedded/TOML surface, not the server API.
-- Python configures both per-collection at runtime via
-  `collection.apply_advanced_config({"deferred_indexing": {...}, "async_index_builder": {...}})`
-  (see Section 6 PR-3); the remaining gap is the embedded/TOML `VelesConfig`
-  surface and a create-time dataclass, not post-creation configuration.
+**What is missing** (re-verified 2026-12-27):
+- `VelesConfig` (TOML) configures neither. A creation takes both, through REST
+  `POST /collections` or, in Rust,
+  `Database::create_vector_collection_with_settings`.
+- Python and mobile configure both on an existing collection
+  (`apply_advanced_config`, see Section 6 PR-3), not at its creation.
 
 **Why wiring is non-trivial**:
 - Both subsystems have subtle interactions with crash recovery: if

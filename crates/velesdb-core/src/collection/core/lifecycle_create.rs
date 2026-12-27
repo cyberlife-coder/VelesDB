@@ -140,12 +140,11 @@ impl Collection {
     /// Creates a new collection with custom HNSW parameters and an explicit
     /// PQ rescore oversampling factor.
     ///
-    /// This is the most expressive vector constructor: callers pass a fully
-    /// populated [`HnswParams`] (including `alpha`, `max_elements`, and any
-    /// future fields) together with an explicit `pq_rescore_oversampling`
-    /// override. It is the single underlying factory: `VectorCollection`'s
-    /// constructors and the test-only `create_with_hnsw_params` (which pins
-    /// the PQ factor to its engine default of `Some(4)`) call it.
+    /// Callers pass a fully populated [`HnswParams`] (including `alpha`,
+    /// `max_elements`, and any future fields) together with an explicit
+    /// `pq_rescore_oversampling` override. `VectorCollection`'s constructors that take HNSW parameters
+    /// call it; [`Collection::create_configured`] is what it, and a creation
+    /// by the database, go through.
     ///
     /// Passing `pq_rescore_oversampling = None` keeps the on-disk config
     /// in "no explicit override" mode, which allows later migrations to
