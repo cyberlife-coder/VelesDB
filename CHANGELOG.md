@@ -4193,10 +4193,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that started another process while it closed the database could be refused
   the next open with `VELES-031`, by a database nobody held: the new process
   has a copy of the file until it runs its own program. After: an open waits up
-  to a quarter of a second for that copy to go, and so does the mapping of a
-  collection's vectors. An open of a database that is really in use is refused
-  that much later. A process forked while the database is open still holds the
-  lock with its parent.
+  to a quarter of a second for that copy to go. An open of a database that is
+  really in use is refused that much later. A process forked while the database
+  is open still holds the lock with its parent. In Python, the other threads run
+  while a `MemoryService` is opened, as they do for a `Database`.
 
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
