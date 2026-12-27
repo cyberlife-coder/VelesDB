@@ -9,117 +9,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING (core, REST server, CLI, Tauri, Python, mobile, WASM,
-  TypeScript SDK): a request above a result ceiling is refused, not cut**
-  (core, 2026-12-14).
-  In 8.2.0 a `LIMIT`, `k` or `top_k` above `search.max_results` (1,000 by
-  default) was cut to it without a word — `LIMIT 10000` returned 1,000
-  rows — and so was a statement without a `LIMIT` that produced more rows
-  (a `MATCH ... RETURN`, a compound); every engine, a collection opened on
-  its own and the WASM executor included, cut a `LIMIT` above
-  `MAX_SELECT_LIMIT` (100,000) to it. After: a `Database`, and every
-  collection it serves, refuses a request for more rows than
-  `search.max_results` with `VELES-027` (`GuardRailKind::Capacity`, a
-  caller error: HTTP 400 on the REST server, 422 on `/query`), naming the
-  ceiling and how to
-  raise it, even when fewer rows match; a read that would hand back
-  more rows is refused too. The ceiling bounds reads only (SELECT, a
-  compound, MATCH, `SELECT EDGES`): a write (INSERT, UPSERT, UPDATE,
-  DELETE) or a statement that hands back no read rows (SHOW, DESCRIBE,
-  EXPLAIN and EXPLAIN ANALYZE — a plan and its statistics — DDL, TRAIN,
-  FLUSH) is never measured against it, before or after it runs, on any
-  surface; nor is what a statement reads on the way — a scalar
-  subquery, a compound operand, a JOIN stage. EXPLAIN is still validated:
-  it plans a `LIMIT` above `search.max_results` and refuses with `V024` one
-  above `MAX_SELECT_LIMIT`, which no engine runs. On a `Database` that is the
-  one error for a statement's `LIMIT` or a `k` too large, however large:
-  `search.max_results`, at most 10,000, is below `MAX_SELECT_LIMIT` and is
-  checked first — the REST server included, which no longer refuses a
-  `LIMIT` above 100,000 with the validator's `V024` (422
-  `VELESQL_VALIDATION_ERROR`) before the database sees it, on `/query`,
-  `/aggregate` and `/query/explain`: the server parses a statement and
-  the database alone validates it. Every refusal of the validator, `V024`
-  included, is still a 422 `VELESQL_VALIDATION_ERROR` with its remedy as
-  the hint; a `MATCH` that names no collection, or a statement `/aggregate`
-  does not take, is refused for that first. In Rust such a refusal is the
-  new `Error::InvalidQuery`, which keeps the `ValidationError`; its message
-  and code (`VELES-010`) are those `Error::Query` gave it. Migration
-  (Rust): `Error` is `#[non_exhaustive]`, so a `match` with an
-  `Error::Query(_)` arm and a wildcard still compiles, but a validator's
-  refusal now takes the wildcard: add an `Error::InvalidQuery(_)` arm beside
-  it, or test `error.code() == "VELES-010"`, true of both. `/query`
-  runs `SELECT EDGES` as the read it is (core's `Query::read_limit`): its
-  errors carry `VELESQL_EXECUTION_ERROR`, a write's
-  `VELESQL_MUTATION_ERROR` before. An engine without a `Database` (a collection opened on
-  its own, the WASM executor) refuses a `LIMIT` above `MAX_SELECT_LIMIT`
-  at validation with `V024` (`ValidationErrorKind::LimitAboveCeiling`).
-  Every engine refuses with `V024` a page that holds its leading rows (a
-  `NEAR`, `SPARSE_NEAR`, `NEAR_FUSED`, `similarity()`, text or graph
-  `MATCH` in its WHERE, a fusion, an `ORDER BY` on anything but `id`
-  alone, `DISTINCT`, a window function, an aggregation, a JOIN) whose `OFFSET` plus `LIMIT` (the
-  default `LIMIT 10` when none is written) reads past row 100,000: no
-  engine holds deeper, and that page used to come back short or empty. A
-  scan without an `ORDER BY`, or by `id`, is no such page and comes back
-  in full however deep its `OFFSET`; in 8.2.0 the scan without one
-  (`WHERE k = 1 LIMIT 10 OFFSET 99995`) stopped at row 100,000 and
-  answered short. A compound operand written without a `LIMIT` runs with
-  the one the validator checks. The surfaces: `VelesQL`
-  through `Database::execute_query` and a collection's `execute_query` /
-  `execute_query_str` (REST `/query`, the CLI, Tauri, Python, mobile), the
-  `k` of every typed-collection search (REST `/search` and its batch, the
-  SDKs' `search`, `text_search`, `hybrid_search`, `sparse_search`,
-  `multi_query_search`, ...), the MATCH entry points (`execute_match`,
-  `match_query_ordered`, `Database::match_query`, REST `/match`), an
-  aggregation through `Database::execute_aggregate` and a collection's
-  `execute_aggregate` (REST `/query`, the CLI, Python, Tauri: a `LIMIT`
-  above the ceiling, or more groups than it, is refused), and the
-  WASM executor (`V024` only: it has no `search.max_results`), whose
-  refusal the TypeScript SDK's WASM-backend `query()` relays as a
-  `QueryError` and keeps no copy of; on a binding without the executor
-  (velesdb-wasm 8.2.0 and older) its pure-`NEAR` path hands the `LIMIT` to
-  the binding as its `k`, where 8.2.0 cut it to 100,000, and refuses with
-  `BAD_REQUEST` a `LIMIT` above 2^32 − 1, more than that binding's 32-bit
-  `k` holds, which the 8.2.0 SDK cut to 100,000 before the binding saw it. A LIMIT-less
-  aggregation in the WASM executor returns every group, past 100,000 too.
-  The `batch_size` of a scroll page (`scroll_batch` on every collection
-  type, the Python SDK's `scroll` and `scroll_batch`, the LangChain and
-  LlamaIndex `scroll()`, REST scroll, the TypeScript SDK's `scroll`) above
-  `search.max_results` is refused too, with core's `VELES-027` at every
-  size; it used to be cut to it. Core owns that bound alone: the REST
-  server's own (a 400 `batch_size must be between 1 and 10000`) and the
-  TypeScript SDK's (a `ValidationError` outside 1 to 10,000) are gone, and
-  a `batch_size` of 0 is core's refusal too: in Python `scroll()` raises
-  it with the first batch, not when it is called. A scroll that names no
-  `batch_size` is not a request for 100 rows: it pages 100 rows, or
-  `search.max_results` when that is lower (`SearchConfig::scroll_batch_size`).
-  In Rust, `velesdb_core::api_types::ScrollRequest::batch_size` therefore
-  no longer holds 100 when the body omits it but "not given" (`u32::MAX`):
-  read the page with `ScrollRequest::page_size()`, `None` in that case. This
-  covers every scroll
-  — REST with `batch_size` omitted, Python's `Collection.scroll()` and the
-  `scroll_batch()` of a `Collection` and of a `GraphCollection`, the
-  LangChain and LlamaIndex `scroll()` (the `batch_size` of all five now
-  defaults to `None`), the Tauri `scroll_collection` (whose
-  `ScrollRequest::batch_size` is now an `Option`, `default_batch_size`
-  deprecated), Haystack's `filter_documents`, LlamaIndex's `clear()` and
-  `delete_nodes(filters=…)`, the TypeScript SDK's episodic recall. The CLI
-  `data scroll` and `.scroll` without a size read 20 rows within the same
-  ceiling, and `data export` and the velesdb-memory embedding migration
-  scroll in pages of at most it.
-  An `AgentMemory` read on a `Database` (`semantic().query` and its
-  filtered, excluding and explicit-quality forms,
-  `episodic().recall_similar`, `recent` and `older_than`,
-  `procedural().recall`) refuses a `k` or `limit` above
-  `search.max_results` the same way; in 8.2.0 it ignored the ceiling and
-  returned up to `k` rows. What a memory read fetches internally to survive
-  TTL eviction and filter misses, and the consolidation `auto_expire` runs,
-  are not measured.
-  Unchanged: a collection opened without a `Database` has no
-  `search.max_results` ceiling. Migration: ask for at most the ceiling and
-  page a ranked or reordered SELECT with `OFFSET` down to row 100,000
-  (`OFFSET` plus `LIMIT` at most `MAX_SELECT_LIMIT`) — past it, page with
-  a filter, by `id`, or scroll — or raise `search.max_results` (at most
-  10,000).
+- **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
+  SDK): a request for more rows than `search.max_results` is refused, not
+  cut** (core, 2026-12-14). In 8.2.0 a `LIMIT`, `k` or `top_k` above
+  `search.max_results` (1,000 by default) was cut to it without a word:
+  `LIMIT 10000` returned 1,000 rows. So was a statement without a `LIMIT`
+  that produced more rows (a `MATCH ... RETURN`, a compound). After: a
+  `Database`, and every collection it serves, refuses both with `VELES-027`
+  (`GuardRailKind::Capacity`; HTTP 400, or 422 on `/query` and
+  `/aggregate`), even when fewer rows match a `LIMIT` too large. The message
+  names the ceiling and how to raise it.
+  - Measured: SELECT, a compound, MATCH, `SELECT EDGES`, the groups of an
+    aggregation, and the `k` of every typed search, batch and fused ones
+    included.
+  - Not measured: a write, a statement that hands back no read rows (SHOW,
+    DESCRIBE, EXPLAIN, DDL, TRAIN, FLUSH), what a statement reads on the way
+    (a scalar subquery, a compound operand, a JOIN stage), and a collection
+    opened without a `Database`.
+
+  Migration: ask for at most the ceiling and page with `OFFSET`, or raise
+  `search.max_results` (at most 10,000).
+
+- **BREAKING (core, WASM, every surface over them): a `LIMIT` above 100,000,
+  or a ranked page past row 100,000, is refused** (core, WASM, 2026-12-14).
+  In 8.2.0 every engine cut such a `LIMIT` to 100,000 (`MAX_SELECT_LIMIT`),
+  and such a page came back short or empty. After: both are `V024`
+  (`ValidationErrorKind::LimitAboveCeiling`).
+  - The page rule covers a statement that holds its leading rows — a vector,
+    sparse, text or graph search in its WHERE, a fusion, an `ORDER BY` on
+    anything but `id` alone, `DISTINCT`, a window function, an aggregation, a
+    JOIN — whose `OFFSET` plus `LIMIT` (10 when none is written) passes row
+    100,000.
+  - On a `Database` `search.max_results` is checked first, so a `LIMIT` too
+    large is `VELES-027` there, however large. `EXPLAIN` returns no rows: it
+    plans a `LIMIT` above `search.max_results` and refuses one above 100,000.
+
+  Migration: past row 100,000, page with a filter, by `id`, or scroll.
+
+- **A scan pages in full past row 100,000** (core, 2026-12-14). In 8.2.0 a
+  scan without an `ORDER BY` stopped at row 100,000: `WHERE k = 1 LIMIT 10
+  OFFSET 99995` answered short. A LIMIT-less aggregation in the WASM executor
+  returns every group past 100,000 too.
+
+- **BREAKING (TypeScript SDK): the WASM backend's `query()` refuses a
+  `LIMIT` above 100,000** (TypeScript SDK, 2026-12-14). The 8.2.0 SDK cut it
+  before the binding saw it. After: the binding's executor refuses it with
+  `V024`, relayed as a `QueryError`. A binding without the executor
+  (velesdb-wasm 8.2.0 and older) receives the `LIMIT` of a plain `NEAR` as
+  its `k`, and the SDK refuses with `BAD_REQUEST` one above 2^32 − 1, more
+  than that `k` holds. Migration: ask for at most 100,000 rows.
+
+- **BREAKING (core, Rust): a statement the validator refuses is
+  `Error::InvalidQuery`** (core, 2026-12-14). It keeps the
+  `ValidationError`, with the message and code (`VELES-010`) `Error::Query`
+  gave it. Migration: `Error` is `#[non_exhaustive]`, so a `match` with an
+  `Error::Query(_)` arm still compiles but such a refusal takes the wildcard;
+  add an `Error::InvalidQuery(_)` arm, or test `error.code() == "VELES-010"`.
+
+- **BREAKING (REST server): `/query` answers a failed `SELECT EDGES` as a
+  read** (REST server, 2026-12-14). Its errors carry
+  `VELESQL_EXECUTION_ERROR`; in 8.2.0 they carried `VELESQL_MUTATION_ERROR`,
+  a write's. Migration: read the new code.
+
+- **BREAKING (core, REST server, Python, LangChain, LlamaIndex, TypeScript
+  SDK): a scroll `batch_size` above `search.max_results` is refused, not
+  cut** (core, 2026-12-14). Core's `VELES-027` answers it at every size, and
+  core refuses a `batch_size` of 0: the REST server's own bound (`batch_size
+  must be between 1 and 10000`) and the TypeScript SDK's `ValidationError`
+  are gone. Python's `scroll()` raises with the first batch, not when it is
+  called. Migration: ask for at most the ceiling.
+
+- **BREAKING (core, Rust; Tauri): a scroll that names no `batch_size` pages
+  within the ceiling** (core, 2026-12-14). It reads 100 rows, or
+  `search.max_results` when that is lower
+  (`SearchConfig::scroll_batch_size`), on every surface; the CLI's `data
+  scroll` and `.scroll` read 20 within the same ceiling. The `batch_size` of
+  Python's, LangChain's and LlamaIndex's scrolls now defaults to `None`.
+  Migration (Rust): `api_types::ScrollRequest::batch_size` holds `u32::MAX`,
+  not 100, when the body omits it: read `ScrollRequest::page_size()`. The
+  Tauri `ScrollRequest::batch_size` is an `Option`, and `default_batch_size`
+  is deprecated.
+
+- **BREAKING (core, Rust): an `AgentMemory` read refuses a `k` or `limit`
+  above `search.max_results`** (core, 2026-12-14). In 8.2.0
+  `semantic().query` and its variants, `episodic().recall_similar`, `recent`
+  and `older_than`, and `procedural().recall` ignored the ceiling and
+  returned up to `k` rows. What a memory reads internally (past expired rows,
+  or to consolidate them) is not measured. Migration: ask for at most the
+  ceiling, or raise it.
 
 - **A REST error carries a hint only where the request has a fault to fix**
   (REST server, 2026-12-27). In 8.2.0 a failed typed search ended with a hint
@@ -160,55 +137,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` row
   carries the score of its stored vector at every `LIMIT`** (core,
   2026-12-14). In 8.2.0 the score of a row depended on how deep the search
-  read. A page of fewer than half the collection's rows returned each row
-  with the score of the vector the index stores for it. A deeper page, a
-  search at `mode='adaptive'` or `mode='autotune'`, and a search an indexed
-  filter restricts returned the graph's own score instead — under Cosine
-  and Jaccard a `1 - distance` that differs from the stored vector's score in
-  its last bits and ties rows the stored vectors tell apart. The same row
-  changed score with `LIMIT`, and so did its rank: on a Jaccard collection
-  of 128 rows of which two have a non-zero similarity to the query,
-  `ORDER BY similarity() DESC LIMIT 70` returned 70 rows at score `0` in id
-  order. After: a row of a `NEAR` carries the score of its stored vector at
-  any `LIMIT` and `OFFSET`, under every `mode`, with or without a filter,
-  under one sort key or several (`ORDER BY similarity() DESC, id ASC` reads
-  the same scores as `ORDER BY similarity() DESC`). The Jaccard page above
-  starts with its two non-zero rows. Two cases still return the graph's
-  score, as before: `WITH (rerank=false)` — on every path: a filtered
-  `NEAR` the planner runs metadata first ignored the option and scored the
-  stored vector — and, with `rerank` unset, an index built without exact
-  distances (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`)
-  wherever the search walks the graph, through a filter's bitmap or not.
-  Such an index returns its stored vectors' scores when the search reads
-  the rows instead (under `perfect`, on an index small enough to scan, on a
-  bitmap scanned row by row) and under `rerank=true`, which rescores the
-  rows it walked. Under `perfect` it scans every stored vector, on every
-  path, as an index with exact distances does: in 8.2.0 its search and its
-  batch walked the graph and returned the graph's score while the scan of a
-  filter's bitmap returned the stored vector's.
-  In Rust, `HnswIndex::search_with_quality`, `search_batch_parallel` and
-  `search_with_quality_and_bitmap` return those scores too. Under
-  Euclidean, DotProduct and Hamming the graph's score already was the stored
-  vector's, bit for bit: nothing changes. A Jaccard score is inside `[0, 1]`
-  on every read: in 8.2.0 a page that rescored its rows returned the
-  kernel's raw ratio, which leaves that range on vectors with negative
-  components, while the graph and the filtered scans clamped it. In a
-  default build the scores of one row are the same bits on every read. In
+  read. A page of fewer than half the collection's rows returned each row with
+  the score of the vector the index stores for it. A deeper page, a search at
+  `mode='adaptive:<min>:<max>'` or `mode='autotune'`, and a search an indexed
+  filter restricts returned the graph's own score instead — under Cosine and
+  Jaccard a `1 - distance` that differs from the stored vector's score in its
+  last bits and ties rows the stored vectors tell apart. The same row changed
+  score with `LIMIT`: on a Cosine collection of 400 rows, the nearest one
+  scored `0.99999702` at `LIMIT 199` and `0.99999720` at `LIMIT 200`. After: a
+  row of a `NEAR` carries the score of its stored vector at any `LIMIT` and
+  `OFFSET`, under every `mode`, with or without a filter, under one sort key
+  or several (`ORDER BY similarity() DESC, id ASC` reads the same scores as
+  `ORDER BY similarity() DESC`). Two cases still return the graph's score, as
+  before: `WITH (rerank=false)` — on every path: a filtered `NEAR` the planner
+  runs metadata first ignored the option and scored the stored vector — and,
+  with `rerank` unset, an index built without exact distances
+  (`HnswIndex::new_fast_insert`, `with_params_full(.., false)`) wherever the
+  search walks the graph, through a filter's bitmap or not. Such an index
+  returns its stored vectors' scores when the search reads the rows instead
+  (under `perfect`, on an index small enough to scan, on a bitmap scanned row
+  by row) and under `rerank=true`, which rescores the rows it walked. Under
+  `perfect` it scans every stored vector, on every path, as an index with
+  exact distances does: in 8.2.0 its search and its batch walked the graph and
+  returned the graph's score while the scan of a filter's bitmap returned the
+  stored vector's. In Rust, `HnswIndex::search_with_quality`,
+  `search_batch_parallel` and `search_with_quality_and_bitmap` return those
+  scores too. Under Euclidean, DotProduct and Hamming the graph's score
+  already was the stored vector's, bit for bit: nothing changes. A Jaccard
+  score is inside `[0, 1]` on every read: in 8.2.0 a page that rescored its
+  rows returned the kernel's raw ratio, which leaves that range on vectors
+  with negative components, while the graph and the filtered scans clamped it.
+  In a default build the scores of one row are the same bits on every read. In
   a build with the `gpu` feature they are while both reads pick the same
-  scorer: rows rescored
-  together — a filtered walk's page and a product-quantized pool
-  included — are scored on the host, or on the device once their number times
-  the dimension passes the device rerank threshold; a bounded read picks
-  its scorer from its candidate pool, a read of the whole ranking from the
-  whole index, and a device score can differ from a host score in its last
-  bits (Hamming and Jaccard have no device scorer; open item NEAR-GPU in
-  `docs/TECH_DEBT_REGISTRY.md`). Cost: a search that returned the
-  graph's score now reads the stored vector of each row it returns once
-  more. Migration: a caller that kept Cosine or Jaccard scores from deep
-  pages, adaptive modes or filtered searches and compares them bit for bit
-  re-reads them; a caller that wants the graph's score asks for it with
-  `WITH (rerank=false)`, which a search that runs `perfect` refuses
-  (`V022`).
+  scorer: rows rescored together — a product-quantized pool included — are
+  scored on the host, or on the device once their number times the dimension
+  passes the device rerank threshold, except those of a search restricted by
+  an indexed filter or graph anchors, always scored on the host; a bounded
+  read picks its scorer from its candidate pool, a read of the whole ranking
+  from the whole index, and a device score can differ from a host score in its
+  last bits (Hamming and Jaccard have no device scorer; open item NEAR-GPU in
+  `docs/TECH_DEBT_REGISTRY.md`). Cost: a search that returned the graph's
+  score now reads the stored vector of each row it returns once more.
+  Migration: a caller that kept Cosine or Jaccard scores from deep pages,
+  adaptive modes or filtered searches and compares them bit for bit re-reads
+  them; a caller that wants the graph's score asks for it with `WITH
+  (rerank=false)`, which a search that runs `perfect` refuses (`V022`).
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a Cosine row
   scored from the collection's storage carries the score the index gives
@@ -236,29 +209,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): a `NEAR` page
   cut among rows the graph ties holds the best of them by stored score**
-  (core, 2026-12-14). Under Cosine and Jaccard the graph's score is a
-  rounded `1 - distance`: it can tie rows their stored vectors tell apart.
-  A page whose cut falls inside such a tie kept whichever of the tied rows
-  the graph walk met first — in 8.2.0 with the graph's score, which hid it;
-  with the stored vector's score on every row, the page would rank rows the
-  cut did not choose by that score. After: the walk reads one row past its
-  cut, and while that row ties the last row kept it runs again twice as
-  deep, at most twice; the page then holds the best rows by stored score
-  among those read. When the walk reached the end of the index, or of the
-  rows a filter admits, that is every row of the tie and the page is exact;
-  a wider tie is cut where the last walk stopped — an approximation, as the
-  walk itself is. The rule applies to a page deeper than half the index, to
-  `mode='adaptive'` and `mode='autotune'`, and to a `NEAR` an indexed
-  filter or graph anchors restrict. A search that scores an oversampled
-  candidate pool (the other modes on a shorter page) and a
+  (core, 2026-12-14). Under Cosine and Jaccard the graph's score is a rounded
+  `1 - distance`: it can tie rows their stored vectors tell apart. A page
+  whose cut falls inside such a tie kept whichever of the tied rows the graph
+  walk met first — in 8.2.0 with the graph's score, which hid it; with the
+  stored vector's score on every row, the page would rank rows the cut did not
+  choose by that score. After: the walk reads one row past its cut, and while
+  that row ties the last row kept it runs again twice as deep, at most twice;
+  the page then holds the best rows by stored score among those read. When the
+  walk reached the end of the index, or of the rows a filter admits, that is
+  every row of the tie and the page is exact; a wider tie is cut where the
+  last walk stopped — an approximation, as the walk itself is. The rule
+  applies to a page deeper than half the index, to
+  `mode='adaptive:<min>:<max>'` and `mode='autotune'`, and to a `NEAR` an
+  indexed filter or graph anchors restrict. A search that scores an
+  oversampled candidate pool (the other modes on a shorter page) and a
   product-quantized search keep their pool as their approximation. Nothing
   changes under Euclidean, DotProduct and Hamming, whose graph score is the
   stored vector's. Cost under Cosine and Jaccard: one more row asked of each
   such walk; up to two more walks when the cut splits a tie; and a walk
-  restricted to a bitmap scores on its stored vector the rows it admits
-  that have a claim on the page — the same cut rule as an unrestricted
-  walk — not only the rows it returns. Migration: none, unless a caller
-  relied on which rows of a graph tie a page returned.
+  restricted to a bitmap scores on its stored vector the rows it admits that
+  have a claim on the page — the same cut rule as an unrestricted walk — not
+  only the rows it returns. Migration: none, unless a caller relied on which
+  rows of a graph tie a page returned.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile): `WITH
   (rerank=...)` chooses the scores of a filtered `NEAR` too** (core,
@@ -1145,34 +1118,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   group holding the aggregate's object. Migration: call
   `execute_statement` (or `execute_aggregate`) for an aggregation.
 
-- **BREAKING (VelesQL): a `NEAR` beside a text or graph `MATCH` runs with
-  its `WITH` search options** (core, 2026-12-14). `WITH (mode, quality,
-  ef_search, rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and on
-  `vector NEAR $v AND MATCH (d:Doc)`, and ignored: the hybrid's dense
-  branch and the graph-anchored search read the index at the collection's
-  configured quality, and a filtered `NEAR` dropped `rerank`. After: every
-  dense stream reads the index through one `IndexRead` built from the
-  statement's options — alone, filtered, the hybrid's dense branch
-  (filtered or not, under any `USING FUSION`) and the anchored bitmap
-  search — so `mode = 'perfect'` over `limits.max_perfect_mode_vectors` is
-  refused there as on a `NEAR` alone, and `rerank` reranks or not as it
-  says. An exact plan the executor picks for a `NEAR` (a selective
-  filter's scan, a small anchor set, an ordered scan) reads them too: it
-  ranks every admitted row exactly, which meets any quality, and refuses a
-  `perfect` over the cap the same way. A test runs every `SELECT` shape
-  past the validator and checks that the executor reads the options
-  exactly where `velesql::reads_with_option` accepts them.
-  Breaking for a statement that ran before: `mode = 'perfect'` (or
-  `quality`) over `limits.max_perfect_mode_vectors` is now refused (a
-  capacity `GuardRail` error) beside a text `MATCH`, on the graph-anchored
-  search, on a small anchor set scored exactly and on the GraphFirst scan
-  the planner picks for a selective filter — each ran at the configured
-  quality and answered — and `rerank` now applies on the filtered and
-  bitmap reads, so their scores, and the order of rows near a tie, can
-  change. Migration: give an `ef_search` beside `perfect` (it wins over the
-  mode: the search walks the graph at that ef, and its `rerank` runs), ask
-  for a lower mode, or raise `limits.max_perfect_mode_vectors`; leave
-  `rerank` unset to keep the engine's choice.
+- **BREAKING (VelesQL): a `NEAR` beside a text or graph `MATCH` runs with its
+  `WITH` search options** (core, 2026-12-14). In 8.2.0 `WITH (mode, quality,
+  ef_search, rerank)` was accepted on `vector NEAR $v AND title MATCH 'x'` and
+  on `vector NEAR $v AND MATCH (d:Doc)`, and ignored: both read the index at
+  the collection's configured quality. After: they read it at the statement's
+  options, as a `NEAR` alone does. So do the exact plans the executor picks
+  for a `NEAR` (a selective filter's scan, a small anchor set, an ordered
+  scan): they rank every admitted row, which meets any quality. Breaking for
+  `mode = 'perfect'` (or `quality`) over `limits.max_perfect_mode_vectors`: it
+  is now refused (a capacity `GuardRail` error) on each of these shapes, where
+  it ran at the configured quality and answered. Migration: give an
+  `ef_search` beside `perfect` (it wins over the mode: the search walks the
+  graph at that ef), ask for a lower mode, or raise
+  `limits.max_perfect_mode_vectors`.
 
 - **BREAKING (Tauri): the `query` command returns an aggregation one row
   per group, routed by core** (tauri, core, 2026-12-14). The plugin wrote
@@ -3650,7 +3609,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     window outputs included;
   - a duplicate keeps its first position and its better score, with that
     score's breakdown (`vector_score`);
-  - a written `LIMIT` is held to the 100 000-row ceiling, as a SELECT's is;
+  - a written `LIMIT` above the ceiling is refused, as a SELECT's is;
   - without `ORDER BY`, rows rank by score in the metric's direction, ties in
     the order met.
   Migration: a query that relied on a first operand's `LIMIT` capping the
@@ -3729,8 +3688,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collections (`docs/CONCURRENCY_MODEL.md`).
 
   REST `/collections/{name}/match` runs through the new
-  `Database::match_query` (capped by `search.max_results`, and an expired,
-  unswept annotated point adds nothing): it gates every annotated collection, as `/query`
+  `Database::match_query` (more rows than `search.max_results` are refused,
+  and an expired, unswept annotated point adds nothing): it gates every annotated collection, as `/query`
   does, reads the annotations the same way, and orders rows through the same
   planner as `/query` (guard rails included) instead of calling the
   collection's unplanned entry points. Migration: a query that relied on an

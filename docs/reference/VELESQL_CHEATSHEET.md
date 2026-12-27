@@ -273,8 +273,8 @@ FLUSH FULL docs;
 
 | Limit | Default |
 |---|---|
-| LIMIT when omitted (any SELECT) | 10 — `MATCH ... RETURN` and UNION/INTERSECT/EXCEPT have no implicit limit (bounded by the 100 000-row ceiling below) |
-| Max results per query | 100 000 |
+| LIMIT when omitted (any SELECT) | 10 — `MATCH ... RETURN` and UNION/INTERSECT/EXCEPT have no implicit limit (refused above the ceiling below) |
+| Max results per query | `search.max_results` on a `Database` (1,000; at most 10,000): more is refused with `VELES-027`. Without a `Database`, `LIMIT` is at most 100 000 (`V024`) |
 | Query timeout | configurable (`search.query_timeout_ms`) |
 | Max groups per GROUP BY | 10 000 |
 | Max payload size | configurable (`limits.max_payload_size`) |

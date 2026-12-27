@@ -1976,17 +1976,27 @@ admits — the page is then exact — and an approximation otherwise, as the
 walk itself is. A search that scores an oversampled candidate pool (the
 `fast`, `balanced`, `accurate` and `custom` modes on a page shorter than
 half the index) and the code pool of a product-quantized `NEAR` keep their
-pool as their approximation and are not read deeper. A tie between *stored* scores at the
-cut is read through and broken by ascending row id, as above.
+pool as their approximation and are not read deeper.
+
+Rows with equal *stored* scores come by ascending row id within a page. When
+the cut falls inside such a tie, `ORDER BY similarity()` and `mode = 'perfect'`
+read the tie through and keep its lowest ids. A bare `NEAR` keeps the lowest
+ids among the rows it read: under the default options or `fast`, `balanced`
+and `accurate`, on a page shorter than half the index, those of its candidate
+pool, which holds the whole tie unless the tie is wider than the pool; under
+`autotune`, `adaptive:<min>:<max>` or `rerank = false`, and on a deeper page,
+those its walk stopped on. Write the `ORDER BY` when it matters which of them
+come back.
 
 In a default build those scores are the same bits on every read of the same
 row. In a build with the `gpu` feature they are while both reads pick the
-same scorer: rows rescored together are scored on the host, or on the
-device once their number times the dimension passes the device rerank
-threshold; a bounded read picks its scorer from its candidate pool, a read
-of the whole ranking from the whole index, and a device score can differ
-from a host score in its last bits. Hamming and Jaccard have no device
-scorer.
+same scorer: rows rescored together are scored on the host, or on the device
+once their number times the dimension passes the device rerank threshold,
+except those of a search restricted to a set of ids (an indexed filter's, a
+graph pattern's), always scored on the host; a bounded read picks its scorer
+from its candidate pool, a read of the whole ranking from the whole index,
+and a device score can differ from a host score in its last bits. Hamming
+and Jaccard have no device scorer.
 
 An ordered scan ranks every admitted row for a scalar key, `ASC`, another
 vector or field, an arithmetic expression or a second key when the scan can
@@ -2183,9 +2193,9 @@ Exceptions (no implicit `LIMIT 10`):
   `ORDER BY` reorders them, and so does a `vector NEAR` in the `WHERE` (or
   REST `/match`'s query vector), which ranks every matched node by its own
   vector. Under either, every row is ranked before the `LIMIT` applies;
-- compound queries (`UNION` / `INTERSECT` / `EXCEPT`) evaluate their operands
-  up to the same 100 000-row ceiling; only an explicit outer `LIMIT` caps the
-  merged result.
+- compound queries (`UNION` / `INTERSECT` / `EXCEPT`) return every combined
+  row. An operand without a `LIMIT` reads up to 100 000 rows; on a `Database`
+  a combined result above the result ceiling below is refused.
 
 Always specify `LIMIT` explicitly — both to bound vector search and for
 exhaustive retrieval beyond the default 10 rows.
@@ -2547,7 +2557,9 @@ WASM):
   up to the 100 000-row ceiling. An operand other than the last keeps its own
   clauses; without a `LIMIT` it returns 100 000 rows, or, when it holds its
   leading rows (ranked, reordered, reshaped), every row of its page down to
-  row 100 000, the `LIMIT` validation checks it with. A written `LIMIT` above the ceiling is refused (`V024`).
+  row 100 000, the `LIMIT` validation checks it with. A `LIMIT` above
+  100 000 is refused (`V024`), and on a `Database` a combined result, or its
+  `LIMIT`, above `search.max_results` is (`VELES-027`).
 - **Columns.** Positional, named by the first operand: a later operand's
   column `i` comes back under the first operand's column `i`, so
   `SELECT year FROM a UNION ALL SELECT age FROM b` returns `b`'s ages under
@@ -4224,7 +4236,7 @@ SELECT id AS `select` FROM docs
 
 | Feature | Default | Notes |
 |---------|---------|-------|
-| LIMIT | 10 (every SELECT form) | Exceptions: `MATCH ... RETURN` and compound queries (UNION/INTERSECT/EXCEPT) have no implicit `LIMIT 10` (bounded by the 100 000-row server ceiling). Always specify LIMIT for exhaustive retrieval |
+| LIMIT | 10 (every SELECT form) | Exceptions: `MATCH ... RETURN` and compound queries (UNION/INTERSECT/EXCEPT) have no implicit `LIMIT 10`; on a `Database`, one that would return more than `search.max_results` rows (1,000 by default) is refused with `VELES-027`. Always specify LIMIT for exhaustive retrieval |
 | OFFSET | 0 | |
 | ORDER BY direction | ASC | Explicit DESC recommended for similarity |
 | metric (CREATE) | cosine | |
