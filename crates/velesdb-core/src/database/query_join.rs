@@ -104,8 +104,9 @@ impl Database {
     /// The ids the joined column's secondary index holds for `rows`' keys: at
     /// least those that match, as the index keys a number by its `f64`, which
     /// two integers past 2^53 may share, and still names an expired point.
-    /// `None` when no index answers for the column, or for a key, as it keys
-    /// no array or object.
+    /// `None` when no index answers for the column — one dropped since is
+    /// none, not an index without a match — or for a key, as it keys no array
+    /// or object.
     fn ids_indexed(
         rows: &[SearchResult],
         keys: &JoinKeys,
@@ -119,8 +120,7 @@ impl Database {
             .filter_map(|row| keys.base_value(row).filter(|value| !value.is_null()))
             .map(|value| JsonValue::from_json(&value))
             .collect::<Option<HashSet<_>>>()?;
-        let held = |key: &JsonValue| collection.secondary_index_lookup(&keys.side, key);
-        Some(distinct.iter().filter_map(held).flatten().collect())
+        collection.indexed_ids(&keys.side, &distinct)
     }
 
     /// Every live point of `collection`, read again only when the collection

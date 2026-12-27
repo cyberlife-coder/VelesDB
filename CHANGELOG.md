@@ -4935,6 +4935,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so its page is short only where the rows the second pattern keeps rank
   beyond that window; a `SPARSE_NEAR` reads up to 100 000 candidates.
 
+- **An INNER JOIN loses no row to an index dropped beside it** (core, every
+  surface, 2026-12-27). A JOIN that chose to look its keys up in a secondary
+  index read an index dropped before the lookup as one that holds none of
+  them, and returned no row, or a part of them. After: it scans the rows
+  instead.
+
 - **The FROM side of a JOIN anchors a pattern by its table's name when only
   the joined side has an alias** (core, WASM, 2026-12-24). `FROM c JOIN d AS o
   ON c.k = o.id WHERE MATCH (c)-[:R]->(o)` was refused with `V011`, as was

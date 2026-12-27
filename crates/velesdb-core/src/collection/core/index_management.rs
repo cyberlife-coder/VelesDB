@@ -376,6 +376,21 @@ impl Collection {
         ids
     }
 
+    /// The ids the secondary index on `field_name` holds for any of `keys`:
+    /// none for a key it does not hold, and `None` when no index answers for
+    /// the field, one dropped meanwhile included.
+    pub(crate) fn indexed_ids<'k>(
+        &self,
+        field_name: &str,
+        keys: impl IntoIterator<Item = &'k JsonValue>,
+    ) -> Option<Vec<u64>> {
+        let indexes = self.query.secondary_indexes.read();
+        let SecondaryIndex::BTree(tree) = indexes.get(field_name)?;
+        let tree = tree.read();
+        let held = keys.into_iter().filter_map(|key| tree.get(key));
+        Some(held.flat_map(|ids| ids.to_vec()).collect())
+    }
+
     /// Builds a pre-filter bitmap from a [`Filter`](crate::filter::Filter) using secondary indexes.
     ///
     /// Supports `Eq`, `Neq` (universe subtraction), `Gt`/`Gte`/`Lt`/`Lte`
