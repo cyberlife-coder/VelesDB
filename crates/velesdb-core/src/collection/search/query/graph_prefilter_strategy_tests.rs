@@ -1,6 +1,7 @@
 //! The strategy a graph-anchored `NEAR` records for `EXPLAIN ANALYZE`
 //! (`executed_filter_strategy`): few anchors are scored exactly, more go
-//! through the index as a bitmap, and each says which it was.
+//! through the index as a bitmap, or judge what it finds when no bitmap holds
+//! them, and each says which it was.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use crate::{DistanceMetric, Point};
 
 /// The strategy an anchored read of `anchors` ids records, its rows checked.
 /// Points 1..=8 exist; an anchor past them holds no point.
-fn recorded(anchors: usize) -> Option<FilterStrategy> {
+fn recorded(anchors: impl Iterator<Item = u64>) -> Option<FilterStrategy> {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = Collection::create(dir.path().join("c"), 2, DistanceMetric::Cosine)
         .expect("test: collection");
@@ -25,7 +26,7 @@ fn recorded(anchors: usize) -> Option<FilterStrategy> {
         executed_strategy_probe: Some(probe.clone()),
         ..QuerySearchOptions::default()
     };
-    let anchors: HashSet<u64> = (1..).take(anchors).collect();
+    let anchors: HashSet<u64> = anchors.collect();
     let hits = collection
         .search_near_with_anchor_ids(&[1.0, 1.0], &anchors, None, 3, &options)
         .expect("test: anchored read");
@@ -35,11 +36,18 @@ fn recorded(anchors: usize) -> Option<FilterStrategy> {
 
 #[test]
 fn few_anchors_are_recorded_as_an_exact_prefilter() {
-    assert_eq!(recorded(4), Some(FilterStrategy::PreFilterExact));
+    assert_eq!(recorded(1..=4), Some(FilterStrategy::PreFilterExact));
 }
 
 #[test]
 fn anchors_past_the_exact_bound_are_recorded_as_a_bitmap_prefilter() {
-    let strategy = recorded(ANCHORED_EXACT_SCORE_MAX + 1);
+    let strategy = recorded((1..).take(ANCHORED_EXACT_SCORE_MAX + 1));
     assert_eq!(strategy, Some(FilterStrategy::PreFilter));
+}
+
+#[test]
+fn anchors_no_bitmap_holds_are_recorded_as_a_postfilter() {
+    let past_u32 = u64::from(u32::MAX) + 1;
+    let anchors = (1..).take(ANCHORED_EXACT_SCORE_MAX).chain([past_u32]);
+    assert_eq!(recorded(anchors), Some(FilterStrategy::PostFilter));
 }

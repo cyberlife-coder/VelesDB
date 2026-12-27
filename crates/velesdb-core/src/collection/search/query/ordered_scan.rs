@@ -94,7 +94,6 @@ struct ScanPlan {
 /// Primary scores that use an index representation of the row, after WHERE
 /// has judged the original. Pending rows take their current stored vector.
 struct NativeScanScores<'a> {
-    anchors: Option<&'a OrderedAnchors>,
     query: &'a [f32],
     pending: super::super::pending::PendingSnapshot,
     #[cfg(feature = "gpu")]
@@ -121,7 +120,7 @@ impl NativeScanScores<'_> {
 impl ScanPlan {
     /// The score source of the search this scan stands in for, `None` when it
     /// is the stored vectors as the scan reads them. A large anchor set is
-    /// read on the index restricted to the anchors' bitmap, as `opts` ask
+    /// read on the index, restricted to the anchors' bitmap or not, as `opts` ask
     /// ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores));
     /// a small one is scored row by row, by the graph when they ask for it.
     fn native_index(
@@ -135,7 +134,7 @@ impl ScanPlan {
                 let read = collection.planned_index_read(opts);
                 let index = &collection.storage.index;
                 match &self.anchors {
-                    Some(_) => Some(read.row_scores(index, true)),
+                    Some(anchors) => Some(read.row_scores(index, anchors.restricted)),
                     None => Some(read.scan_row_scores(index))
                         .filter(|scores| *scores == IndexRowScores::Graph),
                 }
@@ -228,7 +227,6 @@ impl Collection {
         let index = plan.native_index(self, extracted, opts);
         let query = plan.ranking.near().filter(|_| index.is_some())?;
         Some(NativeScanScores {
-            anchors: plan.anchors.as_ref(),
             query,
             pending: self.snapshot_pending(),
             #[cfg(feature = "gpu")]
@@ -292,12 +290,6 @@ impl Collection {
                 .score_admitted_rows(scoring.query, &mut candidates, source);
         }
         for (row, score) in rows.iter_mut().zip(candidates) {
-            if scoring
-                .anchors
-                .is_some_and(|anchors| !anchors.in_native_bitmap(row.point.id))
-            {
-                continue;
-            }
             #[cfg(any(feature = "gpu", test))]
             if let Some(emitted) = scoring.emitted_score(row.point.id) {
                 row.score = emitted;
@@ -336,7 +328,7 @@ impl Collection {
             self.ordered_scan_ids::<SIMILARITY_MAX>(extracted, universe, candidates, limit)?;
         let anchors = match extracted.ordered_index_scores {
             Some(OrderedIndexScores::Anchors) => {
-                self.ordered_anchors(ids.len(), extracted.filter_condition.as_ref())
+                self.ordered_anchors(&ids, extracted.filter_condition.as_ref())
             }
             _ => None,
         };

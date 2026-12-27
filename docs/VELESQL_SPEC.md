@@ -1496,7 +1496,8 @@ the engine evaluates the graph patterns FIRST and fetches *within* their
 anchor sets — retrieval is then **exhaustive**: a matching row is returned no
 matter how it ranks globally. This covers `vector NEAR` (anchor sets up to
 10 000 ids are scored exactly; larger ones go through the bitmap-filtered
-HNSW path), metadata-only fetches (the anchors are hydrated directly),
+HNSW path, or judge what the unrestricted search finds when one of their ids is
+above 4294967295, which a bitmap cannot hold), metadata-only fetches (the anchors are hydrated directly),
 sparse-only fetches (anchors feed the sparse index's per-id filter), and
 exhaustive `similarity()` scans (restricted to the anchors).
 

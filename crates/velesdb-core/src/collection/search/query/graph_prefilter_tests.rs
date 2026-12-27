@@ -3,7 +3,7 @@
 //! `Balanced`.
 //!
 //! The branch only runs above `ANCHORED_EXACT_SCORE_MAX` anchors through
-//! `search_near_with_anchor_ids`, so these tests read the anchor bitmap directly
+//! `search_near_with_anchor_ids`, so these tests read the indexed anchors directly
 //! ([`read_anchors`]) instead of building a graph of that size.
 //!
 //! An answer of the index holding `K` anchors settles the read, so the branch
@@ -72,10 +72,14 @@ fn read_anchors(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) 
     let read = collection
         .index_read(&crate::collection::search::query::QuerySearchOptions::default())
         .expect("test: index read");
-    let bitmap = collection.anchor_bitmap(anchors, None);
+    let bitmap = collection.bitmap_of_anchors(anchors.iter().copied(), None);
+    let indexed = super::IndexedAnchors {
+        holds: &|id| anchors.contains(&id),
+        bitmap: bitmap.as_ref(),
+    };
     let want = super::Nearest::rows(query, DistanceMetric::Cosine, K);
     let hits: Vec<crate::SearchResult> = collection
-        .read_anchor_bitmap(want, &bitmap, super::AnchorFilter::by_metadata(None), read)
+        .read_indexed_anchors(want, indexed, super::AnchorFilter::by_metadata(None), read)
         .expect("test: read the anchor bitmap");
     hits.iter().map(|hit| hit.point.id).collect()
 }
@@ -228,7 +232,7 @@ fn test_anchor_bitmap_search_returns_no_pending_point_outside_its_anchors() {
 }
 
 #[test]
-fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outside_it() {
+fn the_read_an_ordered_scan_projects_is_the_one_a_near_makes() {
     let (_dir, col) = setup_collection(2);
     let points = (1..=32u16)
         .map(|id| {
@@ -243,15 +247,9 @@ fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outsid
     col.create_index("slice").expect("metadata bitmap");
     let sql = crate::velesql::Parser::parse("SELECT * FROM c WHERE slice = 0").expect("predicate");
     let cond = sql.select.where_clause.as_ref();
-    let wide = u64::from(u32::MAX) + 5;
-    let mut ids: Vec<_> = (1..=10_001).collect();
-    ids.push(wide);
-    let anchors = col
-        .ordered_anchors(ids.len(), cond)
-        .expect("large anchor route");
-    assert!(anchors.in_native_bitmap(4));
-    assert!(!anchors.in_native_bitmap(3));
-    assert!(!anchors.in_native_bitmap(wide));
+    let ids: Vec<_> = (1..=10_001).collect();
+    let anchors = col.ordered_anchors(&ids, cond).expect("large anchor route");
+    assert!(anchors.restricted);
     let q = [1.0, 1.0];
     let pairs = col
         .ordered_anchor_hits(
@@ -285,6 +283,31 @@ fn projected_large_anchor_bitmap_keeps_metadata_exact_scores_and_wide_ids_outsid
             .map(|r| (r.point.id, r.score.to_bits()))
             .collect::<Vec<_>>()
     );
+}
+
+/// The scores an ordered scan gives are those of the search it stands in for,
+/// which is restricted when a bitmap holds every anchor it can return.
+#[test]
+fn an_ordered_scan_knows_whether_a_bitmap_restricts_its_anchors() {
+    let (_dir, col) = setup_collection(2);
+    let point = Point::new(4, vec![1.0, 1.0], Some(serde_json::json!({"slice": 0})));
+    col.upsert([point]).expect("test: a row");
+    let sql = "SELECT * FROM c WHERE slice = 0";
+    let cond = crate::velesql::Parser::parse(sql).expect("test: predicate");
+    let cond = cond.select.where_clause.as_ref();
+    let fitting: Vec<u64> = (1..=10_001).collect();
+    let mut wide = fitting.clone();
+    wide.push(u64::from(u32::MAX) + 1);
+    let restricted = |ids: &[u64]| {
+        let anchors = col.ordered_anchors(ids, cond).expect("test: many anchors");
+        anchors.restricted
+    };
+
+    assert!(restricted(&fitting));
+    assert!(!restricted(&wide));
+
+    col.create_index("slice").expect("test: index");
+    assert!(restricted(&wide), "the index holds every row that matches");
 }
 
 /// Anchors scored exactly rank a score tie by ascending id: 300 rows over
