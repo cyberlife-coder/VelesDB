@@ -23,12 +23,13 @@ use std::collections::{HashMap, HashSet};
 
 use super::graph_prefilter::OrderedAnchors;
 use super::options::{OrderedIndexScores, QueryFinalizationContext};
-use super::row_universe::{RowScope, RowUniverse};
-use super::similarity_scan::{RankingLeaf, RowScore, ScanCtx};
+use super::row_universe::RowUniverse;
+use super::similarity_scan::{ScanCtx, ScanRanking};
 use super::{ExtractedComponents, QuerySearchOptions};
 use crate::collection::expiry::now_unix_secs;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::velesql::{LetBinding, SelectOrderBy, SelectStatement};
 
@@ -87,8 +88,7 @@ struct ScanPlan {
     anchors: Option<OrderedAnchors>,
     ids: Vec<u64>,
     universe: RowUniverse,
-    leaf: Option<RankingLeaf>,
-    near: Option<Vec<f32>>,
+    ranking: ScanRanking,
 }
 
 /// Primary scores that use an index representation of the row, after WHERE
@@ -99,7 +99,7 @@ struct NativeScanScores<'a> {
     pending: super::super::pending::PendingSnapshot,
     #[cfg(feature = "gpu")]
     metric: crate::DistanceMetric,
-    index: Option<crate::index::hnsw::index::IndexRowScores>,
+    index: Option<IndexRowScores>,
     #[cfg(any(feature = "gpu", test))]
     emitted: Option<std::iter::Peekable<std::vec::IntoIter<crate::scored_result::ScoredResult>>>,
 }
@@ -127,7 +127,7 @@ impl ScanPlan {
         collection: &Collection,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
-    ) -> Option<crate::index::hnsw::index::IndexRowScores> {
+    ) -> Option<IndexRowScores> {
         match extracted.ordered_index_scores {
             Some(OrderedIndexScores::Anchors) => self.anchors.as_ref().map(|_| {
                 collection
@@ -136,14 +136,6 @@ impl ScanPlan {
             }),
             Some(OrderedIndexScores::Index(source)) => Some(source),
             None => None,
-        }
-    }
-
-    fn score<'a>(&'a self, index: &'a crate::index::hnsw::HnswIndex) -> RowScore<'a> {
-        match (&self.near, &self.leaf) {
-            (Some(near), _) => RowScore::Near(near, index),
-            (None, Some(leaf)) => RowScore::Leaf(leaf),
-            (None, None) => RowScore::Unscored,
         }
     }
 }
@@ -228,7 +220,7 @@ impl Collection {
             return None;
         }
         let index = plan.native_index(self, extracted, opts);
-        let query = plan.near.as_deref().filter(|_| index.is_some())?;
+        let query = plan.ranking.near().filter(|_| index.is_some())?;
         Some(NativeScanScores {
             anchors: plan.anchors.as_ref(),
             query,
@@ -251,7 +243,7 @@ impl Collection {
         context: &QueryFinalizationContext<'_>,
         opts: &QuerySearchOptions,
     ) -> Result<()> {
-        if scores.index == Some(crate::index::hnsw::index::IndexRowScores::Graph)
+        if scores.index == Some(IndexRowScores::Graph)
             && self.storage.index.has_graph_score_device()
         {
             let depth = self.vector_count().min(super::MAX_LIMIT);
@@ -310,9 +302,8 @@ impl Collection {
         super::super::tag_vector_component_scores(rows);
     }
 
-    /// The ids an ordered scan of `stmt` reads and how it scores them: a
-    /// `NEAR` reads only the rows storing a vector, the exact scan's shapes
-    /// score by their first leaf. Its candidates are those the WHERE's
+    /// The ids an ordered scan of `stmt` reads and how it scores them
+    /// ([`Self::scan_ranking`]). Its candidates are those the WHERE's
     /// AND-required graph predicates anchor, else those a secondary index
     /// holds for a WHERE made of metadata predicates only, else every row.
     fn ordered_scan_plan<const SIMILARITY_MAX: usize>(
@@ -323,21 +314,12 @@ impl Collection {
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
         limit: usize,
     ) -> Result<ScanPlan> {
-        let near = extracted
-            .vector_search
-            .clone()
-            .filter(|_| !extracted.similarity_scan);
-        let scope = if near.is_some() {
-            RowScope::Embedded
-        } else {
-            RowScope::All
-        };
-        let leaf = match stmt.where_clause.as_ref() {
-            Some(cond) => Self::ranking_leaf(cond, params)?,
-            None => None,
+        let ranking = match stmt.where_clause.as_ref() {
+            Some(cond) => Self::scan_ranking(cond, params)?,
+            None => ScanRanking::Unranked,
         };
         let candidates = self.ordered_scan_candidates(stmt, params, extracted, graph_cache)?;
-        let universe = scope.universe(self.row_universe());
+        let universe = ranking.scope().universe(self.row_universe());
         let ids =
             self.ordered_scan_ids::<SIMILARITY_MAX>(extracted, universe, candidates, limit)?;
         let anchors = match extracted.ordered_index_scores {
@@ -350,8 +332,7 @@ impl Collection {
             anchors,
             ids,
             universe,
-            leaf,
-            near,
+            ranking,
         })
     }
 
@@ -472,7 +453,7 @@ impl Collection {
             universe: plan.universe,
             metric,
             now_secs,
-            score: plan.score(&self.storage.index),
+            score: plan.ranking.score(&self.storage.index),
         };
         let mut rows = Vec::new();
         for &id in chunk {

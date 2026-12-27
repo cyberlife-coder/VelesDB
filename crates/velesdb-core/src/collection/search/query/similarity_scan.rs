@@ -1,22 +1,24 @@
 //! The exact `similarity()` scan: every point the WHERE holds for, ranked by
-//! the clause's first `similarity()` leaf.
+//! the clause's `NEAR`, or by its first `similarity()` leaf without one.
 //!
 //! A threshold is a filter over the whole collection, not over a window of
 //! nearest points. Each candidate is decided by
 //! [`Collection::evaluate_where_condition_for_record`] — the one WHERE
 //! evaluator, three-valued, each `similarity()` read on its own vector — so
 //! `NOT`, `OR` and named vectors need no path of their own. The rows come back
-//! most similar first to the first leaf (closest first under a distance), each
-//! scored by it and tagged with that score as its `vector_score` component; a
-//! row that leaf cannot score comes after them, carrying
-//! [`crate::velesql::METADATA_MATCH_SCORE`] and no component breakdown.
+//! most similar first to what ranks them ([`ScanRanking`], closest first under
+//! a distance), each scored by it and tagged with that score as its
+//! `vector_score` component; a row a leaf cannot score comes after them,
+//! carrying [`crate::velesql::METADATA_MATCH_SCORE`] and no component
+//! breakdown.
 //!
 //! It is the path for every shape no index can bound: a negated threshold, a
 //! threshold under `OR`, and one that is not a "closer than" bound on the
 //! point's own vector.
 //!
-//! It reads every row a SELECT reads ([`RowUniverse`]): a row without a
-//! vector of its own — a payload-only graph node, a metadata row — leaves a
+//! Without a `NEAR`, which only a row storing a vector answers, it reads
+//! every row a SELECT reads ([`RowUniverse`]): a row without a vector of its
+//! own — a payload-only graph node, a metadata row — leaves a
 //! `similarity(vector, …)` leaf UNKNOWN, while its named vectors and its
 //! other predicates still decide it, as they do for `COUNT(*)`.
 
@@ -30,13 +32,50 @@ use crate::storage::{PayloadStorage, VectorStorage};
 use crate::velesql::Condition;
 
 use super::bounded_top_k::BoundedTopK;
-use super::row_universe::RowUniverse;
+use super::row_universe::{RowScope, RowUniverse};
 
-/// The first `similarity()` leaf of a clause, resolved: what every row is
-/// ranked and scored by.
+/// The first `similarity()` leaf of a clause, resolved.
 pub(super) struct RankingLeaf {
     pub(super) field: String,
     pub(super) query: Vec<f32>,
+}
+
+/// What a scan ranks and scores its rows by, its vectors resolved.
+pub(super) enum ScanRanking {
+    /// The clause's `NEAR`: a `similarity()` beside it only filters.
+    Near(Vec<f32>),
+    /// The first `similarity()` of a clause without a `NEAR`.
+    Leaf(RankingLeaf),
+    /// Neither.
+    Unranked,
+}
+
+impl ScanRanking {
+    /// The query vector of the `NEAR` that ranks, if one does.
+    pub(super) fn near(&self) -> Option<&[f32]> {
+        match self {
+            Self::Near(query) => Some(query),
+            Self::Leaf(_) | Self::Unranked => None,
+        }
+    }
+
+    /// The rows a scan so ranked reads: a `NEAR` reads those storing a
+    /// vector.
+    pub(super) fn scope(&self) -> RowScope {
+        match self {
+            Self::Near(_) => RowScope::Embedded,
+            Self::Leaf(_) | Self::Unranked => RowScope::All,
+        }
+    }
+
+    /// How a scan so ranked scores a row.
+    pub(super) fn score<'a>(&'a self, index: &'a crate::index::hnsw::HnswIndex) -> RowScore<'a> {
+        match self {
+            Self::Near(query) => RowScore::Near(query, index),
+            Self::Leaf(leaf) => RowScore::Leaf(leaf),
+            Self::Unranked => RowScore::Unscored,
+        }
+    }
 }
 
 /// What a scanned row is scored by.
@@ -133,15 +172,20 @@ impl Collection {
         }
     }
 
-    /// The leaf a scan ranks and scores by: the first `similarity()`.
-    pub(super) fn ranking_leaf(
+    /// What a scan of the rows `condition` holds for ranks them by.
+    pub(super) fn scan_ranking(
         condition: &Condition,
         params: &HashMap<String, serde_json::Value>,
-    ) -> Result<Option<RankingLeaf>> {
-        Ok(Self::extract_all_similarity_conditions(condition, params)?
+    ) -> Result<ScanRanking> {
+        if let Some(query) = Self::extract_vector_search(condition, params)? {
+            return Ok(ScanRanking::Near(query));
+        }
+        let first = Self::extract_all_similarity_conditions(condition, params)?
             .into_iter()
-            .next()
-            .map(|(field, query, _, _)| RankingLeaf { field, query }))
+            .next();
+        Ok(first.map_or(ScanRanking::Unranked, |(field, query, _, _)| {
+            ScanRanking::Leaf(RankingLeaf { field, query })
+        }))
     }
 
     /// The ids a scan visits, in id order: the `candidates` when given, else
@@ -163,7 +207,7 @@ impl Collection {
     }
 
     /// The `limit` best points `condition` holds for, ranked and scored by
-    /// its first `similarity()` leaf (see the module docs).
+    /// `ranking` ([`Self::scan_ranking`]; see the module docs).
     ///
     /// With `candidates` (GraphFirst anchor ids), only those ids are scanned,
     /// so the fetch is exact at `limit` within the graph matches; `None` scans
@@ -177,14 +221,14 @@ impl Collection {
     // and read throughout the scan, including through `PayloadMemo`. They are
     // acquired once precisely so the scan does not re-take them mid-flight.
     #[expect(clippy::significant_drop_tightening)]
-    pub(crate) fn execute_similarity_scan(
+    pub(super) fn execute_similarity_scan(
         &self,
         condition: &Condition,
         params: &HashMap<String, serde_json::Value>,
+        ranking: &ScanRanking,
         limit: usize,
         candidates: Option<&HashSet<u64>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranking = Self::ranking_leaf(condition, params)?;
         let all_ids =
             self.similarity_scan_ids::<{ Self::SIMILARITY_SCAN_MAX }>(candidates, limit)?;
 
@@ -210,10 +254,10 @@ impl Collection {
         let scan = ScanCtx {
             vector_storage: &vector_storage,
             payload_storage: &payload_storage,
-            universe,
+            universe: ranking.scope().universe(universe),
             metric,
             now_secs,
-            score: ranking.as_ref().map_or(RowScore::Unscored, RowScore::Leaf),
+            score: ranking.score(&self.storage.index),
         };
         let mut rows = ScanRows::new(limit, metric.higher_is_better());
         for id in all_ids {
@@ -276,7 +320,7 @@ impl Collection {
             },
             score.unwrap_or(crate::velesql::METADATA_MATCH_SCORE),
         );
-        // A row the ranking leaf scored carries that similarity as its
+        // A row the ranking scored carries that similarity as its
         // vector component; an unscored one carries no breakdown.
         if score.is_some() {
             crate::collection::search::tag_vector_component_scores(std::slice::from_mut(&mut row));

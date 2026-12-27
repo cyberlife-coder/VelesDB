@@ -111,7 +111,7 @@ impl WindowScoreSource {
         if let Some((_, config)) = &extracted.fused_search {
             return Self::fused(&config.near_fused_strategy());
         }
-        // The exact scan scores by its first similarity leaf even under NOT/OR.
+        // The exact scan scores by its NEAR, or its first similarity leaf.
         if extracted.similarity_scan {
             return Self::Metric;
         }

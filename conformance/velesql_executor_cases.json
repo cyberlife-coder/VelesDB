@@ -1200,6 +1200,27 @@
       "expect_ids": [44, 42, 43],
       "expect_scores": [1.0, 1.0, 0.894427],
       "note": "a row the similarity() leaf could not score (44 has no `alt`) carries no breakdown: its `bm25_score` falls back to its velesql::METADATA_MATCH_SCORE and ranks it first, while the scored rows read 0.0"
+    },
+    {
+      "id": "N037",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND (similarity(vector, $b) > 0.8 OR category = 'other') LIMIT 5",
+      "expect_ids": [3, 5, 2],
+      "expect_scores": [0.547723, 0.387298, 0.365148],
+      "note": "the NEAR ranks the rows and gives their score; a similarity() under OR beside it only filters"
+    },
+    {
+      "id": "N038",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND NOT similarity(vector, $b) > 0.8 LIMIT 5",
+      "expect_ids": [4, 3, 1],
+      "expect_scores": [0.730297, 0.547723, 0.182574],
+      "note": "a negated similarity() beside a NEAR only filters"
+    },
+    {
+      "id": "N039",
+      "query": "SELECT * FROM docs WHERE vector NEAR $a AND (similarity(vector, $b) > 0.8 OR category = 'other') ORDER BY year ASC LIMIT 5",
+      "expect_ids": [5, 3, 2],
+      "expect_scores": [0.387298, 0.547723, 0.365148],
+      "note": "the rows of N037 in another order carry the same scores"
     }
   ],
   "fusion_cases": [

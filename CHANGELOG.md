@@ -4935,6 +4935,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so its page is short only where the rows the second pattern keeps rank
   beyond that window; a `SPARSE_NEAR` reads up to 100 000 candidates.
 
+- **A `NEAR` beside a `similarity()` under `OR` or `NOT` ranks and scores the
+  rows** (core, every surface, 2026-12-27). `vector NEAR $a AND
+  (similarity(vector, $b) > 0.8 OR category = 'x')` returned rows ranked and
+  scored by the `similarity()`, `$b`'s, where the WASM executor and the
+  specification give the `NEAR`'s. After: the `NEAR` ranks and scores, the
+  `similarity()` filters, on every engine. Migration: to rank by the
+  `similarity()`, drop the `NEAR` or write `ORDER BY similarity(vector, $b)
+  DESC`.
+
 - **An INNER JOIN loses no row to an index dropped beside it** (core, every
   surface, 2026-12-27). A JOIN that chose to look its keys up in a secondary
   index read an index dropped before the lookup as one that holds none of

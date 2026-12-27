@@ -104,6 +104,7 @@ impl Collection {
                 s.execute_similarity_scan(
                     early.cond,
                     early.params,
+                    &Self::scan_ranking(early.cond, early.params)?,
                     execution_limit,
                     anchors.as_ref(),
                 )
