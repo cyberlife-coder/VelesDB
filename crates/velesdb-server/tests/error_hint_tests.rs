@@ -202,8 +202,11 @@ async fn a_missing_sparse_index_carries_no_hint() {
     );
 }
 
+const DIMENSION_HINT: &str = "use embeddings with the same dimension as the \
+    collection or create a new collection with the target dimension";
+
 /// The hints that are true of their error stay: a vector of the wrong
-/// dimension, a filter that does not parse, a fault in the statement.
+/// dimension, a filter that does not parse.
 #[tokio::test]
 async fn an_error_the_request_can_fix_keeps_its_hint() {
     let (_dir, app) = ceiled_app();
@@ -216,10 +219,7 @@ async fn an_error_the_request_can_fix_keeps_its_hint() {
     .await;
     let error = body["error"].as_str().unwrap_or_default();
     assert!(
-        error.ends_with(
-            "Hint: use embeddings with the same dimension as the collection or create a new \
-             collection with the target dimension."
-        ),
+        error.ends_with(&format!("Hint: {DIMENSION_HINT}.")),
         "{body}"
     );
 
@@ -236,16 +236,32 @@ async fn an_error_the_request_can_fix_keeps_its_hint() {
     assert!(error.contains("Hint: validate filter syntax"), "{body}");
     assert!(!error.contains("broader query"), "{body}");
 
-    let sql = "SELECT * FROM c WHERE vector NEAR $v LIMIT 3";
-    let (_, body) = post(
-        &app,
-        "/query",
-        json!({"query": sql, "params": {"v": short}}),
-    )
-    .await;
-    assert_eq!(
-        body["error"]["hint"],
-        "Validate query semantics and parameter types against the target collection",
-        "{body}"
-    );
+    let rows = "SELECT * FROM c WHERE vector NEAR $v LIMIT 3";
+    let count = "SELECT COUNT(*) FROM c WHERE vector NEAR $v";
+    for (uri, sql) in [
+        ("/query", rows),
+        ("/query", count),
+        ("/aggregate", count),
+        ("/query/explain", rows),
+    ] {
+        let request = json!({"query": sql, "params": {"v": short}, "analyze": true});
+        let (_, body) = post(&app, uri, request).await;
+        assert_eq!(body["error"]["hint"], DIMENSION_HINT, "{uri} {sql}: {body}");
+    }
+}
+
+/// What a statement is does not say what is wrong with it: one that holds no
+/// `GROUP BY`, or whose syntax and target are fine, is not told to check them.
+#[tokio::test]
+async fn a_statement_is_not_told_to_check_what_it_does_not_hold() {
+    let (_dir, app) = ceiled_app();
+    for sql in [
+        "SELECT COUNT(*) FROM c WHERE n = (SELECT n FROM c LIMIT 2)",
+        "DELETE FROM c WHERE vector NEAR $v",
+    ] {
+        let request = json!({"query": sql, "params": {"v": [1.0, 0.0, 0.0, 0.0]}});
+        let (status, body) = post(&app, "/query", request).await;
+        assert!(status.is_client_error(), "{sql}: {body}");
+        assert_eq!(body["error"]["hint"], "", "{sql}: {body}");
+    }
 }

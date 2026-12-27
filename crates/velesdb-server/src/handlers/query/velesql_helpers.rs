@@ -3,7 +3,7 @@
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use velesdb_core::velesql;
 
-use crate::handlers::error_hint::{statement_hint, StatementKind};
+use crate::handlers::error_hint::statement_hint;
 use crate::types::{
     QueryErrorDetail, QueryErrorResponse, VelesqlErrorDetail, VelesqlErrorResponse,
 };
@@ -88,9 +88,8 @@ pub(crate) fn velesql_execution_status(error: &velesdb_core::Error) -> StatusCod
 pub(crate) fn velesql_execution_error(
     error: &velesdb_core::Error,
     code: &str,
-    kind: StatementKind,
 ) -> axum::response::Response {
-    let hint = statement_hint(error, kind);
+    let hint = statement_hint(error);
     if let velesdb_core::Error::QueryParameter { name, .. } = error {
         return velesql_error(
             velesql_execution_status(error),

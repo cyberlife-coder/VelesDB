@@ -74,9 +74,12 @@ To point at a file anywhere else, pass it explicitly:
 > `VELES-027`, naming the ceiling, as is a statement without `LIMIT` that
 > would return more rows; nothing is cut. A collection opened without a
 > `Database` has no such ceiling.
-> `search.query_timeout_ms` is the time a `VelesQL` query may take, read when
-> the database is opened; `0` sets no limit, and `WITH (timeout_ms = N)` can
-> only shorten it.
+> `search.query_timeout_ms` limits a `SELECT` or a `MATCH` statement that
+> returns rows, and each `SELECT` of a compound one on its own: past it, the
+> statement fails. The time is read between two steps of the query, so the
+> error can come later than the limit. An aggregation over one collection, a
+> write and a typed search are not limited. `0` sets no limit, and
+> `WITH (timeout_ms = N)` can only shorten it.
 > `[quantization]`, `hnsw.max_layers` and `storage.storage_mode` are parsed
 > and validated but **not** wired, each still pending its own decision. Setting
 > any of these away from its default logs a warning at load, naming exactly
@@ -578,7 +581,7 @@ it (see the note under "What the engine actually applies", #2303).
 | `default_mode` | string | `"balanced"` | Default search mode |
 | `ef_search` | int? | `null` | ef_search override (if null, uses mode value) |
 | `max_results` | int | `1000` | Most rows one request returns (1–10000); a request above it is refused |
-| `query_timeout_ms` | int | `30000` | Most time one `VelesQL` query may take, in ms (`0`: no limit) |
+| `query_timeout_ms` | int | `30000` | Time limit of a `SELECT` or a `MATCH` that returns rows, in ms (`0`: none) |
 
 ### Section [hnsw]
 

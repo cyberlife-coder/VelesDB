@@ -4,7 +4,6 @@ use axum::{extract::State, response::IntoResponse, Json};
 use std::sync::Arc;
 use velesdb_core::velesql::QueryPlan;
 
-use crate::handlers::error_hint::StatementKind;
 use crate::types::{
     ActualStatsResponse, ExplainCost, ExplainFeatures, ExplainRequest, ExplainResponse,
     ExplainStep, NodeStatsResponse,
@@ -84,13 +83,8 @@ fn plan_subject(
     parsed: &velesdb_core::velesql::Query,
     params: &std::collections::HashMap<String, serde_json::Value>,
 ) -> std::result::Result<(&'static str, String), Box<axum::response::Response>> {
-    let explain_error = |e: &CoreError| {
-        Box::new(velesql_execution_error(
-            e,
-            "VELESQL_EXPLAIN_ERROR",
-            StatementKind::Standard,
-        ))
-    };
+    let explain_error =
+        |e: &CoreError| Box::new(velesql_execution_error(e, "VELESQL_EXPLAIN_ERROR"));
     let planned =
         velesdb_core::velesql::planned_statement(parsed).map_err(|e| explain_error(&e))?;
     let query_type = if planned.is_match_query() {
@@ -170,7 +164,6 @@ fn run_plan_query(
         Err(e) => Err(Box::new(velesql_execution_error(
             &e,
             "VELESQL_EXPLAIN_ERROR",
-            StatementKind::Standard,
         ))),
     }
 }
@@ -231,7 +224,6 @@ fn run_analyze_query(
         Err(e) => Err(Box::new(velesql_execution_error(
             &e,
             "VELESQL_EXPLAIN_ANALYZE_ERROR",
-            StatementKind::Standard,
         ))),
     }
 }
