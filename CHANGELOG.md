@@ -106,8 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After: a typed search hints at a vector of the wrong dimension and at a
   batch filter that does not parse; `error.hint` of `/query`, `/aggregate` and
   `/query/explain` is filled for a parameter to bind, a statement the validator
-  refuses and a vector of the wrong dimension, and is `""` for any other error,
-  whose message says it all. The shape, codes and statuses do not change.
+  refuses, a vector of the wrong dimension, a missing collection and a
+  statement sent to the wrong endpoint, and is `""` for any other error, whose
+  message says it all. The shape, codes and statuses do not change.
 
 - **An `AgentMemory` read asks the read gate first, and once** (core,
   2026-12-27). In 8.2.0 `episodic().recall_similar` and `procedural().recall`

@@ -3,8 +3,8 @@
 
 use serde_json::json;
 
-use super::exact_scans;
-use crate::collection::streaming::DeferredIndexerConfig;
+use super::{exact_scans, index_asks};
+use crate::collection::streaming::{AsyncIndexBuilderConfig, DeferredIndexerConfig};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
@@ -19,27 +19,52 @@ fn row(n: u16) -> Point {
     Point::new(u64::from(n), vec![f32::from(n), 0.0], Some(payload))
 }
 
-/// The rows `indexed`, then the rows `waiting` in the deferred indexer.
+/// What holds the rows that wait.
+#[derive(Clone, Copy, Debug)]
+enum Waiting {
+    /// The deferred indexer: the index does not know them.
+    Deferred,
+    /// The async index builder: the index maps them, and links none.
+    Placed,
+}
+
+const WAITING: [Waiting; 2] = [Waiting::Deferred, Waiting::Placed];
+
+/// The rows `indexed`, then the rows `late`, which wait in `waiting`.
 fn partly_indexed(
     dir: &tempfile::TempDir,
+    waiting: Waiting,
     indexed: std::ops::RangeInclusive<u16>,
-    waiting: std::ops::RangeInclusive<u16>,
+    late: std::ops::RangeInclusive<u16>,
 ) -> Collection {
     let collection = Collection::create(dir.path().join("c"), 2, DistanceMetric::Euclidean)
         .expect("test: collection");
     collection
         .upsert(indexed.map(row))
         .expect("test: indexed rows");
-    let deferred = DeferredIndexerConfig {
-        enabled: true,
-        merge_threshold: 100_000,
-        ..DeferredIndexerConfig::default()
+    let merge_threshold = 100_000;
+    let (deferred, builder) = match waiting {
+        Waiting::Deferred => {
+            let config = DeferredIndexerConfig {
+                enabled: true,
+                merge_threshold,
+                ..DeferredIndexerConfig::default()
+            };
+            (Some(Some(config)), None)
+        }
+        Waiting::Placed => {
+            let config = AsyncIndexBuilderConfig {
+                merge_threshold,
+                ..AsyncIndexBuilderConfig::default()
+            };
+            (None, Some(Some(config)))
+        }
     };
     collection
-        .apply_advanced_config(None, Some(Some(deferred)), None)
-        .expect("test: deferred indexer");
+        .apply_advanced_config(None, deferred, builder)
+        .expect("test: indexing options");
     collection
-        .upsert(waiting.map(row))
+        .upsert_bulk(&late.map(row).collect::<Vec<_>>())
         .expect("test: waiting rows");
     collection
 }
@@ -76,58 +101,86 @@ fn pages(collection: &Collection) -> Vec<(&'static str, Vec<u64>)> {
 /// farther away pass it: the page is the nearest rows that pass.
 #[test]
 fn a_waiting_row_does_not_stand_for_a_nearer_one_the_filter_left_to_find() {
-    let dir = tempfile::tempdir().expect("test: directory");
-    let collection = partly_indexed(&dir, 1..=1_500, 1_501..=1_600);
-    let far = Filter::new(Condition::gt("n", 900));
+    for waiting in WAITING {
+        let dir = tempfile::tempdir().expect("test: directory");
+        let collection = partly_indexed(&dir, waiting, 1..=1_500, 1_501..=1_600);
+        let far = Filter::new(Condition::gt("n", 900));
 
-    let page = collection.search_with_filter(&ORIGIN, 5, &far);
-    let batch = collection.search_batch_with_filters(&[&ORIGIN], 5, &[Some(far)]);
+        let page = collection.search_with_filter(&ORIGIN, 5, &far);
+        let batch = collection.search_batch_with_filters(&[&ORIGIN], 5, &[Some(far)]);
 
-    let nearest = [901, 902, 903, 904, 905];
-    assert_eq!(ids(&page.expect("test: page")), nearest);
-    assert_eq!(ids(&batch.expect("test: batch")[0]), nearest);
+        let nearest = [901, 902, 903, 904, 905];
+        assert_eq!(ids(&page.expect("test: page")), nearest, "{waiting:?}");
+        assert_eq!(ids(&batch.expect("test: batch")[0]), nearest, "{waiting:?}");
+    }
 }
 
 /// The walk dies among the rows deleted nearest the query, and answers short.
 #[test]
 fn a_waiting_row_does_not_stand_for_a_nearer_one_behind_deleted_rows() {
-    let dir = tempfile::tempdir().expect("test: directory");
-    let collection = partly_indexed(&dir, 1..=2_000, 2_001..=2_100);
-    collection
-        .delete(&(1..=500).collect::<Vec<_>>())
-        .expect("test: delete");
-
-    for (read, page) in pages(&collection) {
-        assert_eq!(page, [501, 502, 503, 504, 505], "{read}");
-    }
-}
-
-/// Waiting rows nearer than the indexed ones come first, and are found
-/// without a scan.
-#[test]
-fn a_waiting_row_takes_its_rank() {
-    let dir = tempfile::tempdir().expect("test: directory");
-    let collection = partly_indexed(&dir, 4..=1_000, 1..=3);
-    let scans = exact_scans();
-
-    for (read, page) in pages(&collection) {
-        assert_eq!(page, [1, 2, 3, 4, 5], "{read}");
-    }
-    assert_eq!(exact_scans(), scans, "the index answered them all");
-}
-
-/// An index that holds fewer rows than the page, or none, has given all it
-/// has: the waiting rows fill the page, and nothing is scanned again.
-#[test]
-fn the_waiting_rows_fill_the_page_of_an_index_with_no_more_to_give() {
-    for indexed in [0, 2] {
+    for waiting in WAITING {
         let dir = tempfile::tempdir().expect("test: directory");
-        let collection = partly_indexed(&dir, 1..=indexed, indexed + 1..=400);
-        let scans = exact_scans();
+        let collection = partly_indexed(&dir, waiting, 1..=2_000, 2_001..=2_100);
+        collection
+            .delete(&(1..=500).collect::<Vec<_>>())
+            .expect("test: delete");
 
         for (read, page) in pages(&collection) {
-            assert_eq!(page, [1, 2, 3, 4, 5], "{read}, {indexed} indexed");
+            assert_eq!(page, [501, 502, 503, 504, 505], "{waiting:?}, {read}");
         }
-        assert_eq!(exact_scans(), scans, "{indexed} indexed");
     }
+}
+
+/// The five nearest of `collection`, found by every read in one answer of the
+/// index, which is not scanned.
+fn assert_answered_at_once(collection: &Collection, case: &str) {
+    let (scans, asks) = (exact_scans(), index_asks());
+    let pages = pages(collection);
+    let reads = u32::try_from(pages.len()).expect("test: read count");
+    for (read, page) in pages {
+        assert_eq!(page, [1, 2, 3, 4, 5], "{case}, {read}");
+    }
+    assert_eq!(exact_scans(), scans, "{case}");
+    assert_eq!(index_asks(), asks + reads, "{case}");
+}
+
+/// Rows that wait nearer than every indexed one, or farther, take their rank,
+/// and the index is asked once.
+#[test]
+fn a_waiting_row_takes_its_rank_without_another_ask() {
+    for waiting in WAITING {
+        for (indexed, late) in [(4..=1_000, 1..=3), (1..=1_000, 1_001..=1_100)] {
+            let dir = tempfile::tempdir().expect("test: directory");
+            let collection = partly_indexed(&dir, waiting, indexed, late.clone());
+
+            assert_answered_at_once(&collection, &format!("{waiting:?} {late:?}"));
+        }
+    }
+}
+
+/// An index that can give fewer rows than the page, or none, has given all it
+/// can: the waiting rows fill the page, and the index is asked once.
+#[test]
+fn the_waiting_rows_fill_the_page_of_an_index_with_no_more_to_give() {
+    for waiting in WAITING {
+        for indexed in [0, 2] {
+            let dir = tempfile::tempdir().expect("test: directory");
+            let collection = partly_indexed(&dir, waiting, 1..=indexed, indexed + 1..=400);
+
+            assert_answered_at_once(&collection, &format!("{waiting:?}, {indexed} indexed"));
+        }
+    }
+}
+
+/// A row the builder placed and a delete took out leaves the queue naming it:
+/// it does not make the index look smaller than it is.
+#[test]
+fn a_placed_row_deleted_since_is_not_counted_out_of_the_index() {
+    let dir = tempfile::tempdir().expect("test: directory");
+    let collection = partly_indexed(&dir, Waiting::Placed, 1..=300, 301..=600);
+    collection
+        .delete(&(301..=600).collect::<Vec<_>>())
+        .expect("test: delete");
+
+    assert_eq!(collection.snapshot_pending().indexed(), 300);
 }

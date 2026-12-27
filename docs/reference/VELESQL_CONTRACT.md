@@ -263,8 +263,9 @@ parameter" from "fix the statement" without reading the message. Likewise a
 statement the validator refuses (`Error::InvalidQuery`, any `V0XX`) answers
 `422` with `VELESQL_VALIDATION_ERROR` on every endpoint, the validator's
 remedy in `hint`. The `hint` is always present. It is filled for these two
-errors and for a vector of the wrong dimension, and empty for any other,
-whose message is the whole answer. `WITH
+errors, a vector of the wrong dimension, a collection that is missing or not
+named, and a statement sent to an endpoint that does not run its kind. It is
+empty for any other error, whose message is the whole answer. `WITH
 (timeout_ms = N)` can shorten the server's limit, never lengthen it, and `0`
 keeps it.
 

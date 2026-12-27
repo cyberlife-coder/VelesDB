@@ -121,16 +121,19 @@ impl<'a> PendingRestriction<'a> {
 }
 
 /// The unindexed ids — the async builder's and the deferred indexer's, each
-/// once, sorted — and how many rows the index held, read before an index
+/// once, sorted — and how many other rows the index held, read before an index
 /// search.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingSnapshot {
     ids: Arc<[u64]>,
+    /// The rows a walk can give that are not unindexed. The index also maps
+    /// the ids written again since, and those `upsert_bulk` placed and the
+    /// builder has not linked, which no walk reaches: neither is counted.
     indexed: usize,
 }
 
 impl PendingSnapshot {
-    /// A snapshot naming `ids`, in any order, beside `indexed` rows.
+    /// A snapshot naming `ids`, in any order, beside `indexed` other rows.
     pub(crate) fn new(mut ids: Vec<u64>, indexed: usize) -> Self {
         ids.sort_unstable();
         ids.dedup();
@@ -138,6 +141,12 @@ impl PendingSnapshot {
             ids: ids.into(),
             indexed,
         }
+    }
+
+    /// How many rows that are not unindexed the index held.
+    #[cfg(test)]
+    pub(super) fn indexed(&self) -> usize {
+        self.indexed
     }
 
     /// Whether `id` is unindexed.
@@ -200,7 +209,8 @@ impl Counting {
     /// What `answer` lets a read count, given what was `pending` before it.
     fn of(answer: &IndexAnswer, pending: &PendingSnapshot, metric: DistanceMetric) -> Self {
         let given = answer.rows.len();
-        if given >= pending.indexed {
+        let settled = answer.rows.iter().filter(|row| !pending.holds(row.id));
+        if settled.count() >= pending.indexed {
             return Self::Every;
         }
         let better = metric.higher_is_better();
@@ -229,8 +239,16 @@ impl Collection {
             .unwrap_or_default();
         if let Some(deferred) = self.streaming.deferred_indexer.load().as_ref() {
             ids.extend(deferred.ids());
+            ids.sort_unstable();
+            ids.dedup();
         }
-        PendingSnapshot::new(ids, self.storage.index.len())
+        // The unindexed ids the index maps are counted before its rows: one it
+        // comes to map in between makes `indexed` too high, which asks the
+        // index again, and never too low, which would trust a short answer.
+        let index = &self.storage.index;
+        let mapped = ids.iter().filter(|&&id| index.mappings.contains(id));
+        let mapped = mapped.count();
+        PendingSnapshot::new(ids, index.len().saturating_sub(mapped))
     }
 
     /// Runs `index_search` (given how many results to return) between a
@@ -510,3 +528,7 @@ impl KeptIds {
 #[cfg(test)]
 #[path = "pending_merge_hooks.rs"]
 pub(crate) mod merge_hooks;
+
+#[cfg(test)]
+#[path = "pending_counting_tests.rs"]
+mod counting_tests;

@@ -512,9 +512,23 @@ pub(super) fn on_index_answered(hook: impl FnOnce() + 'static) {
 /// The index answered and no guard is held: a test's hook runs here.
 fn index_answered() {
     #[cfg(test)]
+    INDEX_ASKS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
     if let Some(hook) = ON_ANSWER.with(|slot| slot.borrow_mut().take()) {
         hook();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many answers of the index this thread's vector reads have judged.
+    static INDEX_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many answers of the index this thread's vector reads have judged.
+#[cfg(test)]
+pub(super) fn index_asks() -> u32 {
+    INDEX_ASKS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]

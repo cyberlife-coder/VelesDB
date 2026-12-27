@@ -77,8 +77,8 @@ To point at a file anywhere else, pass it explicitly:
 > `search.query_timeout_ms` limits a `SELECT` or a `MATCH` statement that
 > returns rows, and each `SELECT` of a compound one on its own: past it, the
 > statement fails. The time is read between two steps of the query, so the
-> error can come later than the limit. An aggregation over one collection, a
-> write and a typed search are not limited. `0` sets no limit, and
+> error can come later than the limit. A write, a typed search, `/match` with
+> a query vector and some aggregations do not read it. `0` sets no limit, and
 > `WITH (timeout_ms = N)` can only shorten it.
 > `[quantization]`, `hnsw.max_layers` and `storage.storage_mode` are parsed
 > and validated but **not** wired, each still pending its own decision. Setting
