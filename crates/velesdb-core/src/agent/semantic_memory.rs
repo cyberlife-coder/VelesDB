@@ -622,14 +622,14 @@ impl SemanticMemory {
         exclude: &Map<String, Value>,
         quality: Option<crate::SearchQuality>,
     ) -> Result<Vec<(u64, f32, String)>, AgentMemoryError> {
+        if exclude.is_empty() || k == 0 {
+            return self.query_at(query_embedding, k, quality);
+        }
         self.gate(
             crate::observer::QueryOperationKind::VectorSearch,
             "semantic memory queries",
         )?;
         memory_helpers::validate_dimension(self.dimension, query_embedding.len())?;
-        if exclude.is_empty() || k == 0 {
-            return self.query_at(query_embedding, k, quality);
-        }
         let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, k)?;
         let base = k.saturating_add(self.ttl.expired_count(MemoryKind::Semantic));
         let mut fetch_k = base.saturating_mul(2).max(k.saturating_add(8));

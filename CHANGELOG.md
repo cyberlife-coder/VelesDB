@@ -121,6 +121,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a filter, by `id`, or scroll — or raise `search.max_results` (at most
   10,000).
 
+- **An `AgentMemory` read asks the read gate first, and once** (core,
+  2026-12-27). In 8.2.0 `episodic().recall_similar` and `procedural().recall`
+  refused a query of the wrong dimension before they asked the gate, so a
+  caller it denies learnt the memory's dimension, and `semantic()`'s
+  excluding reads asked twice when they exclude nothing: an observer that
+  counts reads counted two.
+
 - **BREAKING (CLI): the REPL `max_results` is a default `LIMIT`, never a
   cap** (CLI, 2026-12-18). In 8.2.0 the REPL wrote the session
   `max_results` (100 by default) into the `LIMIT` of every statement but a

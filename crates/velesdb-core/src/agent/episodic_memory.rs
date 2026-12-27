@@ -385,8 +385,9 @@ impl EpisodicMemory {
         timestamp: i64,
         limit: usize,
     ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
-        super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
-        self.older_than_unchecked(timestamp, limit)
+        self.gate_older_than()?;
+        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
+        Ok(self.events_before(timestamp, limit, &collection))
     }
 
     /// [`Self::older_than`] without the ceiling: consolidation's own read of
@@ -396,22 +397,34 @@ impl EpisodicMemory {
         timestamp: i64,
         limit: usize,
     ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
+        self.gate_older_than()?;
+        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        Ok(self.events_before(timestamp, limit, &collection))
+    }
+
+    fn gate_older_than(&self) -> Result<(), AgentMemoryError> {
         memory_helpers::authorize_memory_read(
             &self.db,
             &self.collection_name,
             crate::observer::QueryOperationKind::Select,
             "episodic memory older_than",
-        )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        )
+    }
 
-        Ok(self.fetch_temporal_events(
+    fn events_before(
+        &self,
+        timestamp: i64,
+        limit: usize,
+        collection: &crate::collection::Collection,
+    ) -> Vec<(u64, String, i64)> {
+        self.fetch_temporal_events(
             limit,
             |fetch_limit| {
                 let entries = self.temporal_index.older_than(timestamp, fetch_limit);
                 entries.iter().map(|e| e.id).collect()
             },
-            &collection,
-        ))
+            collection,
+        )
     }
 
     /// Retrieves the `k` most similar episodic events to a query embedding.
