@@ -41,6 +41,7 @@ from unittest import mock
 
 from scripts.tests.test_sync_agent_hooks_client_all import _snapshot
 from scripts.tests.test_sync_agent_hooks_disk_commit import _closed, _CommandLine
+from scripts.tests.test_sync_agent_hooks_interrupt import NAP, _environment
 from scripts.tests.test_sync_agent_hooks_interrupt_commit import CODEX, _Interrupted
 from scripts.tests.test_sync_agent_hooks_rollback import SCRIPT
 
@@ -277,16 +278,14 @@ class ACtrlCJustAfterEachRenameIsReadOffTheDisk(_Renamed):
 #: Run the installer as `python3 sync-agent-hooks.py ARGV` would, napping
 #: just after the rename whose "<source> -> <destination>" AFTER matches,
 #: so a real SIGINT lands once it returned.
-_NAPPING = textwrap.dedent(
+_NAPPING = NAP + textwrap.dedent(
     """
-    import os, re, runpy, sys, time
+    import os, re, runpy, sys
     real = os.replace
     def replace(src, dst, *args, **kwargs):
         real(src, dst, *args, **kwargs)
         if re.fullmatch(os.environ["AFTER"], os.path.basename(str(src)) + " -> " + os.path.basename(str(dst))):
-            sys.stderr.write("NAP\\n")
-            sys.stderr.flush()
-            time.sleep(60)
+            nap()
     os.replace = replace
     script = sys.argv[1]
     sys.argv = sys.argv[1:]
@@ -297,8 +296,6 @@ _NAPPING = textwrap.dedent(
 
 class ARealSigintJustAfterEachRename(_CommandLine):
     def run_to_nap(self, after: str, *argv: str) -> "tuple[int, str, str]":
-        from scripts.tests.test_sync_agent_hooks_interrupt import _environment
-
         run = subprocess.Popen([sys.executable, "-c", _NAPPING, str(SCRIPT), *argv],
                                env=dict(_environment(self.home), AFTER=after),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -311,8 +308,6 @@ class ARealSigintJustAfterEachRename(_CommandLine):
         return run.returncode, out, err
 
     def install(self) -> None:
-        from scripts.tests.test_sync_agent_hooks_interrupt import _environment
-
         subprocess.run([sys.executable, str(SCRIPT), *CODEX], env=_environment(self.home), capture_output=True,
                        timeout=120, check=True)
 

@@ -41,6 +41,23 @@ NOTHING_CHANGED = "interrupted; nothing changed\n"
 THREE = ("claude-code", "codex", "windsurf")
 
 
+#: `nap(seconds)` for a script the tests run in a process of its own: it says NAP,
+#: then waits for the SIGINT the test sends once it read that. The
+#: wait is many short sleeps: a signal that lands just before a sleep starts
+#: is noted without ending it, and one sleep of a minute then outlasts the
+#: test's patience.
+NAP = textwrap.dedent(
+    """
+    def nap(seconds=60):
+        import sys, time
+        sys.stderr.write("NAP\\n")
+        sys.stderr.flush()
+        for _ in range(seconds * 100):
+            time.sleep(0.01)
+    """
+)
+
+
 def _environment(home: Path) -> "dict[str, str]":
     environment = {name: value for name, value in os.environ.items() if name not in ROOT_VARIABLES}
     return dict(environment, HOME=str(home), PYTHONDONTWRITEBYTECODE="1")

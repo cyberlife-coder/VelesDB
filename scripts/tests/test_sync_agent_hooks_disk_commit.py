@@ -37,7 +37,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.tests.test_sync_agent_hooks_interrupt import _environment
+from scripts.tests.test_sync_agent_hooks_interrupt import NAP, _environment
 from scripts.tests.test_sync_agent_hooks_interrupt_commit import CODEX, _Interrupted
 from scripts.tests.test_sync_agent_hooks_rollback import SCRIPT
 from scripts.tests.test_sync_agent_hooks_stage import _snapshot
@@ -193,7 +193,7 @@ class AStageMoveHappenedOnceItsStagedTreeIsGone(_Disk):
 #: just after the rename onto a path named AFTER whose source was staged:
 #: the SIGINT lands in the nap, the rename done. With HOLD set, it instead
 #: waits before that rename until HOLD exists (a run paused part way).
-_NAPPING = textwrap.dedent(
+_NAPPING = NAP + textwrap.dedent(
     """
     import os, runpy, sys, time
     real = os.replace
@@ -206,9 +206,7 @@ _NAPPING = textwrap.dedent(
                 time.sleep(0.05)
         real(src, dst, *args, **kwargs)
         if named and not os.environ.get("HOLD"):
-            sys.stderr.write("NAP\\n")
-            sys.stderr.flush()
-            time.sleep(60)
+            nap()
     os.replace = replace
     script = sys.argv[1]
     sys.argv = sys.argv[1:]

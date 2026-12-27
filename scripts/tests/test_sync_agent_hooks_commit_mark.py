@@ -28,7 +28,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.tests.test_sync_agent_hooks_interrupt import _environment
+from scripts.tests.test_sync_agent_hooks_interrupt import NAP, _environment
 from scripts.tests.test_sync_agent_hooks_interrupt_commit import CODEX, _Interrupted
 from scripts.tests.test_sync_agent_hooks_rollback import FOREIGN, SCRIPT
 
@@ -202,14 +202,10 @@ class AStageAtItsCommitMarkIsStaged(_AtTheMark):
 #: where AT says once the registry rename returned: inside the symlink
 #: guard, or right after the rename (as a Ctrl-C that lands while the
 #: rename completes); the SIGINT ends the nap.
-_NAPPING = textwrap.dedent(
+_NAPPING = NAP + textwrap.dedent(
     """
-    import os, pathlib, runpy, sys, time, traceback
+    import os, pathlib, runpy, sys, traceback
     committed = set()
-    def nap(seconds):
-        sys.stderr.write("NAP\\n")
-        sys.stderr.flush()
-        time.sleep(seconds)
     real_replace, real_is_symlink = os.replace, pathlib.Path.is_symlink
     def replace(src, dst, *args, **kwargs):
         real_replace(src, dst, *args, **kwargs)

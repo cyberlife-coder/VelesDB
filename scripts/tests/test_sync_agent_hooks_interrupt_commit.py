@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.tests.test_sync_agent_hooks_interrupt import _environment
+from scripts.tests.test_sync_agent_hooks_interrupt import NAP, _environment
 from scripts.tests.test_sync_agent_hooks_rollback import FOREIGN, SCRIPT, _broken, _failing, _Run
 from scripts.tests.test_sync_agent_hooks_wait import _needs_flock
 
@@ -304,13 +304,9 @@ class ASecondCtrlCWhileAWriteIsPutBackNamesWhatItLeft(_Interrupted):
 
 #: Run the installer as `python3 sync-agent-hooks.py ARGV` would, with a
 #: nap at one step: the driver sends a real SIGINT while it sleeps.
-_NAPPING = textwrap.dedent(
+_NAPPING = NAP + textwrap.dedent(
     """
-    import builtins, os, runpy, shutil, sys, time
-    def nap():
-        sys.stderr.write("NAP\\n")
-        sys.stderr.flush()
-        time.sleep(60)
+    import builtins, os, runpy, shutil, sys
     if os.environ["AT"] == "previous":
         real = shutil.rmtree
         def rmtree(path, *args, **kwargs):
