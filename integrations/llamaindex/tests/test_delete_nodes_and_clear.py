@@ -8,6 +8,7 @@ raise ``NotImplementedError`` — so ``VectorStoreIndex.delete_nodes`` and
 from __future__ import annotations
 
 import pytest
+import velesdb
 from llama_index.core import VectorStoreIndex
 from llama_index.core.embeddings.mock_embed_model import MockEmbedding
 from llama_index.core.vector_stores.types import (
@@ -159,13 +160,29 @@ def test_clear_on_a_store_with_no_collection_creates_nothing(make_store):
     assert store.client.list_collections() == []
 
 
-def test_clear_empties_a_collection_larger_than_one_read_batch(make_store, monkeypatch):
-    import llamaindex_velesdb.scroll_ops as scroll_ops
-
-    monkeypatch.setattr(scroll_ops, "_FILTERED_READ_BATCH", 3)
+def _capped(make_store, ceiling):
+    """A store over a database whose ``search.max_results`` is *ceiling*."""
     store = make_store()
+    config = velesdb.VelesConfigOptions(
+        search=velesdb.SearchConfigOptions(max_results=ceiling)
+    )
+    store._db = velesdb.Database(store.path, config=config)
+    return store
+
+
+def test_clear_empties_a_collection_larger_than_the_result_ceiling(make_store):
+    store = _capped(make_store, 3)
     store.add([text_node(f"n{i}") for i in range(10)])
 
     store.clear()
 
-    assert _stored(store) == []
+    assert store.get_collection_info()["point_count"] == 0
+
+
+def test_delete_nodes_by_filter_reads_past_the_result_ceiling(make_store):
+    store = _capped(make_store, 3)
+    store.add([text_node(f"n{i}", group="xy"[i % 2]) for i in range(20)])
+
+    store.delete_nodes(filters=GROUP_X)
+
+    assert store.get_collection_info()["point_count"] == 10

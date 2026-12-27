@@ -211,23 +211,6 @@ fn rows_where_reads_by_ascending_id() {
     }
 }
 
-/// The metadata-first `NEAR` scan reads only the nodes that store an
-/// embedding: it used to score a payload-only node's empty vector, and the
-/// cosine kernel's length assertion panicked.
-#[test]
-fn the_metadata_first_near_scan_skips_nodes_without_an_embedding() {
-    let (_dir, graph) = graph(Some(2));
-    graph
-        .upsert([
-            Point::metadata_only(1, json!({"name": "x"})),
-            Point::new(3, vec![1.0, 0.0], Some(json!({"name": "x"}))),
-        ])
-        .expect("test: upsert");
-    let ranked = graph.scan_and_score_by_vector(&name_is("x"), &[1.0, 0.0], 5);
-    let ids: Vec<u64> = ranked.iter().map(|r| r.point.id).collect();
-    assert_eq!(ids, vec![3]);
-}
-
 /// `get` reads a graph's rows: a payload-only node with an empty vector, as
 /// SELECT reads it — every binding's point-get on a graph answers through it.
 #[test]
@@ -808,3 +791,6 @@ fn write_back_stores_a_sparse_vector_in_its_normal_form() {
         assert!(score(&reopened, 9).is_empty(), "{kind}: reopened");
     }
 }
+
+#[path = "rows_scan_tests.rs"]
+mod scan;

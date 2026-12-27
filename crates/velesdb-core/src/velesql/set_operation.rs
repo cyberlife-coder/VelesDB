@@ -4,7 +4,7 @@
 //!
 //! - **Operands.** `a OP b OP c` applies the operators left to right. An
 //!   operand other than the last keeps its own `ORDER BY` / `LIMIT` /
-//!   `OFFSET`; without a `LIMIT` it is not capped (up to the engine's ceiling).
+//!   `OFFSET`; without a `LIMIT` it reads every row up to the ceiling.
 //! - **Window.** As in SQL, the `ORDER BY` / `LIMIT` / `OFFSET` written after
 //!   the last operand window the combined rows; the last operand itself runs
 //!   unwindowed. A compound has no implicit `LIMIT` (the exception
@@ -23,7 +23,7 @@
 //!   operand's for its own, the combined ones for the window's and in the
 //!   projection. The rows a set operator compares hold none.
 //! - **Ceiling.** Every operand and the window are held to the engine's
-//!   ceiling, a written `LIMIT` too.
+//!   ceiling. Validation has refused a `LIMIT` written above it (`V024`).
 //! - **Order.** The window's `ORDER BY` when there is one; otherwise the rows
 //!   rank by score in the metric's direction (most similar first, closest
 //!   first under a distance), ties keeping the order they were met in.
@@ -157,8 +157,10 @@ pub fn compound_window(query: &Query) -> CompoundWindow<'_> {
 
 /// The operands of `query`'s compound, each a standalone query an engine runs
 /// as it runs any SELECT: the last without its window (it belongs to the
-/// compound), every operand without a `LIMIT` capped at `ceiling`, and each
-/// with the statement's `LET` bindings, which only its own `ORDER BY` reads.
+/// compound), every operand with the `LIMIT` it runs with — the one it
+/// writes, else every row of its page down to row `ceiling`, the one the
+/// validator checks it against — and each with the statement's `LET`
+/// bindings, which only its own `ORDER BY` reads.
 #[must_use]
 pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
     let mut first = query.clone();
@@ -178,7 +180,7 @@ pub fn operand_queries(query: &Query, ceiling: u64) -> Vec<Query> {
         last.select.limit = None;
     }
     for operand in &mut operands {
-        operand.select.limit = Some(operand.select.limit.unwrap_or(ceiling).min(ceiling));
+        operand.select.limit = Some(operand.select.operand_limit(ceiling));
     }
     operands
 }

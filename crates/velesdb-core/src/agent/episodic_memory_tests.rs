@@ -93,16 +93,17 @@ mod tests {
             ep.record(i, "ev", i as i64 * 1_000, None).unwrap();
         }
 
-        // usize::MAX would overflow `max_fetch * 2` / `fetch_limit *= 2` before the fix.
-        let events = ep.recent(usize::MAX, None).unwrap();
+        // usize::MAX would overflow `max_fetch * 2` / `fetch_limit *= 2` before
+        // the fix. A caller's `limit` is admitted at `search.max_results`
+        // first, so only the internal read can still ask for that many.
+        let events = ep.older_than_unchecked(i64::MAX, usize::MAX).unwrap();
         assert_eq!(
             events.len(),
             3,
             "must return all (and only) recorded events"
         );
-
-        let older = ep.older_than(i64::MAX, usize::MAX).unwrap();
-        assert!(older.len() <= 3);
+        assert!(ep.recent(usize::MAX, None).is_err());
+        assert!(ep.older_than(i64::MAX, usize::MAX).is_err());
     }
 
     #[test]

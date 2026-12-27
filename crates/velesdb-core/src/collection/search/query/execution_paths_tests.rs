@@ -4,9 +4,10 @@
 #![cfg(all(test, feature = "persistence"))]
 
 use crate::collection::search::query::QuerySearchOptions;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
 use crate::test_fixtures::fixtures::{make_point_with_payload, setup_collection};
-use crate::velesql::ExecutionStrategy;
+use crate::velesql::{ExecutionStrategy, FilterStrategy};
 
 fn ids_of(results: &[SearchResult]) -> Vec<u64> {
     results.iter().map(|r| r.point.id).collect()
@@ -51,20 +52,20 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
     let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
+    let (over_fetch, limit) = (10, 3);
 
     let graph_first = col
         .dispatch_vector_with_strategy(
             &query,
             &filter,
             ExecutionStrategy::GraphFirst,
-            k,
+            over_fetch,
             limit,
             &opts,
         )
         .expect("test: graph-first dispatch");
 
-    let expected = col.scan_and_score_by_vector(&filter, &query, limit);
+    let expected = col.scan_and_score_by_vector(&filter, &query, limit, IndexRowScores::Arena);
 
     assert_eq!(
         ids_of(&graph_first),
@@ -131,72 +132,62 @@ fn test_graph_first_refuses_a_perfect_mode_over_the_cap() {
 
 /// GIVEN a filtered collection
 /// WHEN dispatching with a FORCED `ExecutionStrategy::VectorFirst`
-/// THEN the result equals the filtered-HNSW `search_with_filter_and_opts`
-///      realization (up to `k` candidates), distinct from the GraphFirst scan.
+/// THEN the result equals the filtered index search
+///      (`search_with_filter_and_opts`) at the same `limit`, whatever the
+///      planner's over-fetch: it sets the index's first ask alone.
 #[test]
 fn test_vector_first_strategy_matches_hnsw_filtered_reference() {
     let (_dir, col) = setup_parallel_fixture();
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
     let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
-
-    let vector_first = col
-        .dispatch_vector_with_strategy(
-            &query,
-            &filter,
-            ExecutionStrategy::VectorFirst,
-            k,
-            limit,
-            &opts,
-        )
-        .expect("test: vector-first dispatch");
+    let limit = 3;
 
     let expected = col
-        .search_with_filter_and_opts(&query, k, &filter, &opts)
+        .search_with_filter_and_opts(&query, limit, &filter, &opts)
         .expect("test: vector reference");
+    assert_eq!(ids_of(&expected), [1, 2, 3]);
 
-    assert_eq!(
-        ids_of(&vector_first),
-        ids_of(&expected),
-        "VectorFirst must equal the filtered-HNSW realization"
-    );
+    for over_fetch in [1, 10] {
+        let vector_first = col
+            .dispatch_vector_with_strategy(
+                &query,
+                &filter,
+                ExecutionStrategy::VectorFirst,
+                over_fetch,
+                limit,
+                &opts,
+            )
+            .expect("test: vector-first dispatch");
+        assert_eq!(ids_of(&vector_first), ids_of(&expected), "{over_fetch}");
+    }
 }
 
-/// GIVEN the same data, filter, query, k, and limit
+/// GIVEN the same data, filter, query and limit
 /// WHEN dispatched under GraphFirst and VectorFirst
-/// THEN the two strategies are observably distinct physical plans: the
-///      VectorFirst set (up to `k` HNSW candidates) differs from the
-///      GraphFirst set (top-`limit` exhaustive), and every row VectorFirst
-///      returns is also one GraphFirst's exhaustive scan admits — which is
-///      why no plan runs both.
+/// THEN the two are distinct physical plans returning the same page: each
+///      records the filter strategy it ran.
 #[test]
-fn test_two_strategies_yield_distinct_result_sets() {
+fn test_two_strategies_are_distinct_plans_of_one_page() {
     let (_dir, col) = setup_parallel_fixture();
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
-    let opts = QuerySearchOptions::default();
-    let (k, limit) = (10, 3);
 
-    let dispatch = |strategy, limit| {
-        col.dispatch_vector_with_strategy(&query, &filter, strategy, k, limit, &opts)
-            .expect("test: dispatch")
+    let dispatch = |strategy| {
+        let ctx = crate::guardrails::QueryContext::new(crate::guardrails::QueryLimits::default());
+        let opts = QuerySearchOptions::default().with_executed_strategy_probe(&ctx);
+        let page = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 10, 3, &opts)
+            .expect("test: dispatch");
+        (ids_of(&page), ctx.executed_filter_strategy())
     };
-    let graph_first = dispatch(ExecutionStrategy::GraphFirst, limit);
-    let vector_first = dispatch(ExecutionStrategy::VectorFirst, limit);
+    let (graph_first, scanned) = dispatch(ExecutionStrategy::GraphFirst);
+    let (vector_first, searched) = dispatch(ExecutionStrategy::VectorFirst);
 
-    assert_ne!(
-        ids_of(&graph_first),
-        ids_of(&vector_first),
-        "GraphFirst and VectorFirst must produce distinct result-sets"
-    );
-    let everything = ids_of(&dispatch(ExecutionStrategy::GraphFirst, 100));
-    assert!(
-        ids_of(&vector_first)
-            .iter()
-            .all(|id| everything.contains(id)),
-        "GraphFirst's scan admits every row VectorFirst returns"
-    );
+    assert_eq!(graph_first, [1, 2, 3]);
+    assert_eq!(graph_first, vector_first);
+    assert_eq!(scanned, Some(FilterStrategy::FilterFirstExact));
+    assert_eq!(searched, Some(FilterStrategy::PostFilter));
 }
 
 // ============================================================================
@@ -425,4 +416,71 @@ fn test_metadata_scan_small_limit_is_correct() {
             "every returned row must match the predicate"
         );
     }
+}
+
+/// GIVEN a filtered collection
+/// WHEN the same rows are read under `GraphFirst` and under `VectorFirst`
+/// THEN each row carries the same score: the metadata-first scan
+///      (`scan_and_score_by_vector`) scores a stored vector in the form the
+///      index holds it, as the index path it stands in for does.
+#[test]
+fn test_both_strategies_give_a_row_the_same_score() {
+    let (_dir, col) = setup_parallel_fixture();
+    let filter = tech_filter();
+    let query = [0.7, 0.3, 0.2, 0.1];
+    let opts = QuerySearchOptions::default();
+    let scores = |strategy| -> Vec<(u64, u32)> {
+        let mut rows: Vec<(u64, u32)> = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 20, 20, &opts)
+            .expect("test: dispatch")
+            .iter()
+            .map(|r| (r.point.id, r.score.to_bits()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    let graph_first = scores(ExecutionStrategy::GraphFirst);
+    assert_eq!(graph_first.len(), 20, "the scan reads every matching row");
+    assert_eq!(graph_first, scores(ExecutionStrategy::VectorFirst));
+}
+
+/// GIVEN a filtered collection and a `rerank` option
+/// WHEN the same rows are read under `GraphFirst` and under `VectorFirst`
+/// THEN each row carries the score the option names on both: the
+///      metadata-first scan honours the search options as every other arm
+///      does (`rerank = false`: the graph's score, which it used to replace
+///      with the stored vector's).
+#[test]
+fn test_both_strategies_honour_the_rerank_option() {
+    let (_dir, col) = setup_parallel_fixture();
+    let filter = tech_filter();
+    let query = [0.7, 0.3, 0.2, 0.1];
+    let scores = |strategy, rerank| -> Vec<(u64, u32)> {
+        let opts = QuerySearchOptions {
+            force_rerank: rerank,
+            ..QuerySearchOptions::default()
+        };
+        let mut rows: Vec<(u64, u32)> = col
+            .dispatch_vector_with_strategy(&query, &filter, strategy, 20, 20, &opts)
+            .expect("test: dispatch")
+            .iter()
+            .map(|r| (r.point.id, r.score.to_bits()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    for rerank in [None, Some(true), Some(false)] {
+        let graph_first = scores(ExecutionStrategy::GraphFirst, rerank);
+        assert_eq!(graph_first.len(), 20, "{rerank:?}: every matching row");
+        assert_eq!(
+            graph_first,
+            scores(ExecutionStrategy::VectorFirst, rerank),
+            "{rerank:?}"
+        );
+    }
+    assert_ne!(
+        scores(ExecutionStrategy::VectorFirst, Some(false)),
+        scores(ExecutionStrategy::VectorFirst, None),
+        "premise: the graph's score is not the stored vector's"
+    );
 }

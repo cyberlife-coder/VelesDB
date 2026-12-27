@@ -25,6 +25,16 @@ impl ScoredResult {
     pub fn new(id: u64, score: f32) -> Self {
         Self { id, score }
     }
+
+    /// Orders `self` before `other` when it ranks better: best score first
+    /// by the metric's direction ([`crate::distance::rank_scores`], NaN
+    /// last), a tie by ascending id. The one order every ranking of scored
+    /// rows sorts by.
+    #[must_use]
+    pub(crate) fn rank(&self, other: &Self, higher_is_better: bool) -> std::cmp::Ordering {
+        crate::distance::rank_scores(self.score, other.score, higher_is_better)
+            .then(self.id.cmp(&other.id))
+    }
 }
 
 // --- Tuple conversions ---

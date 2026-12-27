@@ -189,6 +189,10 @@ pub enum ValidationErrorKind {
     /// second `NEAR` (several vectors are one `NEAR_FUSED`), or a `NEAR`
     /// under `NOT` (a ranking has no truth value to negate).
     UnrankableNear,
+    /// A `LIMIT` above [`MAX_SELECT_LIMIT`](super::MAX_SELECT_LIMIT), the
+    /// most rows any engine returns, or an `OFFSET` plus `LIMIT` past it:
+    /// refused rather than cut to it.
+    LimitAboveCeiling,
 }
 
 /// Writes the one `match` from each kind to its stable code and default
@@ -237,6 +241,7 @@ kind_texts! {
     UnsupportedMatchPredicate => "V021", "Vector or graph predicate a MATCH WHERE cannot run";
     InvalidWithOption => "V022", "WITH option the statement does not read, or a value it cannot take";
     UnrankableNear => "V023", "vector NEAR that cannot rank the rows";
+    LimitAboveCeiling => "V024", "LIMIT, or OFFSET plus LIMIT, is above the most rows any engine returns";
 }
 
 impl ValidationErrorKind {

@@ -275,7 +275,7 @@ core's `QueryValidator` first, so a refusal carries the same `[Vnnn]` code.
 | Family | WASM vs core | Pinned by |
 |---|---|---|
 | `WHERE`: comparisons, `IN`, `BETWEEN`, `LIKE` / `ILIKE`, `IS NULL`, `AND` / `OR` / `NOT` | Same rows — core's payload filter runs in both | `cases` X001–X020 and X023, `number_cases`, `join_cases` J015 (`IS NULL`) |
-| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N036, `cases` X021–X022 |
+| `NEAR`, `similarity()` thresholds, `NEAR` under `OR` | Same ids and scores | `near_cases` N001–N039, `cases` X021–X022 |
 | `NEAR_FUSED` + `USING FUSION` `rrf` / `average` / `maximum` | Same ids and scores; `weighted` / `rsf` refused by both (V012) | `fusion_cases`, `rejected_cases` |
 | `SPARSE_NEAR` alone, or beside a `NEAR` with or without `USING FUSION` | Same ids and scores | `velesql_sparse_parity_tests.rs` (against a core `Database`) |
 | `ORDER BY`, `DISTINCT`, `LIMIT` / `OFFSET`, nulls ordering | Same order; a NaN score ranks last, as in core | `cases`, `null_order_cases`, `near_cases`; NaN: `vector_ops_tests.rs`, `velesql_match_rank_tests.rs` |

@@ -6,11 +6,6 @@ fn upsert_batch_constant_matches_expected_value() {
 }
 
 #[test]
-fn scroll_batch_constant_matches_expected_value() {
-    assert_eq!(MAX_SCROLL_BATCH_SIZE, 10_000);
-}
-
-#[test]
 fn bulk_delete_batch_constant_matches_expected_value() {
     assert_eq!(MAX_BULK_DELETE_SIZE, 10_000);
 }

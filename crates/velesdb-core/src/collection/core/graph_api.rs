@@ -7,14 +7,11 @@ use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::graph::{
     EdgeRemoval, GraphEdge, GraphSchema, TraversalConfig, TraversalResult,
 };
-use crate::collection::search::pending::PendingRestriction;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
-use crate::distance::DistanceMetric;
 use crate::error::{Error, Result};
 use crate::lock_audit::ReadGuard;
 use crate::point::SearchResult;
-use crate::scored_result::ScoredResult;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
 
 use super::graph_property_index_wiring::extract_labels;
@@ -826,39 +823,6 @@ impl Collection {
     /// configured, or `Error::DimensionMismatch` if the query dimension is
     /// wrong.
     pub fn search_by_embedding(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        let metric = self.check_embedding_query(query)?;
-        // Not `VectorIndex::search`: it pins `Balanced` and so ignores `[search]` (#2430).
-        let hits =
-            self.search_merging_pending(query, k, metric, PendingRestriction::NONE, |n| {
-                self.storage
-                    .index
-                    .search_with_quality(query, n, self.runtime_search_quality())
-            })?;
-        let mut results = self.hydrate_embedding_hits(&hits);
-        crate::collection::search::tag_vector_component_scores(&mut results);
-        Ok(results)
-    }
-
-    /// Checks `query` as every search entry point checks a query vector
-    /// ([`QueryVectorTarget::check_len`](crate::velesql::QueryVectorTarget::check_len)):
-    /// a graph without embeddings stores no vector to compare it with
-    /// (`VELES-015`), and one with embeddings compares only a query of their
-    /// dimension (`VELES-004`). Returns the metric they are compared with.
-    fn check_embedding_query(&self, query: &[f32]) -> Result<DistanceMetric> {
-        let config = self.storage.config.read();
-        config.query_vector_target().check_len(query.len())?;
-        Ok(config.metric)
-    }
-
-    /// Hydrates embedding hits whose vector is still stored, in hit order,
-    /// skipping a TTL-expired node the sweep has not removed yet — as
-    /// [`get`](crate::collection::GraphCollection::get) and every vector
-    /// search do (`collection/expiry.rs`).
-    fn hydrate_embedding_hits(&self, hits: &[ScoredResult]) -> Vec<SearchResult> {
-        self.first_rows(
-            hits.iter().map(|hit| (hit.id, hit.score)),
-            hits.len(),
-            RowUniverse::Vectors,
-        )
+        self.search(query, k)
     }
 }

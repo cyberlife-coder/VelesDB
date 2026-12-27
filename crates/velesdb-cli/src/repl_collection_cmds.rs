@@ -386,7 +386,8 @@ fn index_health_label(
 ///
 /// Usage: `.scroll <collection> [batch_size] [cursor]`
 ///
-/// Defaults: `batch_size = 20`, `cursor = None` (start from beginning).
+/// Defaults: [`helpers::scroll_page`]'s `batch_size`, `cursor = None` (start
+/// from beginning).
 pub(crate) fn cmd_scroll(db: &Database, parts: &[&str]) -> CommandResult {
     if parts.len() < 2 {
         println!("Usage: .scroll <collection> [batch_size] [cursor]\n");
@@ -394,21 +395,13 @@ pub(crate) fn cmd_scroll(db: &Database, parts: &[&str]) -> CommandResult {
     }
     let name = parts[1];
 
-    let batch_size: usize = match parts.get(2) {
-        Some(s) => match s.parse::<usize>() {
-            Ok(0) => {
-                return CommandResult::Error(
-                    "Invalid batch_size: must be a positive integer".to_string(),
-                );
-            }
-            Ok(n) => n,
-            Err(_) => {
-                return CommandResult::Error(
-                    "Invalid batch_size: must be a positive integer".to_string(),
-                );
-            }
-        },
-        None => 20,
+    let batch_size: Option<usize> = match parts.get(2).map(|s| s.parse()).transpose() {
+        Ok(size) => size,
+        Err(_) => {
+            return CommandResult::Error(
+                "Invalid batch_size: must be a positive integer".to_string(),
+            );
+        }
     };
 
     let cursor: Option<u64> = match parts.get(3) {
@@ -426,7 +419,7 @@ pub(crate) fn cmd_scroll(db: &Database, parts: &[&str]) -> CommandResult {
         None => return CommandResult::Error(format!("Collection '{name}' not found")),
     };
 
-    match col.scroll_batch(cursor, batch_size, None) {
+    match col.scroll_batch(cursor, helpers::scroll_page(db, batch_size), None) {
         Ok(batch) => {
             print_scroll_results(&batch.points, name, batch.next_cursor);
         }

@@ -36,7 +36,6 @@ from velesdb_common.arguments import refuse_unknown_kwargs, require_count
 from velesdb_common.collection_admin import CollectionAdminMixin, Setting
 from velesdb_common.scores import metric_higher_is_better, to_similarity
 from velesdb_common.ids import refuse_filtered_ids_without_field, stored_id
-from velesdb_common.statements import quote_identifier
 from llamaindex_velesdb._common import open_database as _open_database, point_id
 from llamaindex_velesdb.filter_ops import metadata_filters_to_core_filter
 from llamaindex_velesdb.node_builder import (
@@ -72,8 +71,8 @@ def _delete_points(collection: velesdb.Collection, core_filter: Optional[dict]) 
     a collection that changes under it.
     """
     ids = [point["id"] for point in iter_points(collection, core_filter)]
-    for start in range(0, len(ids), _REF_DOC_SCAN_BATCH):
-        collection.delete(ids[start : start + _REF_DOC_SCAN_BATCH])
+    for start in range(0, len(ids), _DELETE_BATCH):
+        collection.delete(ids[start : start + _DELETE_BATCH])
 
 
 # Re-export for backward compatibility and discoverability.
@@ -87,9 +86,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-# Page size for the delete(ref_doc_id) payload scan (VelesQL SELECT
-# defaults to LIMIT 10, far too small for chunked documents).
-_REF_DOC_SCAN_BATCH = 1000
+# How many ids one delete call of ``_delete_points`` carries.
+_DELETE_BATCH = 1000
 
 
 def _check_dimension(info: dict, name: str, dimension: int) -> None:
@@ -492,27 +490,10 @@ class VelesDBVectorStore(CollectionAdminMixin, SearchOpsMixin, GraphOpsMixin, Sc
         if collection is None:
             return
 
-        self._delete_nodes_of_ref_doc(collection, ref_doc_id)
-
-    def _delete_nodes_of_ref_doc(
-        self, collection: velesdb.Collection, ref_doc_id: str
-    ) -> None:
-        """Delete every node whose payload ``ref_doc_id`` matches."""
-        # Parameter binding ($ref) keeps the user value out of the query text
-        # entirely. It was a no-op on published wheels <= 1.18.0 (scalar-equality
-        # bug); the velesdb floor in pyproject.toml is far above it. The only
-        # interpolated token is collection_name, regex-validated at construction
-        # and rendered as a quoted identifier (a hyphen is not one bare).
-        query_str = (
-            f"SELECT * FROM {quote_identifier(self.collection_name)} "  # nosec B608
-            f"WHERE ref_doc_id = $ref LIMIT {_REF_DOC_SCAN_BATCH}"
+        _delete_points(
+            collection,
+            {"condition": {"type": "eq", "field": "ref_doc_id", "value": ref_doc_id}},
         )
-        while True:
-            rows = collection.query(query_str, {"ref": ref_doc_id})
-            if rows:
-                collection.delete([row["id"] for row in rows])
-            if len(rows) < _REF_DOC_SCAN_BATCH:
-                break
 
     def delete_nodes(
         self,

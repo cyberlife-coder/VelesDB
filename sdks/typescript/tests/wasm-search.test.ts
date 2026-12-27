@@ -1436,17 +1436,6 @@ describe('WASM search — the rest of core input rules (#2095)', () => {
 
     expect(multi).toHaveBeenCalledTimes(1);
   });
-
-  it("query caps LIMIT at core's MAX_LIMIT of 100,000", async () => {
-    const query = vi.fn(() => []);
-    const ctx = buildCtx('docs', buildStore({ query }), { dimension: 2 });
-
-    await wasmQuery(ctx, 'docs', 'SELECT * FROM docs WHERE vector NEAR $v LIMIT 250000', {
-      v: [0.1, 0.2],
-    });
-
-    expect(query).toHaveBeenLastCalledWith(expect.any(Float32Array), 100_000);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1534,17 +1523,6 @@ describe("wasmQuery — LIMIT is read as core's parser reads it, a u64 (#2095)",
     expect(outcome).toBeInstanceOf(VelesDBError);
     expect((outcome as VelesDBError).code).toBe('BAD_REQUEST');
     expect(query).not.toHaveBeenCalled();
-  });
-
-  it('caps LIMIT 18446744073709551615, the largest u64, at 100,000', async () => {
-    const query = vi.fn(() => [{ id: 1 }]);
-    const ctx = buildCtx('docs', buildStore({ query }), { dimension: 2 });
-
-    await wasmQuery(ctx, 'docs', 'SELECT * FROM docs WHERE vector NEAR $v LIMIT 18446744073709551615', {
-      v: [0.1, 0.2],
-    });
-
-    expect(query).toHaveBeenLastCalledWith(expect.any(Float32Array), 100_000);
   });
 });
 

@@ -294,15 +294,9 @@ describe('VelesDB — search / admin / scroll delegations (search-methods.ts)', 
     await expect(db.query('c', '')).rejects.toThrow(ValidationError);
   });
 
-  it('scroll validates batchSize bounds', async () => {
+  it('scroll delegates', async () => {
     await db.scroll('c');
     expect(backend.scroll).toHaveBeenCalled();
-    await expect(db.scroll('c', { batchSize: 0 })).rejects.toThrow(
-      ValidationError
-    );
-    await expect(db.scroll('c', { batchSize: 10001 })).rejects.toThrow(
-      ValidationError
-    );
   });
 
   it('trainPq delegates', async () => {

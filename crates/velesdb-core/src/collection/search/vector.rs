@@ -9,7 +9,7 @@ use crate::quantization::{pq_adc_batch_rescore, PQVector, ProductQuantizer};
 use crate::scored_result::ScoredResult;
 
 use super::live::{LiveHit, Nearest};
-use super::pending::PendingRestriction;
+use super::pending::{Merged, PendingRestriction};
 
 /// The default NEAR scorer, or the original vectors required by a bounded
 /// f32 ORDER BY. A live quantizer reconfiguration cannot switch that order.
@@ -51,16 +51,15 @@ pub(crate) fn tag_vector_component_scores(results: &mut [SearchResult]) {
 }
 
 impl Collection {
-    fn search_ids_with_adc_if_pq(
+    pub(super) fn search_ids_with_adc_if_pq(
         &self,
         query: &[f32],
         k: usize,
         quality: crate::SearchQuality,
         restriction: PendingRestriction<'_>,
         source: VectorScoreSource,
-    ) -> Result<Vec<ScoredResult>> {
+    ) -> Result<Merged> {
         let config = self.storage.config.read();
-        let higher_is_better = config.metric.higher_is_better();
         let metric = config.metric;
         let oversampling = config.pq_search_oversampling();
         drop(config);
@@ -77,43 +76,54 @@ impl Collection {
         }
 
         self.search_merging_pending(query, k, metric, restriction, |n| {
-            let candidates_k = n.saturating_mul(oversampling).max(n.saturating_add(32));
+            let candidates_k = crate::fusion::candidate_depth(n, oversampling);
             // The rescore keeps `n` of the `candidates_k`: nodes a delete or
             // an upsert left behind make the walk run again only when they
             // leave fewer than `n`.
-            let index_results =
+            let (candidates, owed) =
                 self.storage
                     .index
-                    .search_with_quality_needing(query, candidates_k, n, quality)?;
-            Ok(self.rescore_pq_candidates(query, n, metric, higher_is_better, index_results))
+                    .search_candidates_needing(query, candidates_k, n, quality)?;
+            Ok(self.rescore_pq_candidates(query, n, metric, candidates, owed))
         })
     }
 
-    /// Rescores PQ candidates using the product quantizer cache.
-    ///
-    /// For Euclidean metric with enough candidates, uses SIMD-accelerated
-    /// batch ADC via [`pq_adc_batch_rescore`]. Falls back to per-item
-    /// scalar scoring for small batches or non-Euclidean metrics.
+    /// The best `k` of a product-quantized search's candidates, ranked, cut
+    /// and scored by one score. The walk gathered the pool
+    /// ([`crate::fusion::candidate_depth`]: the rows asked for, at least the
+    /// candidate floor, times `oversampling`); with the collection's
+    /// full-precision vectors kept, every candidate is ranked on its
+    /// full-precision vector's score — the search's own (`stored_scores_owed`
+    /// false), else its stored vector's, computed now for each candidate — so
+    /// a page and a deeper page of the same query are windows of one ranking.
+    /// An index that keeps no full-precision vectors ranks and scores each
+    /// row by its code's score (a row without a code by the one it came
+    /// with). A row the index no longer maps is dropped.
     fn rescore_pq_candidates(
         &self,
         query: &[f32],
         k: usize,
         metric: DistanceMetric,
-        higher_is_better: bool,
-        index_results: Vec<ScoredResult>,
+        candidates: Vec<ScoredResult>,
+        stored_scores_owed: bool,
     ) -> Vec<ScoredResult> {
-        let Some(mut rescored) = self.pq_scores(query, metric, &index_results) else {
-            return index_results.into_iter().take(k).collect();
+        let mut rows = if !self.storage.index.has_vector_storage() {
+            self.pq_scores(query, metric, &candidates)
+                .unwrap_or(candidates)
+        } else if stored_scores_owed {
+            self.storage.index.rescore(query, &candidates)
+        } else {
+            candidates
         };
-        resolve::sort_scored_by_metric(&mut rescored, higher_is_better);
-        rescored.truncate(k);
-        rescored
+        resolve::sort_scored_by_metric(&mut rows, metric.higher_is_better());
+        rows.truncate(k);
+        rows
     }
 
     /// Returns the native PQ search scores in input order. A row without a
     /// cached code keeps its input score; a collection without a trained
     /// quantizer leaves the entire batch as received.
-    pub(super) fn pq_scores(
+    fn pq_scores(
         &self,
         query: &[f32],
         metric: DistanceMetric,
@@ -224,8 +234,6 @@ impl Collection {
     /// `Error::SearchNotSupported`, then the dimension) and reads the
     /// configured distance metric in a single lock scope.
     ///
-    /// Factored from `search_with_ef` / `search_with_quality` and the
-    /// option-driven read (`index_read.rs`) for #452.
     /// `#[inline]` preserves pre-refactor inlining (Phase 3.2 learning).
     #[inline]
     pub(super) fn validate_query_and_read_metric(&self, query: &[f32]) -> Result<DistanceMetric> {
@@ -294,16 +302,8 @@ impl Collection {
         k: usize,
         ef_search: usize,
     ) -> Result<Vec<SearchResult>> {
-        let metric = self.validate_query_and_read_metric(query)?;
-
-        // Convert ef_search to a value-preserving SearchQuality.
         let quality = super::vector_filter::ef_to_quality(ef_search);
-
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
-            self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                self.storage.index.search_with_quality(query, n, quality)
-            })
-        })
+        self.search_with_quality(query, k, quality)
     }
 
     /// Rejects a Perfect (brute-force) search on a collection larger than the
@@ -353,21 +353,31 @@ impl Collection {
         k: usize,
         quality: crate::SearchQuality,
     ) -> Result<Vec<SearchResult>> {
-        self.search_at_quality(query, k, quality)
+        let opts = crate::collection::search::query::QuerySearchOptions {
+            quality: Some(quality),
+            ..Default::default()
+        };
+        self.nearest_by_read(query, k, self.index_read(&opts)?)
     }
 
-    fn search_at_quality<T: LiveHit>(
+    /// The `k` nearest live rows of the whole collection, the index asked as
+    /// `read` says, every row scored as that read scores it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query vector dimension doesn't match the collection.
+    pub(super) fn nearest_by_read<T: LiveHit>(
         &self,
         query: &[f32],
         k: usize,
-        quality: crate::SearchQuality,
+        read: super::index_read::IndexRead,
     ) -> Result<Vec<T>> {
         let metric = self.validate_query_and_read_metric(query)?;
-        self.enforce_perfect_mode_limit(quality)?;
-
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
+        let index = &self.storage.index;
+        let want = Nearest::rows(query, metric, k).scored_by(read.row_scores(index, false));
+        self.nearest_live(&want, |asked| {
             self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                self.storage.index.search_with_quality(query, n, quality)
+                read.nearest(index, query, n, None)
             })
         })
     }
@@ -377,9 +387,10 @@ impl Collection {
     /// Priority: an explicit `ef_search` > `quality` (from `mode`) > default
     /// `search()`, through `QuerySearchOptions::resolved_quality`, whose
     /// fallback is the collection's runtime quality.
-    /// When `force_rerank` is `Some(true)`, applies explicit SIMD reranking
-    /// regardless of quality mode. When `Some(false)`, suppresses automatic
-    /// reranking even if the quality mode would enable it.
+    /// `force_rerank` chooses the scores (`HnswIndex::search_as`):
+    /// `Some(true)` scores a wider candidate pool on its stored vectors
+    /// whatever the quality, `Some(false)` returns the graph's own scores,
+    /// `None` leaves the choice to the index (stored scores).
     ///
     /// # Errors
     ///
@@ -405,15 +416,9 @@ impl Collection {
         }
 
         // One read for every dense stream (`index_read.rs`): the quality the
-        // options resolve to, Perfect-mode gated over its cap, reranked as
+        // options resolve to, Perfect-mode gated over its cap, scored as
         // `rerank` says.
-        let read = self.index_read(opts)?;
-        let metric = self.validate_query_and_read_metric(query)?;
-        self.nearest_live(&Nearest::rows(query, metric, k), |asked| {
-            self.search_merging_pending(query, asked, metric, PendingRestriction::NONE, |n| {
-                read.nearest(&self.storage.index, query, n, None)
-            })
-        })
+        self.nearest_by_read(query, k, self.index_read(opts)?)
     }
 
     /// Performs fast vector similarity search returning only IDs and scores.
@@ -453,10 +458,11 @@ impl Collection {
 
     /// Searches for the k nearest neighbors with metadata filtering.
     ///
-    /// Performs post-filtering: retrieves more candidates from HNSW — as
-    /// many live ones as the filter's selectivity calls for, a deleted or
-    /// TTL-expired candidate taking no place among them — then filters by
-    /// metadata conditions (`collection/search/live.rs`).
+    /// Returns the `k` nearest live rows the filter matches, or every one of
+    /// them when fewer than `k` do. Rows a secondary index names, few enough
+    /// for the planner's exact scan, are scored exactly; any other filter
+    /// judges the candidates of a graph walk, which reads further until the
+    /// `k` are found or the collection is read (`vector_filter.rs`).
     ///
     /// # Arguments
     ///
@@ -473,88 +479,8 @@ impl Collection {
         k: usize,
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
-        self.search_with_filter_impl(
-            query,
-            k,
-            filter,
-            None,
-            super::vector_filter::SearchBitmap::Lookup,
-        )
-    }
-
-    pub(super) fn search_with_filter_impl<T: LiveHit>(
-        &self,
-        query: &[f32],
-        k: usize,
-        filter: &crate::filter::Filter,
-        opts: Option<&crate::collection::search::query::QuerySearchOptions>,
-        prepared: super::vector_filter::SearchBitmap<'_>,
-    ) -> Result<Vec<T>> {
-        let metric = self.validate_query_and_read_metric(query)?;
-
-        // Raw search path: no stats handle threaded here, and get_stats() may
-        // trigger a full analyze() on a cold cache — keep the structure-only
-        // estimate so this path's cost profile is unchanged.
-        let candidates_k = super::vector_filter::compute_oversampled_k(k, filter, None);
-
-        // Attempt bitmap pre-filter from secondary indexes, once per read:
-        // the search it restricts reaches the bitmap's members alone. The
-        // filter re-matches every candidate: the bitmap can be a superset of
-        // its matches, and a post-filtered search merges pending points
-        // unfiltered.
-        let bitmap = prepared.resolve(self, filter);
-        let probe = opts.and_then(|opts| opts.executed_strategy_probe.as_deref());
-        let want = Nearest::judging(query, metric, k, candidates_k).recording(probe);
-        let want = bitmap.as_deref().map_or(want, |bitmap| want.within(bitmap));
-        self.nearest_live_where(
-            &want,
-            |id, payload| filter.matches_point(id, payload),
-            |n| self.search_with_optional_bitmap(query, n, bitmap.as_deref(), metric, opts),
-        )
-    }
-
-    /// Searches HNSW with an optional bitmap pre-filter from secondary indexes.
-    fn search_with_optional_bitmap(
-        &self,
-        query: &[f32],
-        candidates_k: usize,
-        bitmap: Option<&roaring::RoaringBitmap>,
-        metric: DistanceMetric,
-        opts: Option<&crate::collection::search::query::QuerySearchOptions>,
-    ) -> Result<Vec<ScoredResult>> {
-        if let Some(bitmap) = bitmap {
-            if let Some(opts) = opts {
-                opts.record_executed_strategy(crate::velesql::FilterStrategy::PreFilter);
-            }
-            let restriction = PendingRestriction::within(bitmap).and_post_filtered();
-            // `search_with_quality_and_bitmap` at the configured quality —
-            // the same call the `WITH (ef_search = N)` arm of
-            // `run_filtered_index_search` runs. The ef it used to compute
-            // itself (`candidates_k.max(k * 10)`) ignored `[search]` (#2430).
-            return self.search_merging_pending(query, candidates_k, metric, restriction, |n| {
-                self.storage.index.search_with_quality_and_bitmap(
-                    query,
-                    n,
-                    self.runtime_search_quality(),
-                    bitmap,
-                )
-            });
-        }
-        if let Some(opts) = opts {
-            opts.record_executed_strategy(crate::velesql::FilterStrategy::PostFilter);
-        }
-        // The configured default, not `opts.quality`: this fallback has never
-        // honoured a per-query quality and this change does not start — the
-        // pre-filter branch above takes the same runtime quality. With a
-        // default config it resolves to `Balanced`, exactly what the previous
-        // `index.search` hard-coded.
-        self.search_ids_with_adc_if_pq(
-            query,
-            candidates_k,
-            self.runtime_search_quality(),
-            PendingRestriction::post_filtered(),
-            opts.map_or(VectorScoreSource::Configured, |o| o.vector_score_source),
-        )
+        let opts = crate::collection::search::query::QuerySearchOptions::default();
+        self.search_with_filter_and_opts(query, k, filter, &opts)
     }
 }
 

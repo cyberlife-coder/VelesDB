@@ -55,8 +55,8 @@ pub struct RawFact {
 /// Prefer [`enumerate_by_cursor`] for a rebuild. This walk is kept as the
 /// independent second path the cursor is checked against — two routes through
 /// the engine agreeing is evidence, where a cursor compared against a list this
-/// module built would only prove self-consistency — and it is bounded at
-/// `100_000` facts, so it is not the one to migrate a real store with.
+/// module built would only prove self-consistency — and each of its pages holds
+/// every row before it, so it is not the one to migrate a real store with.
 ///
 /// # Errors
 /// Returns [`crate::MemoryError`] if the scan cannot be parsed or executed.
@@ -120,16 +120,21 @@ pub fn enumerate_page(
 /// on the collection itself, keyed on the point id, exclusive, ascending — and
 /// it bypasses the query pipeline entirely. That matters twice over:
 ///
-/// * The query pipeline asks the collection for `limit + offset` rows and
-///   clamps the total to `MAX_LIMIT` (`100_000`), so an `OFFSET` walk goes blind
-///   past that mark. A cursor never accumulates an offset, so it has no such
-///   bound.
+/// * The query pipeline holds `limit + offset` rows for every `OFFSET` page,
+///   so an `OFFSET` walk reads the store's head again on every page. A cursor
+///   never accumulates an offset, so each fact is read once.
 /// * `WHERE id > n` reads the point id since 8.0.0 (before, filters read the
 ///   payload, where the id is not), but a `VelesQL` cursor would still pass
-///   through the query pipeline and its clamp. `scroll_page` needs neither.
+///   through the query pipeline, which `scroll_page` does not.
 ///
 /// Returns the batch and the cursor to pass next; `None` means the collection
 /// is exhausted.
+///
+/// A page holds at most `db`'s `search.max_results` facts, whatever `batch`
+/// asks: core refuses a scroll page above that ceiling, and this walk is
+/// the memory's own, not a caller's request. A shorter page only means
+/// more of them. (The bound is computed here: this crate builds against the
+/// published `velesdb-core`, which has no helper for it yet.)
 ///
 /// # Errors
 /// Returns [`crate::MemoryError`] if the collection is absent, is of a kind
@@ -140,6 +145,7 @@ pub fn scroll_page(
     cursor: Option<u64>,
     batch: usize,
 ) -> Result<(Vec<RawFact>, Option<u64>), crate::MemoryError> {
+    let batch = batch.min(db.config().search.max_results).max(1);
     let any = db
         .get_any_collection(collection)
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;

@@ -284,7 +284,7 @@ velesdb data scroll ./data my_vectors --format table
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-b, --batch-size` | `20` | Points per page |
+| `-b, --batch-size` | `20`, or `search.max_results` when that is lower | Points per page, at most `search.max_results` |
 | `--cursor` | (first page) | Point ID to resume after |
 | `-f, --format` | `json` | `table` or `json` |
 

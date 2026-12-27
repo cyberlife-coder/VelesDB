@@ -116,11 +116,13 @@ mod edge_query;
 mod hash_join;
 mod join_row;
 pub(crate) mod join_where;
+mod page_window;
 mod pattern_match;
 pub(crate) mod pushdown;
 mod quality_route;
 mod query_vectors;
 mod read_access;
+mod read_window;
 pub use read_access::{GateRead, ReadAccess};
 mod read_collections;
 pub(crate) use read_collections::ReadSite;
@@ -184,7 +186,9 @@ mod validation;
 mod validation_anchor;
 #[cfg(test)]
 mod validation_anchor_tests;
+mod validation_compound;
 mod validation_fusion;
+mod validation_limit;
 mod validation_match_order;
 #[cfg(test)]
 mod validation_match_order_tests;

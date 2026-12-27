@@ -27,13 +27,16 @@ impl Collection {
     /// ([`Self::score_current`]), then walked best first — a tie by
     /// ascending id — with the ranked admission, a batch of candidates per
     /// hold (`Collection::walk_admitted`), which judges each again as it
-    /// admits it. What a vector read falls back to once its index answers
-    /// left it short ([`Nearest::next_ask`]). A filtered read records the
-    /// fallback as [`FilterStrategy::FilterFirstExact`].
+    /// admits it. Under [`Nearest::scored_by`] the graph the rows carry its
+    /// score instead. What a vector read runs when [`Nearest::ask_after`]
+    /// says to scan: at once for a set few enough to score whole, else once
+    /// its index answers left it short, which a filtered read records as
+    /// [`FilterStrategy::FilterFirstExact`].
     ///
     /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read, per
     /// chunk judged, released; vector_storage(2), read, per chunk scored,
-    /// released; then as `Collection::walk_admitted`.
+    /// released; the index's own, released, for the graph's scores; then as
+    /// `Collection::walk_admitted`.
     // Keep the exhaustive fallback out of each specialized ANN search path.
     #[inline(never)]
     pub(super) fn exact_nearest_live<T>(
@@ -49,7 +52,7 @@ impl Collection {
             Reach::Within(members) => members.iter().map(u64::from).collect(),
         };
         let candidates = if want.filtered {
-            if let Some(probe) = want.probe {
+            if let Some(probe) = want.probe.filter(|_| !want.scans) {
                 probe.record(FilterStrategy::FilterFirstExact);
             }
             self.live_matches(&reachable, accept)
@@ -58,11 +61,11 @@ impl Collection {
         };
         #[cfg(test)]
         super::EXACT_SCORED.with(|count| count.set(count.get() + candidates.len()));
-        let scored = self
-            .score_current(want.query, &candidates)
-            .into_iter()
-            .map(|result| (result.id, result.score))
-            .collect();
+        let mut scored = self.score_current(want.query, &candidates);
+        if want.graph_scores {
+            scored = self.scored_by_graph(want.query, scored);
+        }
+        let scored = scored.into_iter().map(Into::into).collect();
         let ranked = Ranked::by_metric(scored, want.metric.higher_is_better());
         let admission = Admission {
             rows: RowUniverse::Vectors,

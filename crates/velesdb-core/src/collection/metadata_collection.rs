@@ -156,18 +156,16 @@ impl MetadataCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if `batch_size` is 0.
+    /// Returns an error if `batch_size` is 0, or, on a collection a `Database`
+    /// serves, a [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
+    /// refusal when it is above `search.max_results`.
     pub fn scroll_batch(
         &self,
         cursor: Option<u64>,
         batch_size: usize,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<crate::collection::ScrollBatch> {
-        self.inner.scroll_batch(
-            cursor,
-            batch_size.min(self.inner.runtime_max_results()),
-            filter,
-        )
+        self.inner.scroll_within_ceiling(cursor, batch_size, filter)
     }
 
     // -------------------------------------------------------------------------
@@ -224,10 +222,10 @@ impl MetadataCollection {
     ///
     /// Returns an error if storage retrieval fails.
     pub fn text_search(&self, query: &str, k: usize) -> Result<Vec<SearchResult>> {
-        // `search.max_results` bounds the caller-visible row count (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // a `k` above it is refused; no `Database`, no ceiling.
         self.inner
-            .text_search(query, k.min(self.inner.runtime_max_results()))
+            .text_search(query, self.inner.admit_result_rows(k)?)
     }
 
     /// Performs vector similarity search.
@@ -239,8 +237,7 @@ impl MetadataCollection {
     ///
     /// Returns an error if the search fails.
     pub fn search(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        self.inner
-            .search(query, k.min(self.inner.runtime_max_results()))
+        self.inner.search(query, self.inner.admit_result_rows(k)?)
     }
 
     // -------------------------------------------------------------------------
@@ -262,10 +259,11 @@ impl MetadataCollection {
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // above it the request is refused; no `Database`, no ceiling.
         let own = self.inner.own_read(query)?;
-        let mut results = self.inner.execute_query(&own, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        self.inner
+            .within_ceiling(&own, || self.inner.execute_query(&own, params), Vec::len)
     }
 
     /// Executes a raw VelesQL string.
@@ -283,10 +281,7 @@ impl MetadataCollection {
         sql: &str,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<SearchResult>> {
-        let query = self.inner.query.query_cache.parse(sql)?;
-        let own = self.inner.own_read(&query)?;
-        let mut results = self.inner.execute_query(&own, params)?;
-        results.truncate(self.inner.runtime_max_results());
-        Ok(results)
+        let query = self.inner.parse_query(sql)?;
+        self.execute_query(&query, params)
     }
 }

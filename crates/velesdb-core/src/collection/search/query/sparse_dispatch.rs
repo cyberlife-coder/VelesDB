@@ -4,6 +4,7 @@
 //! Contains the sparse query dispatch, hybrid search execution, graph-predicate
 //! filtering, result finalization, and fusion strategy resolution.
 
+use super::similarity_scan::ScanRanking;
 use super::{Collection, ExtractedComponents, Result, SearchResult, MAX_LIMIT};
 
 /// What bounds a sparse or hybrid fetch: the condition both branches filter
@@ -84,7 +85,7 @@ impl Collection {
             return Ok(extracted.filter_condition.clone());
         };
         let values = self
-            .execute_similarity_scan(cond, params, usize::MAX, None)?
+            .execute_similarity_scan(cond, params, &ScanRanking::Unranked, usize::MAX, None)?
             .into_iter()
             .map(|r| crate::velesql::Value::UnsignedInteger(r.point.id))
             .collect();

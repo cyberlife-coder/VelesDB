@@ -57,14 +57,17 @@ impl Database {
     /// with that target would run: the read gate admits the target and every
     /// `@collection` the clause names (each unscoped), the annotated nodes
     /// read their collection's properties during the walk, and the rows are
-    /// ordered and limited as on `/query`, `search.max_results` included.
+    /// ordered and limited as on `/query`: a `RETURN` `LIMIT` above
+    /// `search.max_results`, or a walk that would hand back more rows, is
+    /// refused.
     /// A completed run is reported to the observer's `on_query` once, as a
     /// `VelesQL` statement is.
     ///
     /// # Errors
     ///
-    /// What no engine runs (the clause's validation, a text `MATCH` with no
-    /// indexed text), before the gate is asked; then the read gate's
+    /// A `LIMIT` above the ceiling, then what no engine runs (the clause's
+    /// validation, a text `MATCH` with no indexed text), before the gate is
+    /// asked; then the read gate's
     /// refusal, [`crate::error::Error::CollectionNotFound`]
     /// for the target or an annotation naming no collection,
     /// [`crate::error::Error::Query`] for a non-finite threshold, or any error
@@ -76,12 +79,33 @@ impl Database {
         params: &HashMap<String, serde_json::Value>,
         scoring: Option<MatchScoring<'_>>,
     ) -> Result<Vec<MatchResult>> {
+        let ceiling = self.config.search.max_results;
+        let limit = clause.return_clause.limit;
+        // `search.max_results` bounds what a caller receives (#2591): the
+        // `RETURN` `LIMIT` first, as for a statement, the rows after the walk.
+        crate::guardrails::within_limit(
+            limit,
+            ceiling,
+            || self.run_match_query(collection, clause, params, scoring),
+            Vec::len,
+        )
+    }
+
+    /// [`Self::match_query`] past its ceiling: what no engine runs, the gate,
+    /// then the walk.
+    fn run_match_query(
+        &self,
+        collection: &str,
+        clause: &MatchClause,
+        params: &HashMap<String, serde_json::Value>,
+        scoring: Option<MatchScoring<'_>>,
+    ) -> Result<Vec<MatchResult>> {
         crate::velesql::ensure_match_runnable(clause)?;
         self.authorize_match_clause(Some(collection), Some(clause), &GateDecisions::default())?;
         self.report_read(collection, || {
             let target = self.resolve_collection(collection)?;
             let sources = self.match_sources(Some(clause))?;
-            let mut rows = match scoring {
+            match scoring {
                 Some(scoring) => target.execute_match_with_similarity_reading(
                     clause,
                     scoring.vector,
@@ -90,10 +114,7 @@ impl Database {
                     &sources,
                 ),
                 None => target.match_query_ordered_reading(clause, params, &sources),
-            }?;
-            // `search.max_results` bounds what a caller receives (#2591).
-            rows.truncate(self.config.search.max_results);
-            Ok(rows)
+            }
         })
     }
 }

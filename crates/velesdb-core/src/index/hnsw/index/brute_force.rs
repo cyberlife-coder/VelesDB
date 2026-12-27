@@ -62,13 +62,49 @@ impl HnswIndex {
         Ok(results)
     }
 
-    /// The exact score of `vector` against `query` in the index's result
-    /// space: its distance, clamped to the metric's range as graph results
-    /// are. The one scoring rule for every exhaustive scan.
-    #[inline]
-    pub(crate) fn score(&self, query: &[f32], vector: &[f32]) -> f32 {
+    /// Whether the graph keeps each vector unit-norm — its distance engine's
+    /// rule ([`CachedSimdDistance::prenormalizes`]), which every graph of an
+    /// `HnswIndex` is built with. Asking takes no lock: the metric is fixed
+    /// at construction.
+    ///
+    /// [`CachedSimdDistance::prenormalizes`]: crate::index::hnsw::native::CachedSimdDistance::prenormalizes
+    pub(crate) const fn stores_unit_norm(&self) -> bool {
+        crate::index::hnsw::native::CachedSimdDistance::prenormalizes(self.metric)
+    }
+
+    /// The score the index gives `vector` once it stores it, for a vector
+    /// read from the collection's storage: the vector in the graph's stored
+    /// form ([`DistanceMetric::with_stored_form`](crate::DistanceMetric)),
+    /// scored as every exhaustive scan scores ([`Self::compute_distance`]).
+    /// A row not indexed yet, and a row a scan scores outside the index,
+    /// then carry bit for bit the score the index's own search gives them.
+    ///
+    /// Takes no lock of the index: the stored form is the metric's, fixed
+    /// at construction, built in a thread-local buffer, so a scan calls it
+    /// under the storage guards it already holds.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn score_as_stored(&self, query: &[f32], vector: &[f32]) -> f32 {
         self.metric
-            .clamp_score(self.compute_distance(query, vector))
+            .with_stored_form(vector, |stored| self.compute_distance(query, stored))
+    }
+
+    /// [`Self::score_as_stored`] for a row a `NEAR` reads from storage:
+    /// `None` when the vector is not of the query's dimension, and the
+    /// metric's worst score for a NaN, which then never outranks a row.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn near_score_as_stored(&self, query: &[f32], vector: &[f32]) -> Option<f32> {
+        if vector.len() != query.len() {
+            return None;
+        }
+        let score = self.score_as_stored(query, vector);
+        if !score.is_nan() {
+            return Some(score);
+        }
+        Some(if self.metric.higher_is_better() {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        })
     }
 
     /// Scores vectors whose IDs are present in the bitmap (u32 range).
@@ -94,7 +130,7 @@ impl HnswIndex {
         for id in ids {
             if let Some(idx) = self.mappings.get_idx(id) {
                 if let Some(vec) = vectors.get(idx) {
-                    scored.push(ScoredResult::new(id, self.score(query, vec)));
+                    scored.push(ScoredResult::new(id, self.compute_distance(query, vec)));
                 }
             }
         }
@@ -125,9 +161,33 @@ impl HnswIndex {
                 continue;
             }
             if let Some(vec) = vectors.get(idx) {
-                scored.push(ScoredResult::new(id, self.score(query, vec)));
+                scored.push(ScoredResult::new(id, self.compute_distance(query, vec)));
             }
         }
+    }
+
+    /// The exhaustive scan of `Perfect` and of an index small enough to
+    /// scan: every stored vector scored, on every index — the graph keeps
+    /// its vectors whatever the exact-distance features. An index whose
+    /// graph holds no vector is walked.
+    pub(super) fn scan_every_row(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
+        if self.graph_vector_count() == 0 {
+            let ef_search = SearchQuality::Accurate.ef_search_for_scale(k, self.len());
+            return self.search_hnsw_only(query, k, ef_search);
+        }
+        self.scan_stored_rows(query, k)
+    }
+
+    /// The `k` rows the exhaustive scan keeps ([`Self::scan_every_row`]),
+    /// each carrying the graph's score, best first by it: the scan of a
+    /// search that reads every row and returns the graph's score, as the
+    /// scan of a bitmap does for the same search (`scan_bitmap`).
+    #[cfg(feature = "persistence")]
+    pub(super) fn graph_scored_scan(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
+        let rows = self.scan_every_row(query, k);
+        let mut rows = self.graph_scored(query, &rows);
+        self.metric.sort_scored_results(&mut rows);
+        rows
     }
 
     /// Performs brute-force search: the exact top-k under the index's own

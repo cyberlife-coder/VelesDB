@@ -29,6 +29,10 @@
 //! The rows are hydrated as [`Collection::get`](crate::collection::types::Collection::get)
 //! reads them: what the id stores, an empty `vector` where it stores none.
 
+#[path = "ascending_ids.rs"]
+mod ascending_ids;
+pub(super) use ascending_ids::AscendingIds;
+
 use crate::collection::CollectionConfig;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
 use crate::velesql::Condition;
@@ -108,8 +112,9 @@ impl RowUniverse {
         }
     }
 
-    /// Every row id, in storage order — ascending for a graph's nodes, whose
-    /// two stores are merged.
+    /// Every row id, each once, in no order a caller may read rows by: a
+    /// store lists its ids as its hash map holds them. A read that returns
+    /// rows takes them through [`AscendingIds`].
     pub(crate) fn ids(
         self,
         vector_storage: &MmapStorage,

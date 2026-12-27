@@ -104,8 +104,11 @@ def _hamming(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def _jaccard(a: Sequence[float], b: Sequence[float]) -> float:
+    """In 0 to 1, as the engine scores a row: negative components can take
+    the ratio out of the metric's range."""
     union = sum(max(x, y) for x, y in zip(a, b))
-    return sum(min(x, y) for x, y in zip(a, b)) / union if union else 1.0
+    ratio = sum(min(x, y) for x, y in zip(a, b)) / union if union else 1.0
+    return min(1.0, max(0.0, ratio))
 
 
 _PAIR_SCORES: Dict[str, Callable[[Sequence[float], Sequence[float]], float]] = {

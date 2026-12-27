@@ -11,10 +11,10 @@
 //!   similarity and BM25 score streams via [`FusionStrategy`].
 
 use crate::collection::search::query::QuerySearchOptions;
-use crate::collection::search::text::{anchored_depth, rrf_depth, HybridQuery};
+use crate::collection::search::text::HybridQuery;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
-use crate::fusion::FusionStrategy;
+use crate::fusion::{dense_sparse_candidate_k, FusionStrategy};
 use crate::point::SearchResult;
 use crate::velesql::{FusionClause, FusionStrategyType};
 
@@ -35,78 +35,40 @@ impl Collection {
         opts: &QuerySearchOptions,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<Vec<SearchResult>> {
-        let query = |depth| HybridQuery {
+        let query = HybridQuery {
             vector: vector_query,
             text: text_query,
-            depth,
+            depth: dense_sparse_candidate_k(k),
             filter,
             anchors: None,
             opts,
         };
-        self.hybrid_by_clause(
-            &query(rrf_depth(k)),
-            &query(crate::fusion::dense_sparse_candidate_k(k)),
-            k,
-            opts.fusion_clause.as_ref(),
-        )
+        self.hybrid_by_clause(&query, k)
     }
 
-    /// Routes an anchored dense-NEAR + text-MATCH hybrid (graph anchor set)
-    /// through the requested fusion strategy (#6, anchored path).
-    ///
-    /// Both branches rank only the anchors `filter` matches
-    /// ([`Collection::hybrid_streams`]), whatever the strategy: only the
-    /// score/rank fusion of the two streams changes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query vector dimension doesn't match.
-    pub(crate) fn hybrid_search_with_anchors_clause(
+    /// Fuses the branches of `query` by its `FUSION` clause: weighted RRF (no clause,
+    /// `rrf`, `weighted`) or score-level fusion (`maximum`, `average`,
+    /// `rsf`, `weighted_rrf`).
+    pub(super) fn hybrid_by_clause(
         &self,
-        vector_query: &[f32],
-        text_query: &str,
+        query: &HybridQuery<'_>,
         k: usize,
-        opts: &QuerySearchOptions,
-        anchor_ids: &std::collections::HashSet<u64>,
-        filter: Option<&crate::filter::Filter>,
     ) -> Result<Vec<SearchResult>> {
-        let query = HybridQuery {
-            vector: vector_query,
-            text: text_query,
-            depth: anchored_depth(k),
-            filter,
-            anchors: Some(anchor_ids),
-            opts,
-        };
-        self.hybrid_by_clause(&query, &query, k, opts.fusion_clause.as_ref())
-    }
-
-    /// Fuses a hybrid's branches by `fusion`: weighted RRF over `ranked`
-    /// (no clause, `rrf`, `weighted`), score-level fusion over `scored`
-    /// (`maximum`, `average`, `rsf`, `weighted_rrf`) — the two differ only by
-    /// how deep each branch ranks.
-    fn hybrid_by_clause(
-        &self,
-        ranked: &HybridQuery<'_>,
-        scored: &HybridQuery<'_>,
-        k: usize,
-        fusion: Option<&FusionClause>,
-    ) -> Result<Vec<SearchResult>> {
-        let Some(fc) = fusion else {
-            return self.hybrid_rrf(ranked, k, None, None);
+        let Some(fc) = query.opts.fusion_clause.as_ref() else {
+            return self.hybrid_rrf(query, k, None, None);
         };
         match fc.strategy {
             FusionStrategyType::Rrf => {
-                self.hybrid_rrf(ranked, k, fc.vector_weight.map(cast_weight), fc.k)
+                self.hybrid_rrf(query, k, fc.vector_weight.map(cast_weight), fc.k)
             }
             FusionStrategyType::Weighted => {
-                self.hybrid_rrf(ranked, k, Some(normalized_vector_weight(fc)), fc.k)
+                self.hybrid_rrf(query, k, Some(normalized_vector_weight(fc)), fc.k)
             }
             FusionStrategyType::Maximum
             | FusionStrategyType::Average
             | FusionStrategyType::Rsf
             | FusionStrategyType::WeightedRrf => {
-                self.hybrid_search_score_fused(scored, k, &score_fusion_strategy(fc))
+                self.hybrid_search_score_fused(query, k, &score_fusion_strategy(fc))
             }
         }
     }
@@ -123,7 +85,7 @@ impl Collection {
         strategy: &FusionStrategy,
     ) -> Result<Vec<SearchResult>> {
         let metric = self.query_vector_metric(query.vector)?;
-        let (vector_scored, text_stream) = self.hybrid_streams(query, metric)?;
+        let (vector_scored, text_stream) = self.hybrid_streams(query)?;
         let vector_stream: ScoreStream = vector_scored.iter().map(|sr| (sr.id, sr.score)).collect();
         let fused = fuse_streams(
             strategy,

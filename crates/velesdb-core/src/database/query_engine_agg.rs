@@ -39,16 +39,24 @@ impl Database {
     /// # Errors
     ///
     /// Returns an error if validation fails, the read gate refuses the read,
-    /// the collection cannot be resolved, or aggregation execution fails.
+    /// the collection cannot be resolved, or aggregation execution fails;
+    /// [`crate::error::GuardRailKind::Capacity`] when its `LIMIT`, or the
+    /// groups it returns, exceed `search.max_results`.
     pub fn execute_aggregate(
         &self,
         query: &crate::velesql::Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<serde_json::Value> {
         // Reported like any `execute_query` statement: once, at its boundary,
-        // its scalar subqueries included.
+        // its scalar subqueries included; bounded by `search.max_results`
+        // there too, by its groups (#2591).
         self.report_statement(query, params, || {
-            self.execute_aggregate_gated(query, params, &GateDecisions::default())
+            crate::guardrails::within_ceiling(
+                query,
+                self.config.search.max_results,
+                || self.execute_aggregate_gated(query, params, &GateDecisions::default()),
+                crate::guardrails::aggregate_rows,
+            )
         })
     }
 
@@ -98,11 +106,9 @@ impl Database {
                 self.execute_query_counted(query, params, decisions)?;
             return Ok((results.len() as u64, nodes, edges, strategy));
         }
-        let rows = match self.execute_aggregate_gated(query, params, decisions)? {
-            serde_json::Value::Array(groups) => groups.len() as u64,
-            _ => 1,
-        };
-        Ok((rows, 0, 0, None))
+        let answer = self.execute_aggregate_gated(query, params, decisions)?;
+        let rows = crate::guardrails::aggregate_rows(&answer);
+        Ok((rows as u64, 0, 0, None))
     }
 
     /// An aggregation over a JOIN: the joined rows, WHERE applied and

@@ -70,13 +70,20 @@ To point at a file anywhere else, pass it explicitly:
 > entry point is guaranteed to follow it yet; #2430 tracks the audit.
 > `search.max_results` is wired too (#2591): it is the ceiling on the rows a
 > single search call or `VelesQL` query (`SELECT`, `MATCH` `RETURN`,
-> compounds) hands back — a caller `k`/`LIMIT` below the ceiling still wins.
-> Everything else
-> below is parsed and validated but **not** wired:
-> `search.query_timeout_ms`, `[quantization]`, `hnsw.max_layers` and
-> `storage.storage_mode` — each still pending its own decision. Setting any of
-> these away from its default logs a warning at load, naming exactly what is
-> inert. Query-time overrides (`WITH (ef_search = N)`) are a separate,
+> compounds) hands back. A `k`, `top_k` or `LIMIT` above it is refused with
+> `VELES-027`, naming the ceiling, as is a statement without `LIMIT` that
+> would return more rows; nothing is cut. A collection opened without a
+> `Database` has no such ceiling.
+> `search.query_timeout_ms` limits a `SELECT` or a `MATCH` statement that
+> returns rows, and each `SELECT` of a compound one on its own: past it, the
+> statement fails. The time is read between two steps of the query, so the
+> error can come later than the limit. A write, a typed search, `/match` with
+> a query vector and some aggregations do not read it. `0` sets no limit, and
+> `WITH (timeout_ms = N)` can only shorten it.
+> `[quantization]`, `hnsw.max_layers` and `storage.storage_mode` are parsed
+> and validated but **not** wired, each still pending its own decision. Setting
+> any of these away from its default logs a warning at load, naming exactly
+> what is inert. Query-time overrides (`WITH (ef_search = N)`) are a separate,
 > working mechanism, as are per-collection creation options.
 >
 > **Removed in 7.0.0.** One table and three `[storage]` fields that 6.x
@@ -573,8 +580,8 @@ it (see the note under "What the engine actually applies", #2303).
 |-----|------|---------|-------------|
 | `default_mode` | string | `"balanced"` | Default search mode |
 | `ef_search` | int? | `null` | ef_search override (if null, uses mode value) |
-| `max_results` | int | `1000` | Maximum results per query |
-| `query_timeout_ms` | int | `30000` | Timeout in ms |
+| `max_results` | int | `1000` | Most rows one request returns (1–10000); a request above it is refused |
+| `query_timeout_ms` | int | `30000` | Time limit of a `SELECT` or a `MATCH` that returns rows, in ms (`0`: none) |
 
 ### Section [hnsw]
 

@@ -22,7 +22,7 @@ Categories covered:
       then raises StopIteration.
 
 * Negative:
-    - `batch_size=0` raises `ValueError` (refused by the constructor).
+    - `batch_size=0` raises `ValueError` (core's refusal, on the first batch).
     - `as_dataframe=True` with an uninstalled backend raises
       `ImportError`.
 
@@ -179,11 +179,14 @@ def test_scroll_batch_size_equals_total_yields_single_batch(temp_db) -> None:
 
 
 def test_scroll_batch_size_zero_raises_value_error(temp_db) -> None:
-    """batch_size=0 is rejected with a typed ValueError, not RuntimeError."""
+    """batch_size=0 is core's refusal, typed ValueError, on every scroll."""
     col = temp_db.create_collection("scroll_bs0", dimension=4)
 
-    with pytest.raises(ValueError):
-        col.scroll(batch_size=0)
+    core = r"VELES-009.*batch_size must be greater than 0"
+    with pytest.raises(ValueError, match=core):
+        next(iter(col.scroll(batch_size=0)))
+    with pytest.raises(ValueError, match=core):
+        col.scroll_batch(batch_size=0)
 
 
 def test_scroll_dataframe_unknown_backend_raises_value_error(temp_db) -> None:

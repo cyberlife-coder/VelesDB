@@ -463,8 +463,11 @@ fn a_bulk_point_the_builder_holds_is_found_by_velesql_near() {
 fn a_bulk_point_the_builder_holds_is_found_by_hybrid_search() {
     let tmp = TempDir::new().expect("temp dir");
     let coll = collection_with_pending_batch(tmp.path());
+    // Every row: the linked ones are in both branches, which outranks the best
+    // vector of a row the text query misses. Only the vector branch holds it.
+    let every = usize::try_from(2 * VISIBILITY_BATCH).expect("test: small");
     let hits = coll
-        .hybrid_search(&dispersed(PENDING_TARGET), "zebra", 5, Some(0.5))
+        .hybrid_search(&dispersed(PENDING_TARGET), "zebra", every, Some(0.5))
         .expect("hybrid search");
     assert!(ids(&hits).contains(&PENDING_TARGET), "got {:?}", ids(&hits));
 }

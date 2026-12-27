@@ -14,7 +14,7 @@
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
-use crate::index::hnsw::index::{HnswIndex, IndexRowScores};
+use crate::index::hnsw::index::{BitmapSearch, HnswIndex, IndexRowScores};
 use crate::scored_result::ScoredResult;
 
 #[cfg(test)]
@@ -41,11 +41,6 @@ impl IndexRead {
         self.quality
     }
 
-    /// How many candidates a forced rerank re-scores for `n` results.
-    fn rerank_pool(n: usize) -> usize {
-        n.saturating_mul(4).max(n.saturating_add(32))
-    }
-
     /// The `n` nearest candidates `index` holds for `query`, among the
     /// members of `bitmap` when one restricts the read.
     ///
@@ -59,39 +54,36 @@ impl IndexRead {
         n: usize,
         bitmap: Option<&roaring::RoaringBitmap>,
     ) -> Result<Vec<ScoredResult>> {
-        match (self.rerank, bitmap) {
-            (Some(true), None) => {
-                index.search_with_rerank_quality(query, n, Self::rerank_pool(n), self.quality)
-            }
-            (Some(false), None) => {
-                let ef_search = self.quality.ef_search_for_scale(n, index.len());
-                Ok(index.search_hnsw_only(query, n, ef_search.max(n)))
-            }
-            (None, None) => index.search_with_quality(query, n, self.quality),
-            (Some(true), Some(bitmap)) => {
-                let pool = Self::rerank_pool(n);
-                let candidates =
-                    index.search_with_quality_and_bitmap(query, pool, self.quality, bitmap)?;
-                Ok(index.rerank_top_k(query, &candidates, n))
-            }
-            // A bitmap read reranks nothing on its own: `None` and
-            // `Some(false)` read alike.
-            (_, Some(bitmap)) => {
-                index.search_with_quality_and_bitmap(query, n, self.quality, bitmap)
+        match bitmap {
+            None => index.search_as(query, n, self.quality, self.rerank),
+            Some(bitmap) => {
+                index.search_bitmap(query, n, self.quality, bitmap, self.within_bitmap(false))
             }
         }
     }
 
+    /// The index's search this read runs among the members of a bitmap:
+    /// their exact `scan`, or the walk restricted to them.
+    fn within_bitmap(self, scan: bool) -> BitmapSearch {
+        BitmapSearch::of(self.rerank, scan)
+    }
+
     /// The score each row of a full-depth [`Self::nearest`] carries, for
-    /// a read restricted to a bitmap or not: what the ordered scan gives a
-    /// row it stands in for this read on. The arms are `nearest`'s own, so a
-    /// row scores alike whether it is searched or scanned in an order.
+    /// a read restricted to a bitmap or not: what an exact scan gives a row
+    /// it reads in this read's place. The index search asked is `nearest`'s
+    /// own, so a row scores alike whether it is searched or scanned.
     pub(crate) fn row_scores(self, index: &HnswIndex, restricted: bool) -> IndexRowScores {
-        match (self.rerank, restricted) {
-            (Some(true), true) => index.full_depth_row_scores(self.quality, Some(true)),
-            (_, true) => index.bitmap_row_scores(self.quality),
-            (rerank, false) => index.full_depth_row_scores(self.quality, rerank),
+        if restricted {
+            return index.bitmap_row_scores(self.within_bitmap(false), self.quality);
         }
+        index.full_depth_row_scores(self.quality, self.rerank)
+    }
+
+    /// The score each row carries when the members of a bitmap are all
+    /// scored exactly: their stored vectors', or the graph's when the
+    /// options ask for it.
+    pub(crate) fn scan_row_scores(self, index: &HnswIndex) -> IndexRowScores {
+        index.bitmap_row_scores(self.within_bitmap(true), self.quality)
     }
 
     /// Whether this read walks `index`'s whole arena, scoring every row

@@ -1,18 +1,21 @@
 //! Batch and multi-query search methods for Collection.
 
 use super::live::Nearest;
-use super::pending::PendingRestriction;
+use super::pending::{IndexAnswer, Merged, PendingRestriction};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::point::SearchResult;
 use crate::pools;
-use crate::scored_result::ScoredResult;
 
 impl Collection {
     /// Performs batch search for multiple query vectors in parallel with metadata filtering.
     /// Supports a different filter for each query in the batch.
+    ///
+    /// Each query answers as [`Self::search_with_filter`] does: a filter whose
+    /// rows an index names, few enough to score exactly, is read so, and the
+    /// other queries share one parallel index search.
     ///
     /// # Arguments
     ///
@@ -34,20 +37,45 @@ impl Collection {
         filters: &[Option<Filter>],
     ) -> Result<Vec<Vec<SearchResult>>> {
         let metric = self.validate_filtered_batch(queries, filters)?;
-        let candidates_k = k.saturating_mul(4).max(k + 10);
+        let queries_and_filters = queries.iter().copied().zip(filters);
+        let scanned = queries_and_filters
+            .clone()
+            .map(|(query, filter)| self.exactly_scored(query, k, filter.as_ref()))
+            .collect::<Result<Vec<_>>>()?;
+        let walked: Vec<_> = queries_and_filters
+            .zip(&scanned)
+            .filter_map(|(walks, scanned)| scanned.is_none().then_some(walks))
+            .collect();
+        let mut walked = self.walk_filtered_batch(&walked, k, metric)?.into_iter();
+        Ok(scanned
+            .into_iter()
+            .map(|rows| rows.or_else(|| walked.next()).unwrap_or_default())
+            .collect())
+    }
+
+    /// Each query's `k` nearest live rows its filter matches, by one parallel
+    /// index search for them all, then one of its own while its page is short.
+    fn walk_filtered_batch(
+        &self,
+        walks: &[(&[f32], &Option<Filter>)],
+        k: usize,
+        metric: crate::DistanceMetric,
+    ) -> Result<Vec<Vec<SearchResult>>> {
+        let queries: Vec<&[f32]> = walks.iter().map(|(query, _)| *query).collect();
+        let candidates_k =
+            crate::fusion::candidate_depth(k, crate::fusion::FILTERED_BATCH_OVERSAMPLING);
         let restriction =
             |filter: &Option<Filter>| PendingRestriction::NONE.post_filtered_if(filter.is_some());
         let first = self.batch_search_merging_pending(
-            queries,
+            &queries,
             candidates_k,
             metric,
-            filters.iter().map(restriction),
+            walks.iter().map(|(_, filter)| restriction(filter)),
         )?;
         first
             .into_iter()
-            .zip(queries)
-            .zip(filters)
-            .map(|((first, query), filter)| {
+            .zip(walks)
+            .map(|(first, &(query, filter))| {
                 self.nearest_live_where(
                     &Nearest::judging(query, metric, k, candidates_k),
                     |id, payload| filter.as_ref().is_none_or(|f| f.matches_point(id, payload)),
@@ -76,16 +104,16 @@ impl Collection {
 
     /// What one query of a batch asks the index for, as a vector read asks
     /// it ([`Self::nearest_live_rows`]): first the candidates the batch's
-    /// parallel index search already found for it, then — when dead rows
-    /// crowd them — a search of its own for `n`, the pending points merged
-    /// under `restriction`.
+    /// parallel index search already found for it, then — when they leave
+    /// its page short — a search of its own for `n`, the pending points
+    /// merged under `restriction`.
     fn after_batch<'q>(
         &'q self,
-        first: Vec<ScoredResult>,
+        first: Merged,
         query: &'q [f32],
         metric: crate::DistanceMetric,
         restriction: PendingRestriction<'q>,
-    ) -> impl Fn(usize) -> Result<Vec<ScoredResult>> + 'q {
+    ) -> impl Fn(usize) -> Result<Merged> + 'q {
         let first = std::cell::RefCell::new(Some(first));
         let quality = self.runtime_search_quality();
         move |n| match first.borrow_mut().take() {
@@ -246,7 +274,7 @@ impl Collection {
         k: usize,
         metric: crate::DistanceMetric,
         restrictions: impl Iterator<Item = PendingRestriction<'r>>,
-    ) -> Result<Vec<Vec<ScoredResult>>> {
+    ) -> Result<Vec<Merged>> {
         let quality = self.runtime_search_quality();
         let pending = self.snapshot_pending();
         let index_results = self
@@ -257,7 +285,7 @@ impl Collection {
         // takes no collection lock. The merge scores pending points under the
         // `vector_storage` read guard, so it runs here, on the caller: no job
         // on a rayon pool takes a collection lock.
-        let refetched: Vec<Vec<ScoredResult>> = pools::map_owned(
+        let refetched: Vec<IndexAnswer> = pools::map_owned(
             index_results.into_iter().zip(queries).collect(),
             |(first, query)| {
                 Self::index_results_past_pending(&pending, k, first, |n| {
@@ -271,8 +299,8 @@ impl Collection {
             .into_iter()
             .zip(queries)
             .zip(restrictions)
-            .map(|((results, query), restriction)| {
-                self.merge_pending(results, &pending, query, k, metric, restriction)
+            .map(|((answer, query), restriction)| {
+                self.merge_pending(answer, &pending, query, k, metric, restriction)
             })
             .collect())
     }
@@ -319,3 +347,7 @@ impl Collection {
         Ok(fused.into_iter().take(top_k).collect())
     }
 }
+
+#[cfg(test)]
+#[path = "configured_quality_tests.rs"]
+mod configured_quality_tests;

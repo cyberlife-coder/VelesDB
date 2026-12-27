@@ -63,9 +63,10 @@ use crate::observer::{AccessScope, QueryOperationKind};
 use crate::velesql::{CompoundQuery, Condition, DmlStatement, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
 
-use super::query_engine::{
-    derive_operation_kind, derive_select_operation_kind, site_operation_kind, RawGateOutcome,
+use super::operation_kind::{
+    derive_operation_kind, derive_select_operation_kind, site_operation_kind,
 };
+use super::query_engine::RawGateOutcome;
 use super::Database;
 
 /// The parameters a statement executes with.

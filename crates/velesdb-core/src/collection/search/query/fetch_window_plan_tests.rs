@@ -32,7 +32,7 @@ fn eligible_device_reranking_keeps_original_keys_off_the_native_prefix() {
             (
                 "similarity(vector, $q)",
                 "rerank=true",
-                FetchWindow::OrderedScan { pq_scores: false },
+                FetchWindow::OrderedScan,
             ),
             ("similarity()", "rerank=true", FetchWindow::Bounded(3)),
             (
@@ -95,7 +95,10 @@ fn a_bounded_f32_order_keeps_its_scorer_across_live_quantizer_training() {
     db.execute_query(&train, &params).expect("enable PQ");
     c.upsert(vec![Point::without_payload(3, vec![5.1])])
         .expect("point in far code");
-    assert_eq!(c.search(&[4.9], 1).expect("native ADC")[0].point.id, 1);
+    // The code of row 3 (5.1) sits in the far centroid (10.0): its ADC
+    // score would rank row 1 first, but a product-quantized search ranks
+    // its pool on the full-precision vectors, as the bounded f32 order does.
+    assert_eq!(c.search(&[4.9], 1).expect("pool search")[0].point.id, 3);
     assert_eq!(
         c.inner
             .search_with_opts(&[4.9], 1, &opts)
@@ -234,9 +237,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
 
     let either = |bounded| if bounded { Bounded(3) } else { Exhaustive };
     let original = match metric {
-        crate::DistanceMetric::Cosine | crate::DistanceMetric::Jaccard => {
-            FetchWindow::OrderedScan { pq_scores: false }
-        }
+        crate::DistanceMetric::Cosine | crate::DistanceMetric::Jaccard => FetchWindow::OrderedScan,
         _ => Bounded(3),
     };
     vec![
@@ -251,7 +252,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
         ),
         (
             format!("{NEAR} ORDER BY similarity() DESC, cat ASC LIMIT 3"),
-            FetchWindow::OrderedScan { pq_scores: false },
+            FetchWindow::OrderedScan,
         ),
         (
             format!("{THRESHOLD} ORDER BY similarity(vector, $q) DESC LIMIT 3"),
@@ -274,7 +275,7 @@ fn bounded_cases(metric: crate::DistanceMetric) -> Vec<(String, FetchWindow)> {
 
 /// The orders the ordered scan reads every admitted row for.
 fn ordered_scan_cases() -> Vec<(String, FetchWindow)> {
-    let scan = FetchWindow::OrderedScan { pq_scores: false };
+    let scan = FetchWindow::OrderedScan;
 
     vec![
         (format!("{NEAR} ORDER BY similarity() ASC LIMIT 3"), scan),
@@ -369,4 +370,29 @@ fn only_a_bare_or_grouped_near_is_an_unfiltered_native_prefix() {
         let extracted = Collection::extract_query_components(&sql.select, &params).expect("NEAR");
         assert_eq!(extracted.is_unfiltered_near(), pure, "{predicate}");
     }
+}
+
+/// The rows `sql` fetches as an unordered page: its `OFFSET + LIMIT`.
+fn page_fetch(sql: &str) -> usize {
+    let query = Parser::parse(sql).expect("test: parse");
+    crate::collection::Collection::compute_fetch_limit(&query.select).1
+}
+
+/// A scan reads its page however deep; a page that holds its rows reads down
+/// to row 100 000, the deepest validation admits.
+#[test]
+fn a_page_fetch_is_its_offset_plus_its_limit_uncut() {
+    assert_eq!(page_fetch("SELECT * FROM c LIMIT 10 OFFSET 99995"), 100_005);
+    assert_eq!(
+        page_fetch("SELECT * FROM c ORDER BY n LIMIT 10 OFFSET 99990"),
+        100_000
+    );
+}
+
+/// Validation refuses a deeper one (`V024`), so none reaches the fetch.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "validation refuses a materialised page past row 100000")]
+fn a_materialised_page_past_the_deepest_row_never_reaches_the_fetch() {
+    page_fetch("SELECT * FROM c ORDER BY n LIMIT 10 OFFSET 99995");
 }

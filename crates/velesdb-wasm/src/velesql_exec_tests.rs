@@ -20,7 +20,7 @@ use crate::velesql_result::QueryResultKind;
 // =========================================================================
 
 /// Database pre-seeded with a metadata-only `docs` collection (no vectors).
-fn db_with_metadata() -> DatabaseInner {
+pub(super) fn db_with_metadata() -> DatabaseInner {
     let mut db = DatabaseInner::new();
     db.create_metadata_collection("docs")
         .expect("test: metadata create");
@@ -36,7 +36,7 @@ fn db_with_vectors() -> DatabaseInner {
 }
 
 /// Seeds `docs` with 3 rows via the executor itself.
-fn seed_metadata_docs(db: &mut DatabaseInner) {
+pub(super) fn seed_metadata_docs(db: &mut DatabaseInner) {
     let sql = concat!(
         "INSERT INTO docs (id, title, category) VALUES ",
         "(1, 'Rust Programming', 'tech'), ",

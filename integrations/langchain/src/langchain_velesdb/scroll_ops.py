@@ -30,7 +30,7 @@ class ScrollOpsMixin:
     def scroll(
         self,
         cursor: Optional[int] = None,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
         filter: Optional[dict] = None,  # pylint: disable=redefined-builtin  # public API kwarg name, cannot rename without breaking callers
     ) -> tuple:
         """Return one batch of Documents and the next cursor for pagination.
@@ -50,7 +50,9 @@ class ScrollOpsMixin:
         Args:
             cursor: Opaque integer cursor returned by a previous call, or
                 ``None`` to start from the beginning.
-            batch_size: Maximum number of documents per batch.  Defaults to 100.
+            batch_size: Maximum number of documents per batch.  Defaults to the
+                engine's own page: 100, or the database's
+                ``search.max_results`` when that is lower.
             filter: Optional payload filter dict forwarded to the native SDK.
 
         Returns:

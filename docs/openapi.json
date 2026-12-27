@@ -2326,6 +2326,7 @@
           "points"
         ],
         "summary": "Scroll through collection points with cursor-based pagination.",
+        "description": "The page size is core's to bound: a `batch_size` of 0, or one above the\ndatabase's `search.max_results`, is refused with core's own error\n(`VELES-027` for the ceiling, naming it and how to raise it). An omitted\n`batch_size` pages 100 rows, or the ceiling when that is lower.",
         "operationId": "scroll_points",
         "parameters": [
           {
@@ -4885,7 +4886,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "PQ rescore oversampling factor (default 4).\n\nThe search pipeline fetches `max(k * factor, k + 32)` candidates\nfrom HNSW and rescores them with full-precision ADC. Only\nmeaningful for quantised storage modes (SQ8, PQ). `Some(0)` is\ntreated as \"disabled\".",
+            "description": "PQ rescore oversampling factor (default 4).\n\nThe search fetches `factor` times the larger of `k` and 100\ncandidates from HNSW and ranks them on their full-precision\nvectors. Only\nmeaningful for quantised storage modes (SQ8, PQ). `Some(0)` is\ntreated as \"disabled\".",
             "example": 4,
             "minimum": 0
           },
@@ -6557,9 +6558,12 @@
         "description": "Request body for the scroll endpoint.",
         "properties": {
           "batch_size": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Maximum points per batch (1–10 000, default 100).",
+            "description": "Points per batch: at least 1, at most the database's\n`search.max_results` (core refuses a larger page). Omitted: 100, or\n`search.max_results` when that is lower.",
             "minimum": 0
           },
           "cursor": {
@@ -7159,7 +7163,7 @@
           },
           "hint": {
             "type": "string",
-            "description": "Actionable hint for developers."
+            "description": "What to change in the request; empty when the message says it all."
           },
           "message": {
             "type": "string",

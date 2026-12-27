@@ -27,20 +27,20 @@
 #![allow(clippy::doc_markdown)] // API names and parameter labels are kept verbatim in docs.
 
 mod batch;
-#[cfg(feature = "persistence")]
+mod bitmap_walk;
 mod row_scores;
 #[cfg(test)]
 pub(crate) use batch::UnlessIndexed;
-#[cfg(feature = "persistence")]
-pub(crate) use row_scores::IndexRowScores;
+pub(crate) use row_scores::{BitmapSearch, IndexRowScores, NativeSearch};
 mod brute_force;
 mod constructors;
 mod rerank;
 #[cfg(test)]
-pub(crate) use rerank::RERANK_PASSES;
+pub(crate) use rerank::take_rescorings;
 mod search;
 #[cfg(feature = "internal-bench")]
 pub(crate) mod swap_count;
+mod tied_cut;
 mod trait_impl;
 mod vacuum;
 
@@ -227,6 +227,17 @@ impl HnswIndex {
     pub fn remove(&self, id: u64) -> bool {
         let graph = self.inner.read();
         upsert::soft_delete(&self.mappings, id, &graph)
+    }
+
+    /// Whether `known` holds every id the index maps. Stops at the first it
+    /// does not hold, so it reads at most one id more than `known` holds.
+    ///
+    /// Read id by id, not counted: an id mapped all along is always met,
+    /// whatever is written meanwhile. Under the graph's read guard, as
+    /// [`Self::remove`]: a renumber empties the map before it fills it again.
+    pub(crate) fn maps_only(&self, known: impl Fn(u64) -> bool) -> bool {
+        let _graph = self.inner.read();
+        self.mappings.iter().all(|(id, _)| known(id))
     }
 
     /// Returns the number of vector slots in the graph's `ContiguousVectors`

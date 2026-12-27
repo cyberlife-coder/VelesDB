@@ -771,7 +771,11 @@ const LARGEST_U64 = 2n ** 64n - 1n;
 /**
  * Parse `queryString` against the pure-NEAR shape: `BAD_REQUEST` for a
  * LIMIT value core's u64 parser refuses, `NOT_SUPPORTED` for every other
- * clause beyond the shape.
+ * clause beyond the shape. A LIMIT above core's `MAX_SELECT_LIMIT` is the
+ * VelesQL executor's to refuse (`V024`, surfaced as a `QueryError` by
+ * `wasm-velesql.ts`); this path runs only on a binding without one
+ * (velesdb-wasm 8.2.0 and older), which takes the LIMIT as its `k`: one
+ * above its 32-bit `k` is refused with `BAD_REQUEST`, never cut.
  */
 function parsePureNearQuery(queryString: string): PureNearQuery {
   const match = PURE_NEAR_QUERY.exec(queryString);
@@ -813,13 +817,6 @@ function parsePureNearQuery(queryString: string): PureNearQuery {
  */
 const DEFAULT_SELECT_LIMIT = 10;
 
-/**
- * The most rows a statement returns: core's `MAX_LIMIT`, which caps `LIMIT`
- * in `compute_fetch_limit`
- * (`crates/velesdb-core/src/collection/search/query/query_pipeline.rs`).
- */
-const MAX_LIMIT = 100_000;
-
 export async function wasmQuery(
   ctx: WasmContext,
   collectionName: string,
@@ -849,7 +846,7 @@ export async function wasmQuery(
   const k = validateSearchInputs(
     collection,
     [queryVector],
-    Math.min(parsed.limit ?? DEFAULT_SELECT_LIMIT, MAX_LIMIT)
+    parsed.limit ?? DEFAULT_SELECT_LIMIT
   );
   // `LIMIT 0` asks for no rows: there is nothing to ask the binding.
   const raw: Record<string, unknown>[] = k <= 0 ? [] : collection.store.query(queryVector, k);

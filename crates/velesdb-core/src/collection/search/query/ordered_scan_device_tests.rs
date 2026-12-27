@@ -16,12 +16,11 @@ fn score_rows(points: Vec<Point>, q: &[f32], hits: &[(u64, f32)]) -> Vec<SearchR
         .collect();
     rows.sort_by_key(|r| r.point.id);
     let mut scores = NativeScanScores {
-        anchors: None,
         query: q,
         pending: col.snapshot_pending(),
+        #[cfg(feature = "gpu")]
         metric: DistanceMetric::DotProduct,
         index: Some(IndexRowScores::Graph),
-        pq: false,
         emitted: None,
     };
     scores.keep_emitted(

@@ -2,8 +2,7 @@
 //! result set. The ordered scan independently judges all rows, including
 //! rows the approximate traversal never emitted.
 
-use super::super::super::vector_filter::SearchBitmap;
-use super::super::fetch_window::{fill_similarity_window, filtered_search_depth};
+use super::super::fetch_window::fill_similarity_window;
 use super::super::options::QueryFinalizationContext;
 use super::super::select_dispatch::main_select_execution_limit;
 use super::super::similarity_filter::SimilarityLeaf;
@@ -35,16 +34,12 @@ impl Collection {
                 limit,
             );
         }
-        if let Some(prepared) = &extracted.ordered_prefilter {
+        if extracted.ordered_prefilter.is_some() {
             let (_, overfetch) =
                 self.compute_cbo_strategy(context.stmt, extracted.filter_condition.as_ref(), fetch);
-            return self.search_projected_with_filter(
-                query,
-                filtered_search_depth(limit, overfetch),
-                &prepared.filter,
-                opts,
-                SearchBitmap::Prepared(prepared.bitmap.as_ref()),
-            );
+            if let Some(hits) = self.search_prepared_near(extracted, limit, overfetch, opts) {
+                return hits;
+            }
         }
         self.search_projected_with_opts(query, limit, opts)
     }

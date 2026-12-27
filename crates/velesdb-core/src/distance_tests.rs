@@ -208,6 +208,22 @@ fn test_sort_results_hamming_ascending() {
     assert_eq!(results[0].0, 2); // Lowest first
 }
 
+/// A score tie ranks by ascending id, whichever way the metric sorts.
+#[test]
+fn sort_scored_results_breaks_a_tie_by_ascending_id() {
+    use crate::scored_result::ScoredResult;
+
+    for (metric, order) in [
+        (DistanceMetric::Cosine, [2, 1, 3, 5]),
+        (DistanceMetric::Euclidean, [1, 3, 5, 2]),
+    ] {
+        let mut rows = [(5, 0.5), (3, 0.5), (2, 0.9), (1, 0.5)]
+            .map(|(id, score)| ScoredResult::new(id, score));
+        metric.sort_scored_results(&mut rows);
+        assert_eq!(rows.map(|row| row.id), order, "{metric:?}");
+    }
+}
+
 #[test]
 fn test_sort_results_jaccard_descending() {
     let mut results = vec![(1, 0.3), (2, 0.9), (3, 0.5)];

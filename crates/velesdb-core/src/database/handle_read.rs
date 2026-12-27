@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::query_engine::operation_kind;
+use super::operation_kind::operation_kind;
 use super::read_authorization::GateDecisions;
 use super::Database;
 use crate::error::{Error, Result};

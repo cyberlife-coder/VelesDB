@@ -9,7 +9,6 @@ use crate::error::Result;
 use crate::point::SearchResult;
 
 use super::match_metrics::global_match_metrics;
-use super::MAX_LIMIT;
 
 impl Collection {
     /// Computes collection statistics for MATCH query planning.
@@ -356,16 +355,16 @@ fn count_guard_rail_stop<T>(result: Result<T>) -> Result<T> {
     result
 }
 
-/// Computes the effective RETURN `LIMIT` for a MATCH query, clamped to the
-/// server-wide `MAX_LIMIT` ceiling. `None` means no LIMIT was specified, so the
-/// caller leaves the result set to the walk's cardinality bound (`RowBound`).
+/// The RETURN `LIMIT` of a MATCH, as written: validation has refused one above
+/// `MAX_SELECT_LIMIT` (`V024`). `None` means none was, so the caller leaves
+/// the result set to the walk's cardinality bound (`RowBound`).
 pub(in crate::collection::search::query) fn match_return_limit(
     match_clause: &crate::velesql::MatchClause,
 ) -> Option<usize> {
     match_clause
         .return_clause
         .limit
-        .map(|l| usize::try_from(l).unwrap_or(MAX_LIMIT).min(MAX_LIMIT))
+        .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
 /// Deterministic ORDER BY tie-break baseline keyed by `(node_id, depth, path)` —

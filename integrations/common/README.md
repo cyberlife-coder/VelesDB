@@ -104,7 +104,7 @@ direct use by end users.
 |--------|------|-------------|
 | `merge_metadata` | function | The payload of a point: the fields the store writes itself plus the caller's metadata, stored whole. A metadata key that is one of the store's fields, or a non-string key, is refused |
 | `is_aggregate_row` | function | Whether a row `Collection.query` returned is an aggregate's row of values and not a point |
-| `scroll_one_batch` | function | One batch of a collection by cursor, through `Collection.scroll_batch`, with an optional filter |
+| `scroll_one_batch` | function | One batch of a collection by cursor, through `Collection.scroll_batch`, with an optional size and filter |
 
 **ID helpers**
 

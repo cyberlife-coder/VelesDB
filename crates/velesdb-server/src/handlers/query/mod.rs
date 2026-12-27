@@ -19,38 +19,23 @@ use crate::AppState;
 use crate::handlers::helpers::run_blocking;
 use aggregation::execute_aggregation_query;
 use velesql_helpers::{
-    parse_and_validate, velesql_collection_not_found, velesql_error, velesql_execution_error,
+    parse_statement, velesql_collection_not_found, velesql_error, velesql_execution_error,
 };
 
 /// Returns `true` when the query should bypass collection resolution and go
-/// directly through `Database::execute_query` — DDL, introspection, admin,
-/// TRAIN, or graph/edge/delete DML that resolves its own collection from the AST.
-fn requires_mutation_dispatch(parsed: &Query) -> bool {
-    parsed.is_ddl_query()
-        || parsed.is_introspection_query()
-        || parsed.is_admin_query()
-        || parsed.is_train()
-        || is_ast_routed_dml(parsed)
-}
-
-/// Returns `true` for DML statements that resolve their collection name from
-/// the AST rather than from the request body's `FROM` clause:
-/// `INSERT EDGE`, `DELETE`, `DELETE EDGE`, `SELECT EDGES`, `INSERT NODE`.
+/// directly through `Database::execute_query`: a statement that is no read
+/// ([`Query::read_limit`]) — DDL, introspection, admin, TRAIN, `INSERT EDGE`,
+/// `DELETE`, `DELETE EDGE`, `INSERT NODE` — and names its collection in its
+/// own clauses.
 ///
-/// `INSERT INTO`, `UPSERT`, and `UPDATE` return result rows and must flow
-/// through the standard query path (they use `stmt.table` which maps to
-/// the SELECT `FROM`).
-fn is_ast_routed_dml(parsed: &Query) -> bool {
-    matches!(
+/// `INSERT INTO`, `UPSERT` and `UPDATE` return result rows and flow through
+/// the standard query path, as `SELECT EDGES`, a read, does.
+fn requires_mutation_dispatch(parsed: &Query) -> bool {
+    let returns_rows = matches!(
         parsed.dml,
-        Some(
-            DmlStatement::InsertEdge(_)
-                | DmlStatement::Delete(_)
-                | DmlStatement::DeleteEdge(_)
-                | DmlStatement::SelectEdges(_)
-                | DmlStatement::InsertNode(_)
-        )
-    )
+        Some(DmlStatement::Insert(_) | DmlStatement::Upsert(_) | DmlStatement::Update(_))
+    );
+    !returns_rows && parsed.read_limit().is_none()
 }
 
 /// Execute a VelesQL query.
@@ -81,7 +66,7 @@ pub async fn query(
     let start = std::time::Instant::now();
     state.operational_metrics.inc_queries();
 
-    let parsed = match parse_and_validate(&req.query) {
+    let parsed = match parse_statement(&req.query) {
         Ok(q) => q,
         Err(resp) => {
             state.operational_metrics.inc_errors();
@@ -149,14 +134,14 @@ fn dispatch_parsed_query(
 /// Execute a DDL, graph/delete DML, introspection, admin, or TRAIN query.
 ///
 /// DDL (CREATE/DROP/ALTER/ANALYZE/TRUNCATE), graph/delete DML mutations
-/// (INSERT EDGE, DELETE, DELETE EDGE, SELECT EDGES, INSERT NODE),
+/// (INSERT EDGE, DELETE, DELETE EDGE, INSERT NODE),
 /// introspection (SHOW/DESCRIBE/EXPLAIN), admin (FLUSH), and TRAIN
 /// statements extract collection names from the SQL AST — no FROM clause
 /// needed.
 ///
 /// Results from `Database::execute_query` are propagated into the response
-/// so that introspection (SHOW, DESCRIBE, EXPLAIN), ANALYZE, and SELECT
-/// EDGES return their data to the caller.
+/// so that introspection (SHOW, DESCRIBE, EXPLAIN) and ANALYZE return their
+/// data to the caller.
 fn execute_mutation_query(
     state: &Arc<AppState>,
     parsed: &Query,
@@ -171,11 +156,7 @@ fn execute_mutation_query(
                 velesdb_core::Error::CollectionNotFound(name) => {
                     velesql_collection_not_found(&name)
                 }
-                other => velesql_execution_error(
-                    &other,
-                    "VELESQL_MUTATION_ERROR",
-                    "Check statement syntax and target existence",
-                ),
+                other => velesql_execution_error(&other, "VELESQL_MUTATION_ERROR"),
             }
         }
     }
@@ -198,7 +179,7 @@ fn resolve_collection_name(
         Ok(Some(name)) => return Ok(name.to_string()),
         Ok(None) if !parsed.is_match_query() => return Ok(String::new()),
         Ok(None) => {}
-        Err(e) => return Err(velesql_execution_error(&e, "VELESQL_PARAMETER_ERROR", "")),
+        Err(e) => return Err(velesql_execution_error(&e, "VELESQL_PARAMETER_ERROR")),
     }
     Err(velesql_error(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -223,11 +204,7 @@ fn execute_standard_query(
 ) -> Result<Vec<velesdb_core::SearchResult>, axum::response::Response> {
     state.db.execute_query(parsed, params).map_err(|e| match e {
         velesdb_core::Error::CollectionNotFound(name) => velesql_collection_not_found(&name),
-        other => velesql_execution_error(
-            &other,
-            "VELESQL_EXECUTION_ERROR",
-            "Validate query semantics and parameter types against the target collection",
-        ),
+        other => velesql_execution_error(&other, "VELESQL_EXECUTION_ERROR"),
     })
 }
 

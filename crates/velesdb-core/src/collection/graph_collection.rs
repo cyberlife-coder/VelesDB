@@ -311,18 +311,16 @@ impl GraphCollection {
     ///
     /// # Errors
     ///
-    /// Returns an error if `batch_size` is 0.
+    /// Returns an error if `batch_size` is 0, or, on a collection a `Database`
+    /// serves, a [`GuardRailKind::Capacity`](crate::error::GuardRailKind::Capacity)
+    /// refusal when it is above `search.max_results`.
     pub fn scroll_batch(
         &self,
         cursor: Option<u64>,
         batch_size: usize,
         filter: Option<&crate::filter::Filter>,
     ) -> Result<crate::collection::ScrollBatch> {
-        self.inner.scroll_batch(
-            cursor,
-            batch_size.min(self.inner.runtime_max_results()),
-            filter,
-        )
+        self.inner.scroll_within_ceiling(cursor, batch_size, filter)
     }
 
     /// Returns the number of nodes stored in this collection: every node,
@@ -628,10 +626,10 @@ impl GraphCollection {
     /// has no embeddings, or `Error::DimensionMismatch` if the query
     /// dimension is wrong.
     pub fn search_by_embedding(&self, query: &[f32], k: usize) -> Result<Vec<SearchResult>> {
-        // `search.max_results` bounds the caller-visible row count (#2591);
-        // `usize::MAX` when no `Database` pushed a cap at open.
+        // `search.max_results` bounds the caller-visible row count (#2591):
+        // a `k` above it is refused; no `Database`, no ceiling.
         self.inner
-            .search_by_embedding(query, k.min(self.inner.runtime_max_results()))
+            .search_by_embedding(query, self.inner.admit_result_rows(k)?)
     }
 
     /// Alias for [`search_by_embedding`](Self::search_by_embedding).

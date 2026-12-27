@@ -9,13 +9,14 @@
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
 
-use crate::collection::search::live::{LiveHit, Nearest};
-use crate::collection::search::pending::PendingRestriction;
+use crate::collection::search::index_read::IndexRead;
+use crate::collection::search::live::{LiveHit, Nearest, MAX_ASK};
+use crate::collection::search::pending::{Merged, PendingRestriction};
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::hnsw::index::{HnswIndex, IndexRowScores};
 use crate::point::SearchResult;
-use crate::scored_result::ScoredResult;
-use crate::velesql::{decide_filter_strategy, FilterDecisionMode, FilterStrategy};
+use crate::velesql::FilterStrategy;
 
 /// An ordered query already looked for this filter's bitmap while planning.
 pub(super) enum SearchBitmap<'a> {
@@ -38,44 +39,81 @@ impl<'a> SearchBitmap<'a> {
     }
 }
 
-/// How a filtered search with quality overrides asks the index for its
-/// candidates, chosen once from the filter's prefilter bitmap.
+/// How a filtered search asks the index for its candidates, chosen once from
+/// the filter's prefilter bitmap and the statement's options.
 #[derive(Clone, Copy)]
 enum FilteredIndexSearch<'b> {
-    /// No bitmap, or one too unselective to restrict by: the quality-aware
-    /// HNSW search, every candidate post-filtered.
+    /// No bitmap, or one too unselective to restrict by: the unrestricted
+    /// search, every candidate post-filtered.
     PostFilter,
-    /// An exact scan of the bitmap's points.
+    /// The bitmap's points, few enough to score every one exactly
+    /// (`exact_set.rs`): no graph walk.
     BitmapScan(&'b roaring::RoaringBitmap),
     /// The HNSW search restricted to the bitmap's points.
     BitmapHnsw(&'b roaring::RoaringBitmap),
 }
 
 impl<'b> FilteredIndexSearch<'b> {
-    /// `want`, its index search restricted as this one is: a bitmap path
-    /// reaches the bitmap's members alone, the post-filter path every stored
-    /// vector.
+    /// The bitmap the search is restricted to, if any.
+    fn members(self) -> Option<&'b roaring::RoaringBitmap> {
+        match self {
+            Self::PostFilter => None,
+            Self::BitmapScan(bitmap) | Self::BitmapHnsw(bitmap) => Some(bitmap),
+        }
+    }
+
+    /// `want`, reading what this search reads: a bitmap path reaches the
+    /// bitmap's members alone, scored whole or walked for, the post-filter
+    /// path every stored vector.
     fn restrict<'q>(self, want: Nearest<'q>) -> Nearest<'q>
     where
         'b: 'q,
     {
         match self {
             Self::PostFilter => want,
-            Self::BitmapScan(bitmap) | Self::BitmapHnsw(bitmap) => want.within(bitmap),
+            Self::BitmapScan(bitmap) => want.within(bitmap).scanning(),
+            Self::BitmapHnsw(bitmap) => want.within(bitmap),
         }
     }
+
+    /// The score `read` gives this search's rows.
+    fn row_scores(self, read: IndexRead, index: &HnswIndex) -> IndexRowScores {
+        match self {
+            Self::PostFilter => read.row_scores(index, false),
+            Self::BitmapScan(_) => read.scan_row_scores(index),
+            Self::BitmapHnsw(_) => read.row_scores(index, true),
+        }
+    }
+
+    /// What `EXPLAIN ANALYZE` reports of it.
+    fn strategy(self) -> FilterStrategy {
+        match self {
+            Self::PostFilter => FilterStrategy::PostFilter,
+            Self::BitmapScan(_) => FilterStrategy::PreFilterExact,
+            Self::BitmapHnsw(_) => FilterStrategy::PreFilter,
+        }
+    }
+}
+
+/// How many rows its filter matches a filtered search asks for: the page's
+/// `limit` rows times the planner's `over_fetch` for the filter.
+///
+/// Not a [`crate::fusion::candidate_depth`]: the search asks the index for
+/// these rows divided by the filter's selectivity
+/// ([`compute_oversampled_k`]), so a floor of 100 rows here would be
+/// multiplied twice, and a ten-row page under an ordinary equality filter
+/// would read the oversampling's whole cap. Every row carries its own
+/// vector's score, and a read short of its page asks for more
+/// (`collection/search/live.rs`), so the depth sets the first ask alone.
+fn filtered_search_depth(limit: usize, over_fetch: usize) -> usize {
+    limit.saturating_mul(over_fetch).min(MAX_ASK)
 }
 
 impl Collection {
     /// Searches with metadata filtering AND quality options from a WITH clause.
     ///
-    /// The `k` nearest live rows the filter matches, among as many live
-    /// candidates as the chosen index search calls for
-    /// (`collection/search/live.rs`). The filter re-matches every candidate
-    /// even on the bitmap paths: the prefilter bitmap can be a SUPERSET of
-    /// the true matches (non-indexed conditions, mirror false positives),
-    /// and the post-filter path merges every pending point unfiltered (see
-    /// `pending.rs`) — skipping it would return false positives.
+    /// The `k` nearest live rows the filter matches, or every one of them
+    /// when fewer than `k` do ([`Self::search_projected_with_filter`]).
     ///
     /// # Errors
     ///
@@ -87,75 +125,127 @@ impl Collection {
         filter: &crate::filter::Filter,
         opts: &crate::collection::search::query::QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
-        self.search_projected_with_filter(query, k, filter, opts, SearchBitmap::Lookup)
+        self.search_projected_with_filter(query, k, 1, filter, opts, SearchBitmap::Lookup)
     }
 
+    /// The one filtered vector search: the `k` nearest live rows `filter`
+    /// matches, or every one of them when fewer than `k` do.
+    ///
+    /// Rows an index names, few enough by the planner's exact-scan rule
+    /// ([`Self::bitmap_strategy`]), are all scored exactly, with no graph
+    /// walk: the read is one ranking whatever its `k`. Any other filter
+    /// walks the graph — within its bitmap when it has one — asked first for
+    /// as many candidates as the filter's selectivity calls for `k` times
+    /// the planner's `over_fetch`, then for more until the page is full or
+    /// every reachable vector read (`collection/search/live.rs`). An explicit
+    /// `ef_search` sets the walk's quality, never how many rows come back.
+    ///
+    /// The filter re-matches every candidate even on the bitmap paths: the
+    /// prefilter bitmap can be a SUPERSET of the true matches (non-indexed
+    /// conditions, mirror false positives), and the post-filter path merges
+    /// every pending point unfiltered (see `pending.rs`) — skipping it would
+    /// return false positives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the query vector dimension doesn't match the
+    /// collection, or the options ask for a `Perfect` search the collection
+    /// is too large for.
     pub(super) fn search_projected_with_filter<T: LiveHit>(
         &self,
         query: &[f32],
         k: usize,
+        over_fetch: usize,
         filter: &crate::filter::Filter,
         opts: &crate::collection::search::query::QuerySearchOptions,
         prepared: SearchBitmap<'_>,
     ) -> Result<Vec<T>> {
-        if !opts.has_quality_overrides() {
-            return self.search_with_filter_impl(query, k, filter, Some(opts), prepared);
-        }
-
-        let config = self.storage.config.read();
-        config.query_vector_target().check_len(query.len())?;
-        let metric = config.metric;
-        drop(config);
-
-        // Parity item E: `index_read` gates Perfect-mode over-cap before any
-        // index dispatch, so a filtered `WITH (mode='perfect')` query cannot
-        // request a brute-force vector scan over the cap, as on the
-        // unfiltered path. The exact fallback a filtered read takes when its
-        // index answers leave it short (`live_exact.rs`) is no requested
-        // brute force but the filter's own evaluation: it scores only the
-        // rows the filter passes, so the cap does not refuse it.
-        let read = self.index_read(opts)?;
-
         let bitmap = prepared.resolve(self, filter);
-        let Some(search) = self.recorded_filtered_search(bitmap.as_deref(), opts) else {
-            return Ok(Vec::new());
-        };
-        let budget = match search {
-            FilteredIndexSearch::BitmapScan(_) => k,
-            _ => compute_oversampled_k(k, filter, Some(&self.get_stats())),
-        };
-        self.nearest_live_where(
-            &search.restrict(
-                Nearest::judging(query, metric, k, budget)
-                    .recording(opts.executed_strategy_probe.as_deref()),
-            ),
-            |id, payload| filter.matches_point(id, payload),
-            |n| self.run_filtered_index_search(search, query, n, read, metric),
-        )
+        let search = self.filtered_index_search(bitmap.as_deref(), opts);
+        let first_ask = self.first_ask(search, k, over_fetch, filter, opts);
+        self.nearest_by_filtered_search(search, query, k, first_ask, opts, &|id, payload| {
+            filter.matches_point(id, payload)
+        })
     }
 
-    /// The index search a filtered read runs over `bitmap` (none: the
-    /// post-filter), its strategy recorded into `opts` for `EXPLAIN
-    /// ANALYZE`; `None` when an empty bitmap answers the read exactly —
-    /// nothing matches.
-    fn recorded_filtered_search<'b>(
+    /// The `k` nearest live rows `accept` takes, or every one of them when
+    /// it takes fewer than `k`: [`Self::search_projected_with_filter`] for a
+    /// condition no payload filter holds whole. `bound`, a payload filter
+    /// every row it takes passes, restricts the search to the rows its
+    /// secondary indexes name; the index is asked for `first_ask` candidates
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_projected_with_filter`].
+    pub(super) fn search_accepting(
         &self,
-        bitmap: Option<&'b roaring::RoaringBitmap>,
+        query: &[f32],
+        k: usize,
+        first_ask: usize,
+        bound: Option<&crate::filter::Filter>,
         opts: &crate::collection::search::query::QuerySearchOptions,
-    ) -> Option<FilteredIndexSearch<'b>> {
-        let (strategy, search) = match bitmap {
-            Some(bitmap) if bitmap.is_empty() => (FilterStrategy::PreFilterExact, None),
-            Some(bitmap) => {
-                let (strategy, search) = self.bitmap_search(bitmap);
-                (strategy, Some(search))
-            }
-            None => (
-                FilterStrategy::PostFilter,
-                Some(FilteredIndexSearch::PostFilter),
-            ),
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Result<Vec<SearchResult>> {
+        let bitmap = bound.and_then(|filter| self.build_prefilter_bitmap(filter));
+        let search = self.filtered_index_search(bitmap.as_ref(), opts);
+        self.nearest_by_filtered_search(search, query, k, first_ask, opts, accept)
+    }
+
+    /// The `k` nearest live rows `accept` takes of those `search` finds, the
+    /// index asked for `first_ask` candidates first.
+    fn nearest_by_filtered_search<T: LiveHit>(
+        &self,
+        search: FilteredIndexSearch<'_>,
+        query: &[f32],
+        k: usize,
+        first_ask: usize,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Result<Vec<T>> {
+        let metric = self.validate_query_and_read_metric(query)?;
+        // Parity item E: `index_read` gates a `perfect` search over its cap
+        // before any index dispatch, on the unfiltered entry points and here
+        // alike. The exact scan a filtered read may run (`live_exact.rs`) is
+        // no requested brute force but the filter's own evaluation: it scores
+        // only the rows the filter passes, so the cap does not refuse it.
+        let read = if opts.has_quality_overrides() {
+            self.index_read(opts)?
+        } else {
+            self.planned_index_read(opts)
         };
-        opts.record_executed_strategy(strategy);
-        search
+        opts.record_executed_strategy(search.strategy());
+        let want = Nearest::judging(query, metric, k, first_ask)
+            .recording(opts.executed_strategy_probe.as_deref())
+            .scored_by(search.row_scores(read, &self.storage.index));
+        self.nearest_live_where(&search.restrict(want), accept, |n| {
+            self.run_filtered_index_search(search, query, n, read, metric, opts)
+        })
+    }
+
+    /// How many candidates a filtered search first asks the index for, to
+    /// find the page's `k` rows times the planner's `over_fetch`: the
+    /// filter's oversampling. A set scanned whole asks for none. A search
+    /// without quality options reads no statistics, which may cost a full
+    /// `analyze()` on a cold cache, and estimates by the filter's structure
+    /// alone.
+    fn first_ask(
+        &self,
+        search: FilteredIndexSearch<'_>,
+        k: usize,
+        over_fetch: usize,
+        filter: &crate::filter::Filter,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+    ) -> usize {
+        if matches!(search, FilteredIndexSearch::BitmapScan(_)) {
+            return k;
+        }
+        let stats = opts.has_quality_overrides().then(|| self.get_stats());
+        compute_oversampled_k(
+            filtered_search_depth(k, over_fetch),
+            filter,
+            stats.as_deref(),
+        )
     }
 
     /// [`Self::search_with_filter_and_opts`] for callers that carry a bare
@@ -192,79 +282,66 @@ impl Collection {
         &self,
         bitmap: &roaring::RoaringBitmap,
         opts: &crate::collection::search::query::QuerySearchOptions,
-    ) -> crate::index::hnsw::index::IndexRowScores {
-        let read = self.planned_index_read(opts);
-        let search = if opts.has_quality_overrides() {
-            self.bitmap_search(bitmap).1
-        } else {
-            FilteredIndexSearch::BitmapHnsw(bitmap)
-        };
-        match search {
-            FilteredIndexSearch::BitmapScan(_) => crate::index::hnsw::index::IndexRowScores::Bitmap,
-            FilteredIndexSearch::BitmapHnsw(_) => read.row_scores(&self.storage.index, true),
-            FilteredIndexSearch::PostFilter => read.row_scores(&self.storage.index, false),
-        }
+    ) -> IndexRowScores {
+        self.filtered_index_search(Some(bitmap), opts)
+            .row_scores(self.planned_index_read(opts), &self.storage.index)
     }
 
-    /// Chooses the strategy and index search for a non-empty prefilter bitmap.
-    /// The dispatch site records the strategy when it runs that search.
-    fn bitmap_search<'b>(
+    /// The index search a filtered query runs given its prefilter bitmap, by
+    /// the planner's rule on the bitmap's measured selectivity
+    /// ([`Self::bitmap_strategy`]). A bitmap too unselective to restrict by
+    /// is skipped only under quality options: the default search walks it.
+    fn filtered_index_search<'b>(
         &self,
-        bitmap: &'b roaring::RoaringBitmap,
-    ) -> (FilterStrategy, FilteredIndexSearch<'b>) {
-        let selectivity =
-            super::vector::estimate_real_selectivity(bitmap, self.storage.index.len());
-        let strategy = decide_filter_strategy(selectivity, FilterDecisionMode::Exact, None);
-        let search = match strategy {
-            FilterStrategy::PostFilter => FilteredIndexSearch::PostFilter,
+        bitmap: Option<&'b roaring::RoaringBitmap>,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+    ) -> FilteredIndexSearch<'b> {
+        let Some(bitmap) = bitmap else {
+            return FilteredIndexSearch::PostFilter;
+        };
+        match self.bitmap_strategy(bitmap) {
             FilterStrategy::PreFilterExact | FilterStrategy::FilterFirstExact => {
                 FilteredIndexSearch::BitmapScan(bitmap)
+            }
+            FilterStrategy::PostFilter if opts.has_quality_overrides() => {
+                FilteredIndexSearch::PostFilter
             }
             // Exact mode never emits `None`; if it ever did, the bitmap
             // path below is the shape that ran. Spelled out (no wildcard)
             // so a future `FilterStrategy` variant fails compilation here
             // and forces an explicit dispatch choice.
-            FilterStrategy::PreFilter | FilterStrategy::None => {
+            FilterStrategy::PostFilter | FilterStrategy::PreFilter | FilterStrategy::None => {
                 FilteredIndexSearch::BitmapHnsw(bitmap)
             }
-        };
-        (strategy, search)
+        }
     }
 
-    /// Asks the index for its `n` nearest candidates by `search`, the
-    /// pending points merged under the matching restriction.
+    /// Asks the index for its `n` nearest candidates by `search`, as `read`
+    /// asks it, the pending points merged under the matching restriction.
+    /// Without quality options an unrestricted search is the default one
+    /// ([`Self::search_ids_with_adc_if_pq`]).
     fn run_filtered_index_search(
         &self,
         search: FilteredIndexSearch<'_>,
         query: &[f32],
         n: usize,
-        read: super::index_read::IndexRead,
+        read: IndexRead,
         metric: crate::DistanceMetric,
-    ) -> Result<Vec<ScoredResult>> {
-        let index = &self.storage.index;
-        match search {
-            FilteredIndexSearch::PostFilter => self.search_merging_pending(
-                query,
-                n,
-                metric,
-                PendingRestriction::post_filtered(),
-                |m| read.nearest(index, query, m, None),
-            ),
-            FilteredIndexSearch::BitmapScan(bitmap) => self.search_merging_pending(
-                query,
-                n,
-                metric,
-                PendingRestriction::within(bitmap).and_post_filtered(),
-                |m| index.full_scan_with_bitmap(query, m, bitmap),
-            ),
-            FilteredIndexSearch::BitmapHnsw(bitmap) => self.search_merging_pending(
-                query,
-                n,
-                metric,
-                PendingRestriction::within(bitmap).and_post_filtered(),
-                |m| read.nearest(index, query, m, Some(bitmap)),
-            ),
+        opts: &crate::collection::search::query::QuerySearchOptions,
+    ) -> Result<Merged> {
+        let bitmap = search.members();
+        let restriction = match bitmap {
+            Some(bitmap) => PendingRestriction::within(bitmap).and_post_filtered(),
+            None => PendingRestriction::post_filtered(),
+        };
+        if bitmap.is_none() && !opts.has_quality_overrides() {
+            let quality = self.runtime_search_quality();
+            let source = opts.vector_score_source;
+            return self.search_ids_with_adc_if_pq(query, n, quality, restriction, source);
         }
+        self.search_merging_pending(query, n, metric, restriction, |m| {
+            read.nearest(&self.storage.index, query, m, bitmap)
+        })
     }
 }
 

@@ -299,8 +299,8 @@ pub(super) fn deserialize_tracked_points(
     Ok(())
 }
 
-/// Validates the query embedding, searches the collection, and filters out
-/// expired results.
+/// Asks the read gate, validates the query embedding, searches the
+/// collection, and filters out expired results.
 ///
 /// This is the common search preamble shared by `SemanticMemory::query`,
 /// `EpisodicMemory::recall_similar`, and `ProceduralMemory::recall`. Each
@@ -315,14 +315,14 @@ pub(super) fn search_filtered(
     ttl: &super::ttl::MemoryTtl,
     kind: super::ttl::MemoryKind,
 ) -> Result<Vec<crate::SearchResult>, AgentMemoryError> {
-    validate_dimension(dimension, query_embedding.len())?;
     authorize_memory_read(
         db,
         collection_name,
         QueryOperationKind::VectorSearch,
         "memory similarity recalls",
     )?;
-    let collection = get_collection(db, collection_name)?;
+    validate_dimension(dimension, query_embedding.len())?;
+    let collection = super::result_ceiling::admitted(db, collection_name, k)?;
     search_live(&collection, query_embedding, k, ttl, kind, None)
 }
 

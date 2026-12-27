@@ -86,8 +86,9 @@ pub struct CreateCollectionRequest {
     pub hnsw_max_elements: Option<usize>,
     /// PQ rescore oversampling factor (default 4).
     ///
-    /// The search pipeline fetches `max(k * factor, k + 32)` candidates
-    /// from HNSW and rescores them with full-precision ADC. Only
+    /// The search fetches `factor` times the larger of `k` and 100
+    /// candidates from HNSW and ranks them on their full-precision
+    /// vectors. Only
     /// meaningful for quantised storage modes (SQ8, PQ). `Some(0)` is
     /// treated as "disabled".
     #[serde(default)]

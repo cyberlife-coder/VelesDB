@@ -64,6 +64,12 @@ pub enum Error {
     #[error("[VELES-010] Query error: {0}")]
     Query(String),
 
+    /// A statement the validator refuses (VELES-010): the same error as
+    /// [`Error::Query`], message and code, with the refusal's kind (`V0xx`)
+    /// and remedy kept.
+    #[error("[VELES-010] Query error: {0}")]
+    InvalidQuery(crate::velesql::ValidationError),
+
     /// IO error (VELES-011).
     #[error("[VELES-011] IO error: {0}")]
     Io(#[from] std::io::Error),
@@ -470,7 +476,7 @@ impl Error {
             Self::Index(_) => "VELES-007",
             Self::IndexCorrupted(_) => "VELES-008",
             Self::Config(_) => "VELES-009",
-            Self::Query(_) => "VELES-010",
+            Self::Query(_) | Self::InvalidQuery(_) => "VELES-010",
             Self::Io(_) => "VELES-011",
             Self::Serialization(_) => "VELES-012",
             Self::Internal(_) => "VELES-013",
@@ -550,6 +556,7 @@ impl Error {
             | Self::InvalidVector(_)
             | Self::Config(_)
             | Self::Query(_)
+            | Self::InvalidQuery(_)
             | Self::VectorNotAllowed(_)
             | Self::SearchNotSupported(_)
             | Self::VectorRequired(_)
@@ -594,11 +601,11 @@ impl From<crate::velesql::ParseError> for Error {
     }
 }
 
-/// Conversion from a semantic validation failure (`QueryValidator`): a query
+/// Conversion from a semantic validation failure (`QueryValidator`): an
 /// error whose message carries the validation code (`[V012] …`).
 impl From<crate::velesql::ValidationError> for Error {
     fn from(err: crate::velesql::ValidationError) -> Self {
-        Self::Query(err.to_string())
+        Self::InvalidQuery(err)
     }
 }
 
@@ -634,8 +641,9 @@ pub enum GuardRailKind {
     /// A query used more memory than `memory_limit_bytes`.
     Memory,
     /// A request would cross a configured capacity: `max_collections`,
-    /// `max_dimensions`, `max_vectors_per_collection`, `max_payload_size` or
-    /// `max_perfect_mode_vectors`.
+    /// `max_dimensions`, `max_vectors_per_collection`, `max_payload_size`,
+    /// `max_perfect_mode_vectors`, or `search.max_results` (the most rows one
+    /// request returns).
     Capacity,
     /// The client sent more queries per second than `rate_limit_qps`.
     RateLimit,

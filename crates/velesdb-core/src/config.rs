@@ -74,7 +74,7 @@ pub enum SearchMode {
     /// path cannot enforce that cap.
     ///
     /// This doc said the opposite until #2246 — that `SearchQuality::Perfect`
-    /// "stays on the graph" at `ef_search = 4096`. `try_search_special_quality`
+    /// "stays on the graph" at `ef_search = 4096`. `search_with_quality_needing`
     /// routes it to `search_brute_force`. #2239 corrected that claim in
     /// `params.rs` and missed this copy of it.
     Perfect,
@@ -131,12 +131,13 @@ impl SearchMode {
 /// `default_mode` when both are set.
 ///
 /// `max_results` is the deployment-wide ceiling on the rows a single
-/// caller-visible search or query hands back (#2591): every k-based search
-/// entry point clamps `k` to it, and every `VelesQL` query — `SELECT`, `MATCH`
-/// `RETURN`, compounds — truncates its final row set to it. The clamp sits at
-/// the outermost boundary (typed collection wrappers, `Database`), so engine
-/// internals — compound operands, MATCH candidate pools, union legs — keep
-/// their own fetch windows. A caller `k`/`LIMIT` below the ceiling still wins.
+/// caller-visible read hands back (#2591): a search whose `k` or `top_k`,
+/// or a read whose `LIMIT` — `SELECT`, `MATCH` `RETURN`, a compound, an
+/// aggregation, `SELECT EDGES` — asks for more is refused, as is a read
+/// that would return more rows; nothing is cut. The check sits at the
+/// outermost boundary (typed collection wrappers, `Database`), so engine
+/// internals — subqueries, compound operands, JOIN stages, MATCH candidate
+/// pools — keep their own fetch windows, and a write is never measured.
 ///
 /// `query_timeout_ms` seeds the guard-rail timeout at `Database` open
 /// (#2087) — `0` disables it, any positive value caps query execution.
@@ -150,14 +151,43 @@ pub struct SearchConfig {
     pub default_mode: SearchMode,
     /// Override `ef_search` (if set, overrides mode).
     pub ef_search: Option<usize>,
-    /// Maximum rows a single caller-visible search or query may return;
-    /// applied as a ceiling over `k`/`LIMIT` (#2591).
+    /// Most rows a single caller-visible read may return: a `k`, `top_k`
+    /// or `LIMIT` above it, or a read returning more rows, is refused
+    /// (#2591).
     pub max_results: usize,
     /// Query timeout in milliseconds.
     pub query_timeout_ms: u64,
 }
 
 impl SearchConfig {
+    /// The highest `max_results` a configuration accepts: no request returns
+    /// more rows than this, whatever the deployment sets.
+    pub const MAX_RESULTS_BOUND: usize = 10_000;
+
+    /// The page a caller of its own walk reads per request: `wanted` rows,
+    /// or `max_results` when that is lower, and at least one. A read asking
+    /// for more than `max_results` is refused, never cut (#2591), so a
+    /// walk that pages a collection — an export, a migration, a scroll
+    /// whose size was not given — asks for this instead.
+    #[must_use]
+    pub fn page_within_ceiling(&self, wanted: usize) -> usize {
+        wanted.min(self.max_results).max(1)
+    }
+
+    /// The page a scroll reads when its caller names no size: 100 rows, or
+    /// `max_results` when that is lower.
+    pub(crate) const DEFAULT_SCROLL_BATCH: usize = 100;
+
+    /// The page size of a scroll: the caller's `batch_size` when given — a
+    /// request, refused above `max_results` — else 100 rows, or
+    /// `max_results` when that is lower. A default is not a
+    /// request, so a scroll that names no size never asks for more than the
+    /// deployment returns.
+    #[must_use]
+    pub fn scroll_batch_size(&self, batch_size: Option<usize>) -> usize {
+        batch_size.unwrap_or_else(|| self.page_within_ceiling(Self::DEFAULT_SCROLL_BATCH))
+    }
+
     /// The [`SearchQuality`](crate::SearchQuality) an unqualified `search()`
     /// resolves to under this section.
     ///
@@ -687,3 +717,7 @@ impl VelesConfig {
 #[cfg(test)]
 #[path = "shared_toml_tests.rs"]
 mod shared_toml_tests;
+
+#[cfg(test)]
+#[path = "config_page_tests.rs"]
+mod page_tests;

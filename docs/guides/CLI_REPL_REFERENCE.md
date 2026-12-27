@@ -66,7 +66,7 @@ Two behaviours worth knowing up front:
 | `.count <name>` | | Show record/edge/item count |
 | `.sample <name> [n]` | | Show first N records (default: 5). Works for Vector, Graph, and Metadata collections. |
 | `.browse <name> [page]` | | Paginated record browsing (10 per page). Works for Vector, Graph, and Metadata collections. |
-| `.scroll <name> [batch_size] [cursor]` | | Cursor-based pagination; prints the next cursor after the rows |
+| `.scroll <name> [batch_size] [cursor]` | | Cursor-based pagination (20 rows, or `search.max_results` when that is lower); prints the next cursor after the rows |
 | `.nodes <name> [page]` | | Paginated node browsing for Graph collections (20 per page, includes payload) |
 
 ## Data operations
@@ -389,7 +389,7 @@ Session settings control REPL search behaviour. Set with `\set`, view with
 | `ef_search` | 16–4096 (or `auto` from mode) | auto | HNSW graph exploration factor |
 | `timeout_ms` | >= 100 | unset: the collection's own limit | Time budget in milliseconds, added as `WITH (timeout_ms = ...)` to every `SELECT` that returns rows (or aggregates over a `JOIN`) and names none, each operand of a `UNION` / `INTERSECT` / `EXCEPT` included; an aggregation over one collection runs without a time budget and gets none. It can shorten the collection's limit, never extend it. Also accepts the alias `timeout`. |
 | `rerank` | `true`/`false`, `on`/`off`, `1`/`0`, `yes`/`no` | unset: the engine decides | Forces reranking on or off, added as `WITH (rerank = ...)` to every `SELECT` that reads it and names none: one that returns rows from a `NEAR` (a hybrid with a text `MATCH` and a graph-anchored `NEAR` included) or from a `similarity(vector, $v) > t` the index bounds. A `SPARSE_NEAR`, a `NEAR_FUSED`, a `similarity()` the exact scan runs and an aggregation read none and get none; the same holds for `mode` and `ef_search`. A statement whose search runs `perfect` — `mode = 'perfect'`, its own or the session's, with no `ef_search`, which wins over the mode — reads no `rerank` (an exhaustive exact scan has nothing to rerank, `V022`), so the session adds none to it; and a session `\set mode perfect` is not added to a statement that writes its own `rerank`, which then runs at the configured quality. A statement that writes `mode = 'perfect'` beside its own `ef_search` walks the graph at that ef: it reads the session's `rerank`, and the REPL adds it |
-| `max_results` | 1–10000 | 100 | Maximum results per query |
+| `max_results` | 1–10000, at most the database's `search.max_results` | 100 | The `LIMIT` the REPL gives a read written without one (a SELECT, a compound, a MATCH `RETURN`, `SELECT EDGES`), at most `search.max_results`; the result says `LIMIT N added`. A ranked or reordered page whose `OFFSET` leaves fewer rows above row 100,000 gets those rows, so the default never makes the database refuse a statement it accepts. A `LIMIT` you write is never changed, and a statement that reads no rows (DDL, DML, SHOW, DESCRIBE) or a scalar aggregate gets none; `EXPLAIN` shows the statement with the `LIMIT` it would get. `\set max_results` above `search.max_results` is refused |
 | `collection` | collection name | (none) | Active collection, shown by `\show` and cleared by `\reset collection`; it is chosen with `\use`, not `\set` |
 
 ```

@@ -445,7 +445,7 @@ WITH (ef_search = 512, timeout_ms = 5000, rerank = true);
 | `mode` | string | `fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>` (min ≤ max; each ef in 16–4096) |
 | `ef_search` | integer | HNSW ef_search (16–4096) |
 | `timeout_ms` | integer | Time budget in milliseconds; shortens the collection's limit, never extends it |
-| `rerank` | boolean | Force reranking after quantized search on or off |
+| `rerank` | boolean | Which score a `NEAR` row carries: its stored vector's (unset or `true`, `true` from a wider candidate pool) or the graph's own (`false`); see the `WITH` table of the [VelesQL specification](../VELESQL_SPEC.md) |
 | `max_groups` | integer | Group budget of a `GROUP BY` (1 to 1,000,000) |
 
 An option is accepted on the statements that read it and refused elsewhere

@@ -776,7 +776,7 @@ fn test_scroll_request_deserialize() {
     let req: ScrollRequest = serde_json::from_str(json).unwrap();
     assert_eq!(req.collection, "docs");
     assert!(req.cursor.is_none());
-    assert_eq!(req.batch_size, 100); // default
+    assert_eq!(req.batch_size, None);
     assert!(req.filter.is_none());
 }
 
@@ -786,7 +786,7 @@ fn test_scroll_request_with_cursor() {
     let json = r#"{"collection": "docs", "cursor": 42, "batchSize": 50}"#;
     let req: ScrollRequest = serde_json::from_str(json).unwrap();
     assert_eq!(req.cursor, Some(42));
-    assert_eq!(req.batch_size, 50);
+    assert_eq!(req.batch_size, Some(50));
 }
 
 #[test]

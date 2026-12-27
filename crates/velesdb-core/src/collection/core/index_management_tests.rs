@@ -1361,4 +1361,27 @@ mod tests {
             "the old value's bucket must be gone after the overwrite"
         );
     }
+
+    /// A key the index does not hold has no id; a field no index answers for
+    /// is not a field without the key.
+    #[test]
+    fn indexed_ids_tells_a_missing_key_from_a_missing_index() {
+        use crate::point::Point;
+        use serde_json::json;
+
+        let (collection, _temp) = create_test_collection();
+        let row = |id, year| Point::new(id, vec![0.1; 128], Some(json!({ "year": year })));
+        collection
+            .upsert(vec![row(1, 2000), row(2, 2020), row(3, 2020)])
+            .expect("upsert");
+        let keys = [2020, 1999].map(|year| {
+            crate::index::JsonValue::from_json(&json!(year)).expect("test: an indexable key")
+        });
+        assert_eq!(collection.indexed_ids("year", &keys), None);
+        collection.create_index("year").expect("create_index");
+        assert_eq!(collection.indexed_ids("year", &keys), Some(vec![2, 3]));
+        assert_eq!(collection.indexed_ids("year", &keys[1..]), Some(vec![]));
+        assert!(collection.drop_secondary_index("year"));
+        assert_eq!(collection.indexed_ids("year", &keys), None);
+    }
 }

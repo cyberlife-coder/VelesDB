@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
-use super::serde_id;
+use super::{scroll_fields, serde_id};
 
 // Re-export EXPLAIN-related types for backward compatibility.
 pub use super::responses_explain::*;
@@ -278,7 +278,7 @@ pub struct VelesqlErrorDetail {
     pub code: String,
     /// Human-readable error message.
     pub message: String,
-    /// Actionable hint for developers.
+    /// What to change in the request; empty when the message says it all.
     pub hint: String,
     /// Optional additional details.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,24 +327,6 @@ pub struct ListIndexesResponse {
 // Scroll Responses
 // ============================================================================
 
-/// `OpenAPI` schema for the scroll `cursor` input: an integer-or-string ID
-/// (precision-safe) that keeps the cursor-specific "resume after" semantics
-/// rather than the generic point-ID description.
-#[cfg(feature = "openapi")]
-fn scroll_cursor_schema() -> utoipa::openapi::schema::OneOfBuilder {
-    use utoipa::openapi::schema::{ObjectBuilder, Type};
-    // `cursor` is `Option<u64>`: the deserializer accepts an integer, a
-    // precision-safe string, or `null` (= start from the beginning). The
-    // `null` branch keeps the spec in step with that leniency.
-    serde_id::id_oneof()
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .description(Some(
-            "Resume after this point ID (exclusive). Omit or send null to \
-             start from the beginning. Accepts a JSON integer or a \
-             precision-safe string.",
-        ))
-}
-
 /// Request body for the scroll endpoint.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -354,19 +336,36 @@ pub struct ScrollRequest {
         default,
         deserialize_with = "serde_id::deserialize_option_id_from_string_or_number"
     )]
-    #[cfg_attr(feature = "openapi", schema(schema_with = scroll_cursor_schema))]
+    #[cfg_attr(feature = "openapi", schema(schema_with = scroll_fields::cursor_schema))]
     pub cursor: Option<u64>,
-    /// Maximum points per batch (1–10 000, default 100).
-    #[serde(default = "default_scroll_batch_size")]
+    /// Points per batch: at least 1, at most the database's
+    /// `search.max_results` (core refuses a larger page).
+    ///
+    /// `u32::MAX` stands for a body that names no size, not for a size (8.2.0
+    /// held 100 there): read the field through [`Self::page_size`], which
+    /// gives `None` then. The scroll pages 100 rows for it, or
+    /// `search.max_results` when that is lower.
+    #[serde(
+        default = "scroll_fields::omitted_batch_size",
+        deserialize_with = "scroll_fields::deserialize_batch_size"
+    )]
+    #[cfg_attr(feature = "openapi", schema(schema_with = scroll_fields::batch_size_schema))]
     pub batch_size: u32,
     /// Optional filter expression.
     #[serde(default)]
     pub filter: Option<serde_json::Value>,
 }
 
-/// Default batch size for scroll requests.
-fn default_scroll_batch_size() -> u32 {
-    100
+impl ScrollRequest {
+    /// The page this request asks for, or `None` when it names none
+    /// (`batch_size` omitted, held as `u32::MAX`): what
+    /// [`SearchConfig::scroll_batch_size`](crate::config::SearchConfig::scroll_batch_size)
+    /// takes, a default being no request.
+    #[must_use]
+    pub fn page_size(&self) -> Option<usize> {
+        (self.batch_size != scroll_fields::omitted_batch_size())
+            .then(|| usize::try_from(self.batch_size).unwrap_or(usize::MAX))
+    }
 }
 
 /// Response from the scroll endpoint.

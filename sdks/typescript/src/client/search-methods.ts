@@ -198,7 +198,11 @@ export function streamUpsertPoints(
   return backend.streamUpsertPoints(collection, docs);
 }
 
-/** Scroll through collection points with cursor-based pagination. */
+/**
+ * Scroll through collection points with cursor-based pagination. The page
+ * size is core's to bound: at least 1 and at most the server's
+ * `search.max_results`, refused there with its own error.
+ */
 export function scroll(
   backend: IVelesDBBackend,
   collection: string,
@@ -209,12 +213,6 @@ export function scroll(
   if (request?.cursor !== undefined) {
     parsePointId(request.cursor, 'Scroll cursor');
   }
-  if (request?.batchSize !== undefined) {
-    if (request.batchSize < 1 || request.batchSize > 10000) {
-      throw new ValidationError('batchSize must be between 1 and 10000');
-    }
-  }
-
   return backend.scroll(collection, request);
 }
 

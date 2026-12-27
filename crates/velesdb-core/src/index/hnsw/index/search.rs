@@ -2,7 +2,7 @@
 //!
 //! Brute-force and GPU search methods are in `brute_force.rs`.
 
-use super::HnswIndex;
+use super::{BitmapSearch, HnswIndex, IndexRowScores, NativeSearch};
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
@@ -44,13 +44,17 @@ impl HnswIndex {
         validate_dimension_match(self.dimension, data.len())
     }
 
-    /// Computes exact SIMD distance between query and vector based on metric.
-    ///
-    /// This helper eliminates code duplication across search methods.
+    /// The exact score of a stored `vector` against `query`, in the metric's
+    /// declared range: [`DistanceMetric::calculate`], the one metric-to-kernel
+    /// table, which a `similarity()` scores with too. The one scorer of a
+    /// stored vector on the host — every rescoring, every exhaustive scan and
+    /// [`Self::score_as_stored`] call it, so a row carries the same bits
+    /// whichever of them read it (a Jaccard kernel can leave `[0, 1]` on
+    /// vectors with negative components).
     ///
     /// # Invariant
     ///
-    /// This method intentionally uses metric-specific `simd_native` functions
+    /// This method intentionally uses the metric's exact kernels
     /// (e.g. `euclidean_native` which includes sqrt) rather than the HNSW inner
     /// engine's `compute_distance()` (which returns squared L2 for Euclidean
     /// via `CachedSimdDistance`). This ensures reranking scores in
@@ -63,13 +67,7 @@ impl HnswIndex {
     pub(crate) fn compute_distance(&self, query: &[f32], vector: &[f32]) -> f32 {
         #[cfg(feature = "internal-bench")]
         crate::index::hnsw::eval_count::record_eval();
-        match self.metric {
-            DistanceMetric::Cosine => crate::simd_native::cosine_similarity_native(query, vector),
-            DistanceMetric::Euclidean => crate::simd_native::euclidean_native(query, vector),
-            DistanceMetric::DotProduct => crate::simd_native::dot_product_native(query, vector),
-            DistanceMetric::Hamming => crate::simd_native::hamming_distance_native(query, vector),
-            DistanceMetric::Jaccard => crate::simd_native::jaccard_similarity_native(query, vector),
-        }
+        self.metric.calculate(query, vector)
     }
 
     /// Performs HNSW-only search (no reranking).
@@ -185,50 +183,23 @@ impl HnswIndex {
         Ok(self.search_hnsw_only(query, k, ef_search))
     }
 
-    /// Performs HNSW search with a pre-filter bitmap.
-    ///
-    /// Over-fetches candidates from the HNSW graph (using `ef_search` as the
-    /// candidate pool size), then retains only results whose external ID is
-    /// present in `allowed_ids`. This avoids the expensive payload-level
-    /// post-filter for points that cannot match.
-    ///
-    /// Graph connectivity is preserved: the HNSW traversal explores all
-    /// nodes for navigation, but only bitmap-matching nodes appear in the
-    /// output. This maintains recall quality.
-    pub(crate) fn search_hnsw_only_filtered(
-        &self,
-        query: &[f32],
-        candidates_k: usize,
-        ef_search: usize,
-        allowed_ids: &roaring::RoaringBitmap,
-    ) -> Vec<ScoredResult> {
-        let inner = self.inner.read();
-        // GPU-aware entry point (falls back to CPU for < 500K vectors, RaBitQ,
-        // or GPU errors). See `search_hnsw_only` for rationale.
-        let neighbours = inner.search_auto(query, candidates_k, ef_search);
-
-        let mut results: Vec<ScoredResult> = Vec::new();
-        for &(node_id, raw_dist) in &neighbours {
-            if let Some(id) = self.mappings.get_id(node_id) {
-                // Bitmap uses u32 keys. IDs in the bitmap must match.
-                // IDs > u32::MAX cannot be represented in the bitmap, so they
-                // are passed through unconditionally to the post-filter.
-                let in_bitmap = u32::try_from(id).is_ok_and(|id32| allowed_ids.contains(id32));
-                let exceeds_bitmap_range = u32::try_from(id).is_err();
-                if in_bitmap || exceeds_bitmap_range {
-                    let score = inner.transform_score(raw_dist);
-                    results.push(ScoredResult::new(id, score));
-                }
-            }
-        }
-        drop(inner);
-        results
-    }
-
     /// Quality-aware HNSW search with bitmap pre-filter.
     ///
-    /// Adapts `ef_search` based on `SearchQuality`, then filters results
-    /// keeping only IDs present in the bitmap or exceeding `u32::MAX`.
+    /// Adapts `ef_search` based on `SearchQuality`, then keeps the results
+    /// whose id the bitmap holds or exceeds `u32::MAX`. `Perfect`, and an
+    /// index small enough to be scanned, score every row of the bitmap.
+    ///
+    /// Each row returned carries the score of the vector the index stores
+    /// for it, clamped to the metric's range, as the exact scan of a bitmap
+    /// scores it: the walk finds the candidates, their stored vectors score
+    /// them. An index built without exact distances
+    /// ([`Self::new_fast_insert`]) returns the graph's score.
+    ///
+    /// Under Cosine and Jaccard the graph can tie rows their stored vectors
+    /// tell apart. When the walk's cut falls inside such a tie it runs
+    /// again, twice as deep, at most twice; the page then holds the best
+    /// rows by stored score among those read — every row of the tie when
+    /// the walk reached its end, an approximation otherwise.
     ///
     /// Over-fetches candidates (4× `k`) from the HNSW graph to compensate
     /// for bitmap filtering. If the initial search yields fewer than `k`
@@ -245,137 +216,79 @@ impl HnswIndex {
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> crate::error::Result<Vec<ScoredResult>> {
-        self.validate_dimension(query)?;
-
-        // Special-quality modes must not be flattened into a single ef pass
-        // (#2268): Perfect and small collections get the filtered exact scan,
-        // Adaptive and AutoTune get the two-phase escalation — filtered, so
-        // an escalated phase still respects `allowed_ids`.
-        if self.bitmap_row_scores(quality) == super::IndexRowScores::Bitmap {
-            return self.full_scan_with_bitmap(query, k, allowed_ids);
-        }
-        let (ef_search, max_ef) = self.bitmap_ef_range(quality, k);
-        // Over-fetch to compensate for bitmap filtering
-        let candidates_k = k.saturating_mul(4).max(ef_search);
-
-        let mut results =
-            self.search_hnsw_only_filtered(query, candidates_k, ef_search, allowed_ids);
-
-        // Adaptive/AutoTune phase 2: a scattered spread marks the query as
-        // hard, so ef widens the same way the unfiltered path escalates —
-        // filtered, because the bitmap contract must survive escalation.
-        if let Some(ef) = self.escalated_bitmap_ef(ef_search, max_ef, &results) {
-            let escalated_k = candidates_k.saturating_mul(2).min(10_000);
-            results = self.search_hnsw_only_filtered(query, escalated_k, ef, allowed_ids);
-        }
-
-        // Adaptive retry: if too few results survived the bitmap filter,
-        // double the candidate pool AND the ef budget, then retry once.
-        // `ef_search` bounds the graph's result heap, so it is the knob that
-        // actually deepens exploration: `candidates_k` beyond `ef` only
-        // raises a truncation limit the heap never reaches. (A retry at the
-        // same ef re-runs the identical traversal and returns the same
-        // candidate set — the pre-fix behavior, which made this retry pure
-        // cost.)
-        if results.len() < k && candidates_k < 10_000 {
-            let retry_k = (candidates_k.saturating_mul(2)).min(10_000);
-            let retry_ef = (ef_search.saturating_mul(2)).min(10_000);
-            let retry_results =
-                self.search_hnsw_only_filtered(query, retry_k, retry_ef, allowed_ids);
-            // Merge retry results, deduplicating by ID
-            let existing_ids: rustc_hash::FxHashSet<u64> = results.iter().map(|r| r.id).collect();
-            for r in retry_results {
-                if !existing_ids.contains(&r.id) {
-                    results.push(r);
-                }
-            }
-        }
-
-        self.metric.top_k_scored_results(&mut results, k);
-        Ok(results)
+        self.search_bitmap(query, k, quality, allowed_ids, BitmapSearch::Walk)
     }
 
-    fn bitmap_ef_range(&self, quality: SearchQuality, k: usize) -> (usize, usize) {
-        match quality {
-            SearchQuality::Adaptive { min_ef, max_ef } => (min_ef.max(k), max_ef),
-            SearchQuality::AutoTune => {
-                crate::index::hnsw::auto_ef::auto_ef_range(self.len(), self.dimension, k)
-            }
-            _ => {
-                let ef = quality.ef_search_for_scale(k, self.len());
-                (ef, ef)
-            }
-        }
-    }
-
-    fn escalated_bitmap_ef(
+    /// The unrestricted search a `rerank` option asks for, at `quality`:
+    /// the default search without one, the graph's scores under
+    /// `Some(false)` — the walk alone, at the `ef_search` the quality gives
+    /// `k` — and the stored vectors' scores of a wider candidate pool under
+    /// `Some(true)`. A search that reads every row (`Perfect`, an index
+    /// small enough to scan) reads every row under either option: the
+    /// option chooses the score the rows carry, never the depth.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::DimensionMismatch`] if the query dimension does not
+    /// match the index dimension.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn search_as(
         &self,
-        current: usize,
-        maximum: usize,
-        results: &[ScoredResult],
-    ) -> Option<usize> {
-        let next = current.saturating_mul(2).min(maximum);
-        let [first, .., last] = results else {
-            return None;
-        };
-        (next > current && should_escalate(self.metric, first.score, last.score)).then_some(next)
+        query: &[f32],
+        k: usize,
+        quality: SearchQuality,
+        rerank: Option<bool>,
+    ) -> crate::error::Result<Vec<ScoredResult>> {
+        match rerank {
+            None => self.search_with_quality(query, k, quality),
+            Some(true) => {
+                let pool = crate::fusion::candidate_depth(k, crate::fusion::RERANK_OVERSAMPLING);
+                self.search_with_rerank_quality(query, k, pool, quality)
+            }
+            Some(false) => {
+                self.validate_dimension(query)?;
+                if self.scans_every_row(quality) {
+                    return Ok(self.graph_scored_scan(query, k));
+                }
+                // Issue #699 follow-up: the scaled ef of the quality, so "no
+                // rerank" suppresses the rescoring and not the walk's budget.
+                let ef_search = quality.ef_search_for_scale(k, self.len()).max(k);
+                Ok(self.search_hnsw_only(query, k, ef_search))
+            }
+        }
     }
 
-    /// Determines whether two-stage reranking should be used.
+    /// The candidate pool of a default search's oversampled rescoring: the
+    /// walk reads `pool` candidates, their stored vectors score them and
+    /// the best `k` are kept. `None` once the index is too small for a pool
+    /// wider than `k` to find anything the `k` nearest would not, under a
+    /// quality that widens its own walk (`Adaptive`, `AutoTune`), under
+    /// `Perfect`, and with exact-distance features off: such a search
+    /// rescores the `k` rows it read ([`Self::search_rescored`]).
     ///
-    /// Returns `Some(rerank_k)` if reranking is beneficial, `None` otherwise.
-    ///
-    /// # Fast mode behavior
-    ///
-    /// `SearchQuality::Fast` enables reranking with `min_rerank_k = k` (no
-    /// oversampling). This performs rank correction — re-scoring the top-k
-    /// HNSW candidates with exact SIMD distances — without the latency
-    /// penalty of a larger candidate pool. The result is better rank ordering
-    /// at negligible cost, since the HNSW search itself already fetched these
-    /// candidates.
-    ///
-    /// Higher quality modes (`Balanced`, `Accurate`) use progressively larger
-    /// oversampling factors (3 and 4 times `k`) to pull in candidates that HNSW's greedy
-    /// search might miss, at the cost of additional distance computations.
-    pub(super) fn should_two_stage_rerank(
+    /// `Fast` oversamples to half its `ef_search`, `Balanced` to three
+    /// times `k`, `Accurate` and `Custom` to four, each at least half the
+    /// walk's `ef_search`, adapted to the rerank latency target.
+    pub(super) fn oversampled_pool(
         &self,
         quality: SearchQuality,
         k: usize,
         ef_search: usize,
     ) -> Option<usize> {
-        // Skip reranking for Adaptive or AutoTune quality (these handle
-        // their own exploration strategy) or with exact-distance features off.
-        if matches!(
-            quality,
-            SearchQuality::Adaptive { .. } | SearchQuality::AutoTune
-        ) || !self.enable_vector_storage
-        {
+        if !self.enable_vector_storage {
             return None;
         }
-
-        // Two-stage reranking: use a larger candidate pool for initial HNSW search,
-        // then rerank with exact SIMD distances for better precision.
-        // Fast mode uses k-only reranking (no oversampling, just re-score for
-        // rank correction). Balanced uses 3x for 0.995+ recall.
-        let min_rerank_k = match quality {
-            SearchQuality::Fast => k,
-            SearchQuality::Balanced => k * 3,
-            SearchQuality::Accurate | SearchQuality::Custom(_) => k * 4,
+        let factor = match quality {
+            SearchQuality::Fast => 1,
+            SearchQuality::Balanced => 3,
+            SearchQuality::Accurate | SearchQuality::Custom(_) => 4,
             SearchQuality::Perfect | SearchQuality::Adaptive { .. } | SearchQuality::AutoTune => {
                 return None;
             }
         };
-
-        let rerank_k = min_rerank_k.max(ef_search / 2);
-
-        // Only rerank if we have enough vectors and rerank_k > k
-        if rerank_k > k && self.len() > k * 2 {
-            // Latency-aware adaptation
-            let adapted = self.adapt_rerank_k_to_latency(rerank_k, k);
-            Some(adapted)
-        } else {
-            None
-        }
+        let pool = k.saturating_mul(factor).max(ef_search / 2);
+        (pool > k && self.len() > k.saturating_mul(2))
+            .then(|| self.adapt_rerank_k_to_latency(pool, k))
     }
 
     /// Adapts `rerank_k` based on observed latency vs target.
@@ -422,10 +335,14 @@ impl HnswIndex {
         }
     }
 
-    /// Searches with adaptive quality using two-stage reranking.
+    /// Searches at a quality profile.
     ///
-    /// Uses the specified `SearchQuality` to determine ef_search and
-    /// whether to apply two-stage SIMD reranking for improved precision.
+    /// The `SearchQuality` sets how the graph is walked. Each row returned
+    /// carries the score of the vector the index stores for it, at any `k`:
+    /// the walk finds the candidates, their stored vectors score them. An
+    /// index built without exact distances ([`Self::new_fast_insert`])
+    /// returns the graph's score, except under `Perfect`, which scans every
+    /// stored vector on every index.
     ///
     /// # Errors
     ///
@@ -446,6 +363,10 @@ impl HnswIndex {
     /// delete or an upsert left behind should make the walk run again only
     /// when they leave fewer than it keeps.
     ///
+    /// Which scorer gives the rows their score is
+    /// [`Self::row_scores`]'s to say, for this search as for every reader of
+    /// its rows.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::DimensionMismatch`] if the query dimension does not
@@ -458,60 +379,116 @@ impl HnswIndex {
         quality: SearchQuality,
     ) -> crate::error::Result<Vec<ScoredResult>> {
         self.validate_dimension(query)?;
-
-        // Delegate to specialised paths that don't need the full match cascade.
-        if let Some(result) = self.try_search_special_quality(query, fetch, needed, &quality)? {
-            return Ok(result);
+        match self.row_scores(NativeSearch::Automatic, quality, fetch) {
+            IndexRowScores::Rerank { device } => {
+                Ok(self.search_rescored(query, fetch, needed, quality, device))
+            }
+            IndexRowScores::Graph => {
+                Ok(self.graph_candidates(query, quality, fetch, fetch, needed))
+            }
+            // `Perfect` and an index small enough to scan.
+            IndexRowScores::Arena | IndexRowScores::Bitmap => Ok(self.scan_every_row(query, fetch)),
         }
-
-        let ef_search = quality.ef_search_for_scale(fetch, self.len());
-
-        // Two-stage mode: larger candidate pool + exact SIMD reranking.
-        if let Some(rerank_k) = self.should_two_stage_rerank(quality, fetch, ef_search) {
-            return self
-                .search_with_rerank_with_ef_needing(query, fetch, rerank_k, ef_search, needed);
-        }
-
-        Ok(self.search_hnsw_only_needing(query, fetch, needed, ef_search))
     }
 
-    /// Handles Perfect, small-collection brute-force, Adaptive, and AutoTune
-    /// quality modes. Returns `Ok(Some(results))` when handled, `Ok(None)` to
-    /// fall through to the standard HNSW path. `k` results are fetched, of
-    /// which the caller cannot do without `needed` (see
-    /// [`Self::search_with_quality_needing`]).
-    fn try_search_special_quality(
+    /// The candidates of a search that scores its rows itself — a
+    /// product-quantized collection scores a row on its code — and whether
+    /// the rows it does not score are still owed the score of their stored
+    /// vector.
+    ///
+    /// Where a default search would score on their stored vectors the very
+    /// rows its walk read, the rows come with the graph's score and the
+    /// stored score is owed to those the caller does not score itself: the
+    /// caller's score would otherwise replace one just computed. Where the
+    /// stored scores choose the rows — an oversampled pool, an exhaustive
+    /// scan — or the index returns the graph's score anyway, the rows come
+    /// as the default search returns them and nothing is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::DimensionMismatch`] if the query dimension does not
+    /// match the index dimension.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn search_candidates_needing(
         &self,
         query: &[f32],
-        k: usize,
+        fetch: usize,
         needed: usize,
-        quality: &SearchQuality,
-    ) -> crate::error::Result<Option<Vec<ScoredResult>>> {
-        if matches!(quality, SearchQuality::Perfect) {
-            return self.search_brute_force(query, k).map(Some);
+        quality: SearchQuality,
+    ) -> crate::error::Result<(Vec<ScoredResult>, bool)> {
+        self.validate_dimension(query)?;
+        if self.rescores_the_rows_it_read(quality, fetch) {
+            let rows = self.graph_candidates(query, quality, fetch, fetch, needed);
+            return Ok((rows, true));
         }
+        let rows = self.search_with_quality_needing(query, fetch, needed, quality)?;
+        Ok((rows, false))
+    }
 
-        if self.exact_small_index() {
-            return self.search_brute_force(query, k).map(Some);
+    /// Whether a default search for `fetch` rows scores on their stored
+    /// vectors the rows its walk read, with no oversampled pool to choose
+    /// them from.
+    #[cfg(feature = "persistence")]
+    fn rescores_the_rows_it_read(&self, quality: SearchQuality, fetch: usize) -> bool {
+        let ef_search = quality.ef_search_for_scale(fetch, self.len());
+        let rescored = matches!(
+            self.row_scores(NativeSearch::Automatic, quality, fetch),
+            IndexRowScores::Rerank { .. }
+        );
+        rescored && self.oversampled_pool(quality, fetch, ef_search).is_none()
+    }
+
+    /// The `fetch` nearest rows a graph walk at `quality` finds, each scored
+    /// on its stored vector: the best `fetch` of an oversampled pool while
+    /// the index is large enough for one ([`Self::oversampled_pool`]), the
+    /// `fetch` rows the walk read past that — read past a cut that splits a
+    /// tie of the graph ([`Self::rows_read_past_tied_cut`]).
+    ///
+    /// The rescoring runs on `device`, the one [`Self::row_scores`] gave
+    /// the search for that pool. Only an oversampled rescoring feeds the
+    /// rerank latency average: it is the one whose pool the average adapts.
+    pub(super) fn search_rescored(
+        &self,
+        query: &[f32],
+        fetch: usize,
+        needed: usize,
+        quality: SearchQuality,
+        device: bool,
+    ) -> Vec<ScoredResult> {
+        let ef_search = quality.ef_search_for_scale(fetch, self.len());
+        if let Some(pool) = self.oversampled_pool(quality, fetch, ef_search) {
+            let walked = self.graph_candidates(query, quality, fetch, pool, needed);
+            return self.rerank_sort_and_truncate(query, &walked, fetch, device);
         }
+        self.rows_read_past_tied_cut(query, fetch, needed, quality, device)
+    }
 
-        if let SearchQuality::Adaptive { min_ef, max_ef } = quality {
-            return Ok(Some(self.search_adaptive(
-                query,
-                k,
-                needed,
-                (*min_ef).max(k),
-                *max_ef,
-            )));
+    /// The `pool` nearest rows the graph walk of `quality` for `k` results
+    /// finds, graph-scored, best first: `Adaptive` and `AutoTune` by their
+    /// two-phase walk, every other quality at the `ef_search` it gives `k`
+    /// — a pool wider than `k` does not raise the walk's budget.
+    pub(super) fn graph_candidates(
+        &self,
+        query: &[f32],
+        quality: SearchQuality,
+        k: usize,
+        pool: usize,
+        needed: usize,
+    ) -> Vec<ScoredResult> {
+        match quality {
+            SearchQuality::Adaptive { min_ef, max_ef } => {
+                self.search_adaptive(query, pool, needed, min_ef.max(pool), max_ef)
+            }
+            SearchQuality::AutoTune => {
+                let (min_ef, max_ef) =
+                    crate::index::hnsw::auto_ef::auto_ef_range(self.len(), self.dimension, pool);
+                self.search_adaptive(query, pool, needed, min_ef, max_ef)
+            }
+            _ => {
+                let ef_search = quality.ef_search_for_scale(k, self.len());
+                self.search_hnsw_only_needing(query, pool, needed, ef_search)
+            }
         }
-
-        if matches!(quality, SearchQuality::AutoTune) {
-            let (min_ef, max_ef) =
-                crate::index::hnsw::auto_ef::auto_ef_range(self.len(), self.dimension, k);
-            return Ok(Some(self.search_adaptive(query, k, needed, min_ef, max_ef)));
-        }
-
-        Ok(None)
     }
 
     /// Two-phase adaptive search that starts with a low ef and escalates if needed.
@@ -645,7 +622,7 @@ const ESCALATION_SPREAD_THRESHOLD: f32 = 2.0;
 /// all. Restoring cosine's sign is what makes the baseline matter, and taking
 /// the floor from [`DistanceMetric::score_range`] keeps easy queries cheap
 /// while letting a genuinely heterogeneous neighbourhood escalate.
-fn should_escalate(metric: DistanceMetric, first: f32, last: f32) -> bool {
+pub(super) fn should_escalate(metric: DistanceMetric, first: f32, last: f32) -> bool {
     let diff = (first - last).abs();
     let baseline = match metric.score_range() {
         Some((low, _)) => first.min(last) - low,

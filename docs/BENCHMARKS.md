@@ -436,7 +436,7 @@ First reproducible run, **VelesDB v3.3.0** (M=16, ef_construction=200, L2), full
 | 256 | 0.9659 | 235.8 µs |
 | 512 | 0.9759 | 433.3 µs |
 
-**Production path** (`search_with_quality` — quality-aware ef scaling + exact-SIMD reranking in the fixed-ef modes (Fast, Balanced, Accurate, Custom); `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
+**Production path** (`search_with_quality` — quality-aware ef scaling; every mode scores the rows it returns on their stored vectors, and the fixed-ef modes (Fast, Balanced, Accurate, Custom) choose them from an oversampled candidate pool; `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
 
 | Mode | ef_search (at 1M) | Recall@10 |
 |------|-------------------|-----------|

@@ -432,7 +432,9 @@ impl SemanticMemory {
     /// # Errors
     ///
     /// Returns an error when embedding dimension is invalid, collection access fails,
-    /// or vector search fails.
+    /// or vector search fails, and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn query(
         &self,
         query_embedding: &[f32],
@@ -448,7 +450,9 @@ impl SemanticMemory {
     ///
     /// Returns an error when embedding dimension is invalid, collection access
     /// fails, or vector search fails (for example `Perfect` over a collection
-    /// larger than the exhaustive-scan guard).
+    /// larger than the exhaustive-scan guard), and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn query_with_quality(
         &self,
         query_embedding: &[f32],
@@ -469,7 +473,7 @@ impl SemanticMemory {
             "semantic memory queries",
         )?;
         memory_helpers::validate_dimension(self.dimension, query_embedding.len())?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, k)?;
         let results = memory_helpers::search_live(
             &collection,
             query_embedding,
@@ -500,7 +504,10 @@ impl SemanticMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when embedding dimension is invalid or collection access fails.
+    /// Returns an error when embedding dimension is invalid or collection access fails,
+    /// and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn query_filtered(
         &self,
         query_embedding: &[f32],
@@ -549,7 +556,7 @@ impl SemanticMemory {
             "semantic memory queries",
         )?;
         memory_helpers::validate_dimension(self.dimension, query_embedding.len())?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, k)?;
         let raw =
             memory_helpers::search_collection(&collection, query_embedding, fetch_k, quality)?;
 
@@ -578,7 +585,10 @@ impl SemanticMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when embedding dimension is invalid or collection access fails.
+    /// Returns an error when embedding dimension is invalid or collection access fails,
+    /// and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn query_excluding(
         &self,
         query_embedding: &[f32],
@@ -612,15 +622,15 @@ impl SemanticMemory {
         exclude: &Map<String, Value>,
         quality: Option<crate::SearchQuality>,
     ) -> Result<Vec<(u64, f32, String)>, AgentMemoryError> {
+        if exclude.is_empty() || k == 0 {
+            return self.query_at(query_embedding, k, quality);
+        }
         self.gate(
             crate::observer::QueryOperationKind::VectorSearch,
             "semantic memory queries",
         )?;
         memory_helpers::validate_dimension(self.dimension, query_embedding.len())?;
-        if exclude.is_empty() || k == 0 {
-            return self.query_at(query_embedding, k, quality);
-        }
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
+        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, k)?;
         let base = k.saturating_add(self.ttl.expired_count(MemoryKind::Semantic));
         let mut fetch_k = base.saturating_mul(2).max(k.saturating_add(8));
         loop {

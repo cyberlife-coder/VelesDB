@@ -144,3 +144,192 @@ fn a_node_a_delete_left_behind_does_not_take_the_only_place() {
         }
     }
 }
+
+/// A Jaccard index whose vectors carry negative components: on such rows the
+/// kernel's ratio of minima to maxima leaves `[0, 1]`.
+#[cfg(feature = "persistence")]
+fn jaccard_with_negative_weights() -> (super::HnswIndex, Vec<Vec<f32>>) {
+    use crate::index::VectorIndex;
+    let index = super::HnswIndex::new(4, DistanceMetric::Jaccard).expect("test: index");
+    let vectors: Vec<Vec<f32>> = (0u16..300)
+        .map(|id| {
+            let f = f32::from(id);
+            vec![-(f % 7.0) - 1.0, 2.0, (f * 0.37).sin(), 1.0]
+        })
+        .collect();
+    for (id, vector) in (0u64..).zip(&vectors) {
+        index.insert(id, vector);
+    }
+    (index, vectors)
+}
+
+/// A row's exact score has one owner: whatever path reads it — a short page,
+/// a page past half the index, an adaptive walk, the bitmap walk, the
+/// exhaustive scan — it is the score its stored vector gives it, inside the
+/// metric's declared range.
+#[cfg(feature = "persistence")]
+#[test]
+fn a_jaccard_row_scores_in_range_and_alike_on_every_path() {
+    use crate::SearchQuality;
+    let (index, vectors) = jaccard_with_negative_weights();
+    let query = [-1.0_f32, 2.0, 0.3, 1.0];
+    let (low, high) = DistanceMetric::Jaccard
+        .score_range()
+        .expect("test: bounded");
+    let raw = |v: &[f32]| crate::simd_native::jaccard_similarity_native(&query, v);
+    assert!(
+        vectors.iter().any(|v| !(low..=high).contains(&raw(v))),
+        "premise: the kernel leaves the range on some row"
+    );
+    let every: roaring::RoaringBitmap = (0u32..300).collect();
+    let adaptive = SearchQuality::Adaptive {
+        min_ef: 32,
+        max_ef: 512,
+    };
+    for k in [10_usize, 200] {
+        let reads = [
+            (
+                "balanced",
+                index.search_with_quality(&query, k, SearchQuality::Balanced),
+            ),
+            ("adaptive", index.search_with_quality(&query, k, adaptive)),
+            (
+                "perfect",
+                index.search_with_quality(&query, k, SearchQuality::Perfect),
+            ),
+            (
+                "bitmap",
+                index.search_with_quality_and_bitmap(&query, k, SearchQuality::Balanced, &every),
+            ),
+        ];
+        for (read, rows) in reads {
+            let rows = rows.expect("test: search");
+            assert!(!rows.is_empty(), "{read} k={k}");
+            let label = format!("{read} k={k}");
+            assert_scored_as_stored(&index, &vectors, &query, &rows, &label);
+        }
+    }
+}
+
+/// Every row of `rows` carries the score its stored vector gives it, inside
+/// the metric's declared range.
+#[cfg(feature = "persistence")]
+fn assert_scored_as_stored(
+    index: &super::HnswIndex,
+    vectors: &[Vec<f32>],
+    query: &[f32],
+    rows: &[crate::scored_result::ScoredResult],
+    label: &str,
+) {
+    let (low, high) = index.metric.score_range().expect("test: bounded");
+    for row in rows {
+        let stored = &vectors[usize::try_from(row.id).expect("test: id")];
+        assert!(
+            (low..=high).contains(&row.score),
+            "{label} row {}: {} out of range",
+            row.id,
+            row.score
+        );
+        assert_eq!(
+            row.score.to_bits(),
+            index.score_as_stored(query, stored).to_bits(),
+            "{label} row {}",
+            row.id
+        );
+    }
+}
+
+/// An index built without exact distances answers `Perfect` from every
+/// stored vector on every path: the search, the batch and the scan of an
+/// all-admitting bitmap return the same rows with the same score, the one
+/// the exact scan of the stored vectors gives them.
+#[test]
+fn perfect_scores_a_fast_insert_index_on_its_stored_vectors_on_every_path() {
+    use crate::index::hnsw::index::HnswIndex;
+    use crate::index::VectorIndex;
+    use crate::SearchQuality;
+    let spread = |id: u64| -> Vec<f32> {
+        (0..8_u64)
+            .map(|axis| {
+                let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+                f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
+            })
+            .collect()
+    };
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Jaccard] {
+        let index = HnswIndex::new_fast_insert(8, metric).expect("test: index");
+        for id in 0..300 {
+            index.insert(id, &spread(id));
+        }
+        let query = spread(1_000);
+        let every: roaring::RoaringBitmap = (0..300).collect();
+        let bits = |rows: Vec<crate::scored_result::ScoredResult>| -> Vec<(u64, u32)> {
+            rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+        };
+        let exact = bits(
+            index
+                .full_scan_with_bitmap(&query, 20, &every)
+                .expect("test: scan"),
+        );
+        let perfect = SearchQuality::Perfect;
+        let searched = index
+            .search_with_quality(&query, 20, perfect)
+            .expect("test: search");
+        assert_eq!(bits(searched), exact, "{metric:?} search");
+        let batch = index
+            .search_batch_parallel(&[&query], 20, perfect)
+            .expect("test: batch");
+        assert_eq!(bits(batch[0].clone()), exact, "{metric:?} batch");
+        let filtered = index
+            .search_with_quality_and_bitmap(&query, 20, perfect, &every)
+            .expect("test: bitmap");
+        assert_eq!(bits(filtered), exact, "{metric:?} bitmap");
+    }
+}
+
+/// `Perfect` reads every row whatever `rerank`: no graph walk runs, and the
+/// page is the exhaustive scan's — its stored scores, or under
+/// `rerank = false` the graph's score of the rows it keeps, as the scan of
+/// an all-admitting bitmap gives them.
+#[cfg(feature = "persistence")]
+#[test]
+fn perfect_reads_every_row_whatever_rerank() {
+    use crate::index::hnsw::index::{BitmapSearch, HnswIndex};
+    use crate::index::VectorIndex;
+    use crate::SearchQuality;
+    let spread = |id: u64| -> Vec<f32> {
+        (0..8_u64)
+            .map(|axis| (f32::from(u16::try_from(id * 7 + axis * 13).expect("small")) * 0.37).sin())
+            .collect()
+    };
+    let bits = |rows: &[crate::scored_result::ScoredResult]| -> Vec<(u64, u32)> {
+        rows.iter().map(|r| (r.id, r.score.to_bits())).collect()
+    };
+    let index = HnswIndex::new(8, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..300 {
+        index.insert(id, &spread(id));
+    }
+    let query = spread(1_000);
+    let every: roaring::RoaringBitmap = (0..300).collect();
+    for rerank in [None, Some(true), Some(false)] {
+        let before = crate::index::hnsw::auto_walks();
+        let page = index
+            .search_as(&query, 10, SearchQuality::Perfect, rerank)
+            .expect("test: search");
+        assert_eq!(
+            crate::index::hnsw::auto_walks() - before,
+            0,
+            "{rerank:?}: a walk ran"
+        );
+        let scanned = index
+            .search_bitmap(
+                &query,
+                10,
+                SearchQuality::Perfect,
+                &every,
+                BitmapSearch::of(rerank, false),
+            )
+            .expect("test: bitmap scan");
+        assert_eq!(bits(&page), bits(&scanned), "{rerank:?}");
+    }
+}

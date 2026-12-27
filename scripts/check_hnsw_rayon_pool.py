@@ -111,7 +111,8 @@ ALLOWED: dict[str, str] = {
     "index/batch.rs::search_batch_with_rerank": (
         "same as `search_batch_parallel`: no guard is held across the join."
     ),
-    "index/batch.rs::brute_force_search_rayon": (
+    "index/batch.rs::scan_stored_rows": (
+        "the scan behind `brute_force_search_rayon` and `Perfect`: it "
         "copies the slab out and drops the guard before submitting "
         "(`as_flat_slice().to_vec()`), so nothing is held across the join."
     ),
