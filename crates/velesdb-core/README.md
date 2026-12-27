@@ -133,7 +133,7 @@ Compile-time features (`Cargo.toml`):
 | `persistence` | **on** | mmap storage, WAL, rayon parallelism, tokio. Turn off for WASM. |
 | `gpu` | off | wgpu compute pipeline for batch distance kernels; falls back to SIMD |
 | `openapi` | off | `utoipa::ToSchema` derives on the `api_types` DTOs |
-| `update-check` | off | HTTP client for automatic version checking |
+| `update-check` | off | HTTP client for automatic version checking. It uses the rustls crypto provider your program installs, and is skipped when there is none |
 | `internal-bench` | off | Exposes internal hooks used by some benches |
 | `bench-sift1m` | off | SIFT1M benchmark. Links `ureq`/TLS as a **regular** dependency — never enable in a shipping build |
 | `loom` | off | Loom concurrency testing (built with `--cfg loom`) |

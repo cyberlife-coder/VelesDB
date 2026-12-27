@@ -9,7 +9,7 @@ fn test_pinecone_connector_new() {
         base_url: None,
     };
 
-    let connector = PineconeConnector::new(config);
+    let connector = PineconeConnector::new(config).expect("a connector");
     assert_eq!(connector.source_type(), "pinecone");
     assert!(connector.host.is_none());
     assert!(connector.metric.is_none());

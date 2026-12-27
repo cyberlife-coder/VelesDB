@@ -25,11 +25,15 @@ because one process is all there can be. `Database::open_impl`
 `<data_dir>/velesdb.lock` at open** and holds it for the `Database`'s entire
 lifetime, its drop included: the RAII `_lock_file` field is the last one
 dropped, once the streams of its collections have written what they hold. On a
-crash the OS releases it. A second process — another daemon, an embedded binding,
-a CLI pointed at the same directory — fails at `open` with
-`Error::DatabaseLocked` **before it can reach any read, write, or
-read-modify-write**. The daemon surfaces this as actionable stderr guidance
-after a bounded retry (`velesdb-memory`'s `daemon_startup.rs`).
+crash the OS releases it. A forked process has a copy of the descriptor and
+holds the lock as its parent does: it lasts until both have closed the file, so
+nothing unlocks it by hand. A process being started has a copy too, until it
+runs its program, and an open waits a quarter of a second for that before it is
+refused. A second process — another daemon, an embedded binding, a CLI pointed
+at the same directory — fails at `open` with `Error::DatabaseLocked` **before
+it can reach any read, write, or read-modify-write**. The daemon surfaces this
+as actionable stderr guidance after a bounded retry (`velesdb-memory`'s
+`daemon_startup.rs`).
 
 This is the invariant the rest of the model leans on. Notably, the
 working-context index in `velesdb-memory` needs no cross-process
@@ -1031,8 +1035,8 @@ or mapped, so there the delete is committed inside the directory, by the
 rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
 After the commit the delete unregisters the collection, stops its stream,
 drops the handle the registry held, with no registry locked, and removes
-what is left; a file another handle keeps open is left to the next create
-of the name or the next open. A stream's handle is no such one: it is in
+what is left; a file Windows keeps, because another handle has it open or
+mapped, is left to the next create of the name or the next open. A stream's handle is no such one: it is in
 the stream's queue, which the delete empties (`StreamIngester::let_go`), and
 the points that wait are refused and logged. Between the commit and the
 unregistering a getter still

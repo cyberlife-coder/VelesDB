@@ -351,18 +351,13 @@
       "id": "readme_binary_size_9mb",
       "file": "README.md",
       "must_contain": "~14 MB binary",
-      "validation_command": "cargo build --release -p velesdb-server && stat -c%s target/release/velesdb-server  # measured 2026-09-02 on x86_64-unknown-linux-gnu: 14345984 bytes = 13.68 MiB",
+      "validation_command": "cargo build --release -p velesdb-server -p velesdb-cli -p velesdb-migrate && stat -c%s target/release/velesdb-server  # measured 2026-12-27 on x86_64-unknown-linux-gnu: 13657472 bytes = 13.02 MiB",
       "executable": false,
-      "source": "Measured 2026-09-02 from `cargo build --release -p velesdb-server` on x86_64-unknown-linux-gnu: 14345984 bytes (13.68 MiB); [profile.release] already sets strip = true. The Binary Size Gate measured 13.78 MiB for the same commit on ubuntu-latest with toolchain 1.90, a 10 KB delta. The figure this replaces (~10 MB) was measured at 4.0.0 on aarch64-apple-darwin and was never true for the Linux x86_64 build users download: v5.2.0, already published, builds to 14339664 bytes (13.68 MiB) on the same machine, so 6.0.0 adds 6320 bytes (0.04%) rather than regressing. Two things kept that invisible. binary-size.yml piped the gate's exit status into tee under a shell without pipefail, so the required check could not fail on an over-ceiling binary (#2193). And this entry's previous source cited a \"README footnote [3]\" stating a 7-13 MB provenance range - that footnote does not exist; README.md carries no footnotes at all, so readers saw a flat ~10 MB with no range. Apple Silicon is smaller and has not been re-measured since 4.0.0; ~14 MB is quoted for the largest target rather than the smallest.",
-      "last_updated": "2026-09-02",
-      "measured_on": "2026-09-02",
+      "source": "Measured 2026-12-27 on x86_64-unknown-linux-gnu, built with the CLI and velesdb-migrate as the Binary Size Gate builds them, then stripped: 13657472 bytes (13.02 MiB, 13.7 MB). The gate's runner builds it about 0.2 MiB larger; its ceiling is 14 MiB.",
+      "last_updated": "2026-12-27",
+      "measured_on": "2026-12-27",
       "measured_machine": "x86_64-unknown-linux-gnu (size varies by target; this is the largest)",
-      "measured_version": "6.0.0",
-      "stale_accepted": {
-        "reason": "Measured 2026-09-02 on 6.0.0 (x86_64-unknown-linux-gnu); re-measuring needs a fat-LTO release build of velesdb-server, which was not run for 7.0.0. Not re-measured. Carried over from the 7.x waiver (2026-10-25): not re-measured and not re-verified for 8.0.0.",
-        "granted": "2026-10-29",
-        "for_workspace_major": 8
-      }
+      "measured_version": "8.2.0"
     },
     {
       "id": "readme_wasm_bundle_gzipped",

@@ -22,6 +22,11 @@ use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
+#[cfg(target_os = "linux")]
+use rustix::{
+    fs::FallocateFlags,
+    io::{retry_on_intr, Errno},
+};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -80,16 +85,20 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// Linux implementation using fallocate with FALLOC_FL_PUNCH_HOLE.
 #[cfg(target_os = "linux")]
 fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
-    let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-    match super::fallocate::fallocate(file, mode, offset, len) {
+    let mode = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+    match allocate(file, mode, offset, len) {
         Ok(()) => Ok(true), // Disk space reclaimed
-        // EOPNOTSUPP means filesystem doesn't support hole punching: fall
-        // back to zeroing.
-        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {
-            punch_hole_fallback(file, offset, len)
-        }
-        Err(e) => Err(e),
+        // The file system does not punch holes: fall back to zeroing.
+        Err(Errno::OPNOTSUPP) => punch_hole_fallback(file, offset, len),
+        Err(e) => Err(e.into()),
     }
+}
+
+/// `fallocate(2)` on the `len` bytes of `file` from `offset`, made again when
+/// a signal interrupts it: it has then not done its work.
+#[cfg(target_os = "linux")]
+fn allocate(file: &File, mode: FallocateFlags, offset: u64, len: u64) -> Result<(), Errno> {
+    retry_on_intr(|| rustix::fs::fallocate(file, mode, offset, len))
 }
 
 /// Has the disk give `file` the blocks of the `len` bytes from `offset`, which
@@ -104,9 +113,8 @@ fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// The refusal of a disk, or a quota, that is full.
 #[cfg(target_os = "linux")]
 pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    let full = |e: &io::Error| matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
-    match super::fallocate::fallocate(file, libc::FALLOC_FL_KEEP_SIZE, offset, len) {
-        Err(e) if full(&e) => Err(e),
+    match allocate(file, FallocateFlags::KEEP_SIZE, offset, len) {
+        Err(full @ (Errno::NOSPC | Errno::DQUOT)) => Err(full.into()),
         _ => Ok(()),
     }
 }

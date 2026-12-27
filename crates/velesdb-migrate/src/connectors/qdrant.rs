@@ -19,12 +19,15 @@ pub struct QdrantConnector {
 
 impl QdrantConnector {
     /// Create a new Qdrant connector.
-    #[must_use]
-    pub fn new(config: QdrantConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Its HTTP client cannot be built.
+    pub fn new(config: QdrantConfig) -> Result<Self> {
+        Ok(Self {
             config,
-            client: create_http_client(),
-        }
+            client: create_http_client()?,
+        })
     }
 
     /// Normalise a Qdrant distance identifier to the VelesDB core

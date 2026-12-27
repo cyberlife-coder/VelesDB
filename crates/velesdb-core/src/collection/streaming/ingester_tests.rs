@@ -9,6 +9,13 @@ use crate::distance::DistanceMetric;
 use crate::point::Point;
 use tempfile::TempDir;
 
+/// A stream can be used after a panic that a caller caught, as in 8.2.0.
+#[test]
+fn a_stream_is_unwind_safe() {
+    fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    unwind_safe::<StreamIngester>();
+}
+
 /// Helper: create a test collection in a temp directory.
 fn test_collection(dim: usize) -> (TempDir, Collection) {
     let dir = TempDir::new().expect("tempdir");

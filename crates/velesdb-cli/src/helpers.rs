@@ -12,6 +12,12 @@ use anyhow::Result;
 use indicatif::{ProgressBar, ProgressStyle};
 use velesdb_core::{Database, Point, VectorCollection};
 
+/// Makes `ring` the program's rustls cryptography, unless it has one. Every
+/// HTTP client of the CLI is built on it: call this before.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 // ---------------------------------------------------------------------------
 // Global `--config` wiring (issue #1549)
 // ---------------------------------------------------------------------------

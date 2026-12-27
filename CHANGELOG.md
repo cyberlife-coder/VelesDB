@@ -367,6 +367,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the message. Migration: a caller that keeps a collection handle across a
   delete gets it again from the database before writing.
 
+- **BREAKING (core, Rust API, feature `update-check`): the update check uses
+  the rustls crypto provider of the program** (2026-12-27). Before: the
+  feature linked `aws-lc-rs` and used it. Now: `velesdb-core` links no
+  provider. A program that enables the feature calls
+  `rustls::crypto::CryptoProvider::install_default` before
+  `spawn_update_check_with`, `spawn_update_heartbeat` or
+  `check_for_updates_with`; where none is installed, the check is skipped.
+  `velesdb-server` and `velesdb` install `ring`. The feature is off by
+  default, and now enables `persistence`, without which it did not compile.
+- **BREAKING (velesdb-migrate, Rust API): a connector that cannot build its
+  HTTP client says so** (2026-12-27). `create_http_client` and `new` of the
+  Qdrant, Pinecone, Weaviate, Milvus, ChromaDB, Supabase and Elasticsearch
+  connectors return a `Result`. Before: a client with no time limit was used,
+  or the program panicked. Migration: add `?`.
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
   (core, 2026-12-24). Before: a collection handle outlives its `Database`,
@@ -4403,6 +4417,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as `delete_nodes(filters=…)` does, by scroll pages within the
   ceiling, whatever database the store was given.
 
+- **`velesdb-server` starts with a certificate** (HTTPS, 2026-12-27). Before:
+  with `--tls-cert` and `--tls-key` the 8.2.0 server stopped at start-up,
+  "Could not automatically determine the process-level CryptoProvider": two
+  cryptography libraries were linked, `ring` and `aws-lc-rs`, and none was
+  named. Now: the server names `ring`. No certificate or option changes.
+- **An HTTPS client that waits does not hold the server's stop** (HTTPS,
+  2026-12-27). Before: a connection kept open, or one that had not completed
+  its TLS handshake, was waited for until the shutdown timeout, 30 seconds by
+  default, and the write-ahead logs are flushed after that: `docker stop`
+  kills the process after 10. Now: such a connection is closed at once, as it
+  is over HTTP, and a request in progress is still answered. A TLS handshake
+  has 10 seconds.
+- **The released binaries need no OpenSSL** (2026-12-27). Before:
+  `velesdb-migrate` used the system's TLS library, and the release, which
+  builds the three programs together, linked `libssl.so.3` in
+  `velesdb-server` and `velesdb` as well: on a Linux without it none started.
+  Now: every HTTPS client of the three uses rustls with `ring`, and the gRPC
+  stack that the rate limiter brought is gone. What `velesdb-migrate`
+  accepted from a source over HTTPS and now refuses: TLS older than 1.2, a
+  certificate without a `subjectAltName`, one that is its own CA (what
+  `openssl req -x509` makes by default), an X.509 v1 one, a P-521 key.
+  Reissue it with a `subjectAltName` and `basicConstraints=CA:FALSE`, or
+  have a CA sign it.
 - **A `POST /collections` with advanced settings touches no other collection**
   (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
   and `async_index_builder` were stored in a second step, which looked the
@@ -4484,6 +4521,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before that one, or with none, and an `UPDATE` or a `DELETE` takes that for
   what the row holds.
 
+- **A closed database can be opened again at once** (core, REST server, CLI,
+  Python, Node, mobile, Tauri, memory, 2026-12-27). Before, as in 8.2.0: the
+  lock of the data directory was left to the closing of its file. A program
+  that started another process while it closed the database could be refused
+  the next open with `VELES-031`, by a database nobody held: the new process
+  has a copy of the file until it runs its own program. After: an open waits up
+  to a quarter of a second for that copy to go. An open of a database that is
+  really in use is refused that much later. A process forked while the database
+  is open still holds the lock with its parent. In Python, the other threads run
+  while a `MemoryService` is opened, as they do for a `Database`.
+
 - **A `flush` beside another one no longer loses points of a bulk load**
   (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
   in 8.2.0, on a collection with the async index builder: a flush that
@@ -4501,9 +4549,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapped file: the delete failed, with part of the files gone. After: where
   the collection's directory cannot be renamed, the delete is committed by
   renaming its `config.json` to `.velesdb-deleted` in it, and the files are
-  removed once the database has closed them. A file another handle keeps
-  open — a variable that holds the collection, a query in progress, a
-  stream's batch being written — stays, under a directory that is no collection, 8.2.0
+  removed once the database has closed them. A file Windows keeps because
+  another handle has it open or mapped — a variable that holds the
+  collection, a query in progress, a stream's batch being written, another
+  program — stays, under a directory that is no collection, 8.2.0
   included: the next create of the name removes it, or is refused with
   `VELES-039` (REST 409), which gives the I/O error of the removal and what
   makes one fail, and the next open of the database removes it. When neither rename is possible the delete fails, and

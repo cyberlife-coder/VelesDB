@@ -212,8 +212,7 @@ fn test_validate_url_allows_public_redis_endpoint() {
 
 #[test]
 fn test_create_http_client() {
-    let client = create_http_client();
-    // Client should be created successfully
+    let client = create_http_client().expect("a client");
     assert!(client.get("http://example.com").build().is_ok());
 }
 

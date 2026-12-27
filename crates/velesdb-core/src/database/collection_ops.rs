@@ -542,11 +542,11 @@ impl Database {
     /// # A collection another handle keeps open
     ///
     /// It is deleted too, and the handle takes no write any more
-    /// ([`Error::CollectionDropped`]). Windows keeps the files the handle
-    /// has open: they stay under the collection's name, which holds no
-    /// collection, until a create of the name or the next open removes
-    /// them, and the create is refused ([`Error::CollectionUnopenable`])
-    /// while the handle is there.
+    /// ([`Error::CollectionDropped`]). Windows can keep a file the handle
+    /// has open or mapped: it stays under the collection's name, which holds
+    /// no collection, until a create of the name or the next open removes
+    /// it, and the create is refused ([`Error::CollectionUnopenable`])
+    /// while the file is kept.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         crate::validation::validate_collection_name(name)?;
         let callback = self.remove_collection(name)?;

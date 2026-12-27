@@ -264,7 +264,7 @@ impl Drop for StreamIngester {
         self.task.abort();
         // A drop must not unwind, least of all during a panic.
         let write = || self.queue.write(batch_of(&self.config), 1);
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).is_err() {
+        if std::panic::catch_unwind(write).is_err() {
             let points = self.queue.waiting.lock().len();
             tracing::error!(points, "a write panicked at the end of a stream");
         }
@@ -287,6 +287,11 @@ struct StreamQueue {
     /// the write takes ([`Self::writer`]).
     collection: Mutex<Result<Collection, String>>,
 }
+
+/// A panic of a write leaves the queue fit for use: it releases both locks,
+/// the points that wait are whole, and `collection` is replaced in one step.
+/// The points it was writing are lost.
+impl std::panic::RefUnwindSafe for StreamQueue {}
 
 impl StreamQueue {
     fn new(collection: Collection) -> Self {

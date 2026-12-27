@@ -205,20 +205,21 @@ fn a_crash_at_any_point_of_a_delete_leaves_the_collection_whole_or_nothing() {
 }
 
 /// A delete that returned leaves nothing in the data directory, committed
-/// in place too: with the files closed, the directory moves.
+/// in place too: with the files closed the directory moves, or, where a
+/// handle has some of them open, once they are removed.
 #[test]
 fn a_delete_leaves_nothing_behind() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
-    for in_place in [false, true] {
+    for refused in 0..3 {
         drop(graph(&db));
-        if in_place {
+        for _ in 0..refused {
             fail_next(Step::MoveAside);
         }
 
         db.delete_collection("g").expect("the delete");
 
-        assert_eq!(entries(dir.path()), ["velesdb.lock"]);
+        assert_eq!(entries(dir.path()), ["velesdb.lock"], "{refused} refused");
     }
 }
 
