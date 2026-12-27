@@ -401,20 +401,29 @@ impl Collection {
     /// children resolve). Returns `None` when the condition cannot be resolved
     /// via indexes (e.g., `Not`, non-indexed fields), signalling the caller to
     /// fall back to post-filter.
+    ///
+    /// The values are read one after another, all under the payload read
+    /// guard: every write moves its row in the indexes under the write guard,
+    /// so a row that goes from one accepted value to another is in the bitmap.
+    ///
+    /// LOCK ORDER: payload_storage(3), read → secondary_indexes(6).
     #[must_use]
     pub(crate) fn build_prefilter_bitmap(
         &self,
         filter: &crate::filter::Filter,
     ) -> Option<roaring::RoaringBitmap> {
+        let _one_version = self.storage.payload_storage.read();
         Self::bitmap_from_condition(&self.query.secondary_indexes, &filter.condition, None)
     }
 
     /// An ordered scan verifies the full WHERE on every candidate. A necessary
     /// equality or ID list limits how many IDs are worth reading from a range.
+    /// Read under one guard, as [`Self::build_prefilter_bitmap`] is.
     pub(crate) fn ordered_range_bitmap(
         &self,
         filter: &crate::filter::Filter,
     ) -> Option<roaring::RoaringBitmap> {
+        let _one_version = self.storage.payload_storage.read();
         let indexes = &self.query.secondary_indexes;
         let max_range_ids = range::required_candidate_count(indexes, &filter.condition);
         Self::bitmap_from_condition(indexes, &filter.condition, max_range_ids)

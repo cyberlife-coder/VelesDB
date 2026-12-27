@@ -712,8 +712,9 @@ impl Collection {
     /// first hold included — and starts over when it cannot tell.
     ///
     /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read, for
-    /// the revision, released; then secondary_indexes(6), alone, released
-    /// before the walk takes any storage guard.
+    /// the revision, released; then those of
+    /// [`Collection::build_prefilter_bitmap`], released before the walk takes
+    /// any storage guard.
     pub(crate) fn ranked_within_prefilter(
         &self,
         scored: Vec<(u64, f32)>,

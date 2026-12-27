@@ -4423,10 +4423,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whichever vector was stored: every later search scored the point on a vector
   it no longer had, until its next write or a rebuild of the index. A point
   deleted while it was being written could stay in the index the same way,
-  where searches skipped it. A write refused by a sparse vector log could
-  leave its vector there too. After: a write ends by bringing the index to
+  where searches skipped it. After: a write ends by bringing the index to
   what is stored for the points another write shared with it, and a refused
   write does so for its own.
+
+- **A row being rewritten stays in the indexed filter that matches it** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-27). A write takes the
+  row out of a property index and puts it back. A search or a `SELECT` whose
+  filter reads that index in between did not return the row, though it
+  matched before the write and after it. After: a write moves the row in one
+  step, and a filter reads its values between two writes.
 
 - **A point stored again while its delete ends is indexed** (core, REST server,
   Python, mobile, 2026-12-27). With `deferred_indexing`, in 8.2.0 the delete
@@ -4435,7 +4441,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After: the delete takes it out while it holds them.
 
 - **A stop after a compaction of the vectors leaves no row on its old vector**
-  (core, REST server, CLI, mobile, Tauri, 2026-12-27). Compaction
+  (core, REST server, Python, mobile, Tauri, 2026-12-27). Compaction
   empties the vector log and saves the index. In 8.2.0 a row rewritten and
   still waiting to be indexed, or being written, was in neither: after a crash,
   searches scored it on its old vector until its next write. After: those rows

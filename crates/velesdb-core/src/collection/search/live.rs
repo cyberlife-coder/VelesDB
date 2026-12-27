@@ -44,6 +44,7 @@
 //! live rows the read accepts.
 
 use super::pending::Merged;
+use super::resolve::BestFirst;
 use super::rewritten::{Current, RESTARTS};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -316,7 +317,7 @@ impl Judged {
     }
 }
 
-/// Judges `candidates`, best first, under the caller's storage guards: a
+/// Judges the `rows` of `candidates` under the caller's storage guards: a
 /// candidate without a vector or with an expired payload is dead and
 /// skipped; a live one is kept when `accept` takes it — until `k` that count
 /// are kept.
@@ -326,6 +327,7 @@ impl Judged {
 // Keep the batch's candidate loop out of its specialized index-search callers.
 #[inline(never)]
 fn judge(
+    rows: BestFirst,
     candidates: &Merged,
     want: &Nearest<'_>,
     accept: &impl Fn(u64, Option<&serde_json::Value>) -> bool,
@@ -340,11 +342,11 @@ fn judge(
         stored: 0,
     };
     let higher_is_better = want.metric.higher_is_better();
-    for candidate in &candidates.rows {
+    for candidate in rows {
         if judged.counted >= want.k {
             break;
         }
-        let counts = usize::from(candidates.counts(candidate, higher_is_better));
+        let counts = usize::from(candidates.counts(&candidate, higher_is_better));
         judged.seen += counts;
         if !vector_storage.contains(candidate.id) {
             continue;
@@ -485,12 +487,11 @@ impl Collection {
                     None => break,
                 }
             }
-            super::resolve::sort_scored_by_metric(
-                &mut candidates.rows,
-                want.metric.higher_is_better(),
-            );
+            let rows = std::mem::take(&mut candidates.rows);
+            let best_first = BestFirst::new(rows, asked, want.metric.higher_is_better());
             let now = crate::collection::expiry::now_unix_secs();
             let judged = judge(
+                best_first,
                 &candidates,
                 want,
                 &accept,

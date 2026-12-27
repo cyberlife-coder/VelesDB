@@ -61,6 +61,8 @@ mod index_management;
 #[cfg(test)]
 mod index_management_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod index_moves_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod legacy_tear_tests;
 mod lifecycle;
 mod lifecycle_create;
