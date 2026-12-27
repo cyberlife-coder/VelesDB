@@ -26,14 +26,17 @@ pub struct PineconeConnector {
 
 impl PineconeConnector {
     /// Create a new Pinecone connector.
-    #[must_use]
-    pub fn new(config: PineconeConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Its HTTP client cannot be built.
+    pub fn new(config: PineconeConfig) -> Result<Self> {
+        Ok(Self {
             config,
-            client: create_http_client(),
+            client: create_http_client()?,
             host: None,
             metric: None,
-        }
+        })
     }
 
     /// Normalise a Pinecone metric string to the VelesDB core

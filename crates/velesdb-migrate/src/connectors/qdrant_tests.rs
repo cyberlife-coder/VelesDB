@@ -143,7 +143,7 @@ fn test_connect_rejects_file_url() {
         api_key: None,
         payload_fields: vec![],
     };
-    let connector = QdrantConnector::new(config);
+    let connector = QdrantConnector::new(config).expect("a connector");
     // validate_url rejects file:// synchronously at connect time
     assert!(crate::connectors::common::validate_url(&connector.config.url).is_err());
 }

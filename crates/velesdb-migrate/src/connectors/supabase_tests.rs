@@ -27,7 +27,7 @@ fn test_supabase_connector_new() {
         metric: None,
     };
 
-    let connector = SupabaseConnector::new(config);
+    let connector = SupabaseConnector::new(config).expect("a connector");
     assert_eq!(connector.source_type(), "supabase");
 }
 

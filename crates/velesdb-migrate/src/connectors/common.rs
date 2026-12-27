@@ -20,21 +20,20 @@ pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 /// system that has no root certificates, as a minimal container has none,
 /// `http://` sources are read and no `https://` server is trusted.
 ///
-/// # Panics
+/// # Errors
 ///
 /// The client cannot be built, whatever certificates it is given.
-#[must_use]
-pub fn create_http_client() -> Client {
+pub fn create_http_client() -> Result<Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = || {
         Client::builder()
             .timeout(DEFAULT_TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
     };
-    builder()
+    let client = builder()
         .build()
-        .or_else(|_| builder().tls_certs_only([]).build())
-        .expect("a client that has no certificates to load")
+        .or_else(|_| builder().tls_certs_only([]).build())?;
+    Ok(client)
 }
 
 /// URL schemes accepted by migration connectors.

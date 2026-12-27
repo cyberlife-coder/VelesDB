@@ -193,6 +193,7 @@ async fn test_retryable_http_timeout_error() {
         .await;
 
     let error = crate::connectors::common::create_http_client()
+        .expect("a client")
         .get(server.uri())
         .timeout(Duration::from_millis(50))
         .send()

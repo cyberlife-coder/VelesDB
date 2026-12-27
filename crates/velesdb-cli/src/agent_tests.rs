@@ -217,6 +217,7 @@ fn backend_asks_an_https_endpoint() {
     };
     let why = llm::backend(&endpoint).err().expect("nothing answers");
     assert!(why.contains("no LLM reachable at https://"), "{why}");
+    assert!(why.contains("refused"), "{why}");
 }
 
 /// Asserts the run fell back to the offline router, still answered, and

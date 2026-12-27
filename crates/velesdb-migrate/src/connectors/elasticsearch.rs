@@ -103,12 +103,16 @@ pub struct ElasticsearchConnector {
 
 impl ElasticsearchConnector {
     /// Creates a new Elasticsearch connector with configured HTTP client.
-    pub fn new(config: ElasticsearchConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Its HTTP client cannot be built.
+    pub fn new(config: ElasticsearchConfig) -> Result<Self> {
+        Ok(Self {
             config,
-            client: create_http_client(),
+            client: create_http_client()?,
             schema: None,
-        }
+        })
     }
 
     /// Builds an index-scoped URL with the given action suffix.

@@ -221,7 +221,8 @@ For exposing VelesDB on a local network, use [Let's Encrypt](https://letsencrypt
 # Self-signed certificate (valid 365 days)
 openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem \
   -days 365 -nodes -subj "/CN=velesdb.local" \
-  -addext "subjectAltName=DNS:velesdb.local,DNS:localhost,IP:127.0.0.1"
+  -addext "subjectAltName=DNS:velesdb.local,DNS:localhost,IP:127.0.0.1" \
+  -addext "basicConstraints=critical,CA:FALSE"
 ```
 
 > **Note:** Clients connecting with self-signed certificates will need to trust the CA or disable certificate verification.
@@ -285,7 +286,7 @@ VelesDB handles shutdown signals gracefully to prevent data loss.
 When the server receives **SIGTERM** or **SIGINT** (Ctrl+C):
 
 1. **Stop accepting new connections** — the listening socket closes.
-2. **Drain active requests** — in-flight requests are allowed to complete, with a **30-second timeout**. Requests that exceed the timeout are dropped. A connection with no request in progress is closed at once.
+2. **Drain active requests** — in-flight requests are allowed to complete, with a **30-second timeout**. Requests that exceed the timeout are dropped. A connection that waits for its next request is closed at once.
 3. **Flush all WALs** — the server calls `Database::flush_all()` to persist all write-ahead logs to disk. This covers all collection types (vector, graph, metadata).
 4. **Log shutdown status** — the server logs "Shutdown complete" before exiting.
 5. **Exit cleanly** — the process exits with code 0.

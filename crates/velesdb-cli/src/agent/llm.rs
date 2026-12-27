@@ -70,7 +70,12 @@ fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> 
     builder()
         .build()
         .or_else(|_| builder().tls_certs_only([]).build())
-        .map_err(|e| format!("{e}"))
+        .map_err(cause)
+}
+
+/// What went wrong with a request, down to its first cause.
+fn cause(error: reqwest::Error) -> String {
+    format!("{:#}", anyhow::Error::new(error))
 }
 
 /// `GET {probe}` with the 400 ms budget; any failure is the cause string.
@@ -81,14 +86,14 @@ fn probe_tags(probe: &str) -> Result<serde_json::Value, String> {
             .get(probe)
             .send()
             .await
-            .map_err(|e| format!("no LLM reachable at {probe}: {e}"))?;
+            .map_err(|e| format!("no LLM reachable at {probe}: {}", cause(e)))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("{probe}: status code {status}"));
         }
         resp.json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("bad ollama response from {probe}: {e}"))
+            .map_err(|e| format!("bad ollama response from {probe}: {}", cause(e)))
     })
 }
 
@@ -196,7 +201,7 @@ fn step(b: &Backend, system: &str, transcript: &str) -> Result<String, String> {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{url}: {}", cause(e)))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("{url}: status code {status}"));
@@ -204,7 +209,7 @@ fn step(b: &Backend, system: &str, transcript: &str) -> Result<String, String> {
         let v: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| format!("bad ollama response: {e}"))?;
+            .map_err(|e| format!("bad ollama response: {}", cause(e)))?;
         v.get("response")
             .and_then(|r| r.as_str())
             .map(str::to_string)

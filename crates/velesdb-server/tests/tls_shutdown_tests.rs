@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-/// How long the server may wait for its clients (`--shutdown-timeout-secs`
-/// has no flag: this is its default).
-const DRAIN: Duration = Duration::from_secs(30);
+/// What a stop may take when no client holds it: less than a TLS handshake
+/// may (10 s), and than the server may wait for a request (30 s).
+const STOP: Duration = Duration::from_secs(5);
 const START: Duration = Duration::from_secs(60);
 
 type TlsClient = BufReader<StreamOwned<ClientConnection, TcpStream>>;
@@ -75,7 +75,7 @@ impl Server {
 
     fn tcp(&self) -> TcpStream {
         let stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
-        stream.set_read_timeout(Some(DRAIN)).expect("read timeout");
+        stream.set_read_timeout(Some(START)).expect("read timeout");
         stream
     }
 
@@ -101,9 +101,9 @@ impl Server {
         assert!(sent.success());
     }
 
-    /// How the server ended, within half of the time it may wait for clients.
+    /// How the server ended, within [`STOP`].
     fn ended(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + DRAIN / 2;
+        let deadline = Instant::now() + STOP;
         loop {
             if let Some(status) = self.child.try_wait().expect("wait") {
                 return status;
@@ -198,7 +198,7 @@ fn a_request_in_progress_is_answered_before_the_stop() {
 
     server.terminate();
     let port = server.port;
-    let deadline = Instant::now() + DRAIN / 2;
+    let deadline = Instant::now() + STOP;
     while TcpStream::connect(("127.0.0.1", port)).is_ok() {
         assert!(Instant::now() < deadline, "the server still accepts");
         std::thread::sleep(Duration::from_millis(20));

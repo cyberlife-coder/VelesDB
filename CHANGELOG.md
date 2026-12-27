@@ -47,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_for_updates_with`; where none is installed, the check is skipped.
   `velesdb-server` and `velesdb` install `ring`. The feature is off by
   default, and now enables `persistence`, without which it did not compile.
+- **BREAKING (velesdb-migrate, Rust API): a connector that cannot build its
+  HTTP client says so** (2026-12-27). `create_http_client` and `new` of the
+  Qdrant, Pinecone, Weaviate, Milvus, ChromaDB, Supabase and Elasticsearch
+  connectors return a `Result`. Before: a client with no time limit was used,
+  or the program panicked. Migration: add `?`.
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
   (core, 2026-12-24). Before: a collection handle outlives its `Database`,
@@ -4095,8 +4100,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   builds the three programs together, linked `libssl.so.3` in
   `velesdb-server` and `velesdb` as well: on a Linux without it none started.
   Now: every HTTPS client of the three uses rustls with `ring`, and the gRPC
-  stack that the rate limiter brought is gone. The clients accept TLS 1.2
-  and 1.3; a source database that offers an older version is refused.
+  stack that the rate limiter brought is gone. What `velesdb-migrate`
+  accepted from a source over HTTPS and now refuses: TLS older than 1.2, a
+  certificate without a `subjectAltName`, one that is its own CA (what
+  `openssl req -x509` makes by default), an X.509 v1 one, a P-521 key.
+  Reissue it with a `subjectAltName` and `basicConstraints=CA:FALSE`, or
+  have a CA sign it.
 - **A `POST /collections` with advanced settings touches no other collection**
   (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
   and `async_index_builder` were stored in a second step, which looked the
