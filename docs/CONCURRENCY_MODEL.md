@@ -24,14 +24,16 @@ because one process is all there can be. `Database::open_impl`
 (`crates/velesdb-core/src/database/mod.rs`) takes an **exclusive `flock` on
 `<data_dir>/velesdb.lock` at open** and holds it for the `Database`'s entire
 lifetime, its drop included: the RAII `_lock_file` field is the last one
-dropped, once the streams of its collections have written what they hold. The
-drop unlocks the file rather than leave it to the closing: a process started
-meanwhile has a copy of the descriptor until it runs its program, and the lock
-would last as long. On a crash the OS releases it. A second process — another daemon, an embedded binding,
-a CLI pointed at the same directory — fails at `open` with
-`Error::DatabaseLocked` **before it can reach any read, write, or
-read-modify-write**. The daemon surfaces this as actionable stderr guidance
-after a bounded retry (`velesdb-memory`'s `daemon_startup.rs`).
+dropped, once the streams of its collections have written what they hold. On a
+crash the OS releases it. A forked process has a copy of the descriptor and
+holds the lock as its parent does: it lasts until both have closed the file, so
+nothing unlocks it by hand. A process being started has a copy too, until it
+runs its program, and an open waits a quarter of a second for that before it is
+refused. A second process — another daemon, an embedded binding, a CLI pointed
+at the same directory — fails at `open` with `Error::DatabaseLocked` **before
+it can reach any read, write, or read-modify-write**. The daemon surfaces this
+as actionable stderr guidance after a bounded retry (`velesdb-memory`'s
+`daemon_startup.rs`).
 
 This is the invariant the rest of the model leans on. Notably, the
 working-context index in `velesdb-memory` needs no cross-process
