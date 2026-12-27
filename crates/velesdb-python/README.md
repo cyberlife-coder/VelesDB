@@ -147,6 +147,21 @@ cfg = VelesConfigOptions.from_toml_path("./velesdb.toml")
 db = Database("./tenant1", config=cfg)
 ```
 
+`search.max_results` (1,000 unless set) is the most rows one request returns: a
+`top_k`, a `LIMIT` or a scroll `batch_size` above it raises `VelesDBError`
+(`VELES-027`). `Collection.scroll`, `Collection.scroll_batch` and
+`GraphCollection.scroll_batch` called without a `batch_size` read 100 rows at a
+time, or `search.max_results` when that is lower:
+
+```python
+for batch in collection.scroll():                 # lists of points, ascending id
+    handle(batch)
+
+points, cursor = collection.scroll_batch(batch_size=50)
+while points:
+    points, cursor = collection.scroll_batch(cursor=cursor, batch_size=50)
+```
+
 There is no `wal_batch` section: the engine removed that never-wired table in
 7.0.0, and the concurrent WAL writer is a VelesDB Enterprise feature (see
 [WRITE_CONCURRENCY.md](../../docs/guides/WRITE_CONCURRENCY.md)). A
