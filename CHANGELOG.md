@@ -107,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batch filter that does not parse; `error.hint` of `/query`, `/aggregate` and
   `/query/explain` is filled for a parameter to bind, a statement the validator
   refuses, a vector of the wrong dimension, a missing collection and a
-  statement sent to the wrong endpoint, and is `""` for any other error, whose
+  statement `/aggregate` does not run, and is `""` for any other error, whose
   message says it all. The shape, codes and statuses do not change.
 
 - **An `AgentMemory` read asks the read gate first, and once** (core,

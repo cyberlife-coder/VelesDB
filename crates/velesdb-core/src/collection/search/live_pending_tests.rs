@@ -172,15 +172,16 @@ fn the_waiting_rows_fill_the_page_of_an_index_with_no_more_to_give() {
     }
 }
 
-/// A row the builder placed and a delete took out leaves the queue naming it:
-/// it does not make the index look smaller than it is.
+/// The rows the builder placed and a delete took out are still queued: they do
+/// not make a short answer pass for all the index holds.
 #[test]
-fn a_placed_row_deleted_since_is_not_counted_out_of_the_index() {
+fn waiting_rows_deleted_since_do_not_hide_what_the_index_left_out() {
     let dir = tempfile::tempdir().expect("test: directory");
-    let collection = partly_indexed(&dir, Waiting::Placed, 1..=300, 301..=600);
-    collection
-        .delete(&(301..=600).collect::<Vec<_>>())
-        .expect("test: delete");
+    let collection = partly_indexed(&dir, Waiting::Placed, 1..=400, 401..=1_000);
+    let deleted = (1..=350).chain(451..=1_000).collect::<Vec<_>>();
+    collection.delete(&deleted).expect("test: delete");
 
-    assert_eq!(collection.snapshot_pending().indexed(), 300);
+    for (read, page) in pages(&collection) {
+        assert_eq!(page, [351, 352, 353, 354, 355], "{read}");
+    }
 }

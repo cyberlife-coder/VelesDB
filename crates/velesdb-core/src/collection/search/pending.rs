@@ -43,6 +43,7 @@
 use std::sync::Arc;
 
 use roaring::RoaringBitmap;
+use rustc_hash::FxHashSet;
 
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -121,37 +122,21 @@ impl<'a> PendingRestriction<'a> {
 }
 
 /// The unindexed ids — the async builder's and the deferred indexer's, each
-/// once, sorted — and how many other rows the index held, read before an index
-/// search.
+/// once, sorted — read before an index search.
 #[derive(Clone, Debug)]
-pub(crate) struct PendingSnapshot {
-    ids: Arc<[u64]>,
-    /// The rows a walk can give that are not unindexed. The index also maps
-    /// the ids written again since, and those `upsert_bulk` placed and the
-    /// builder has not linked, which no walk reaches: neither is counted.
-    indexed: usize,
-}
+pub(crate) struct PendingSnapshot(Arc<[u64]>);
 
 impl PendingSnapshot {
-    /// A snapshot naming `ids`, in any order, beside `indexed` other rows.
-    pub(crate) fn new(mut ids: Vec<u64>, indexed: usize) -> Self {
+    /// A snapshot naming `ids`, in any order.
+    pub(crate) fn new(mut ids: Vec<u64>) -> Self {
         ids.sort_unstable();
         ids.dedup();
-        Self {
-            ids: ids.into(),
-            indexed,
-        }
-    }
-
-    /// How many rows that are not unindexed the index held.
-    #[cfg(test)]
-    pub(super) fn indexed(&self) -> usize {
-        self.indexed
+        Self(ids.into())
     }
 
     /// Whether `id` is unindexed.
     pub(super) fn holds(&self, id: u64) -> bool {
-        self.ids.binary_search(&id).is_ok()
+        self.0.binary_search(&id).is_ok()
     }
 }
 
@@ -173,13 +158,13 @@ pub(crate) struct Merged {
 /// as the walk can tell.
 #[derive(Debug)]
 enum Counting {
-    /// Every row: nothing was unindexed, or the index gave all it holds.
+    /// Every row: nothing was unindexed, or the index gave all it can.
     Every,
     /// The rows that rank no later than this score, the last the index gave:
     /// it gave as many as asked, and the ones it did not give rank after.
     UpTo(f32),
-    /// The rows of the index alone: it gave fewer than asked without holding
-    /// so few, so its walk was cut short and says nothing of where the others
+    /// The rows of the index alone: it gave fewer than asked and holds
+    /// others, so its walk was cut short and says nothing of where the others
     /// rank.
     Indexed(PendingSnapshot),
 }
@@ -207,12 +192,14 @@ impl Merged {
 
 impl Counting {
     /// What `answer` lets a read count, given what was `pending` before it.
-    fn of(answer: &IndexAnswer, pending: &PendingSnapshot, metric: DistanceMetric) -> Self {
-        let given = answer.rows.len();
-        let settled = answer.rows.iter().filter(|row| !pending.holds(row.id));
-        if settled.count() >= pending.indexed {
-            return Self::Every;
-        }
+    /// `gave_all` says whether the index holds no row besides those of the
+    /// answer and the unindexed ones; only a short answer asks it.
+    fn of(
+        answer: &IndexAnswer,
+        pending: &PendingSnapshot,
+        metric: DistanceMetric,
+        gave_all: impl FnOnce() -> bool,
+    ) -> Self {
         let better = metric.higher_is_better();
         let last = answer
             .rows
@@ -220,7 +207,8 @@ impl Counting {
             .map(|row| row.score)
             .max_by(|a, b| crate::distance::rank_scores(*a, *b, better));
         match last {
-            Some(last) if given >= answer.asked => Self::UpTo(last),
+            Some(last) if answer.rows.len() >= answer.asked => Self::UpTo(last),
+            _ if gave_all() => Self::Every,
             _ => Self::Indexed(pending.clone()),
         }
     }
@@ -239,16 +227,8 @@ impl Collection {
             .unwrap_or_default();
         if let Some(deferred) = self.streaming.deferred_indexer.load().as_ref() {
             ids.extend(deferred.ids());
-            ids.sort_unstable();
-            ids.dedup();
         }
-        // The unindexed ids the index maps are counted before its rows: one it
-        // comes to map in between makes `indexed` too high, which asks the
-        // index again, and never too low, which would trust a short answer.
-        let index = &self.storage.index;
-        let mapped = ids.iter().filter(|&&id| index.mappings.contains(id));
-        let mapped = mapped.count();
-        PendingSnapshot::new(ids, index.len().saturating_sub(mapped))
+        PendingSnapshot::new(ids)
     }
 
     /// Runs `index_search` (given how many results to return) between a
@@ -301,7 +281,7 @@ impl Collection {
         mut rows: Vec<ScoredResult>,
         index_search: impl Fn(usize) -> Result<Vec<ScoredResult>>,
     ) -> Result<IndexAnswer> {
-        let cap = k.saturating_add(pending.ids.len());
+        let cap = k.saturating_add(pending.0.len());
         let mut asked = k;
         loop {
             let masked = rows.iter().filter(|r| pending.holds(r.id)).count();
@@ -334,15 +314,19 @@ impl Collection {
         metric: DistanceMetric,
         restriction: PendingRestriction<'_>,
     ) -> Merged {
-        if pending.ids.is_empty() {
+        if pending.0.is_empty() {
             return Merged::indexed(answer.rows);
         }
-        let counting = Counting::of(&answer, pending, metric);
+        let counting = Counting::of(&answer, pending, metric, || {
+            let given: FxHashSet<u64> = answer.rows.iter().map(|row| row.id).collect();
+            let index = &self.storage.index;
+            index.maps_only(|id| given.contains(&id) || pending.holds(id))
+        });
         let keep = restriction.keep(k);
         let mut rows = answer.rows;
         rows.retain(|row| !pending.holds(row.id));
         let admitted: Vec<u64> = pending
-            .ids
+            .0
             .iter()
             .copied()
             .filter(|&id| restriction.admits(id))

@@ -280,7 +280,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     use crate::scored_result::ScoredResult;
 
     let k = 10;
-    let pending = PendingSnapshot::new((0..100).collect(), 1_000);
+    let pending = PendingSnapshot::new((0..100).collect());
     let calls = std::cell::Cell::new(0_usize);
     let search = |n: usize| -> crate::error::Result<Vec<ScoredResult>> {
         calls.set(calls.get() + 1);

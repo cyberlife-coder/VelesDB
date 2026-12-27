@@ -229,6 +229,17 @@ impl HnswIndex {
         upsert::soft_delete(&self.mappings, id, &graph)
     }
 
+    /// Whether `known` holds every id the index maps. Stops at the first it
+    /// does not hold, so it reads at most one id more than `known` holds.
+    ///
+    /// Read id by id, not counted: an id mapped all along is always met,
+    /// whatever is written meanwhile. Under the graph's read guard, as
+    /// [`Self::remove`]: a renumber empties the map before it fills it again.
+    pub(crate) fn maps_only(&self, known: impl Fn(u64) -> bool) -> bool {
+        let _graph = self.inner.read();
+        self.mappings.iter().all(|(id, _)| known(id))
+    }
+
     /// Returns the number of vector slots in the graph's `ContiguousVectors`
     /// (live vectors + tombstones).
     ///
