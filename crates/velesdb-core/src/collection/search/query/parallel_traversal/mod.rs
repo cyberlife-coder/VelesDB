@@ -291,4 +291,7 @@ where
     results
 }
 
+#[cfg(test)]
+mod dfs_tests;
+
 // Tests moved to parallel_traversal_tests.rs per project rules

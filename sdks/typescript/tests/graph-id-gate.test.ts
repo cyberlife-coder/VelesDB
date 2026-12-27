@@ -92,7 +92,7 @@ describe('an id the gate accepts leaves the SDK as the integer it names', () => 
 });
 
 describe('an edge id is refused in the same words by both backends', () => {
-  const db = { addEdge: vi.fn(), getEdges: vi.fn(), removeEdge: vi.fn(), edgeCount: vi.fn(), executeMatch: vi.fn() };
+  const db = { addEdge: vi.fn(), getEdges: vi.fn(), removeEdge: vi.fn(), edgeCount: vi.fn(), executeCollectionMatch: vi.fn() };
   const graph = WasmGraph.create(
     { velesqlContractVersion: () => '3.0.0' } as unknown as Parameters<typeof WasmGraph.create>[0],
     db as unknown as Parameters<typeof WasmGraph.create>[1],

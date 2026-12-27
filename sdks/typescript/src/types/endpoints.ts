@@ -128,7 +128,10 @@ export interface MatchQueryResponse {
 export interface MatchQueryResultItem {
   /** Variable-binding map from the MATCH pattern. */
   bindings: Record<string, GraphNodeId>;
-  /** Similarity score, present only when `similarity()` was used. */
+  /**
+   * Similarity score, present only when a vector scored the row: a
+   * `similarity()` or a `vector NEAR` in the WHERE, or the request's `vector`.
+   */
   score?: number;
   /** Traversal depth reached to produce this row. */
   depth: number;

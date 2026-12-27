@@ -4,10 +4,14 @@
 //! These methods accept flat contiguous slices (zero-copy from numpy / FFI)
 //! instead of `Point` structs, avoiding per-row `Vec<f32>` allocation.
 
+use super::rows::NodeRows;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
 use crate::validation::{validate_dimension_match, validate_vector_is_finite};
+
+use std::collections::BTreeMap;
 
 impl Collection {
     /// Bulk insert from contiguous flat slices (zero-copy from numpy / FFI).
@@ -43,58 +47,67 @@ impl Collection {
         dimension: usize,
         payloads: Option<&[Option<serde_json::Value>]>,
     ) -> Result<usize> {
+        self.run_write(|| self.upsert_raw_rows(vectors, ids, dimension, payloads))
+    }
+
+    /// The write of [`Self::upsert_bulk_from_raw`].
+    fn upsert_raw_rows(
+        &self,
+        vectors: &[f32],
+        ids: &[u64],
+        dimension: usize,
+        payloads: Option<&[Option<serde_json::Value>]>,
+    ) -> Result<(Report, usize)> {
         // LOCK ORDER: config(1, read) → store_vectors_and_payloads (see its
         //   doc: the storage locks, then the indexes derived from payloads) →
         //   HNSW index (internal).
         let n = ids.len();
         if n == 0 {
-            return Ok(0);
+            return Ok((Report::Upserted(0), 0));
         }
 
         validate_raw_shape(vectors, ids, dimension, payloads)?;
-        // The rows the flat buffer holds, handed over by value to the kinds
-        // of collection that do not store them as vectors.
-        match self.row_universe() {
-            RowUniverse::StoredNodes => {
-                return self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads));
-            }
-            RowUniverse::Payloads => {
-                return self
-                    .upsert_bulk_payload_rows(raw_points(vectors, ids, dimension, payloads));
-            }
-            RowUniverse::Vectors => {}
+        if let Some(written) = self.upsert_raw_rows_elsewhere(vectors, ids, dimension, payloads) {
+            return written;
         }
         // Validate inputs and enforce the runtime ingest limits (parity item E)
         // BEFORE any state mutation, so the caps are not bypassable on this
         // zero-copy path (the dominant Python/REST bulk upsert surface).
         self.validate_raw_inputs(vectors, ids, dimension, payloads)?;
-
-        // Build (id, &[f32]) pairs by slicing the flat buffer -- zero copy.
-        let vector_refs: Vec<(u64, &[f32])> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, &vectors[i * dimension..(i + 1) * dimension]))
-            .collect();
-
-        // Payload entries for batch WAL write (only ids that have payloads). A
-        // `None` entry stores nothing, so the id keeps its payload and every
-        // index derived from it: the payload indexes below see only `entries`.
-        let payload_entries: Vec<(u64, &serde_json::Value)> = payloads
-            .into_iter()
-            .flat_map(|ps| {
-                ps.iter()
-                    .enumerate()
-                    .filter_map(|(i, opt)| opt.as_ref().map(|val| (ids[i], val)))
-            })
-            .collect();
-
-        self.store_vectors_and_payloads(&vector_refs, &payload_entries)?;
+        let vector_refs = raw_vector_refs(vectors, ids, dimension);
+        let payload_entries = raw_payload_entries(ids, payloads);
+        // The raw buffer carries no sparse vectors.
+        self.store_vectors_and_payloads(
+            &vector_refs,
+            &payload_entries,
+            &BTreeMap::new(),
+            &NodeRows::of(&[]),
+        )?;
 
         let inserted = self.bulk_index_or_defer(&vector_refs);
         self.invalidate_caches_and_bump_generation();
+        Ok((Report::Upserted(inserted), inserted))
+    }
 
-        self.report_upsert(inserted);
-        Ok(inserted)
+    /// The rows of the flat buffer written by a collection that does not
+    /// store them as vectors — a graph's nodes, a metadata collection's
+    /// payloads — handed over by value; `None` for a vector collection.
+    fn upsert_raw_rows_elsewhere(
+        &self,
+        vectors: &[f32],
+        ids: &[u64],
+        dimension: usize,
+        payloads: Option<&[Option<serde_json::Value>]>,
+    ) -> Option<Result<(Report, usize)>> {
+        match self.row_universe() {
+            RowUniverse::StoredNodes => {
+                Some(self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads)))
+            }
+            RowUniverse::Payloads => {
+                Some(self.upsert_bulk_payload_rows(raw_points(vectors, ids, dimension, payloads)))
+            }
+            RowUniverse::Vectors => None,
+        }
     }
 
     /// Enforces the runtime ingest limits (parity item E) for the raw bulk
@@ -201,6 +214,31 @@ fn raw_points(
                 .unwrap_or_default();
             let payload = payloads.and_then(|ps| ps.get(i).cloned().flatten());
             crate::point::Point::new(id, vector, payload)
+        })
+        .collect()
+}
+
+/// `(id, vector)` pairs sliced out of the flat buffer — zero copy.
+fn raw_vector_refs<'a>(vectors: &'a [f32], ids: &[u64], dimension: usize) -> Vec<(u64, &'a [f32])> {
+    ids.iter()
+        .enumerate()
+        .map(|(i, &id)| (id, &vectors[i * dimension..(i + 1) * dimension]))
+        .collect()
+}
+
+/// The payload entries of the batch's WAL write: only ids that have a
+/// payload. A `None` entry stores nothing, so the id keeps its payload and
+/// every index derived from it: the payload indexes see only these.
+fn raw_payload_entries<'a>(
+    ids: &[u64],
+    payloads: Option<&'a [Option<serde_json::Value>]>,
+) -> Vec<(u64, &'a serde_json::Value)> {
+    payloads
+        .into_iter()
+        .flat_map(|ps| {
+            ps.iter()
+                .enumerate()
+                .filter_map(|(i, opt)| opt.as_ref().map(|val| (ids[i], val)))
         })
         .collect()
 }

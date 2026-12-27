@@ -192,6 +192,7 @@ so your IDE and mypy/pyright are the reference. Task-oriented guides:
 - **`SearchOptions` knobs apply to one path each.** `ef_search` and `quality` tune a dense-only search and `fusion` a hybrid one (both `vector` and `sparse_vector`); `search_request` raises `ValueError` for a knob the request's path does not take instead of ignoring it.
 - **Read-gate refusals.** An observer *deny* or *veto* raises `PermissionError` (core's `VELES-037`, `AccessDenied`); so does a scope on an ids-only read (`all_ids`, `all_point_ids`, `search_ids`, `count`), which cannot be applied to bare ids.
 - **A collection's query methods run reads only.** `query`, `query_ids` and `explain_analyze` on a `Collection` or `GraphCollection` raise `ValueError` for DDL and DML (a write names its own target collection); run those through `Database.execute_query`.
+- **`explain(statement, params=None)` plans a read without running it**, on a `Collection`, a `GraphCollection` or a `Database`: `collection.explain("SELECT * FROM docs WHERE vector NEAR $v LIMIT 5", params={"v": query})`. On a collection the statement is planned as one on that collection. The `params` of a run may be passed as they are; a plan binds none of their values.
 - **`add_edge(source, target, label, id=n)`** takes the positional value as the source; `id=` together with `source=` raises `ValueError`.
 - **Graph persistence** goes through `Database.create_graph_collection()`; `Collection.get_graph_store()` (a standalone in-memory graph) was removed in 8.0.0.
 
@@ -222,7 +223,9 @@ wheel covers Python 3.9 and later):
 | `FileNotFoundError` from `VelesConfigOptions.from_toml_path(...)` | config loading is fail-fast by design | check the path; malformed TOML or invalid values raise `ValueError` instead |
 
 The typed collection exceptions (`DimensionMismatchError`, `CollectionNotFoundError`,
-`CollectionExistsError`, `EdgeExistsError`, `DatabaseLockedError`) derive from
+`CollectionExistsError`, `EdgeExistsError`, `DatabaseLockedError`,
+`CollectionDroppedError` — a write through a collection object whose
+collection was deleted since it was got, `[VELES-040]`) derive from
 `velesdb.VelesDBError`. The VelesQL exceptions do not: `VelesQLSyntaxError`
 derives from `Exception` directly, and `VelesQLParameterError` — raised for a
 `$name` parameter that is unbound or bound to a value its position cannot take

@@ -263,6 +263,49 @@ pub enum Error {
         /// Why it cannot be bound: unbound, or the value it should have.
         reason: String,
     },
+
+    /// A collection on disk that cannot be opened stands in the way
+    /// (VELES-039).
+    ///
+    /// The name's directory holds a collection whose open failed, and that
+    /// failed again when the request opened it once more: a create of the
+    /// name is refused, and so is a delete of it when its directory is a
+    /// link, which the database does not rename. That open may have done
+    /// what any open does — cut a torn WAL tail, kept beside the WAL, or
+    /// moved a sparse index that does not decode aside — and nothing else
+    /// was changed. Also the refusal of a create or a delete of a name
+    /// whose directory holds no `config.json`: it is no collection and not
+    /// the database's, which leaves it as it is. Also the refusal of a
+    /// create over what is left of a deleted collection while a handle kept
+    /// on it has its files open.
+    /// A conflict with what is on disk, not a malformed request: REST
+    /// answers `409 Conflict`, and it never counts toward a circuit
+    /// breaker.
+    #[error("[VELES-039] Collection '{name}' could not be opened ({reason}); {refused}")]
+    CollectionUnopenable {
+        /// The collection's name.
+        name: String,
+        /// Why its open failed.
+        reason: String,
+        /// What was refused, and what the caller does about it.
+        refused: String,
+    },
+
+    /// A write through a handle whose collection was dropped since the
+    /// handle was opened (VELES-040).
+    ///
+    /// The collection was deleted, or deleted and another created under its
+    /// name, or its database was closed and opened again: its directory is
+    /// not the handle's any more. The write is refused whole, with
+    /// nothing written; get the collection from the database again. A
+    /// caller error, not an engine failure: REST answers `409 Conflict`,
+    /// and it never counts toward a circuit breaker.
+    #[error(
+        "[VELES-040] Collection '{0}' was dropped since this handle was opened: it was \
+         deleted, or deleted and created again, or its database was opened again, and the \
+         handle takes no write; get the collection again from the database"
+    )]
+    CollectionDropped(String),
 }
 
 impl Error {
@@ -317,6 +360,103 @@ impl Error {
         Self::Query("Pattern must have at least one node".to_string())
     }
 
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory holds a collection that could not be opened for `reason`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn create_over_unopenable(name: &str, reason: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: reason.to_string(),
+            refused: format!(
+                "the create is refused. The open retried for it may have cut a torn WAL tail, \
+                 kept beside the WAL as `<wal>.unreadable-<ms>`, or moved a sparse index that \
+                 does not decode aside; nothing else was changed. Repair the directory, or \
+                 drop '{name}', which moves the directory aside and frees the name"
+            ),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, whose
+    /// directory is a link to a collection that could not be opened for
+    /// `reason`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn delete_of_unopenable_link(name: &str, reason: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: reason.to_string(),
+            refused: "the delete is refused: its directory is a link, which the database does \
+                      not rename. The open retried for it may have cut a torn WAL tail, kept \
+                      beside the WAL as `<wal>.unreadable-<ms>`, or moved a sparse index that \
+                      does not decode aside; nothing was moved or deleted otherwise. Repair the \
+                      directory the link leads to, or remove the link"
+                .to_string(),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory `dir` holds no collection and is not the database's.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn create_over_foreign(name: &str, dir: &std::path::Path) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: Self::foreign_reason(dir),
+            refused: "the create is refused, and nothing was changed: the database does not \
+                      move or remove a directory it did not make. Move it out of the data \
+                      directory, or choose another name"
+                .to_string(),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, whose
+    /// directory `dir` holds no collection and is not the database's.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn delete_of_foreign(name: &str, dir: &std::path::Path) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: Self::foreign_reason(dir),
+            refused: "the delete is refused, and nothing was changed: there is no collection \
+                      of that name, and the database does not move or remove a directory it \
+                      did not make. Move it out of the data directory by hand"
+                .to_string(),
+        }
+    }
+
+    /// [`Error::CollectionUnopenable`] for a create of `name`, whose
+    /// directory `dir` is what a delete left of a collection, and cannot be
+    /// removed yet for `error`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn create_over_deleted(
+        name: &str,
+        dir: &std::path::Path,
+        error: &std::io::Error,
+    ) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: format!(
+                "it was deleted, and what is left of it in `{}` cannot be removed: {error}",
+                dir.display()
+            ),
+            refused: "the create is refused. Unmount it if it is a mount point, or give the \
+                      data directory its permissions back, or, on Windows, close the file that \
+                      is open in it: drop the handle kept on the deleted collection. Then \
+                      create again"
+                .to_string(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    fn foreign_reason(dir: &std::path::Path) -> String {
+        format!(
+            "`{}` exists and is no collection: it holds no config.json",
+            dir.display()
+        )
+    }
+
     /// Returns the error code (e.g., "VELES-001").
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -359,6 +499,8 @@ impl Error {
             Self::IncompatibleSchemaVersion { .. } => "VELES-036",
             Self::AccessDenied(_) => "VELES-037",
             Self::QueryParameter { .. } => "VELES-038",
+            Self::CollectionUnopenable { .. } => "VELES-039",
+            Self::CollectionDropped(_) => "VELES-040",
         }
     }
 
@@ -422,7 +564,9 @@ impl Error {
             | Self::InvalidDimension { .. }
             | Self::InvalidCollectionName { .. }
             | Self::AccessDenied(_)
-            | Self::QueryParameter { .. } => true,
+            | Self::QueryParameter { .. }
+            | Self::CollectionUnopenable { .. }
+            | Self::CollectionDropped(_) => true,
             Self::GuardRail { kind, .. } => kind.is_caller_error(),
             Self::Storage(_)
             | Self::Index(_)

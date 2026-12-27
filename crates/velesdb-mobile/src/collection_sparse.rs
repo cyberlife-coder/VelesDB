@@ -27,7 +27,7 @@ impl VelesCollection {
         limit: u32,
         index_name: Option<String>,
     ) -> Result<Vec<SearchResult>, VelesError> {
-        let core_sv = Self::to_core_sparse_vector(&sparse_vector);
+        let core_sv = Self::to_core_sparse_vector(&sparse_vector)?;
         let idx_name = index_name.unwrap_or_default();
 
         // Sparse search has no `GatedRead` leaf and no metadata-filtered twin,
@@ -77,7 +77,7 @@ impl VelesCollection {
         limit: u32,
         index_name: Option<String>,
     ) -> Result<Vec<SearchResult>, VelesError> {
-        let core_sv = Self::to_core_sparse_vector(&sparse_vector);
+        let core_sv = Self::to_core_sparse_vector(&sparse_vector)?;
         let strategy = velesdb_core::fusion::FusionStrategy::RRF { k: 60 };
         let idx_name = index_name.unwrap_or_default();
 
@@ -262,7 +262,7 @@ impl VelesCollection {
             .transpose()
             .map_err(|e| VelesError::database(format!("Invalid JSON payload: {e}")))?;
 
-        let core_sv = Self::to_core_sparse_vector(&sparse_vector);
+        let core_sv = Self::to_core_sparse_vector(&sparse_vector)?;
         let mut sparse_map = std::collections::BTreeMap::new();
         sparse_map.insert(String::new(), core_sv);
 
@@ -275,16 +275,17 @@ impl VelesCollection {
 
 impl VelesCollection {
     /// Converts a `VelesSparseVector` (UniFFI-safe parallel arrays) to the
-    /// core `SparseVector` type.
+    /// core `SparseVector` type through core's one check of that shape:
+    /// arrays of different lengths, or a non-finite weight, are refused with
+    /// core's `InvalidVector` rather than zipped to the shorter one.
     pub(crate) fn to_core_sparse_vector(
         sv: &VelesSparseVector,
-    ) -> velesdb_core::sparse_index::SparseVector {
-        let pairs: Vec<(u32, f32)> = sv
-            .indices
-            .iter()
-            .copied()
-            .zip(sv.values.iter().copied())
-            .collect();
-        velesdb_core::sparse_index::SparseVector::new(pairs)
+    ) -> Result<velesdb_core::sparse_index::SparseVector, VelesError> {
+        velesdb_core::sparse_index::SparseVector::try_from_parallel(&sv.indices, &sv.values)
+            .map_err(VelesError::from)
     }
 }
+
+#[cfg(test)]
+#[path = "collection_sparse_tests.rs"]
+mod tests;

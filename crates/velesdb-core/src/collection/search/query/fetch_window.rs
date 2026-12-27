@@ -312,7 +312,7 @@ impl Collection {
         }
         if rounded {
             extracted.ordered_index_scores = Some(super::options::OrderedIndexScores::Index(
-                self.near_index_scores(path, extracted, search_opts),
+                self.near_index_scores(extracted, search_opts),
             ));
         }
         Some(pq)
@@ -349,34 +349,32 @@ impl Collection {
         drop(config);
         #[cfg(feature = "gpu")]
         let rounded = rounded
-            || self.storage.index.device_scoring_eligible(
-                opts.resolved_quality(self.runtime_search_quality()),
-                opts.force_rerank,
-            );
+            || self
+                .planned_index_read(opts)
+                .device_scoring_eligible(&self.storage.index);
         let pq = can_use_pq
             && !self.storage.pq_cache.read().is_empty()
             && self.storage.pq_quantizer.read().is_some();
         (rounded || pq).then_some((rounded, pq))
     }
 
+    /// The score the search a NEAR runs on gives each row: the one read
+    /// `opts` ask for, restricted to the prefilter's bitmap when one was
+    /// built — every path reads the statement's options alike.
     fn near_index_scores(
         &self,
-        path: NearPath,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
     ) -> crate::index::hnsw::index::IndexRowScores {
-        let quality = opts.resolved_quality(self.runtime_search_quality());
         if let Some(bitmap) = extracted
             .ordered_prefilter
             .as_ref()
             .and_then(|p| p.bitmap.as_ref())
         {
-            return self.filtered_row_scores(bitmap, opts, quality);
+            return self.filtered_row_scores(bitmap, opts);
         }
-        let rerank = (path == NearPath::Search)
-            .then_some(opts.force_rerank)
-            .flatten();
-        self.storage.index.full_depth_row_scores(quality, rerank)
+        self.planned_index_read(opts)
+            .row_scores(&self.storage.index, false)
     }
 
     fn near_score_path(
@@ -402,7 +400,6 @@ impl Collection {
         if strategy == crate::velesql::ExecutionStrategy::GraphFirst {
             return NearPath::Rows;
         }
-        let covers_scan = !Self::index_reads_dotted_field(&metadata);
         let filter = crate::filter::Filter::new(metadata.into());
         let bitmap = self.build_prefilter_bitmap(&filter);
         let path = if bitmap.is_some() {
@@ -410,11 +407,7 @@ impl Collection {
         } else {
             NearPath::PostFilter
         };
-        extracted.ordered_prefilter = Some(super::options::OrderedPrefilter {
-            filter,
-            bitmap,
-            covers_scan,
-        });
+        extracted.ordered_prefilter = Some(super::options::OrderedPrefilter { filter, bitmap });
         path
     }
 
@@ -460,10 +453,9 @@ impl Collection {
         }
         let pq = !opts.has_quality_overrides()
             && self.storage.config.read().pq_search_oversampling() != 0;
-        !pq && self.storage.index.searches_arena_exhaustively(
-            opts.resolved_quality(self.runtime_search_quality()),
-            opts.force_rerank,
-        )
+        !pq && self
+            .planned_index_read(opts)
+            .searches_arena_exhaustively(&self.storage.index)
     }
 
     /// Reports a fetch that read `fetched` rows — the [`MAX_LIMIT`] ceiling

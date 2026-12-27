@@ -28,6 +28,7 @@
 // All length values are bounds-checked against data.len() before array access.
 #![allow(clippy::cast_possible_truncation)]
 
+use crate::storage::presence::present;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -369,11 +370,11 @@ impl SnapshotManager {
     ///
     /// Returns error if directory operations fail.
     pub fn list_versions(&self) -> Result<Vec<u64>, SnapshotError> {
-        if !self.base_path.exists() {
+        let Some(entries) = present(std::fs::read_dir(&self.base_path))? else {
             return Ok(Vec::new());
-        }
+        };
 
-        let mut versions: Vec<u64> = std::fs::read_dir(&self.base_path)?
+        let mut versions: Vec<u64> = entries
             .filter_map(Result::ok)
             .filter_map(|e| parse_snapshot_version(&e.file_name().to_string_lossy()))
             .collect();

@@ -93,29 +93,24 @@ pub struct CreateCollectionRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 4, nullable))]
     pub pq_rescore_oversampling: Option<u32>,
-    /// Deferred indexing configuration (`US-366`).
-    ///
-    /// When present, inserts are buffered in memory and batch-merged
-    /// into the HNSW index when the buffer reaches `merge_threshold`.
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::collection::streaming::DeferredIndexerConfig`.
+    /// Deferred indexing: with `enabled: true`, inserts are buffered in
+    /// memory and merged into the HNSW index in batches, when the buffer
+    /// reaches `merge_threshold`.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_indexing: Option<serde_json::Value>,
-    /// Async index builder configuration (Issue `#488` — Bulk Insert V2).
-    ///
-    /// When present, enables the `AsyncIndexBuilder` for deferred HNSW
-    /// insertion during bulk import. Accepted as a free-form JSON object
-    /// matching
-    /// `velesdb_core::collection::streaming::AsyncIndexBuilderConfig`.
+    pub deferred_indexing: Option<crate::collection::streaming::DeferredIndexerConfig>,
+    /// Async index builder: when present, a bulk import stores its vectors
+    /// first and indexes them in batches, whenever `merge_threshold` of them
+    /// wait.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub async_index_builder: Option<serde_json::Value>,
+    pub async_index_builder: Option<crate::collection::streaming::AsyncIndexBuilderConfig>,
     /// Graph schema (only for `collection_type = "graph"`).
     ///
-    /// Accepted as a free-form JSON object matching
-    /// `velesdb_core::GraphSchema`. `GraphSchema::schemaless()` is
-    /// used when the field is absent.
+    /// The graph is schemaless when the field is absent.
+    #[cfg(feature = "persistence")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub graph_schema: Option<serde_json::Value>,
+    pub graph_schema: Option<crate::collection::graph::GraphSchema>,
 }
 
 // ============================================================================
@@ -159,14 +154,14 @@ impl SparseVectorInput {
     /// NNZ exceeding [`MAX_SPARSE_NNZ`], or dict keys that cannot be parsed as `u32`.
     pub fn into_sparse_vector(self) -> Result<crate::sparse_index::SparseVector, String> {
         match self {
-            Self::Parallel { indices, values } => Self::convert_parallel(indices, values),
+            Self::Parallel { indices, values } => Self::convert_parallel(&indices, &values),
             Self::Dict(map) => Self::convert_dict(map),
         }
     }
 
     fn convert_parallel(
-        indices: Vec<u32>,
-        values: Vec<f32>,
+        indices: &[u32],
+        values: &[f32],
     ) -> Result<crate::sparse_index::SparseVector, String> {
         if indices.len() > MAX_SPARSE_NNZ {
             return Err(format!(
@@ -174,22 +169,8 @@ impl SparseVectorInput {
                 indices.len()
             ));
         }
-        if indices.len() != values.len() {
-            return Err(format!(
-                "Sparse vector indices/values length mismatch: {} indices vs {} values",
-                indices.len(),
-                values.len()
-            ));
-        }
-        for (i, &v) in values.iter().enumerate() {
-            if !v.is_finite() {
-                return Err(format!(
-                    "Sparse vector value at index {i} is not finite: {v}"
-                ));
-            }
-        }
-        let pairs: Vec<(u32, f32)> = indices.into_iter().zip(values).collect();
-        Ok(crate::sparse_index::SparseVector::new(pairs))
+        crate::sparse_index::SparseVector::try_from_parallel(indices, values)
+            .map_err(|e| e.to_string())
     }
 
     fn convert_dict(

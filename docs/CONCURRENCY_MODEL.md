@@ -23,12 +23,17 @@ Everything below this section describes concurrency *inside one process* —
 because one process is all there can be. `Database::open_impl`
 (`crates/velesdb-core/src/database/mod.rs`) takes an **exclusive `flock` on
 `<data_dir>/velesdb.lock` at open** and holds it for the `Database`'s entire
-lifetime (the RAII `_lock_file` field releases it on drop, including on
-crash, via the OS). A second process — another daemon, an embedded binding,
-a CLI pointed at the same directory — fails at `open` with
-`Error::DatabaseLocked` **before it can reach any read, write, or
-read-modify-write**. The daemon surfaces this as actionable stderr guidance
-after a bounded retry (`velesdb-memory`'s `daemon_startup.rs`).
+lifetime, its drop included: the RAII `_lock_file` field is the last one
+dropped, once the streams of its collections have written what they hold. On a
+crash the OS releases it. A forked process has a copy of the descriptor and
+holds the lock as its parent does: it lasts until both have closed the file, so
+nothing unlocks it by hand. A process being started has a copy too, until it
+runs its program, and an open waits a quarter of a second for that before it is
+refused. A second process — another daemon, an embedded binding, a CLI pointed
+at the same directory — fails at `open` with `Error::DatabaseLocked` **before
+it can reach any read, write, or read-modify-write**. The daemon surfaces this
+as actionable stderr guidance after a bounded retry (`velesdb-memory`'s
+`daemon_startup.rs`).
 
 This is the invariant the rest of the model leans on. Notably, the
 working-context index in `velesdb-memory` needs no cross-process
@@ -49,6 +54,95 @@ is not stopped by it), and its semantics on network filesystems (NFS, some
 FUSE mounts) are weaker than on local disks — the same caveat any
 flock-based scheme carries. Deleting `velesdb.lock` while a holder is live
 breaks the exclusion for *future* openers; nothing in-tree does this.
+
+## Collection Names: Create, Delete, Lazy Open, Load
+
+`Database` keeps three registries (`vector_colls`, `graph_colls`,
+`metadata_colls`), each a map behind its own `RwLock`. A getter of a
+registered name takes one registry's read lock and nothing else.
+
+Four operations decide, from a look at the registries, to change which
+collection a name stands for: a **lazy open** (a `get_*_collection` on a
+name no registry holds, which opens it from disk and registers it), a
+**create**, a **delete**, and the **load** of a collection directory
+(`Database::load_collections`, which `Database::open` runs and a caller
+may still run on a database in use). Each holds the **lock of the
+collection's name** (`database/name_locks.rs`) from that look to its
+registry update:
+
+| Operation | Holds the name's lock from … to … |
+|-----------|-----------------------------------|
+| lazy open | a second look at the registries … the registry insert |
+| create | the name check (registries, then disk) … the staging directory made and the collection's directory in it claimed, the collection built there, renamed onto the name under the claims' lock, and opened … the registry insert |
+| delete | the registry check … the directory's life ending (the writes in it left; see "A handle kept across a delete"), the delete committed in one step, the directory renamed aside or its `config.json` to the tombstone — if both fail the life goes on and nothing has changed — the life ended, the registry entries removed and the handle they held closed, the directory's claim given back and what is left of it removed (a collection that cannot be opened: its directory moved to its quarantine name instead) |
+| load | the registry check … the registry insert |
+
+The second of two such operations on one name waits, then acts on what the
+first left: a second getter takes the registered instance, a second create
+is refused `CollectionExists`, a delete racing a create deletes the created
+collection, a create that waited for a delete finds the name free. The
+observer is told of a create or a delete, and the schema version moves,
+after the name's lock is released: an observer that calls back into the
+database does not find the name locked, and a getter can see a created
+collection before the observer hears of it.
+
+Names do not wait for each other, and a registry's write lock is held for
+the map update only — never across the write of a collection's files.
+
+**Lock order.** A name's lock is taken before every other lock of the
+database, one thread holds one name at a time, and the lock is not
+reentrant. Under it:
+
+- a create takes `creating` (the count of creates that passed the cap
+  check and have not registered yet) and, under it, reads the three
+  registries one at a time for the count; makes and claims its directory
+  under `open_dirs`; then, to register, takes `guardrail_limits` (read),
+  under it `creating`, and under that its registry's write lock — the
+  create's place under `limits.max_collections` moves from `creating` to
+  the registry in one step;
+- a delete takes `open_dirs` when no registry holds the name (was an open
+  of this directory tried, and did it fail?), then, one at a time, the
+  write locks of the three registries, `collection_stats` and
+  `join_store_cache`, and `open_dirs` again to give the claim back; what
+  the collection held of the caller's — the callback of its auto-reindex
+  manager — is dropped after the name's lock is released;
+- a lazy open and a load take `open_dirs` for the claim, then
+  `guardrail_limits` (read) and under it the registry's write lock;
+- every one of them reads the three registries, one at a time, for its
+  name check; and a create or a delete that looks again at a directory
+  whose open failed takes there what a lazy open takes.
+
+So the order is: name → `guardrail_limits` → `creating` → one registry;
+`open_dirs`, `collection_stats` and `join_store_cache` are taken with
+none of the others held. Nothing that runs under a name's lock calls a
+create, a delete or a getter of the same name.
+
+**One directory, one open collection.** Two names can lead to one
+directory — a link beside it, another spelling on a file system that
+folds case — and each name has its own lock. A collection directory is
+therefore **claimed** for the name that opens or makes it
+(`database/open_dirs.rs`), by the directory's identity (device and inode
+on Unix, the canonical path elsewhere). A create makes its directory and
+claims it in one step under the claims' lock, so a getter of another name
+never finds the directory there and unclaimed; a getter whose directory is
+claimed by another name is refused — it answers `None` — and the refusal
+is logged once per name. A claim is given back by the delete of the name
+that holds it, or by the operation that took it when its open fails.
+
+**Accepted limit.** A directory's identity is read once, when it is
+claimed. A file system that gives a new directory the inode number of a
+removed one (synthetic inodes, some network and FUSE mounts) can make a
+directory made later look claimed; the getter of that name is then
+refused until the holder's collection is deleted or the database is
+reopened. Nothing is opened twice.
+
+**A collection that cannot be opened** is in no registry. Its failed
+open — at start-up or on a getter's path, a `config.json` that cannot be
+read or parsed included — is logged once per directory and reason, at
+error level, and remembered for the directory. A create of the name is
+refused with the reason; a delete moves the directory aside whole and
+frees the name. Both open the directory again, under the name's lock,
+before they answer from what was remembered.
 
 ## Architecture
 
@@ -86,7 +180,7 @@ is at least `n / 1000` (integer division), between 1 and 512:
 | HNSW max layer | `AtomicUsize` + promotion `Mutex` | None on reads | Moves with the entry point, under the same lock |
 | Metrics counters | `AtomicU64` | None | Lock-free |
 | Edge ID registry | `RwLock<HashMap>` | Low | Global, for existence checks |
-| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild on dirty flag |
+| CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild, current while its mutation count is the store's |
 | Quantizer (RaBitQ/SQ8) | `parking_lot::RwLock` | None (after training) | Write-once then read-only |
 | Code store (RaBitQ/SQ8) | `parking_lot::RwLock` | Low | Write per insert (held for one append) |
 | Training buffer (RaBitQ/SQ8) | `parking_lot::Mutex` | Low | Pre-training only |
@@ -137,6 +231,7 @@ const _: () = {
 When multiple locks are needed, acquire them in this order:
 
 ```
+0. the CSR build lock (snapshot builds only, never a writer)
 1. edge_ids (global registry)
 2. shards[0]
 3. shards[1]
@@ -170,11 +265,12 @@ Enforcement in practice, by build and by tier:
   `#[allow(dead_code)]` with no `record_lock_acquire` call site, so 1 of the 5
   core ranks is untracked even in debug.
 - **The collection tier** — `Collection`'s own field order (`config`,
-  `vector_storage`, `payload_storage`, ...; the `=== LOCK ORDERING ===` block
-  in `crates/velesdb-core/src/collection/types.rs`, and the "Collection-level
-  lock order" section below) — is **convention-only, backed by no assertion of
-  any kind.** This is the tier whose vector/payload pair actually deadlocked
-  (2026-07); its lock-order correctness rests on code review plus the regression
+  `vector_storage`, `payload_storage`, ...; set in the "Collection-level lock
+  order" section below) — is **backed by no rank assertion.** `crate::lock_audit`
+  checks three of its rules in every unit test: `config` and `text_wal` are
+  taken with no other collection lock held, and no rayon job takes one. This
+  is the tier whose vector/payload pair actually deadlocked (2026-07); the rest
+  of its lock-order correctness rests on code review plus the regression
   tests, not on any runtime mechanism.
 
 The ordinal table below is the human-readable record of the intended order; it
@@ -347,15 +443,61 @@ against the downstream rebuild lock acquisition.
 ### Collection-level lock order
 
 Separate from the HNSW `LockRank` total ordering above, `Collection`'s own
-fields (`config`, `vector_storage`, `payload_storage`, the quantization
-caches, `edge_wal_lock`, the property/range/label indexes, ...) follow a
-documentation-enforced ascending order recorded as a plain comment block at
-the top of `crates/velesdb-core/src/collection/types.rs` (`=== LOCK
-ORDERING ===`). It is not backed by a typed `LockRank`-style assertion —
-this section only narrates one addition to it: position **3b**,
-`edge_wal_lock`, sitting right after `payload_storage` (3).
+fields follow one ascending order, set here and nowhere else: code that
+takes more than one of them takes the lower position first. The fields'
+rustdoc in `crates/velesdb-core/src/collection/types.rs` names each one's
+position, and a function's `LOCK ORDER:` line the path it takes. The order
+is not backed by a typed `LockRank`-style assertion; `crate::lock_audit`
+checks two of its rules in every unit test (`config` and `text_wal` are
+taken with no other collection lock held).
 
-`edge_wal_lock` has two acquisition patterns:
+| Position | Lock | Notes |
+|----------|------|-------|
+| before 0 | `StreamQueue::collection` (`collection/streaming/ingester.rs`) | Held for a whole write of a stream's batch, taken in no life and under no other lock. See "The end of a stream" |
+| 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
+| 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
+| 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
+| 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
+| 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
+| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete; a graph's writes that may change its nodes; a vector collection's payload write to its rows. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
+| 2 | `vector_storage` | |
+| 3 | `payload_storage` | |
+| 3b | `edge_wal_lock` | Taken under the read or write guards of 2 and 3, or with no other collection lock held; see below |
+| 4 | `pq_cache` | |
+| 5 | `pq_quantizer` → `pq_training_buffer` | |
+| 6 | `secondary_indexes` | |
+| 7 | `property_index` / `range_index` | Any order among themselves |
+| 7 | `label_index` / `graph_range_indexes` | Never both held |
+| 8 | (reserved) | The edge store uses its own sharded locks |
+| 9 | `sparse_indexes` | |
+| 9a | `sparse_wal` | The sparse WALs' append lock; only under 9 held exclusively |
+| 10 | (reserved) | The collection-level delta buffer is removed |
+| 11 | `deferred_indexer` / `async_index_builder` | Their internal locks |
+| 12 | `stats_io_mutex` | Disk I/O only, no other lock held |
+
+The HNSW index's own locks (`HnswIndex::publishing`, then `inner`, then the
+graph's) come after `vector_storage` (2): a delete removes from the index
+while holding the storage write guard, and a merge into the index
+(`Collection::index_current`) inserts each chunk while holding the storage
+read guard, so a writer waits for one chunk's read and insert. No path
+takes `vector_storage` while holding an index lock. No rayon job takes a
+collection lock, and no thread holding one waits on the global pool
+("Collection locks and rayon").
+
+`text_wal` (1a) is taken shared by every BM25 change, across its WAL append
+and its in-memory apply, always with no collection lock held
+(`Collection::text_wal_shared` checks it in every unit test): by every row
+write and by a delete before their node locks and storage guards (1c, 2, 3,
+4, 7, 9), which they take under it and release before they release
+`text_wal` (`Collection::write_rows`). `flush_full` takes it exclusively,
+holding no other collection lock, across the payload log position it records
+(read under `payload_storage`, 3, released at once), the BM25 snapshot and
+the WAL truncate. So a write waiting for that snapshot holds no guard a
+reader or another writer waits on. Nothing else is taken while it is held
+but what a row write or a delete takes after it, that read, and the BM25
+index's own locks.
+
+`edge_wal_lock` (3b) has these acquisition patterns:
 
 - `add_edge`/`add_edges_batch` (`collection/core/graph_api.rs`) hold the
   **read** guards of `vector_storage` and `payload_storage`, taken in that
@@ -363,11 +505,71 @@ this section only narrates one addition to it: position **3b**,
   the edge write, and acquire `edge_wal_lock` **while those read guards are
   still held** — so the acquisition order for this path is
   `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`.
-- `remove_edge` and the delete-cascade path
-  (`collection/core/crud_read_delete.rs`'s `cascade_delete_node_edges`)
-  acquire `edge_wal_lock` **alone**, with no other collection lock held —
-  the delete path has already released its storage write guards by the time
-  it reaches the cascade.
+- `remove_edge` acquires `edge_wal_lock` **alone**, with no other
+  collection lock held.
+- the delete-cascade path (`collection/core/crud_read_delete.rs`'s
+  `remove_rows_with_edges`) acquires it **under the delete's storage
+  write guards** and holds it around the removal by the delete's first
+  store — the same order as `add_edge`,
+  `vector_storage(2) → payload_storage(3) → edge_wal_lock(3b)`. No edge can
+  be added to the deleted ids from the cascade to the end of the delete, so
+  the cascade never removes an edge of a node that was stored again in
+  between. The removals of every node of the delete are one append to the
+  edge WAL, all of it or none of it, made before the rows are removed and
+  applied to the edge store after: a cascade the edge WAL refuses, or a
+  first store that refuses the rows' removal, fails the delete with nothing
+  removed, in memory and after a reopen — the append is taken back off the
+  WAL, and a store whose own append or sync failed takes its entries back
+  off its WAL (`storage::append_log`). A stop between the append and the
+  rows' removal leaves a node without edges after the next open, never an
+  edge without its node.
+
+  **Accepted limit of a delete's cascade.** The take-back of the cascade's
+  append, or of a store's refused entries, is a truncation: when it fails
+  too, the WAL refuses appends until it can be cut (`WalTail` for the edge
+  WAL, `AppendLog` for a store's). A stop
+  before either is repaired can then replay a refused delete in part. The
+  window needs two I/O failures and a stop in a row; closing it would take
+  a commit record spanning the edge WAL and the stores' WALs.
+- a flush (`Collection::flush_edge_store`) takes it **alone** twice: to
+  copy the edge store and read the length of the WAL's acknowledged
+  entries, and, once the snapshot is written with it released, to drop the
+  entries the snapshot holds. An open's replay of `edges.wal` takes it
+  alone too.
+
+A row write and a delete each change the sparse vectors of their ids last,
+under the node locks (1c) of those ids. A row write — of a vector row, a
+bulk write, a metadata row or a graph node, embedded or not — holds them
+from its payload store through its sparse change (`Collection::write_rows`):
+`text_wal(1a) → node_locks(1c) → payload_storage(3), released →
+vector_storage(2), released → sparse_indexes(9) → sparse_wal(9a)`. A delete
+removes the sparse vectors under them and its storage write guards
+(`delete_from_sparse_indexes`): `text_wal(1a) → node_locks(1c) →
+vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
+sparse_wal(9a)`. So any two of these operations on one id land wholly one
+before the other: a delete never takes the sparse vectors of a point stored
+again after it, a write never leaves sparse vectors on a row a delete
+removed after it, and of two writes the row keeps the payload and the
+sparse vectors of the same one, the last (`delete_cascade_tests`,
+`row_sparse_span_tests`).
+
+**Residual latency of a sparse change during a flush**: a flush compacts a
+sparse index whose WAL holds a change in three steps
+(`Collection::compact_sparse_index`). It copies the index's postings, and
+reads the point the WAL's acknowledged entries end at, under
+`sparse_indexes` (9) held exclusively and `sparse_wal` (9a); writes and
+publishes the snapshot — its files' writes, fsyncs and renames — with both
+released; and takes them again only to rewrite the WAL behind the snapshot:
+the new generation's header and the entries appended since, written beside
+the WAL, fsynced, renamed over it, the directory synced. A delete or a row
+write, which takes `sparse_indexes` exclusively under its storage guards
+and node locks, waits — with the readers queued behind those guards — for
+the in-memory copy or for that rewrite, never for the snapshot's write. Two
+flushes do not interleave their compactions: a flush claims them
+(`sparse_snapshot`, a flag, not a lock — nothing waits on it), and one that
+finds them claimed leaves them to the other, the WALs holding every
+acknowledged change durably
+(`a_delete_completes_while_a_flush_writes_a_sparse_snapshot`).
 
 An edge endpoint is a **stored node**: an id under which the collection
 stores a vector, a payload or both, whether or not its TTL has passed
@@ -398,9 +600,19 @@ no compensation logic, no rollback. The same guards are held once for the
 whole batch in `add_edges_batch`, so "an endpoint disappears mid-batch" is
 impossible by construction.
 
-The order stays acyclic: neither `remove_edge` nor the delete cascade ever
-acquires `vector_storage` or `payload_storage` while holding
+The order stays acyclic: neither `remove_edge`, the delete cascade nor a
+flush ever acquires `vector_storage` or `payload_storage` while holding
 `edge_wal_lock`, so there is no path back from 3b to 2 or 3.
+
+**Residual latency of a delete**: a delete of a node that has edges waits
+for `edge_wal_lock` while it holds the storage write guards, so it — and
+the readers queued behind it — can wait for a flush holding that lock: for
+the in-memory copy of the edge store the flush takes under it, or for the
+flush's drop of the WAL entries its snapshot holds — an in-place truncate
+and its fsync, or, when edges were changed while the snapshot was written,
+a rewrite of the entries appended since and its fsync and directory sync.
+Never for the snapshot's write and fsync, which run with the lock
+released. A delete of ids without edges never takes the lock.
 
 **Residual latency**: writers to `vector_storage` or `payload_storage`
 (upserts, deletes) can
@@ -412,6 +624,68 @@ While such a writer waits, a new reader of the same store — a search on
 `vector_storage`, a `get` on `payload_storage` — queues behind it: the
 locks prefer a waiting writer, so the stall reaches reads for that one
 `fsync` too.
+
+#### The append lock of a length-prefixed WAL
+
+`edge_wal_lock` is a `WalAppender` (`index/wal_appender.rs`), and so are
+the lock of a collection's `bm25.wal` (inside `text_wal`) and the one of
+its sparse indexes' WALs (`sparse_wal`, position **9a**, taken only under
+`sparse_indexes` held exclusively). Every append to one of these files,
+every cut of one and every reset goes through the guard of its appender
+(`WalTail`): the length an append starts from is read, and the file cut
+back to it when the append fails, with no other append in between.
+There is one appender per directory and kind of WAL for the process
+(`appender_for`, keyed by the directory's canonical path): a collection
+at runtime, its open, and the sparse persistence functions that take only
+a path all take the same one, so a file a fault left unsettled refuses
+the appends of every writer of it until it is settled.
+Taking the lock enters the directory gate first (`WalAppender::lock`), so a
+function given only a path follows the order of a collection's write, the
+gate at position 0 before the lock: a delete waits for the writes in the
+directory, and one of them may wait for the append lock.
+
+Three rules follow from it:
+
+- **An edge the store would refuse is never logged.** `add_edge` and
+  `add_edges_batch` check the edge's id under `edge_wal_lock`, which
+  every change of the store's edges holds; what the WAL holds is what the
+  store applied.
+- **A flush drops from `edges.wal` only the entries its edge snapshot
+  holds.** It copies the store and reads the length of the WAL's
+  acknowledged entries under `edge_wal_lock`, writes the snapshot with the
+  lock released, and takes the lock again to drop the entries before that
+  length, keeping the ones appended since (`edge_wal::wal_keep_after`). An
+  edge changed while the snapshot is written is acknowledged at once and
+  replayed by the next open. Two flushes do not interleave: a flush claims
+  the edge snapshot (`edge_snapshot`, a flag, not a lock — nothing waits on
+  it) from the copy to the drop, and one that finds it claimed leaves the
+  snapshot to the other, the WAL holding every acknowledged change durably
+  (`an_edge_added_while_a_flush_writes_its_snapshot_is_added_at_once_and_kept`).
+- **A WAL with something unsettled refuses appends.** The guard remembers,
+  per file, a tail that could not be cut back after a failed append and a
+  directory entry that could not be synced (a file just created, or a WAL
+  replaced by a compaction whose directory sync failed). The next append
+  settles it first — cuts the tail, syncs the directory — and is refused
+  while it cannot. A flush or a compaction that empties or replaces the
+  file settles the tail.
+
+**Accepted limit.** The memory of an unsettled tail is the process's. When
+an append failed, its rollback failed too, and the process stops before
+the next append or flush could settle the file, the next open reads the
+entry of a write the caller was told had failed, if it is whole. The
+window needs two I/O failures and a stop in a row; closing it would take
+a second durable record per append.
+
+**Accepted limit of a batch over several sparse WALs.** A write whose
+points carry vectors for several sparse indexes appends to each index's
+WAL in turn, under `sparse_wal` from its first append to its last cut; when
+one refuses, what the batch appended to the others is cut back, each cut
+synced, before the error is returned (`BatchAppends::all_or_none`). The
+files have no commit record across them: a stop after an earlier WAL
+synced the batch's entry and before its cut reached the disk — or after
+its cut failed — leaves that entry to the next open, which replays it into
+that one index. STORAGE_FORMAT ("Sparse Index Snapshots") states the
+limit; closing it would take a commit record spanning the files.
 
 **Known limitation (accepted)**: this only protects edges written through
 `Collection::add_edge`/`add_edges_batch`. Edges loaded from a pre-existing
@@ -439,9 +713,9 @@ read the payload store's revision under its read guard finds every write
 that revision counts in the secondary indexes — what a ranked walk's
 prefilter bitmap relies on
 (`the_secondary_indexes_follow_a_write_before_it_releases_its_guards`). A
-`CREATE INDEX` fills the new index holding `payload_storage` (3) read and
-`secondary_indexes` (6) write, so no write lands while it fills and no reader
-sees it before it holds every row
+`CREATE INDEX` builds the index holding `payload_storage` (3) read, and puts
+it in place under `secondary_indexes` (6) write while it still holds it, so no
+write lands meanwhile and no reader sees the index before it holds every row
 (`a_secondary_index_is_seen_only_once_it_holds_every_row`).
 BM25 and the histograms are still updated after that guard is released.
 
@@ -449,15 +723,14 @@ BM25 and the histograms are still updated after that guard is released.
 appended to the BM25 WAL, then applied in memory; `flush_full` serializes the
 index, then truncates the WAL. A change appended before the truncate and
 applied after the serialization would be in neither, and lost on the next
-open — for a graph too, whose open re-indexes only the payloads stored after
-the log position its coverage marker records. So every change holds
+open, which re-indexes only the payloads stored after the log position the
+coverage marker records. So every change holds
 `text_wal` shared across its append and its apply
 (`Collection::change_text_index`), always taken with no other collection
 lock held (`Collection::text_wal_shared` checks it in every unit test): a
-write's payload effects take it once their storage guards are released; a
-vector collection's row write and a delete take it first, before their node
-locks and storage write guards (1c, 2, 3, 4, 7), and hold it through their
-BM25 change (`Collection::change_text_index_ordered`). `flush_full` holds it
+row write — of payloads alone too — and a delete take it first, before
+their node locks and storage write guards (1c, 2, 3, 4, 7), and hold it
+through their BM25 change. `flush_full` holds it
 exclusively, with no other collection lock, from the serialization through
 the truncate (`Collection::flush_bm25_index`): a change lands wholly before
 the snapshot, which holds it, or wholly after the truncate, in the WAL.
@@ -465,12 +738,16 @@ Because a delete waits for that guard before it takes anything else, no
 read or write of another id waits on a guard a delete holds while the
 snapshot is serialized and synced
 (`a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read`).
-A graph's flush reads the payload log position it records before taking the
-guard, under `payload_storage` (3) alone, which loses nothing: a payload
-stored at or after the position is re-indexed on open, and one stored before
-it has its BM25 change done before the guard is granted (in the snapshot) or
-made after the truncate (in the WAL). Nothing is acquired while `text_wal` is
-held but what a delete takes after it and the BM25 index's own locks.
+The payload log position it records is read under that same exclusive hold
+(`payload_storage`, 3, read, released at once). A write holds `text_wal`
+shared from before its append to the payload log until its BM25 change is
+made or, refused, until its records are off the log again, so none is
+half-way there: a payload stored before the position has its change in the
+snapshot, one stored after it is re-indexed on open, and no refused write
+takes the log back behind the position
+(`a_snapshot_waits_for_a_refused_write_to_leave_the_payload_log`). Nothing is
+acquired while `text_wal` is held but what a row write or a delete takes
+after it, that read, and the BM25 index's own locks.
 A text or sparse search scores its candidates holding only its index's own
 locks (and `sparse_indexes`, 9, for a sparse one), sets aside those a
 filter's prefilter bitmap rules out under `secondary_indexes` (6) alone —
@@ -549,28 +826,75 @@ while a full flush runs, and finds the change after a reopen.
 `config().point_count`) is a lock-free counter beside the storages, moved by
 every write that changes which ids a store holds while that write's storage
 guard is held (`collection/core/size.rs`). On a vector or metadata
-collection a write to one store takes no guard of the other. A vector
-collection's writes follow one rule of **node locks** (position **1c**): a
-row write — `upsert`, `write_back`, `upsert_bulk`, `upsert_bulk_from_raw`,
-and the streaming drain and the DML writes that run through them — takes `text_wal`
-(1a) shared, then the node locks of its ids, and holds both across its
-payload store, its vector store (payloads first) and its BM25 change
-(`Collection::write_rows`); a payload write to its rows alone
-(`upsert_metadata`) checks that its ids store vectors through the vector
-store's shared id index under those locks
-(`Collection::write_payloads_where_vectors`); and a delete takes them before
-its storage guards. So a delete of an id lands wholly before or after a
-write of it — the row keeps its vector and its payload or loses both, and
-its BM25 document follows whichever came last
+collection a write to one store takes no guard of the other. Every
+collection's row writes follow one rule of **node locks** (position
+**1c**): a row write — `upsert`, `write_back`, `upsert_bulk`,
+`upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
+the DML writes that run through them, on every kind of collection — takes
+`text_wal` (1a) shared, then the node locks of its ids, and holds both
+across its payload store, its vector store (payloads first), its sparse
+vectors and its BM25 change (`Collection::write_rows`); on a vector
+collection a row write of payloads alone (`upsert_metadata`) checks that its
+ids store vectors through the vector store's shared id index under those
+locks, and changes its BM25 documents under them
+(`two_payload_writes_of_a_row_leave_its_text_as_its_payload`); and a delete
+takes them before its storage guards. So a delete of an id lands wholly before or
+after a write of it — the row keeps its vector, its payload and its sparse
+vectors or loses them all, and its BM25 document follows whichever came last
 (`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no
 vector guard is held across a payload store and sync. The histograms are
 changed once the node locks are released: their I/O lock (12) is taken with
-no other lock held. On a graph,
+no other lock held.
+
+**A row write is whole or not there.** The payload log, the vector log and
+the sparse logs each take their part of a row write in one append, or refuse
+it. Refused by one of them, the write is taken back from those that accepted
+it, under the node locks it still holds, before its error returns
+(`Collection::write_rows_whole`, `collection/core/row_undo.rs`): an error
+means that no read finds any row of the batch, nor a later open, and `Ok`
+that every search finds all of them. The records are cut off the log they
+are last in; where another write's are behind them, or a consumer of the log
+is registered and may have read them, what undoes them is appended. Whether
+one is registered is asked, and the cut made, under the registry's own lock
+(`storage::log_readers`), a leaf taken under the log's: a consumer registers
+before the cut or after it. A disk that refuses that too leaves a log that owes it: the log
+writes it, or makes its cut, before it accepts anything more, at a flush and
+when it is closed (`storage::append_log`), and only a stop or a power cut
+before that can show a part of the failed write at the next open. What is
+owed is therefore before every later write of these ids. A read running
+meanwhile may see the rows of a write that is then refused, as it may see
+those of one not yet acknowledged. The BM25 WAL refuses no write: the texts
+are in the payload log, and an open indexes the ones the WAL does not hold.
+
+**What a row write is after a crash.** No record spans the logs. An
+acknowledged write is whole at the next open (under `DurabilityMode::Fsync`,
+after a power cut too). A write the crash interrupted, which was never
+acknowledged, may be there in part:
+
+- in one log, a batch is there up to where its append was torn: the first
+  rows of it, each record whole;
+- payloads are written before vectors: a row the vector log does not hold is
+  no row of a vector collection and a node without its new embedding on a
+  graph, and a row written over keeps its old vector beside its new payload;
+- sparse vectors are written last and stored nowhere else: a row can be
+  there without its new sparse vectors, or with the ones it had, and no open
+  can tell;
+- a delete logs the removal of the node's edges, then the vector, then the
+  payload, then the sparse vectors: a node can remain without its edges, or
+  a graph's node without its embedding. A payload or a sparse vector left
+  without its row is never read as one.
+
+The open brings in line with the logs everything derived from them: the HNSW
+index, the text index, the label, property and range indexes. Writing such a
+batch again, or repeating the delete, leaves it whole.
+
+On a graph,
 whose size is `|vectors ∪ payloads|`, a write that only stores into ids its
 store already holds — an overwrite of existing nodes — cannot change the
 size and runs under its store's write guard alone (`StoreEffect::Stores`).
 Any other graph write first takes the **node locks** of its ids (position
-**1c**: 64 stripes, taken in ascending stripe order), reads which of those
+**1c**: 64 stripes, taken in ascending stripe order) — a row write holds
+them already, and its stores do not take them again — reads which of those
 ids the other store holds through that store's shared id index (the
 index's own internal lock — no store guard), then takes its own store's
 write guard and counts the nodes among its ids before and after writing. Every write that can change an id's
@@ -678,6 +1002,154 @@ to the copied vector; until the id's next write, a search reaches it at B
 while storage holds A. A per-entry write sequence would close it; it is
 not kept.
 
+### A handle kept across a delete: the directory gate
+
+A collection handle — a `Collection`, each wrapper, `AnyCollection`, and
+every binding object that holds one — outlives the delete of its
+collection: the caller keeps it. Once the delete removed the directory it
+is not the collection's any more, and a create of the name may put a new
+collection there. The handle must not write to it.
+
+Each collection directory has one **life** for the process
+(`index/dir_life.rs`, the gate itself in `index/dir_life/gate.rs`). Every handle opened on the collection, and every
+WAL appender of its directory, holds the one that was current when it was
+opened. A write enters the life before it touches the directory — a file
+it opens or creates by path, a store it writes through, a WAL it appends
+to — and holds what it got until it ends: the check and the write are one
+critical section. A write that calls another write method enters again,
+on its thread, without waiting.
+
+A delete, under the name's lock, ends the life around the rename that
+commits it (`index::wal_appender::forget_dir_after`): it keeps new writes
+out and waits until the writes in have left; renames the directory aside;
+then marks the life dead and forgets it. The collection stays open and
+registered through all of it: a delete that is refused closed,
+unregistered, bumped and purged nothing, the life goes on, and the writes
+that waited run. Windows renames no directory while a file in it is open
+or mapped, so there the delete is committed inside the directory, by the
+rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
+After the commit the delete unregisters the collection, stops its stream,
+drops the handle the registry held, with no registry locked, and removes
+what is left; a file Windows keeps, because another handle has it open or
+mapped, is left to the next create of the name or the next open. A stream's handle is no such one: it is in
+the stream's queue, which the delete empties (`StreamIngester::let_go`), and
+the points that wait are refused and logged. Between the commit and the
+unregistering a getter still
+answers the registered handle, whose writes are refused. A write that
+entered before the delete completes; every write through the handle after it is refused,
+`Error::CollectionDropped` (`VELES-040`) — `BackpressureError::CollectionDropped`
+for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
+and touches no file. A database ends the life of a directory before it
+opens the collection there (`database/persistence.rs`, `take_over`), the
+same way, and gets a new one: it holds `velesdb.lock` and no handle on the
+collection, so a handle that is kept is one of a database closed since. It
+is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
+stores, when they are closed or have to flush a record to read it, ask the life
+first (`DirLife::enter_to_close`): they write nothing to the files, and cut
+nothing off them, once it ended
+(`a_kept_handle_dropped_cuts_nothing_off_the_logs`). Closing never waits for a
+delete; the delete waits for it before it ends the life. What such a handle
+reads is not to be relied on: the files change under it. A directory renamed
+while a handle is kept is known by its device and inode. A path is resolved
+once, by the open: a link on the way that leads elsewhere since takes no write
+of the handle with it (`a_handle_writes_in_the_directory_it_was_opened_in`), and
+no save of the index makes the directory of a collection again. Where a link was
+put in the place of a directory itself, that path leads into another one: the
+next open of a database ends every life it does so for
+(`a_handle_kept_where_a_link_was_put_writes_nothing`). A link put there while the
+database it leads to is open, or before the collection it leads to is made, is
+known to the next open only. That is said of
+handles: a `Database` creates and deletes by the path it was opened by, so one
+that is open while its data directory is moved and another put in its place does
+so in that other one. A create ends the life
+of what was under its name, in a directory removed or moved since, in the step
+that puts the collection there: a handle kept on that writes by the same paths
+(`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path
+ends no life: it holds no lock that says it is alone. And a life is known in
+its process only: a database that another process opens while a handle is
+kept after its `Database` was dropped is written through that handle.
+
+**The end of a stream.** The points of a stream wait in a queue
+(`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the
+batch they are in is written, and holds the handle they are written through,
+one without a stream of its own, so that the collection and its stream do
+not keep each other. Two consumers write from it: the drain task, on tokio's
+blocking pool, and the thread that drops the ingester with the last handle
+on the collection. Each takes the queue's `collection` mutex, takes a batch,
+writes it, and lets go, so the thread that drops finds every point written
+or waiting, and writes those that wait before the drop returns
+(`the_last_handle_dropped_leaves_nothing_to_write`): it waits for a batch
+that is being written, never for a task to run. That mutex comes before
+position 0: the write enters the life and takes every lock inside, and
+nobody waits for it in a life or under a collection lock
+(`lock_audit::assert_outside_every_write` checks it in every unit test).
+The last handle is dropped by the application, by a `Database` that is
+dropped, or by a delete, each with no registry locked. The observer hears of
+a batch once the mutex is let go, so it may delete the collection. The
+points themselves are under a second, leaf mutex, held to add or to take
+some: a producer never waits for a write.
+
+Every `pub` method of a collection type enters the life, directly or
+through a method that does, or is declared read-only with its reason:
+`collection/write_gate_tests.rs` fails on a method that does neither.
+`collection/stale_handle_tests.rs` runs each write through a kept handle
+and checks that the new collection's files stay as they were, byte for
+byte, and that a delete waits for a flush in.
+
+**Lock order.** The life is position 0 of the collection-level order: a
+write enters it before it takes any lock of the collection, so a thread
+that waits at it, while a delete ends the life, holds none, and the
+writes in can finish. A delete waits at it under the name's lock; no
+write takes a lock of the database.
+
+**No registry guard is held at it.** A thread that waits at the life of a
+collection, or on a write in it, holds no guard of the database's
+registries: every one that does something with a registered collection
+takes a handle on it, releases the registry, and then acts
+(`Database::handles`, `Database::handle`) — `flush_all` and `FLUSH` among
+them. A guard held there closed a ring: a flush of every collection waits
+at a life being ended, the delete ending it waits for the writes in, one of
+those reads the registry from its observer behind a create queued for the
+registry's write lock, and the create waits for the flush. A collection
+deleted after its handle was taken has nothing to flush: it is skipped, and
+counts as no failure.
+
+`index/dir_life/gate_loom_tests.rs` runs the gate's own source under loom:
+a write, a flush and a delete at once, in every interleaving within the
+preemption bound, are each whole or refused, and none waits for ever.
+
+### Foreign code runs with nothing held
+
+A `DatabaseObserver` is foreign code: from any callback it may read, write,
+flush or delete the very collection it hears of, create another, or wait
+for a thread that does. It runs with no lock of the collection held, no
+registry guard, no name's lock, and in no directory's life:
+
+- a write that is reported gives its whole body to `Collection::run_write`,
+  which enters the life, runs it, leaves, and only then tells the observer
+  what the body returned that it did. No other write calls `on_upsert` or
+  `on_delete` — the deprecated `Database::notify_upsert`, which writes
+  nothing, calls `on_upsert` with what its caller says; the unit-test build
+  asserts in `run_write` that the thread holds no lock of a collection and
+  is in no life, and
+  `collection/write_gate_tests.rs` fails on a method that makes a reported
+  write from inside the life;
+- the points a caller hands over as an iterator are collected before the
+  life is entered, for the iterator is the caller's code too;
+- `on_collection_created` and `on_collection_deleted` are sent once the
+  name's lock is released, and the request callbacks (`on_query_request`,
+  `on_ddl_request`, `on_dml_mutation_request`) and `on_query` before and
+  after the work, never inside it;
+- an auto-reindex event callback runs with no lock of its manager.
+
+The one exception is the closure of `Database::update_guardrails_with`,
+which edits a copy of the limits under their lock and, as its documentation
+says, must not call the database.
+
+`database/foreign_code_tests.rs` runs an observer that deletes, creates,
+reads, writes and flushes in each callback, by every way that reports a
+write, and the ring above, each under a timeout.
+
 ### Locks of two collections: a MATCH reading `@collection`
 
 Every rule above orders the locks of **one** collection. A MATCH whose
@@ -736,6 +1208,14 @@ shapes reach that wait:
   that merges, flushes or bulk-loads from its own rayon job would park its
   worker under the merge's guard.
 
+The directory gate closes the same cycle with no lock at all: a delete
+waits at it until the writes in have left, so a thread in the gate that
+waits on the application's pool can be handed the delete, and waits for
+itself. `Alive` therefore holds a `pools::Awaited`, and a parallel helper
+called while the thread has one runs on `pools::on_guarded_pool`'s pool,
+or, on a rayon worker, in sequence on that worker (`rayon_caller_tests`
+trains a collection on one pool with its delete).
+
 `crates/velesdb-core/src/pools.rs` is the only module that names rayon, and
 every submission in core goes through it:
 
@@ -778,8 +1258,11 @@ requires the merge to finish.
 
 Outside `cfg(test)` the wrappers are the `parking_lot` types with nothing
 added, and an application calling a collection from its own rayon jobs is
-served: from a worker, the merge, the flush and the bulk load run without
-waiting on a pool. What the audit cannot see: a path no unit test reaches,
+served: from a worker, every write, the merge and the flush run without
+waiting on a pool. A job that waits at the gate, or for a lock, keeps its
+worker meanwhile, as any blocking call does: a pool whose every worker
+waits so runs nothing else, and still ends, since what they wait for needs
+none of them. What the audit cannot see: a path no unit test reaches,
 and integration tests, which link the library built without `cfg(test)`.
 Locks nested inside a field's value — `Bm25Index`'s, `PayloadMirror`'s,
 `SecondaryIndex::BTree`'s, `QueryCache`'s and the edge store's shards — are
@@ -920,53 +1403,64 @@ neighbor access during BFS/DFS traversal.
    disk and after `flush()`.
 2. **Read**: `csr_snapshot().neighbors(source_id)` returns `&[u64]` -- a
    zero-copy slice into the contiguous target array.
-3. **Invalidate**: Every write operation (`add_edge`, `remove_edge`,
-   `remove_node_edges`) sets `csr_snapshot = None` and increments a
-   pending-write counter. Subsequent reads fall back to per-shard edge lookup
-   until the snapshot is rebuilt.
+3. **Outdate**: a write (`add_edge`, `remove_edge`, `remove_node_edges`)
+   drops the snapshot of an `EdgeStore`. On a `ConcurrentEdgeStore` it raises
+   the store's mutation count, which makes the published snapshot outdated.
+   Traversals read the shards until the snapshot is rebuilt.
 
-**Debounced rebuild** (#905): The actual O(N+E) CSR rebuild (which clones every
+**Debounced rebuild** (#905): the actual O(N+E) CSR rebuild (which clones every
 edge into a fresh `EdgeStore`) is **debounced** rather than run on the first
-read after any write. A mutation only flips the dirty flag and bumps
-`pending_writes`; the rebuild is deferred until the accumulated write count
-reaches `CSR_REBUILD_WRITE_THRESHOLD` (64). Batch writes count their full size
-toward the threshold. While dirty-but-below-threshold, reads remain correct by
-falling back to per-shard lookup — debouncing trades a slightly slower fallback
-read for avoiding a full rebuild on every interleaved read/write. A completed
-rebuild clears the dirty flag and resets the counter to 0.
+read after any write. A traversal rebuilds only once
+`CSR_REBUILD_WRITE_THRESHOLD` (64) mutations have been counted since the last
+build; a batch counts every edge it inserted. Below that, it reads the shards:
+debouncing trades a slightly slower read for avoiding a full rebuild on every
+interleaved read/write.
 
-**Thread safety** (ConcurrentEdgeStore): The read snapshot is **not** stored
-under the shard `RwLock`s. It lives in a lock-free `ArcSwap<CsrSnapshot>`
-(`csr_snapshot`) paired with an `AtomicBool` dirty flag (`csr_dirty`) and an
-`AtomicU64` write counter (`pending_writes`). Readers `load()` the current
-`Arc<CsrSnapshot>` with zero contention. Every mutation (`add_edge`,
-`remove_edge`, `remove_node_edges`) sets `csr_dirty` and bumps `pending_writes`;
-the rebuild is deferred (issue #905 debounce) and `store`s a fresh snapshot into
-the `ArcSwap`. Two rebuild paths clear the dirty flag under different
-guarantees, and both are correct:
+**Freshness** (`ConcurrentEdgeStore`, `edge_concurrent/csr_state.rs`): the
+snapshot is not stored under the shard `RwLock`s. It lives in an
+`ArcSwap<CsrSnapshot>`, read with one atomic load, beside one `AtomicU64` that
+counts the edge mutations. There is one rule, and one place that decides it:
 
-- `build_read_snapshot()` (`snapshot.rs`) holds `edge_ids.read()` for the whole
-  build **and across the flag clear** — it walks every edge under that one read
-  guard, `store`s the snapshot, and only afterwards resets `pending_writes` to 0
-  and clears `csr_dirty`, all while still holding the guard. No writer can
-  interleave, so a blanket reset is sound.
-- `ensure_csr_fresh()` (`query.rs`) holds **no** such lock. It therefore *clears
-  the dirty flag first* (`csr_dirty.swap(false, AcqRel)`), snapshots the observed
-  `pending_writes` **before** reading the shards, rebuilds, then subtracts only
-  that observed count (`fetch_update` with `saturating_sub`). A concurrent
-  `fetch_add` landing during the rebuild is preserved rather than clobbered, so
-  the next reader still observes the snapshot as due for rebuild.
+- a writer changes its shards, releases its locks, raises the count, and
+  returns;
+- a build reads the count **before** it reads the first shard, and the
+  snapshot carries that count, so both are published in one store;
+- the snapshot is **current** when its count is the store's, and a rebuild is
+  **due** when the store's is ahead by the threshold.
 
-The deferred rebuild path acquires `edge_ids` **read-only** (never write) and
-releases per-shard read locks promptly, so it never violates the
-`edge_ids → shards` ordering and the caller must not hold an `edge_ids` write
-lock across it.
+A write is counted after its shard change, so a build that read the count of a
+write reads the shards after it; a write the build did not count leaves the
+store's count ahead. No flag is cleared and nothing is subtracted when a build
+publishes, so a write that lands during a build cannot be forgotten.
+
+**One builder at a time**: builds hold a mutex (`CsrState::build`) and read the
+count under it, so an older build never replaces a newer one. A traversal has
+the shards to fall back on and only *tries* the lock: while another thread
+builds, it reads the shards. A caller without a fallback (`get_csr_snapshot`,
+`traverse_bfs_csr`, `traverse_bfs_filtered`, `build_read_snapshot`) waits for
+the lock, then asks again whether the snapshot is current, since the build it
+waited for may have begun before its own last write.
+`label_count`, which plans a `MATCH`, is one of them only while no published
+snapshot holds a label; after that it reads the last one published.
+
+The neighbor-id index `build_read_snapshot()` also publishes is copied from the
+CSR snapshot, under the same lock and with the same count, and read by the same
+rule. A write drops it to free its memory, not to keep readers from it.
+
+A delete's edge cascade decides on no snapshot: it reads which nodes have edges
+from the shards (`has_stored_edges`), under `edge_wal_lock`.
+
+**Lock order**: the build lock comes first, then one shard **read** lock at a
+time; a build does not take `edge_ids`. A writer never takes the build lock, so
+no cycle can form. The caller of a build must hold neither `edge_ids` nor a
+shard lock.
 
 ### HNSW Base-Layer CSR Snapshot
 
 The HNSW base layer publishes a flat CSR copy of its per-node neighbour lists
 (`index/hnsw/native/csr_adjacency.rs`) in an `ArcSwapOption`. Unlike the edge
-store, it has no dirty flag: freshness is judged per node.
+store, whose snapshot is current or not as a whole, freshness is judged per
+node.
 
 - **Write**: every mutation of a node's list stamps the node with the current
   epoch (`AtomicU32` per live node, allocated by chunk on first write)
@@ -1033,7 +1527,7 @@ for neighbor in neighbors {
 - **CsrSnapshot fast-path**: When a CSR read snapshot is available (built
   after load or after `build_read_snapshot()`), BFS/DFS reads neighbors via
   a contiguous `&[u64]` slice instead of per-shard edge lookup. Falls back
-  to the shard-based path when the snapshot is invalidated by writes.
+  to the shard-based path when writes have outdated the snapshot.
 
 - **Parent-pointer path reconstruction**: BFS traversal uses a
   `FxHashMap<u64, (u64, u64)>` parent-pointer map instead of cloning path
@@ -1197,9 +1691,10 @@ ensure no data is lost.
 │     └─ Load failure or config mismatch → empty index (rebuild below)   │
 │                                                                        │
 │  4. load_bm25_index()                                                  │
-│     └─ bm25.snapshot + bm25.wal replay; payload rebuild if no snapshot │
-│        (a graph's only where bm25.coverage vouches for it, else        │
-│        rebuilt from the payloads, rewritten and vouched for)           │
+│     └─ bm25.snapshot, then the ids bm25.wal names from the payloads;   │
+│        payload rebuild if no snapshot                                  │
+│        (loaded only where bm25.coverage vouches for it, then caught up │
+│        on the payloads stored since; else rebuilt and vouched for)     │
 │                                                                        │
 │  5. Property index, label index + graph range indexes (both rebuilt    │
 │     from the payloads in one scan), range index, edge_store.bin,       │
@@ -1238,8 +1733,9 @@ ensure no data is lost.
 **Module**: `crates/velesdb-core/src/storage/mmap/wal_replay.rs`
 
 Every `MmapStorage::store()` and `store_batch()` call writes a CRC32-framed
-entry to `vectors.wal` before updating the mmap and in-memory index. The
-WAL format uses a single-byte opcode prefix:
+entry to `vectors.wal` before updating the mmap and in-memory index; one the
+WAL refuses updates neither and leaves nothing in the WAL
+(`storage::append_log`). The WAL format uses a single-byte opcode prefix:
 
 | Op | Name | Frame Layout |
 |----|------|-------------|

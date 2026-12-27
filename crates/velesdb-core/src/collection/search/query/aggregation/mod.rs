@@ -7,8 +7,6 @@
 
 mod grouped;
 mod having;
-#[cfg(test)]
-mod having_tests;
 
 use super::match_exec::MatchStorageGuards;
 use super::row_universe::{RowScope, RowUniverse};
@@ -16,8 +14,8 @@ use super::where_eval::GraphMatchEvalCache;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::storage::{PayloadStorage, VectorStorage};
-use crate::velesql::grouping::AggregateColumns;
-use crate::velesql::{AggregateFunction, Aggregator, GroupInput, Query, SelectColumns};
+use crate::velesql::grouping::{select_aggregations, AggregateColumns};
+use crate::velesql::{AggregateFunction, Aggregator, GroupInput, Query};
 use std::collections::HashMap;
 
 /// Context for runtime WHERE evaluation during aggregation.
@@ -83,19 +81,38 @@ impl Collection {
     ///
     /// # Returns
     ///
-    /// JSON object with aggregation results, e.g.:
+    /// A JSON object with the aggregation results — for a GROUP BY, an array
+    /// of them, one per group — cut to the statement's LIMIT and OFFSET: an
+    /// empty array when they leave no row. E.g.:
     /// ```json
     /// {"count": 100, "sum_price": 5000.0, "avg_rating": 4.5}
     /// ```
     ///
     /// # Errors
     ///
-    /// Returns an error when the query fails validation (`V018` for HAVING
-    /// without GROUP BY among them), when SELECT does not contain
-    /// aggregations, for a vector GROUP BY (`NEAR` + `GROUP BY`, a search
+    /// `VELES-010` for a statement that reads past this collection's rows, as
+    /// `execute_query` refuses it: a JOIN, a scalar subquery. Returns an error
+    /// when the query fails validation (`V018` for HAVING without GROUP BY
+    /// among them), for a SELECT with no aggregate function
+    /// and no GROUP BY, for a vector GROUP BY (`NEAR` + `GROUP BY`, a search
     /// that `execute_query` runs), or when underlying scan/filter/aggregation
     /// operations fail.
     pub fn execute_aggregate(
+        &self,
+        query: &Query,
+        params: &HashMap<String, serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        // The validator's rules first: a compound of aggregations is `V019`
+        // on every entry point, whichever collections its operands read.
+        crate::velesql::QueryValidator::validate(query)?;
+        crate::velesql::ensure_aggregated(query)?;
+        let own = self.own_rows(query)?;
+        self.aggregate_resolved(&crate::velesql::resolve_names(&own), params)
+    }
+
+    /// [`Self::execute_aggregate`] for a statement whose names are resolved
+    /// ([`crate::velesql::resolve_names`]).
+    pub(crate) fn aggregate_resolved(
         &self,
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
@@ -112,28 +129,7 @@ impl Collection {
             self.bind_query_where(query, params, super::text_match::WhereReader::Aggregate)?;
         let query = resolved_query.as_ref().unwrap_or(query);
         let stmt = &query.select;
-
-        let aggregations: &[AggregateFunction] = match &stmt.columns {
-            SelectColumns::Aggregations(aggs) => aggs,
-            SelectColumns::Mixed { aggregations, .. }
-            | SelectColumns::MixedWithTypedWindows { aggregations, .. } => aggregations,
-            _ => {
-                return Err(crate::error::Error::Query(
-                    "execute_aggregate requires aggregation functions in SELECT".to_string(),
-                ))
-            }
-        };
-
-        // A vector GROUP BY groups the results of its search, which its
-        // LIMIT bounds; run here it would group every point, with no score
-        // and no group budget.
-        if stmt.is_vector_group_by() {
-            return Err(crate::error::Error::Query(
-                "a vector GROUP BY (NEAR + GROUP BY) groups search results: run it \
-                 with execute_query"
-                    .to_string(),
-            ));
-        }
+        Self::check_aggregates(stmt)?;
 
         if stmt.group_by.is_some() || !stmt.columns.window_functions().is_empty() {
             // HAVING thresholds are not part of the WHERE condition tree, so
@@ -147,7 +143,31 @@ impl Collection {
         }
 
         let agg_result = self.run_ungrouped_aggregation(stmt, params)?;
-        Ok(Self::build_aggregate_result(aggregations, &agg_result))
+        let aggregations = select_aggregations(&stmt.columns);
+        let row = Self::build_aggregate_result(aggregations, &agg_result);
+        Self::windowed_aggregate(stmt, vec![row])
+    }
+
+    /// Refuses a SELECT the aggregate engine has nothing to compute for, or
+    /// whose groups are those of a search.
+    fn check_aggregates(stmt: &crate::velesql::SelectStatement) -> Result<()> {
+        if select_aggregations(&stmt.columns).is_empty() && stmt.group_by.is_none() {
+            return Err(crate::error::Error::Query(
+                "execute_aggregate requires aggregation functions in SELECT, or a GROUP BY"
+                    .to_string(),
+            ));
+        }
+        // A vector GROUP BY groups the results of its search, which its
+        // LIMIT bounds; run here it would group every point, with no score
+        // and no group budget.
+        if stmt.is_vector_group_by() {
+            return Err(crate::error::Error::Query(
+                "a vector GROUP BY (NEAR + GROUP BY) groups search results: run it \
+                 with execute_query"
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Runs the ungrouped aggregation scan (parallel or sequential).
@@ -211,19 +231,14 @@ impl Collection {
         }
     }
 
-    /// The checks an aggregate passes before any row is read:
-    /// `QueryValidator`'s rules, the WHERE shapes a SELECT refuses
-    /// ([`Self::validate_similarity_query_structure`]), then its query
-    /// vectors against this collection ([`Self::check_select_query_vectors`]).
+    /// The checks an aggregate passes before any row is read: what the
+    /// statement alone decides, as for a SELECT, then its query vectors against this collection ([`Self::check_select_query_vectors`]).
     fn validate_aggregate(
         &self,
         query: &Query,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<()> {
-        crate::velesql::QueryValidator::validate(query)?;
-        if let Some(cond) = query.select.where_clause.as_ref() {
-            Self::validate_similarity_query_structure(cond)?;
-        }
+        crate::velesql::check_runnable(query)?;
         self.check_select_query_vectors(&query.select, params)
     }
 
@@ -317,7 +332,6 @@ impl Collection {
                 payload,
                 vector.as_deref(),
                 ctx.params,
-                &ctx.stmt.from_alias,
                 ctx.graph_cache,
                 Some(ctx.match_guards),
             ),

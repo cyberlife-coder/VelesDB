@@ -1,7 +1,9 @@
-//! Streaming BFS iterator for memory-bounded graph traversal (EPIC-019 US-005).
+//! Streaming BFS iterators (EPIC-019 US-005).
 //!
-//! This module provides lazy iterators that yield traversal results one at a time,
-//! avoiding the need to load all visited nodes into memory at once.
+//! They yield traversal results one at a time instead of collecting them, so
+//! a caller can stop early. Their own bookkeeping still grows with the walk:
+//! one parent entry per reached node, bounded by `limit`, `max_depth` and
+//! `deadline`, not by `max_visited_size`.
 
 use super::edge_concurrent::ConcurrentEdgeStore;
 use super::traversal::{deadline_reached, reconstruct_path, BfsState, DEADLINE_CHECK_INTERVAL};
@@ -10,27 +12,27 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::time::Instant;
 
-/// Default upper bound on the visited-set / parent-map size for a single
-/// traversal (issue #906).
+/// The most nodes, the source included, one depth-first traversal discovers
+/// (issue #906): `dfs_traverse` stops there and returns what it reached.
 ///
-/// ~800 KB for an `FxHashSet<u64>` of this size. The streaming iterators
-/// switch to approximate mode at this bound; the eager BFS/DFS helpers stop
-/// expanding and return the bounded result they have accumulated so far.
+/// Also the default of [`StreamingConfig::max_visited_size`], where it bounds
+/// no memory (see that field).
 pub const MAX_VISITED_SIZE: usize = 100_000;
 
-/// Configuration for streaming traversal.
-///
-/// Unlike `TraversalConfig`, this is optimized for memory-bounded streaming
-/// where results are yielded lazily via an iterator.
+/// Configuration for streaming traversal: the BFS iterators that yield
+/// results lazily, one at a time.
 #[derive(Debug, Clone)]
 pub struct StreamingConfig {
     /// Maximum depth for traversal.
     pub max_depth: u32,
     /// Maximum number of results to yield (None = unlimited).
     pub limit: Option<usize>,
-    /// Maximum size of visited set before switching to approximate mode.
-    /// When exceeded, the iterator stops tracking visited nodes exactly,
-    /// which may cause some nodes to be visited multiple times in cyclic graphs.
+    /// How many nodes the iterator tracks in a separate visited set. Past
+    /// it the set is dropped and the parent map alone tells a reached node
+    /// from a new one, so a node is still yielded once. It bounds no memory:
+    /// the parent map keeps one entry per reached node either way, and
+    /// `limit`, `max_depth` and `deadline` are the bounds on a traversal's
+    /// size. Kept for API compatibility.
     pub max_visited_size: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,
@@ -45,7 +47,7 @@ impl Default for StreamingConfig {
         Self {
             max_depth: DEFAULT_MAX_DEPTH,
             limit: None,
-            max_visited_size: MAX_VISITED_SIZE, // ~800KB for FxHashSet<u64>
+            max_visited_size: MAX_VISITED_SIZE,
             rel_types: Vec::new(),
             deadline: None,
         }
@@ -67,7 +69,7 @@ impl StreamingConfig {
         self
     }
 
-    /// Sets the maximum visited set size.
+    /// Sets [`Self::max_visited_size`], which bounds no memory.
     #[must_use]
     pub fn with_max_visited(mut self, max_visited: usize) -> Self {
         self.max_visited_size = max_visited;
@@ -144,12 +146,17 @@ impl BfsBookkeeping {
         self.rel_types_set.is_empty() || self.rel_types_set.contains(label)
     }
 
-    /// Records a visited target, handling overflow when the visited set exceeds
-    /// `max_visited_size`. Returns `true` if the target should be processed.
+    /// Records a visited target; returns `true` if it should be processed.
+    ///
+    /// Once the visited set has outgrown `max_visited_size` it is dropped and
+    /// `parent_map` answers instead: it holds one entry per reached node
+    /// already. A node is therefore reached once in either mode, which keeps
+    /// the parent pointers a tree rooted at the source — the property
+    /// `reconstruct_path` needs to terminate.
     #[inline]
     fn try_visit(&mut self, target: u64) -> bool {
         if self.visited_overflow {
-            return true;
+            return target != self.source_id && !self.parent_map.contains_key(&target);
         }
         if self.visited.contains(&target) {
             return false;
@@ -275,18 +282,17 @@ fn expand_concurrent(
     }
 }
 
-/// Streaming BFS iterator that yields results lazily.
-///
-/// This iterator provides memory-bounded traversal by:
-/// 1. Yielding results one at a time instead of collecting all
-/// 2. Limiting the visited set size to prevent OOM
-/// 3. Early termination when limit is reached
+/// Streaming BFS iterator that yields results lazily: one at a time instead
+/// of collected, ending as soon as `limit` results are yielded.
 ///
 /// # Memory Characteristics
 ///
 /// - Queue: O(width × depth) - typically small for sparse graphs
 /// - Visited: O(min(nodes_traversed, max_visited_size))
-/// - Total: Bounded by `max_visited_size` configuration
+/// - Parent map: O(nodes_traversed), one entry per yielded node
+///
+/// The parent map is not bounded by `max_visited_size`: `limit`,
+/// `max_depth` and `deadline` bound a traversal's memory.
 ///
 /// # Example
 ///
@@ -328,8 +334,8 @@ impl<'a> BfsIterator<'a> {
 
     /// Returns true if the visited set has overflowed its limit.
     ///
-    /// When overflowed, cycle detection is disabled and some nodes
-    /// may be visited multiple times.
+    /// When overflowed, the visited set is empty and the parent map alone
+    /// deduplicates; a node is still yielded once.
     #[must_use]
     pub fn is_visited_overflow(&self) -> bool {
         self.core.visited_overflow

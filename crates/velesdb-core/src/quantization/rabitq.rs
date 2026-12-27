@@ -415,10 +415,9 @@ impl RaBitQIndex {
     /// rotation/centroid lengths are inconsistent with `dimension`.
     pub fn load(dir: &std::path::Path) -> Result<Option<Self>, Error> {
         let path = dir.join("rabitq.idx");
-        if !path.exists() {
+        let Some(file_len) = crate::storage::presence::len_of(&path)? else {
             return Ok(None);
-        }
-        let file_len = std::fs::metadata(&path)?.len();
+        };
         if file_len > MAX_RABITQ_INDEX_BYTES {
             return Err(Error::IndexCorrupted(format!(
                 "RaBitQ index file is {file_len} bytes, exceeds cap {MAX_RABITQ_INDEX_BYTES}"

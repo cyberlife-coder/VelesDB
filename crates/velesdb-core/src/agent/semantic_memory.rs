@@ -216,7 +216,7 @@ impl SemanticMemory {
         memory_helpers::validate_dimension(self.dimension, embedding.len())?;
         let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
         let mut payload = build_payload(content, metadata);
-        self.carry_forward_reserved_keys(&collection, id, &mut payload);
+        self.carry_forward_reserved_keys(&collection, id, &mut payload)?;
         memory_helpers::attach_expiry(&mut payload, expires_at);
         let point = Point::new(id, embedding.to_vec(), Some(payload));
         memory_helpers::upsert_points(&collection, vec![point])?;
@@ -263,39 +263,36 @@ impl SemanticMemory {
     /// correct behaviour by the wrong mechanism is how the next reader ends
     /// up preserving the mechanism instead of the behaviour.
     ///
-    /// An unknown, unreadable or expired prior version contributes nothing —
-    /// this is best-effort enrichment, never a failure.
-    fn carry_forward_reserved_keys(&self, collection: &Collection, id: u64, payload: &mut Value) {
-        if !self.stored_ids.read().contains(&id) {
-            return;
+    /// An unknown or expired prior version contributes nothing, nor does one
+    /// whose bytes do not decode; one the system cannot read fails the write,
+    /// which would drop what it holds.
+    fn carry_forward_reserved_keys(
+        &self,
+        collection: &Collection,
+        id: u64,
+        payload: &mut Value,
+    ) -> Result<(), AgentMemoryError> {
+        let stored = self.stored_ids.read().contains(&id);
+        if !stored || self.ttl.is_expired(MemoryKind::Semantic, id) {
+            return Ok(());
         }
-        let Ok(existing) = memory_helpers::ensure_live(
-            collection,
-            &self.collection_name,
-            &self.ttl,
-            MemoryKind::Semantic,
-            id,
-        ) else {
-            return;
+        let prior = collection.live_rows_to_index(&[id])?.pop().flatten();
+        let (Some(Value::Object(prior)), Some(obj)) =
+            (prior.and_then(|p| p.payload), payload.as_object_mut())
+        else {
+            return Ok(());
         };
-        let (Some(prior), Some(obj)) = (
-            existing.payload.as_ref().and_then(Value::as_object),
-            payload.as_object_mut(),
-        ) else {
-            return;
-        };
-        for (k, v) in prior {
-            // The expiry is a caller intent, not learned state: see this
-            // function's docs. Excluding it here is what makes `remember`
-            // without a TTL mean "permanent" on an existing fact, exactly as
-            // every binding surface documents it.
-            if k == memory_helpers::EXPIRES_AT_KEY {
-                continue;
-            }
-            if k.starts_with("_veles_") && !obj.contains_key(k) {
-                obj.insert(k.clone(), v.clone());
-            }
+        // The expiry is a caller intent, not learned state: see this
+        // function's docs. Excluding it here is what makes `remember`
+        // without a TTL mean "permanent" on an existing fact, exactly as
+        // every binding surface documents it.
+        let learned = prior
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("_veles_") && k != memory_helpers::EXPIRES_AT_KEY);
+        for (k, v) in learned {
+            obj.entry(k).or_insert(v);
         }
+        Ok(())
     }
 
     /// Stores a fact under `preferred_id`, or under a freshly allocated id when

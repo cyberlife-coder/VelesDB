@@ -22,9 +22,12 @@
 //!
 //! Snapshot format and I/O are handled by the [`super::snapshot`] module.
 
+use super::append_log::{AppendLog, Barrier, LogPlace, PAYLOAD_LOG};
 use super::log_payload_io::{
-    append_record, compute_delete_crc, flush_wal, wal_end, write_store_record, CRC_DELETE_MARKER,
+    push_store_record, push_stored_copy, push_tombstones, read_accepted_payload, read_exact_at,
+    read_stored, StoredPayload,
 };
+use super::quarantine::keep_parts_beside;
 use super::snapshot;
 use super::traits::PayloadStorage;
 
@@ -34,8 +37,9 @@ pub(crate) use snapshot::{crc32_hash, SNAPSHOT_MAGIC, SNAPSHOT_VERSION};
 
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, BufReader, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -81,7 +85,7 @@ pub struct LogPayloadStorage {
     /// In-memory index: ID -> Offset of length field in WAL
     index: Arc<RwLock<FxHashMap<u64, u64>>>,
     /// Write-Ahead Log writer (append-only)
-    wal: RwLock<io::BufWriter<File>>,
+    wal: RwLock<AppendLog>,
     /// Independent file handle for reading, protected for seeking
     reader: RwLock<File>,
     /// WAL position at last snapshot (0 = no snapshot)
@@ -129,15 +133,12 @@ impl LogPayloadStorage {
         std::fs::create_dir_all(&path)?;
         let log_path = path.join("payloads.log");
 
-        let wal = Self::open_wal_writer(&log_path)?;
+        let mut wal = AppendLog::open(&log_path, PAYLOAD_LOG)?;
         let (reader, wal_len) = Self::open_wal_reader(&log_path)?;
         let (index, last_snapshot_wal_pos, good_len) =
             Self::load_or_replay_index(&path, &log_path, wal_len)?;
-        // A crash mid-append can leave a torn tail that replay never reaches.
-        // Truncate to the last good record boundary (and fsync) before any new
-        // append, so later writes cannot land behind the garbage and be lost
-        // on the next open (#2754).
-        let write_offset = Self::truncate_torn_tail(&wal, good_len, wal_len)?;
+        Self::cut_torn_tail(&mut wal, &log_path, good_len..wal_len)?;
+        let write_offset = wal.end();
 
         Ok(Self {
             path,
@@ -152,7 +153,7 @@ impl LogPayloadStorage {
     }
 
     /// Which ids its writes changed, by revision: every store and delete
-    /// records the ids it wrote, a failed one included, under the store's
+    /// records the ids it wrote — a refused one wrote none — under the store's
     /// write guard, so two holds of the read guard reading the same revision
     /// read the same payloads, and a later one can ask which ids changed in
     /// between. What a ranked walk reads between its holds
@@ -162,52 +163,42 @@ impl LogPayloadStorage {
         &self.changes
     }
 
-    /// Opens the WAL file for append-mode writing.
-    fn open_wal_writer(log_path: &Path) -> io::Result<io::BufWriter<File>> {
-        let writer_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)?;
-        Ok(io::BufWriter::new(writer_file))
-    }
-
-    /// Opens the WAL file for random-access reading, creating it if absent.
+    /// Opens the WAL file, which the open of its append side created if it
+    /// was absent, for random-access reading.
     ///
     /// Returns the reader handle and the current WAL length in bytes.
     fn open_wal_reader(log_path: &Path) -> io::Result<(File, u64)> {
-        if !log_path.exists() {
-            File::create(log_path)?;
-        }
         let reader = File::open(log_path)?;
         let wal_len = reader.metadata()?.len();
         Ok((reader, wal_len))
     }
 
-    /// Truncates a torn/corrupt WAL tail left by a crash mid-append.
+    /// Cuts `tail`, what the replay of the log could not read, off its end.
     ///
-    /// Replay stops at the first unreadable record, so every byte beyond
-    /// `good_len` is unreachable by replay; leaving it in place would make
-    /// later appends land behind the garbage, and the next open would stop at
-    /// the garbage again and never reach them (#2754). The prefix below
-    /// `good_len` was already fsynced when written, so truncating to `good_len`
-    /// and fsyncing makes the truncation itself durable before any new write.
-    /// Returns the offset new writes must start from.
-    fn truncate_torn_tail(
-        wal: &io::BufWriter<File>,
-        good_len: u64,
-        wal_len: u64,
-    ) -> io::Result<u64> {
-        if good_len >= wal_len {
-            return Ok(wal_len);
+    /// Replay stops at the first unreadable record, so every byte from there
+    /// on is unreachable by it; leaving them in place would make later
+    /// appends land behind the garbage, and the next open would stop at the
+    /// garbage again and never reach them (#2754). They are the only copy of
+    /// whatever they were: they are kept beside the log, durably, first
+    /// ([`keep_parts_beside`]). The cut is durable before any new write.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of keeping them, with nothing cut; or that of the cut.
+    fn cut_torn_tail(wal: &mut AppendLog, log_path: &Path, tail: Range<u64>) -> io::Result<()> {
+        if tail.is_empty() {
+            return Ok(());
         }
-        super::log_payload_io::truncate_append_file(wal.get_ref(), good_len)?;
-        wal.get_ref().sync_all()?;
+        let kept = keep_parts_beside(log_path, std::slice::from_ref(&tail))?;
+        wal.cut_to(tail.start)?;
         tracing::warn!(
-            kept_bytes = good_len,
-            discarded_bytes = wal_len - good_len,
-            "payload WAL torn tail truncated at open"
+            log = %log_path.display(),
+            kept = %kept.display(),
+            readable_bytes = tail.start,
+            unreadable_bytes = tail.end - tail.start,
+            "payload WAL: what replay could not read was moved beside it"
         );
-        Ok(good_len)
+        Ok(())
     }
 
     /// Loads the payload index, trying a snapshot first, falling back to full WAL replay.
@@ -248,43 +239,6 @@ impl LogPayloadStorage {
         }
     }
 
-    /// Applies the configured durability mode to a WAL writer.
-    fn sync_wal(wal: &mut io::BufWriter<File>, mode: DurabilityMode) -> io::Result<()> {
-        match mode {
-            DurabilityMode::Fsync => {
-                flush_wal(wal)?;
-                wal.get_ref().sync_all()?;
-            }
-            DurabilityMode::FlushOnly => {
-                flush_wal(wal)?;
-            }
-            DurabilityMode::None => {}
-        }
-        Ok(())
-    }
-
-    /// Syncs the WAL according to durability mode, resyncing `write_offset`
-    /// on failure to prevent desync on subsequent writes.
-    ///
-    /// RF-2: Shared by `store` and `delete` to eliminate duplicated
-    /// sync-and-resync-offset error handling.
-    fn sync_wal_or_resync(
-        wal: &mut io::BufWriter<File>,
-        mode: DurabilityMode,
-        offset: &mut u64,
-    ) -> io::Result<()> {
-        Self::sync_wal(wal, mode).inspect_err(|_| Self::resync_offset(wal, offset))
-    }
-
-    /// Resets `offset` to where the next WAL record will actually land
-    /// ([`wal_end`]): the file plus the bytes a failed flush
-    /// left buffered.
-    fn resync_offset(wal: &io::BufWriter<File>, offset: &mut u64) {
-        if let Ok(meta) = wal.get_ref().metadata() {
-            *offset = wal_end(wal, meta.len());
-        }
-    }
-
     /// Replays WAL entries from `start_pos` to `end_pos`, updating the index.
     ///
     /// Returns the index and the offset at which replay stopped: `end_pos` when
@@ -306,15 +260,11 @@ impl LogPayloadStorage {
 
         let mut pos = start_pos;
         while pos < end_pos {
-            // `read` returns `None` to stop cleanly on a torn tail (crash
-            // mid-append) or on mid-stream corruption (unknown marker), keeping
-            // every entry replayed so far; see `wal_entry`'s policy.
-            let Some(entry) = WalEntry::read(&mut reader_buf, pos) else {
-                break;
-            };
-            // `apply` returns `Ok(None)` for a torn tail in the payload region
-            // (short/oversized final record): stop cleanly, keeping prior entries.
-            let Some(next_pos) = entry.apply(&mut index, &mut reader_buf, end_pos)? else {
+            // `None` stops cleanly on a torn tail (crash mid-append) or on
+            // mid-stream corruption (unknown marker), keeping every entry
+            // replayed so far; see `wal_entry`'s policy.
+            let next = WalEntry::replay_next(&mut index, &mut reader_buf, pos, end_pos)?;
+            let Some(next_pos) = next else {
                 break;
             };
             pos = next_pos;
@@ -335,14 +285,11 @@ impl LogPayloadStorage {
     /// Returns an error if file operations fail.
     pub fn create_snapshot(&mut self) -> io::Result<()> {
         // Flush WAL before snapshotting to ensure data is on disk for the reader
-        {
-            let mut wal = self.wal.write();
-            wal.flush()?;
-            wal.get_ref().sync_all()?;
-        }
+        self.wal.write().barrier(Barrier::Synced)?;
 
         let index = self.index.read();
         let wal_pos = *self.write_offset.read();
+        self.wal.write().keep();
 
         snapshot::create_snapshot_file(&self.path, &index, wal_pos)?;
 
@@ -363,6 +310,11 @@ impl LogPayloadStorage {
         *self.write_offset.read()
     }
 
+    /// Where the log ends, as [`Self::put_back`] takes it.
+    pub(crate) fn log_place(&self) -> LogPlace {
+        self.wal.read().place()
+    }
+
     /// The ids whose stored payload was written at or after `position`
     /// ([`Self::wal_position`]): those whose record starts there or later.
     /// An id deleted since holds no payload and is not listed. An index scan,
@@ -377,6 +329,93 @@ impl LogPayloadStorage {
             .filter(|&(_, &offset)| offset >= position)
             .map(|(&id, _)| id)
             .collect()
+    }
+
+    /// Where the payload of each id of `ids` is in the log, `None` where the
+    /// id stores none: what [`Self::put_back`] takes. An index lookup, no I/O.
+    pub(crate) fn positions(&self, ids: &[u64]) -> Vec<(u64, Option<u64>)> {
+        let index = self.index.read();
+        ids.iter()
+            .map(|&id| (id, index.get(&id).copied()))
+            .collect()
+    }
+
+    /// Takes back the write that appended `appended` to the log, its ids
+    /// holding again what they held `before` ([`Self::positions`]): the log
+    /// is append-only, so the payloads they had are still in it.
+    ///
+    /// The records of the write leave the log while nothing was written
+    /// behind them, which takes no room on a full disk; else the payloads the
+    /// ids had, and the tombstones of those that had none, are written behind
+    /// them. A payload the log cannot give back then is lost to the next open,
+    /// where its id has one that cannot be read; the write is undone none the
+    /// less, so the log says so and no error does.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of the log: the ids hold what they held all the same,
+    /// and so do they at the next open once the log could be cut or written
+    /// ([`AppendLog::append_or_owe`]).
+    pub(crate) fn put_back(
+        &mut self,
+        before: &[(u64, Option<u64>)],
+        appended: &[Range<LogPlace>],
+    ) -> io::Result<()> {
+        {
+            let mut index = self.index.write();
+            for &(id, position) in before {
+                match position {
+                    Some(position) => index.insert(id, position),
+                    None => index.remove(&id),
+                };
+            }
+        }
+        self.changes
+            .record(before.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+        let cut = self.wal.write().cut_last(appended);
+        self.follow_the_log();
+        if cut? {
+            return Ok(());
+        }
+        let records = Self::records_of(&self.wal.read(), before);
+        let barrier = self.durability.into();
+        let written = self.wal.write().append_or_owe(&records, barrier);
+        self.follow_the_log();
+        written
+    }
+
+    /// The records a replay makes the ids of `held` hold what is at their
+    /// positions in `log` from.
+    ///
+    /// The payloads are copied as they are stored, not decoded: one that does
+    /// not decode is none the less what its id held. One the log cannot give
+    /// back is replaced by a payload of no bytes, which no read decodes: the
+    /// id does not end with the payload these records undo.
+    fn records_of(log: &AppendLog, held: &[(u64, Option<u64>)]) -> Vec<u8> {
+        let mut records = Vec::new();
+        for &(id, position) in held {
+            let Some(position) = position else {
+                push_tombstones(&mut records, &[id]);
+                continue;
+            };
+            let stored = read_accepted_payload(log, position).unwrap_or_else(|error| {
+                tracing::error!(
+                    id,
+                    %error,
+                    "the payload a refused write replaced cannot be read from the log to be \
+                     written again: from the next open on, the row has none that can be read"
+                );
+                StoredPayload::unreadable()
+            });
+            push_stored_copy(&mut records, id, &stored);
+        }
+        records
+    }
+
+    /// Brings `write_offset` to the end of the log.
+    fn follow_the_log(&self) {
+        let end = self.wal.read().end();
+        *self.write_offset.write() = end;
     }
 
     /// Returns `true` when a payload is stored under `id` — an index lookup,
@@ -426,10 +465,10 @@ impl LogPayloadStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if serialization or WAL write fails. On partial failure,
-    /// entries written before the error are durable (WAL is append-only).
+    /// Returns an error if serialization, the WAL write or its sync fails:
+    /// nothing of the batch is stored then.
     pub fn store_batch(&mut self, entries: &[(u64, &serde_json::Value)]) -> io::Result<()> {
-        self.store_batch_inner(entries, true)
+        self.write_all(entries, &[], self.durability.into())
     }
 
     /// Stores multiple payloads without forcing an fsync at the end.
@@ -445,60 +484,74 @@ impl LogPayloadStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if serialization or WAL write fails.
+    /// Returns an error if serialization or the WAL write fails: nothing of
+    /// the batch is stored then.
     pub fn store_batch_deferred(
         &mut self,
         entries: &[(u64, &serde_json::Value)],
     ) -> io::Result<()> {
-        self.store_batch_inner(entries, false)
+        self.write_all(entries, &[], Barrier::Flushed)
     }
 
-    /// Shared implementation for [`Self::store_batch`] and [`Self::store_batch_deferred`].
+    /// Writes the payloads of a row write: stores `entries` and deletes the
+    /// payloads of `deletes`, in one append under one barrier. Refused,
+    /// nothing of either is stored or in the log.
     ///
-    /// When `fsync` is `true`, the configured durability mode is applied.
-    /// When `false`, only a buffer flush is performed (no `sync_all`).
-    fn store_batch_inner(
+    /// # Errors
+    ///
+    /// Returns an error if serialization, the WAL write or its sync fails.
+    pub(crate) fn write_rows(
         &mut self,
         entries: &[(u64, &serde_json::Value)],
-        fsync: bool,
+        deletes: &[u64],
     ) -> io::Result<()> {
-        if entries.is_empty() {
+        // `&mut self` serializes all writers: no store of an id lands between
+        // this read and the write of its tombstone.
+        let live = self.live_ids(deletes);
+        self.write_all(entries, &live, self.durability.into())
+    }
+
+    /// Stores `entries` and deletes `live`, ids the index holds, their
+    /// records brought to `barrier`: every write of this type. The log takes
+    /// the whole batch or none of it (`AppendLog::append`), and the index
+    /// follows it.
+    // The wal/index/write_offset triple is held together for the whole record
+    // write on purpose: the WAL bytes, the index entries they describe and the
+    // offset that bounds them must move as one, or a concurrent reader can see
+    // an offset past bytes the index does not yet describe.
+    #[expect(clippy::significant_drop_tightening)]
+    fn write_all(
+        &mut self,
+        entries: &[(u64, &serde_json::Value)],
+        live: &[u64],
+        barrier: Barrier,
+    ) -> io::Result<()> {
+        if entries.is_empty() && live.is_empty() {
             return Ok(());
         }
+        let mut records = Vec::with_capacity(256);
+        let mut length_fields = Vec::with_capacity(entries.len());
+        for &(id, payload) in entries {
+            length_fields.push((id, push_store_record(&mut records, id, payload)?));
+        }
+        push_tombstones(&mut records, live);
 
+        // Scoped block: lock guards released before auto-snapshot (which acquires locks).
         {
             let mut wal = self.wal.write();
             let mut index = self.index.write();
             let mut offset = self.write_offset.write();
-            let mut record_buf = Vec::with_capacity(256);
-
-            let mut appended = 0;
-            let written = entries.iter().try_for_each(|&(id, payload)| {
-                write_store_record(
-                    &mut wal,
-                    id,
-                    payload,
-                    &mut offset,
-                    &mut index,
-                    &mut record_buf,
-                )?;
-                appended += 1;
-                Ok::<_, io::Error>(())
-            });
-            // The records appended changed the store, whether or not a later
-            // one failed: a failed append left the WAL as it was.
-            self.changes
-                .record(entries[..appended].iter().map(|&(id, _)| id));
-            written?;
-
-            if fsync {
-                Self::sync_wal_or_resync(&mut wal, self.durability, &mut offset)?;
-            } else {
-                // Buffer-only flush: data reaches OS kernel but is not fsynced.
-                // Safe for intermediate batches — caller must fsync after the
-                // final batch.
-                flush_wal(&mut wal).inspect_err(|_| Self::resync_offset(&wal, &mut offset))?;
+            let start = wal.append(&records, barrier)?;
+            *offset = wal.end();
+            for (id, length_field) in length_fields {
+                index.insert(id, start + length_field);
             }
+            for id in live {
+                index.remove(id);
+            }
+            let stored = entries.iter().map(|&(id, _)| id);
+            let changed: Vec<u64> = stored.chain(live.iter().copied()).collect();
+            self.changes.record(changed);
         }
 
         self.maybe_auto_snapshot();
@@ -507,14 +560,13 @@ impl LogPayloadStorage {
 
     /// Deletes multiple payloads under ONE durability barrier.
     ///
-    /// Batched counterpart of [`PayloadStorage::delete`], which syncs the WAL
-    /// per id: calling it in a loop cost one fsync PER POINT on this store
-    /// (finding C3). Here every CRC-protected tombstone (`Marker(0xC4) |
-    /// ID(8) | CRC32(4)`) is built into one buffer, written with a single
-    /// `write_all`, and synced once via `sync_wal_or_resync` — the bytes are
-    /// identical to N sequential `delete` calls, so WAL replay is unchanged.
-    /// Ids absent from the index are skipped (no tombstone), mirroring the
-    /// single-delete guard.
+    /// Every CRC-protected tombstone (`Marker(0xC4) | ID(8) | CRC32(4)`) is
+    /// built into one buffer and appended with one sync, whatever the number
+    /// of ids: a loop over single deletes cost one fsync PER POINT on this
+    /// store (finding C3).
+    ///
+    /// Ids absent from the index are skipped (no tombstone): there is nothing
+    /// for a replay to shadow, and no fsync to pay for it.
     ///
     /// # Crash contract
     ///
@@ -528,104 +580,42 @@ impl LogPayloadStorage {
     /// # Errors
     ///
     /// Returns an error if the WAL write or sync fails; the index is left
-    /// untouched in that case.
-    // The wal/index/write_offset triple is held together for the whole record
-    // write on purpose: the WAL bytes, the index entries they describe and the
-    // offset that bounds them must move as one, or a concurrent reader can see
-    // an offset past bytes the index does not yet describe. The block they sit
-    // in already exists to release all three before the auto-snapshot check.
-    #[expect(clippy::significant_drop_tightening)]
+    /// untouched in that case, and nothing of the batch is in the WAL
+    /// (`AppendLog::append`): no open replays it.
     pub fn delete_batch(&mut self, ids: &[u64]) -> io::Result<()> {
-        /// Tombstone record size: Marker(1) + ID(8) + CRC32(4).
-        const TOMBSTONE_BYTES: u64 = 1 + 8 + 4;
+        self.write_rows(&[], ids)
+    }
 
-        // SAFETY: `&mut self` serializes all writers, so the read-then-write
-        // gap below cannot race a concurrent `store(id)` (same argument as
-        // the single-`delete` guard).
-        let live: Vec<u64> = {
-            let index = self.index.read();
-            ids.iter()
-                .copied()
-                .filter(|id| index.contains_key(id))
-                .collect()
-        };
-        if live.is_empty() {
-            return Ok(());
-        }
-
-        // Scoped block: all lock guards are released before the auto-snapshot
-        // check, which itself acquires locks (see `create_snapshot`).
-        {
-            let mut wal = self.wal.write();
-            let mut index = self.index.write();
-            let mut offset = self.write_offset.write();
-
-            let mut records = Vec::with_capacity(live.len() * 13);
-            for &id in &live {
-                records.push(CRC_DELETE_MARKER);
-                records.extend_from_slice(&id.to_le_bytes());
-                records.extend_from_slice(&compute_delete_crc(id).to_le_bytes());
-            }
-            append_record(&mut wal, &records, &mut offset)?;
-            // Appended, the tombstones may change the store, whatever the sync
-            // does; a failed append left the WAL as it was.
-            self.changes.record(live.iter().copied());
-
-            // ONE sync for the whole batch (resync offset on failure).
-            Self::sync_wal_or_resync(&mut wal, self.durability, &mut offset)?;
-
-            for &id in &live {
-                *offset += TOMBSTONE_BYTES;
-                index.remove(&id);
-            }
-        }
-
-        self.maybe_auto_snapshot();
-        Ok(())
+    /// The ids of `ids` the index holds, in the order given.
+    fn live_ids(&self, ids: &[u64]) -> Vec<u64> {
+        let index = self.index.read();
+        ids.iter()
+            .copied()
+            .filter(|id| index.contains_key(id))
+            .collect()
     }
 }
 
 impl PayloadStorage for LogPayloadStorage {
     fn store(&mut self, id: u64, payload: &serde_json::Value) -> io::Result<()> {
-        // Scoped block: lock guards released before auto-snapshot (which acquires locks).
-        {
-            let mut wal = self.wal.write();
-            let mut index = self.index.write();
-            let mut offset = self.write_offset.write();
-            let mut record_buf = Vec::new();
-
-            write_store_record(
-                &mut wal,
-                id,
-                payload,
-                &mut offset,
-                &mut index,
-                &mut record_buf,
-            )?;
-            // Appended, the record changed the store, whatever the sync does;
-            // a failed append left the WAL as it was.
-            self.changes.record([id]);
-
-            Self::sync_wal_or_resync(&mut wal, self.durability, &mut offset)?;
-        }
-
-        self.maybe_auto_snapshot();
-        Ok(())
+        self.store_batch(&[(id, payload)])
     }
 
     fn retrieve(&self, id: u64) -> io::Result<Option<serde_json::Value>> {
+        #[cfg(test)]
+        super::presence::fault::refused(Path::new("a payload"))?;
         let index = self.index.read();
         let Some(&offset) = index.get(&id) else {
             return Ok(None);
         };
         drop(index);
 
-        // H-2: Only flush when DurabilityMode::None is configured, because sync_wal()
-        // already flushes the BufWriter after every write in Fsync and FlushOnly modes.
+        // H-2: Only flush when DurabilityMode::None is configured: every write is in
+        // the file once accepted in Fsync and FlushOnly modes.
         // Skipping this avoids acquiring the WAL write lock on every read, which would
         // serialize all readers behind writers.
         if self.durability == DurabilityMode::None {
-            self.wal.write().flush()?;
+            self.wal.write().expose()?;
         }
 
         // Positional reads (`read_at`/`seek_read`) take `&File` and never touch
@@ -633,7 +623,7 @@ impl PayloadStorage for LogPayloadStorage {
         // hydrations no longer serialize behind an exclusive write lock. The
         // guard is also released before `serde_json::from_slice` so deserialize
         // runs fully outside the lock.
-        let payload_bytes = {
+        let stored = {
             let reader = self.reader.read();
             // `write_offset` is the tracked WAL length: every append advances
             // it under the write path's lock and every entry lives strictly
@@ -641,132 +631,24 @@ impl PayloadStorage for LogPayloadStorage {
             // reads — without paying a `metadata()` (fstat) syscall on every
             // single payload hydration.
             let file_len = *self.write_offset.read();
-            read_length_prefixed_payload(&reader, offset, file_len)?
+            read_stored(|buf, at| read_exact_at(&reader, buf, at), offset, file_len)?
         };
 
-        let payload = serde_json::from_slice(&payload_bytes)
+        let payload = serde_json::from_slice(stored.payload())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         Ok(Some(payload))
     }
 
-    // Same wal/index/write_offset triple and the same reason as
-    // `delete_batch`: the three move together or not at all.
-    #[expect(clippy::significant_drop_tightening)]
     fn delete(&mut self, id: u64) -> io::Result<()> {
-        // If the id is not in the index there is nothing for a tombstone to
-        // shadow on WAL replay. Without this guard, callers that issue
-        // per-entry deletes (e.g. `write_deduped_payloads` with all-None
-        // payloads) pay one fsync per never-stored id.
-        //
-        // SAFETY: `&mut self` serializes all writers, so the read-then-write
-        // gap below cannot race a concurrent `store(id)`. If this signature
-        // is ever relaxed to `&self`, replace this with a single write-lock
-        // acquisition or fold the check inside the existing scoped block.
-        if !self.index.read().contains_key(&id) {
-            return Ok(());
-        }
-
-        let crc = compute_delete_crc(id);
-
-        // Scoped block: all lock guards are released before the auto-snapshot
-        // check, which itself acquires locks (see `create_snapshot`).
-        {
-            let mut wal = self.wal.write();
-            let mut index = self.index.write();
-            let mut offset = self.write_offset.write();
-
-            // H-3: Build complete delete record in one buffer to minimize partial-write window.
-            // CRC-protected format: Marker(0xC4) | ID(8) | CRC32(4)
-            let mut record = [0u8; 1 + 8 + 4];
-            record[0] = CRC_DELETE_MARKER;
-            record[1..9].copy_from_slice(&id.to_le_bytes());
-            record[9..13].copy_from_slice(&crc.to_le_bytes());
-            append_record(&mut wal, &record, &mut offset)?;
-            self.changes.record([id]);
-
-            // Sync WAL according to durability mode (resync offset on failure).
-            Self::sync_wal_or_resync(&mut wal, self.durability, &mut offset)?;
-
-            *offset += 1 + 8 + 4; // Marker(1) + ID(8) + CRC32(4)
-            index.remove(&id);
-        }
-
-        self.maybe_auto_snapshot();
-        Ok(())
+        self.delete_batch(&[id])
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut wal = self.wal.write();
-        Self::sync_wal(&mut wal, self.durability)
+        self.wal.write().barrier(self.durability.into())
     }
 
     fn ids(&self) -> Vec<u64> {
         self.index.read().keys().copied().collect()
     }
-}
-
-/// Reads `buf.len()` bytes from `file` starting at absolute `offset` without
-/// disturbing any shared file cursor.
-///
-/// Uses positional I/O (`pread` on Unix via [`std::os::unix::fs::FileExt`],
-/// overlapped `ReadFile` on Windows via [`std::os::windows::fs::FileExt`]), so
-/// the same `&File` can be read concurrently from many threads under a shared
-/// lock — the offset is passed to the syscall rather than seeked on the handle.
-///
-/// [`std::os::windows::fs::FileExt`]: https://doc.rust-lang.org/std/os/windows/fs/trait.FileExt.html
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(buf, offset)
-}
-
-/// Windows counterpart to [`read_exact_at`]. `seek_read` carries the offset in
-/// an `OVERLAPPED` structure (it does not rely on the shared cursor), so it is
-/// safe under concurrent shared-locked reads; it may return short, so loop
-/// until `buf` is filled.
-#[cfg(windows)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    let mut filled = 0usize;
-    while filled < buf.len() {
-        let read = file.seek_read(&mut buf[filled..], offset + filled as u64)?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "failed to fill whole buffer",
-            ));
-        }
-        filled += read;
-    }
-    Ok(())
-}
-
-/// Reads a length-prefixed payload at `offset`: a 4-byte LE length followed by
-/// that many payload bytes. The declared length is bounded by the bytes
-/// remaining after the prefix (OOM guard #897/#898) before allocating.
-///
-/// Uses positional reads on a borrowed `&File`, so callers only need a shared
-/// read lock — the file cursor is never mutated.
-fn read_length_prefixed_payload(file: &File, offset: u64, file_len: u64) -> io::Result<Vec<u8>> {
-    let mut len_bytes = [0u8; 4];
-    read_exact_at(file, &mut len_bytes, offset)?;
-    let declared = u64::from(u32::from_le_bytes(len_bytes));
-
-    // OOM guard (#897/#898): a corrupt length field must not drive an unbounded
-    // allocation. The payload cannot exceed the bytes remaining after the prefix.
-    let pos_after_len = offset.saturating_add(4);
-    let remaining = file_len.saturating_sub(pos_after_len);
-    if declared > remaining {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "payload length exceeds file size",
-        ));
-    }
-    let len = usize::try_from(declared)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "payload length overflow"))?;
-
-    let mut payload_bytes = vec![0u8; len];
-    read_exact_at(file, &mut payload_bytes, pos_after_len)?;
-    Ok(payload_bytes)
 }

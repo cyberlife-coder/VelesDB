@@ -6,12 +6,10 @@ use pyo3::types::{PyDict, PyList, PyString};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use velesdb_core::QueryOperationKind;
-
 use crate::collection_helpers::{core_err, id_score_pairs_to_dicts};
 use crate::utils::{extract_vector, json_to_python, python_to_json};
 
-use super::{deny_if_scoped, Collection};
+use super::Collection;
 
 /// Convert a `MatchResult` to a Python dict.
 ///
@@ -40,41 +38,6 @@ pub(crate) fn match_result_to_dict(
     Ok(dict.into_any().unbind())
 }
 
-/// Returns `query` retargeted so its FROM (top-level select and every UNION /
-/// INTERSECT / EXCEPT operand) is `collection_name`.
-///
-/// The collection-level VelesQL methods historically executed on the detached
-/// collection leaf, which always ran against itself: the FROM name was purely
-/// nominal (the LangChain / LlamaIndex adapters rely on this, issuing e.g.
-/// ``SELECT * FROM vectors`` against a collection with another name). Routing
-/// through the gated `Database` facade (audit F-5.4, #1392) resolves the
-/// collection from the FROM clause instead, so the FROM must be rewritten to
-/// the wrapping collection's name — this preserves the leaf contract exactly
-/// (with and without an observer) and keys the control-plane read gate on the
-/// collection actually read, so gate and data plane can never disagree.
-/// Borrowed (zero clone) when the query already targets `collection_name`.
-pub(crate) fn retarget_to_collection<'q>(
-    query: &'q velesdb_core::velesql::Query,
-    collection_name: &str,
-) -> std::borrow::Cow<'q, velesdb_core::velesql::Query> {
-    let compound_retargeted = |q: &velesdb_core::velesql::Query| {
-        q.compound
-            .as_ref()
-            .is_none_or(|c| c.operations.iter().all(|(_, s)| s.from == collection_name))
-    };
-    if query.select.from == collection_name && compound_retargeted(query) {
-        return std::borrow::Cow::Borrowed(query);
-    }
-    let mut owned = query.clone();
-    owned.select.from = collection_name.to_string();
-    if let Some(compound) = owned.compound.as_mut() {
-        for (_, operand) in &mut compound.operations {
-            operand.from = collection_name.to_string();
-        }
-    }
-    std::borrow::Cow::Owned(owned)
-}
-
 /// Parses a VelesQL string into an AST, mapping parse errors to `PyValueError`.
 pub(crate) fn parse_velesql(query_str: &str) -> PyResult<velesdb_core::velesql::Query> {
     velesdb_core::velesql::Parser::parse(query_str).map_err(|e| {
@@ -83,14 +46,6 @@ pub(crate) fn parse_velesql(query_str: &str) -> PyResult<velesdb_core::velesql::
             e.position, e.message
         ))
     })
-}
-
-/// Validates a parsed VelesQL query, mapping validation failures to a typed
-/// `ValueError` so EXPLAIN rejects semantically-invalid queries instead of
-/// silently building a plan (mirrors `Database::explain_analyze_query`).
-pub(crate) fn validate_query(parsed: &velesdb_core::velesql::Query) -> PyResult<()> {
-    velesdb_core::velesql::QueryValidator::validate(parsed)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// Writes the four plan keys every EXPLAIN dict carries — `tree`,
@@ -115,32 +70,10 @@ fn set_plan_items(
     )
 }
 
-/// Builds an EXPLAIN dict from a parsed VelesQL query, threading the live
-/// indexed-field set and calibrated collection statistics so the plan emits
-/// `IndexLookup` nodes and a calibrated cost for SELECT, and a real traversal
-/// strategy for MATCH (backlog #14) — mirroring `Database::explain_query`.
-pub(crate) fn build_explain_dict(
-    py: Python<'_>,
-    parsed: &velesdb_core::velesql::Query,
-    indexed_fields: &std::collections::HashSet<String>,
-    stats: Option<&velesdb_core::collection::stats::CollectionStats>,
-) -> PyResult<Py<PyAny>> {
-    let plan = velesdb_core::velesql::QueryPlan::from_query_with_all_stats(
-        parsed,
-        indexed_fields,
-        stats,
-        None,
-    );
-
-    let dict = PyDict::new(py);
-    set_plan_items(py, &dict, &plan)?;
-    Ok(dict.into_any().unbind())
-}
-
-/// Convert a core `QueryPlan` (as returned by the database-level
-/// `explain_query_with_params`) to a Python dict, including the compiled-plan
-/// cache fields `cache_hit` / `plan_reuse_count` that the collection-level
-/// leaf path cannot see.
+/// Convert a core `QueryPlan` (as `Database::explain_query_with_params`
+/// returns it, for `Database.explain` and every collection's `explain`) to a
+/// Python dict, including the compiled-plan cache fields `cache_hit` /
+/// `plan_reuse_count`.
 pub(crate) fn plan_to_dict(
     py: Python<'_>,
     plan: &velesdb_core::velesql::QueryPlan,
@@ -158,7 +91,7 @@ pub(crate) fn plan_to_dict(
 /// Builds an EXPLAIN ANALYZE dict from an `ExplainOutput`.
 ///
 /// Returns a Python dict with keys: `plan`, `actual_stats`, `node_stats`.
-/// The `plan` sub-dict mirrors `build_explain_dict` output.
+/// The `plan` sub-dict carries `plan_to_dict`'s plan keys.
 /// `actual_stats` is a dict with measured execution metrics (or `None`).
 /// `node_stats` is a list of per-node **estimated** statistic dicts
 /// (heuristic values derived from `actual_stats`, not individually measured).
@@ -167,46 +100,99 @@ pub(crate) fn build_explain_analyze_dict(
     output: &velesdb_core::velesql::ExplainOutput,
 ) -> PyResult<Py<PyAny>> {
     let dict = PyDict::new(py);
-
-    // Plan sub-dict (same keys as build_explain_dict)
+    // Plan sub-dict (the plan keys of `plan_to_dict`)
     let plan_dict = PyDict::new(py);
     set_plan_items(py, &plan_dict, &output.plan)?;
     dict.set_item(PyString::intern(py, "plan"), plan_dict)?;
+    let stats = output
+        .actual_stats
+        .as_ref()
+        .map(|stats| actual_stats_dict(py, stats))
+        .transpose()?;
+    dict.set_item(PyString::intern(py, "actual_stats"), stats)?;
+    let nodes = node_stats_list(py, &output.node_stats)?;
+    dict.set_item(PyString::intern(py, "node_stats"), nodes)?;
+    set_cost_items(py, &dict, output)?;
+    Ok(dict.into_any().unbind())
+}
 
-    dict.set_item(
-        PyString::intern(py, "actual_stats"),
-        output
-            .actual_stats
-            .as_ref()
-            .map(|stats| actual_stats_dict(py, stats))
-            .transpose()?,
-    )?;
-    let node_dicts = output
-        .node_stats
+/// Every plan node's (estimated) statistics, in plan order.
+fn node_stats_list<'py>(
+    py: Python<'py>,
+    nodes: &[velesdb_core::velesql::NodeStats],
+) -> PyResult<Bound<'py, PyList>> {
+    let dicts = nodes
         .iter()
         .map(|ns| node_stats_dict(py, ns))
         .collect::<PyResult<Vec<_>>>()?;
-    dict.set_item(
-        PyString::intern(py, "node_stats"),
-        PyList::new(py, &node_dicts)?,
-    )?;
-    dict.set_item(
-        PyString::intern(py, "cost_factors"),
-        output
-            .cost_factors
-            .as_ref()
-            .map(|factors| cost_factors_dict(py, factors))
-            .transpose()?,
-    )?;
+    PyList::new(py, &dicts)
+}
+
+/// Writes what the plan was costed with — `cost_factors` and
+/// `calibration_source` — into `dict`.
+fn set_cost_items(
+    py: Python<'_>,
+    dict: &Bound<'_, PyDict>,
+    output: &velesdb_core::velesql::ExplainOutput,
+) -> PyResult<()> {
+    let factors = output
+        .cost_factors
+        .as_ref()
+        .map(|factors| cost_factors_dict(py, factors))
+        .transpose()?;
+    dict.set_item(PyString::intern(py, "cost_factors"), factors)?;
     dict.set_item(
         PyString::intern(py, "calibration_source"),
         output
             .calibration_source
             .as_deref()
             .map(|s| PyString::intern(py, s)),
-    )?;
+    )
+}
 
-    Ok(dict.into_any().unbind())
+/// What a collection handle's `explain` and `explain_analyze` run.
+#[derive(Clone, Copy)]
+pub(crate) enum Explain {
+    /// The plan (`EXPLAIN`), through the plan cache.
+    Plan,
+    /// The plan and the measured run (`EXPLAIN ANALYZE`).
+    Analyze,
+}
+
+/// `Collection.explain` / `GraphCollection.explain` and their
+/// `explain_analyze`: `query_str` scoped onto the collection `name` as its
+/// `query` runs it (core's `Database::scope_handle_read`: a write, a read of
+/// another collection or naming one in its `FROM` is refused), then planned
+/// — and, for [`Explain::Analyze`], run — by core, gate and EXPLAIN contract
+/// included, so the handle answers what `Database.explain` answers for the
+/// scoped statement.
+pub(crate) fn explain_handle_read(
+    py: Python<'_>,
+    db: &velesdb_core::Database,
+    name: &str,
+    query_str: &str,
+    params: Option<HashMap<String, Py<PyAny>>>,
+    explain: Explain,
+) -> PyResult<Py<PyAny>> {
+    let parsed = parse_read_only_velesql(query_str)?;
+    let rust_params = convert_params(py, params)?;
+    let scoped = py
+        .detach(|| db.scope_handle_read(name, &parsed))
+        .map_err(core_err)?;
+    match explain {
+        Explain::Plan => {
+            let plan = py
+                .detach(|| db.explain_query_with_params(&scoped, &rust_params))
+                .map_err(core_err)?;
+            plan_to_dict(py, &plan)
+        }
+        Explain::Analyze => {
+            let output = py
+                .detach(|| db.explain_analyze_query(&scoped, &rust_params))
+                .map_err(core_err)?;
+            build_explain_analyze_dict(py, &output)
+        }
+    }
 }
 
 /// The measured execution metrics of an EXPLAIN ANALYZE.
@@ -317,8 +303,9 @@ impl<F> VelesqlReadExecutor for F where
 ///
 /// The collection-scoped methods that execute a statement (`query`,
 /// `query_ids` and `explain_analyze` on `Collection` and `GraphCollection`)
-/// retarget a SELECT's `FROM` to their
-/// own collection, but a DDL or DML statement names its own target: run as
+/// scope a read to their own collection
+/// ([`velesdb_core::velesql::read_on_collection`]), but a DDL or DML
+/// statement names its own target: run as
 /// is, `docs.query("DROP COLLECTION other")` would drop `other`. Those belong
 /// to `Database.execute_query`, so only what core's
 /// [`Query::is_read_only`](velesdb_core::velesql::Query::is_read_only) admits
@@ -349,9 +336,11 @@ fn run_velesql_read(
     py.detach(move || execute(&parsed, &rust_params).map_err(core_err))
 }
 
-/// Executes a read-only VelesQL query on the collection `name` of `db` (its
-/// FROM retargeted there, the read gate keyed on it) and converts what it
-/// returns ([`run_parsed_on_db`]).
+/// Executes a read-only VelesQL query as the handle of the collection `name`
+/// of `db` reads it — core's one entry point for a handle's read
+/// ([`velesdb_core::Database::execute_handle_read`]: scoped to `name`, the
+/// read gate keyed on it, an aggregation routed as one) — and converts what
+/// it returns, as [`run_parsed_on_db`] does.
 pub(crate) fn run_velesql_select(
     py: Python<'_>,
     query_str: &str,
@@ -359,19 +348,20 @@ pub(crate) fn run_velesql_select(
     db: &Arc<velesdb_core::Database>,
     name: &str,
 ) -> PyResult<Vec<Py<PyAny>>> {
-    let parsed = retarget_to_collection(&parse_read_only_velesql(query_str)?, name).into_owned();
-    run_parsed_on_db(py, parsed, params, db)
+    let parsed = parse_read_only_velesql(query_str)?;
+    let rust_params = convert_params(py, params)?;
+    let (db, name) = (Arc::clone(db), name.to_string());
+    let read = py
+        .detach(move || db.execute_handle_read(&name, &parsed, &rust_params))
+        .map_err(core_err)?;
+    read_to_python(py, read)
 }
 
-/// Runs `parsed` on `db` off the GIL and converts what it returns, routed as
-/// every surface routes a statement — REST `/query`, Tauri, the CLI: an
-/// aggregate (scalar aggregates or `GROUP BY`, but a vector `GROUP BY`,
-/// which a search runs —
-/// [`SelectStatement::is_aggregation_query`](velesdb_core::velesql::SelectStatement::is_aggregation_query))
-/// through `Database::execute_aggregate`, its rows returned as dicts: the
-/// one object of an aggregate without `GROUP BY`, each group of one with
-/// it. Every other statement through `Database::execute_query`, as
-/// multimodel dicts.
+/// Runs `parsed` on `db` off the GIL by core's routing
+/// ([`velesdb_core::Database::execute_statement`], the rule every surface routes
+/// a statement by) and converts what it returns: an aggregate's rows as
+/// dicts — the one object of an aggregate without `GROUP BY`, each group of
+/// one with it — and every other statement's rows as multimodel dicts.
 pub(crate) fn run_parsed_on_db(
     py: Python<'_>,
     parsed: velesdb_core::velesql::Query,
@@ -380,16 +370,18 @@ pub(crate) fn run_parsed_on_db(
 ) -> PyResult<Vec<Py<PyAny>>> {
     let rust_params = convert_params(py, params)?;
     let db = Arc::clone(db);
-    if !parsed.is_match_query() && parsed.select.is_aggregation_query() {
-        let aggregate = py
-            .detach(move || db.execute_aggregate(&parsed, &rust_params))
-            .map_err(core_err)?;
-        return aggregate_rows_to_python(py, aggregate);
-    }
-    let results = py
-        .detach(move || db.execute_query(&parsed, &rust_params))
+    let read = py
+        .detach(move || db.execute_statement(&parsed, &rust_params))
         .map_err(core_err)?;
-    crate::collection_helpers::search_results_to_multimodel_dicts(py, results)
+    read_to_python(py, read)
+}
+
+/// What a read returned, as dicts: an aggregate's rows, or multimodel rows.
+fn read_to_python(py: Python<'_>, read: velesdb_core::HandleRead) -> PyResult<Vec<Py<PyAny>>> {
+    match read {
+        velesdb_core::HandleRead::Aggregate(aggregate) => aggregate_rows_to_python(py, aggregate),
+        rows => crate::collection_helpers::search_results_to_multimodel_dicts(py, rows.into_rows()),
+    }
 }
 
 /// An aggregate's rows, from the JSON `Database::execute_aggregate` returns:
@@ -408,6 +400,22 @@ fn aggregate_rows_to_python(
 }
 
 /// Execute a read-only VelesQL query and return only IDs and scores.
+/// Refuses an aggregation (core's `Query::is_aggregation`) where only row
+/// ids are returned: its groups have no id, and an id `0` per group would
+/// pass for a row.
+pub(crate) fn refuse_aggregation_ids(
+    query: &velesdb_core::velesql::Query,
+) -> velesdb_core::error::Result<()> {
+    if query.is_aggregation() {
+        return Err(velesdb_core::Error::Query(
+            "query_ids returns the ids of rows, and this statement is an aggregation (COUNT, \
+             SUM, AVG, MIN, MAX or GROUP BY), whose groups have none: run it through query()"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_velesql_select_ids(
     py: Python<'_>,
     query_str: &str,
@@ -421,6 +429,7 @@ pub(crate) fn run_velesql_select_ids(
 /// Execute a VelesQL MATCH query and convert results to dicts.
 pub(crate) fn run_velesql_match<F>(
     py: Python<'_>,
+    collection: &str,
     query_str: &str,
     params: Option<HashMap<String, Py<PyAny>>>,
     vector: Option<Py<PyAny>>,
@@ -436,6 +445,11 @@ where
         > + Send,
 {
     let parsed = parse_velesql(query_str)?;
+    // A handle's MATCH reads its own collection only: an `@collection` or a
+    // subquery on another is refused, as `query` refuses it (core's
+    // `velesql::scope_to_collection`).
+    let parsed =
+        velesdb_core::velesql::scope_to_collection(&parsed, collection).map_err(core_err)?;
     let match_clause = parsed
         .match_clause
         .as_ref()
@@ -493,6 +507,18 @@ impl Collection {
     ///         write names its own target, so it goes through
     ///         ``Database.execute_query``.
     ///
+    /// The statement reads this collection, whatever its ``FROM`` names:
+    /// the top-level ``FROM`` and every ``UNION`` / ``INTERSECT`` /
+    /// ``EXCEPT`` operand written with the same name (which stays usable as
+    /// an alias, so ``other.price`` still resolves), a ``JOIN`` or scalar
+    /// subquery on that same written name, ``SELECT EDGES``, a ``MATCH``
+    /// (whatever a ``_collection`` key in ``params`` says) and the statement
+    /// an ``EXPLAIN`` carries. A statement that reads any other collection
+    /// (``ParsedStatement.read_collections()``) — a ``JOIN``, a scalar
+    /// subquery, an operand or a MATCH ``@collection`` naming it — is
+    /// refused with ``VelesQLError``; run it through
+    /// ``Database.execute_query``. ``SHOW`` / ``DESCRIBE`` run as written.
+    ///
     /// Example:
     ///     >>> results = collection.query(
     ///     ...     "SELECT * FROM docs WHERE vector NEAR $q LIMIT 20",
@@ -509,9 +535,10 @@ impl Collection {
         // leaf) so the VelesQL read path passes the control-plane observer
         // gate — the detached leaf has no observer reference and would bypass
         // governance (audit F-5.4, #1392; mirrors the mobile fix, PR #1404).
-        // The query is retargeted to this collection first: the leaf always
-        // executed against itself (FROM was nominal — adapters rely on it),
-        // and the retarget keys the gate on the collection actually read.
+        // Core scopes the statement to this collection first
+        // (`velesql::read_on_collection`): the leaf always executed against
+        // itself (FROM was nominal — adapters rely on it), and the scoping
+        // keys the gate on the collection actually read.
         run_velesql_select(py, query_str, params, &self.db, &self.name)
     }
 
@@ -545,45 +572,41 @@ impl Collection {
         // refused, since a MATCH row carries no payload to narrow.
         let db = &self.db;
         let name = &self.name;
-        run_velesql_match(py, query_str, params, vector, move |mc, p, qv| {
+        run_velesql_match(py, name, query_str, params, vector, move |mc, p, qv| {
             run_match_on(db, name, &mc, &p, qv.as_deref(), threshold)
         })
     }
 
     /// Return query execution plan (EXPLAIN).
     ///
-    /// The plan is calibrated with this collection's live indexed-field set
-    /// and statistics, so a SELECT whose WHERE targets an indexed field shows
-    /// an `IndexLookup` node and a MATCH reports a real traversal strategy.
-    /// Semantically invalid queries raise `ValueError`.
+    /// Core plans it (``Database.explain``'s planner, `VELESQL_SPEC` EXPLAIN)
+    /// on the statement as this collection reads it, so the dict is the one
+    /// ``Database.explain`` returns for that statement: ``tree``,
+    /// ``estimated_cost_ms``, ``filter_strategy``, ``index_used``,
+    /// ``cache_hit``, ``plan_reuse_count``. A SELECT whose WHERE targets an
+    /// indexed field shows an ``IndexLookup`` node, and a MATCH reports a real
+    /// traversal strategy.
     ///
-    /// The read gate decides a plan-only EXPLAIN too: `analyze()` walks the
-    /// column store to calibrate the plan, so a denied read must refuse and a
-    /// scope — no rows to narrow — refuses rather than leak the statistics
-    /// (`explain_analyze`, which *executes* the query, is gated the same way).
-    #[pyo3(signature = (query_str))]
-    fn explain(&self, py: Python<'_>, query_str: &str) -> PyResult<Py<PyAny>> {
-        let parsed = parse_velesql(query_str)?;
-        // The plan is built from this collection's stats AND names the query's
-        // FROM — gate both: `coll.explain("SELECT * FROM denied")` must not
-        // produce a plan for a collection the caller cannot read.
-        let scope = self.authorize(QueryOperationKind::Select, None, None)?;
-        deny_if_scoped(scope, "explain")?;
-        if !parsed.select.from.is_empty() && parsed.select.from != self.name {
-            let scope = self
-                .db
-                .authorize_read(&parsed.select.from, QueryOperationKind::Select, None, None)
-                .map_err(core_err)?;
-            deny_if_scoped(scope, "explain")?;
-        }
-        validate_query(&parsed)?;
-        let indexed = self.inner.config().indexed_fields.iter().cloned().collect();
-        // `analyze()` computes fresh statistics (cardinality, size histograms)
-        // by walking the column store — the same work as `Database.analyze_collection`,
-        // which crosses the 1-second mark on large collections. Release the GIL
-        // so other Python threads keep running while the plan is calibrated.
-        let stats = py.detach(|| self.inner.analyze().ok());
-        build_explain_dict(py, &parsed, &indexed, stats.as_ref())
+    /// Args:
+    ///     query_str: VelesQL read statement.
+    ///     params: Optional query parameters. A plan binds none: one the
+    ///         statement names may be missing, one it does not name is
+    ///         ignored.
+    ///
+    /// Raises:
+    ///     ValueError: If the statement writes, reads another collection or
+    ///         names one in its ``FROM``, is ``DESCRIBE`` / ``SHOW`` (nothing
+    ///         to plan), or the read gate refuses it — a plan reads the
+    ///         collection's statistics, so a denial refuses and a scope, with
+    ///         no row to narrow, refuses rather than leak them.
+    #[pyo3(signature = (query_str, params = None))]
+    fn explain(
+        &self,
+        py: Python<'_>,
+        query_str: &str,
+        params: Option<HashMap<String, Py<PyAny>>>,
+    ) -> PyResult<Py<PyAny>> {
+        explain_handle_read(py, &self.db, &self.name, query_str, params, Explain::Plan)
     }
 
     /// Execute a query with instrumentation and return plan + actual stats (EXPLAIN ANALYZE).
@@ -610,20 +633,18 @@ impl Collection {
         query_str: &str,
         params: Option<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<Py<PyAny>> {
-        let parsed = parse_read_only_velesql(query_str)?;
-        let rust_params = convert_params(py, params)?;
-        // EXPLAIN ANALYZE *executes* the query, so it must pass the same
-        // control-plane read gate as `query()`. The `Database` facade twin is
-        // gated internally — deny fails closed, and a scope is refused rather
-        // than narrowed: the plan step's calibrated statistics cannot be
-        // row-narrowed (VELES-009), unlike the detached leaf method used
-        // before (#1392).
-        let output = py.detach(move || {
-            self.db
-                .explain_analyze_query(&retarget_to_collection(&parsed, &self.name), &rust_params)
-                .map_err(core_err)
-        })?;
-        build_explain_analyze_dict(py, &output)
+        // EXPLAIN ANALYZE *executes* the query, so it passes the same
+        // control-plane read gate as `query()`: deny fails closed, and a
+        // scope is refused rather than narrowed — the plan step's calibrated
+        // statistics cannot be row-narrowed (VELES-009).
+        explain_handle_read(
+            py,
+            &self.db,
+            &self.name,
+            query_str,
+            params,
+            Explain::Analyze,
+        )
     }
 
     /// Execute a VelesQL query returning only IDs and scores (no payload).
@@ -656,8 +677,10 @@ impl Collection {
         // AND-composed into the query AST inside core before execution, so the
         // ids projected here are already narrowed — no unscoped id can leak.
         run_velesql_select_ids(py, velesql, params, |q, p| {
+            refuse_aggregation_ids(q)?;
             self.db
-                .execute_query(&retarget_to_collection(q, &self.name), p)
+                .execute_handle_read(&self.name, q, p)
+                .map(velesdb_core::HandleRead::into_rows)
         })
     }
 }

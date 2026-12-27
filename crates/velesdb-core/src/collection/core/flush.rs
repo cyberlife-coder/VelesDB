@@ -6,39 +6,17 @@
 //! - Delta/deferred buffer draining into HNSW
 //! - Secondary index and sparse index persistence
 
-use crate::collection::search::query::row_universe::RowUniverse;
+use super::run_to_end::RunToEnd;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
+use crate::storage::presence::{is_there, len_of};
 use crate::storage::{PayloadStorage, VectorStorage};
 
-/// The steps of one flush: each runs whatever an earlier one did, and the
-/// flush returns the first error once all have run.
-///
-/// A flush is how a collection reaches disk — on shutdown it is the last
-/// chance to — so one step failing must not leave every later one undone.
-#[derive(Default)]
-struct FlushSteps {
-    first_error: Option<Error>,
-}
-
-impl FlushSteps {
-    /// Records `result` of the step `name`; returns whether it succeeded.
-    fn run(&mut self, name: &str, result: Result<()>) -> bool {
-        match result {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("flush: {name} failed: {e}");
-                self.first_error.get_or_insert(e);
-                false
-            }
-        }
-    }
-
-    /// The first error any step returned.
-    fn finish(self) -> Result<()> {
-        self.first_error.map_or(Ok(()), Err)
-    }
-}
+/// The operation a flush's steps are logged under ([`RunToEnd`]): each
+/// runs whatever an earlier one did, and the flush returns the first error
+/// once all have run — a flush is how a collection reaches disk, on
+/// shutdown the last chance to.
+const FLUSH: &str = "flush";
 
 impl Collection {
     /// Issue #423 Component 3: Threshold for periodic HNSW save in `flush()`.
@@ -63,9 +41,12 @@ impl Collection {
     /// # Errors
     ///
     /// Returns the first error a step returned: a storage write, a link the
-    /// async index builder could not make, an index save.
+    /// async index builder could not make, an index save. Through a handle
+    /// whose collection was dropped since it was opened, nothing is
+    /// written: [`Error::CollectionDropped`] says so.
     pub fn flush(&self) -> Result<()> {
-        let mut steps = FlushSteps::default();
+        let _alive = self.alive()?;
+        let mut steps = RunToEnd::new(FLUSH);
         steps.run("config", self.save_config());
         // Issue #423: vector_storage.flush() is now a fast path (WAL + mmap
         // only, no vectors.idx serialization). The WAL provides crash recovery
@@ -109,9 +90,12 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns the first error a step returned.
+    /// Returns the first error a step returned;
+    /// [`Error::CollectionDropped`], with nothing written, through a handle
+    /// whose collection was dropped since it was opened.
     pub fn flush_full(&self) -> Result<()> {
-        let mut steps = FlushSteps::default();
+        let _alive = self.alive()?;
+        let mut steps = RunToEnd::new(FLUSH);
         let vectors_durable = self.flush_core_storage(&mut steps);
         self.flush_derived_indexes(&mut steps);
         // Write the deferred vectors.idx AFTER all other flush steps, and only
@@ -128,7 +112,7 @@ impl Collection {
     ///
     /// Extracted from `flush_full` to keep its CC under the Codacy limit
     /// after adding the BM25 snapshot/WAL step (#389).
-    fn flush_core_storage(&self, steps: &mut FlushSteps) -> bool {
+    fn flush_core_storage(&self, steps: &mut RunToEnd) -> bool {
         steps.run("config", self.save_config());
         let vectors = self.storage.vector_storage.write().flush();
         #[cfg(test)]
@@ -143,16 +127,7 @@ impl Collection {
         // points unreachable (#2246). The save waits for a drain that links.
         if steps.run("async index builder", self.drain_async_index_builder()) {
             // Always save HNSW on full flush and reset the counter.
-            let saved = self
-                .storage
-                .index
-                .save(&self.storage.path)
-                .map_err(Error::from);
-            if steps.run("HNSW index", saved) {
-                self.generations
-                    .inserts_since_last_hnsw_save
-                    .store(0, std::sync::atomic::Ordering::Relaxed);
-            }
+            steps.run("HNSW index", self.save_hnsw());
         }
         steps.run("PQ codebook", self.flush_pq_codebook());
         steps.run("RaBitQ quantizer", self.flush_rabitq_quantizer());
@@ -164,15 +139,15 @@ impl Collection {
     ///
     /// BM25 (issue #389) is ordered AFTER sparse so the collection-level
     /// flush semantics remain "durable → truncate WAL" uniformly for both.
-    fn flush_derived_indexes(&self, steps: &mut FlushSteps) {
+    fn flush_derived_indexes(&self, steps: &mut RunToEnd) {
         steps.run("secondary indexes", self.flush_secondary_indexes());
         steps.run("sparse indexes", self.flush_sparse_indexes());
         steps.run("BM25 index", self.flush_bm25_index());
     }
 
     /// Persists the BM25 index as an atomic snapshot and truncates its
-    /// WAL on success (issue #389). A graph's snapshot is followed by the
-    /// coverage marker that vouches for it (`bm25_coverage.rs`).
+    /// WAL on success (issue #389). The snapshot is followed by the coverage
+    /// marker that vouches for it (`bm25_coverage.rs`).
     ///
     /// No BM25 change is lost to the truncate. Every change holds `text_wal`
     /// shared from its WAL append through its in-memory apply
@@ -187,38 +162,30 @@ impl Collection {
     /// so one waiting for this guard holds none of them: no read or write of
     /// another id queues behind the snapshot's serialization and sync.
     ///
-    /// A graph's marker records the payload log position read before the
-    /// exclusive guard is taken, under `payload_storage` alone. A payload
-    /// stored at or after it is indexed again on open, whatever the snapshot
-    /// holds; one stored before it has its BM25 change done before the guard
-    /// is granted — in the snapshot — or made after the truncate — in the
-    /// WAL — as above.
+    /// The marker records the payload log position read under the exclusive
+    /// guard. Every write of a payload holds `text_wal` shared from before
+    /// it appends to the log until its BM25 change is made or, refused, until
+    /// its records are off the log again: so no write is between the two
+    /// here, and no cut takes the log back behind the position. A payload
+    /// stored before it has its change in the snapshot, and one stored after
+    /// it is indexed again on open.
     ///
     /// Skipped entirely when the index is empty: no snapshot file is
     /// created, so a pre-existing (non-BM25) collection reopened by
     /// newer code does not gain a spurious empty snapshot.
     ///
-    /// LOCK ORDER: config(1), released; payload_storage(3, read, a graph
-    /// only), released; text_wal(1a, exclusive) alone.
+    /// LOCK ORDER: text_wal(1a, exclusive) → payload_storage(3, read), released.
     pub(super) fn flush_bm25_index(&self) -> Result<()> {
         if self.storage.text_index.is_empty() {
             return Ok(());
         }
         let path = &self.storage.path;
-        let payloads_from = (self.row_universe() == RowUniverse::StoredNodes)
-            .then(|| self.storage.payload_storage.read().wal_position());
         // Held through the truncate: that is its whole point.
-        let _snapshot = self.storage.text_wal.write();
-        match payloads_from {
-            Some(payloads_from) => {
-                Self::save_graph_bm25(path, &self.storage.text_index, payloads_from)?;
-            }
-            None => {
-                crate::index::bm25_persistence::save_snapshot(path, &self.storage.text_index)?;
-            }
-        }
+        let snapshot = self.storage.text_wal.write();
+        let payloads_from = self.storage.payload_storage.read().wal_position();
+        Self::save_covered_bm25(path, &self.storage.text_index, payloads_from)?;
         let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(&self.storage.path);
-        crate::index::bm25_persistence_wal::wal_truncate(&wal_path)?;
+        crate::index::bm25_persistence_wal::wal_truncate(&mut snapshot.lock(), &wal_path)?;
         Ok(())
     }
 
@@ -297,11 +264,19 @@ impl Collection {
             .inserts_since_last_hnsw_save
             .load(std::sync::atomic::Ordering::Relaxed);
         if count > Self::HNSW_SAVE_THRESHOLD {
-            self.storage.index.save(&self.storage.path)?;
-            self.generations
-                .inserts_since_last_hnsw_save
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+            self.save_hnsw()?;
         }
+        Ok(())
+    }
+
+    /// Saves the HNSW index in the collection's directory, which is not made
+    /// again if it is gone, and resets the insert counter: the one way a
+    /// collection that is open saves it.
+    pub(super) fn save_hnsw(&self) -> Result<()> {
+        self.storage.index.save_in(&self.storage.path)?;
+        self.generations
+            .inserts_since_last_hnsw_save
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
@@ -400,61 +375,149 @@ impl Collection {
         // edge WAL grows without bound and a torn tail never heals). The
         // `edge_store.bin exists` arm keeps persisting deletions down to an
         // empty store.
-        let edge_store_path = self.storage.path.join("edge_store.bin");
-        if !self.graph.edge_store.is_empty() || edge_store_path.exists() {
-            // Skip the full-store clone + serialize when nothing changed:
-            // every edge mutation WAL-appends before applying and the WAL is
-            // truncated only after a durable snapshot, so a zero-length WAL
-            // proves store == snapshot. (Without `persistence` there is no
-            // WAL to consult — keep the unconditional save.)
-            #[cfg(feature = "persistence")]
-            let edges_dirty = !edge_store_path.exists()
-                || std::fs::metadata(crate::collection::graph::edge_wal::wal_path_for_edges(
-                    &self.storage.path,
-                ))
-                .map(|m| m.len() > 0)
-                .unwrap_or(false);
-            #[cfg(not(feature = "persistence"))]
-            let edges_dirty = true;
+        self.flush_edge_store()
+    }
 
-            if edges_dirty {
-                self.graph.edge_store.save_to_file(&edge_store_path)?;
-                // The snapshot now contains every edge, so the edge WAL delta is
-                // redundant — truncate it AFTER the snapshot is durably written so
-                // a crash between the two still replays the edges (never loses
-                // them). Mirrors the BM25 snapshot → wal_truncate contract.
-                #[cfg(feature = "persistence")]
-                crate::collection::graph::edge_wal::wal_truncate(
-                    &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
-                )?;
-                // Rebuild CSR read snapshot after flush so that subsequent reads
-                // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
-                self.graph.edge_store.build_read_snapshot();
-            }
-        }
-
+    /// Writes the edge snapshot when the edge WAL holds a change, and drops
+    /// from the WAL the entries the snapshot holds.
+    ///
+    /// The store is copied, and the length of the WAL's acknowledged
+    /// entries read, under the edge WAL's append lock: every change of the
+    /// store's edges holds that lock across its WAL append and its apply,
+    /// so the copy holds exactly the entries before that length. The
+    /// snapshot is written and fsynced with the lock released — an edge
+    /// change waits for the in-memory copy, not for the write — and the lock
+    /// is taken again only to drop those entries, keeping the ones appended
+    /// since (`edge_wal::wal_keep_after`): a change acknowledged while the
+    /// snapshot was written is in the WAL the next open replays. A stop
+    /// between the snapshot and the drop leaves the whole WAL to replay over
+    /// the snapshot, which an edge replay applies idempotently
+    /// (`edge_wal::wal_replay`).
+    ///
+    /// The flush claims `edge_snapshot` throughout, so two flushes never
+    /// interleave; one that finds it claimed leaves the snapshot to the
+    /// other ([`SnapshotClaim`]).
+    ///
+    /// LOCK ORDER: edge_wal_lock(3b), released, then taken again; the edge
+    /// store's own locks under it, as every edge change takes them.
+    fn flush_edge_store(&self) -> Result<()> {
+        let Some(_claim) = SnapshotClaim::take(&self.graph.edge_snapshot) else {
+            return Ok(());
+        };
+        let Some((snapshot, covered)) = self.capture_edge_snapshot()? else {
+            return Ok(());
+        };
+        snapshot.save_to_file(&self.storage.path.join("edge_store.bin"))?;
+        #[cfg(test)]
+        flush_hooks::edge_snapshot_saved();
+        let wal_path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
+        crate::collection::graph::edge_wal::wal_keep_after(
+            &mut self.graph.edge_wal_lock.lock(),
+            &wal_path,
+            covered,
+        )?;
+        // Rebuild CSR read snapshot after flush so that subsequent reads
+        // benefit from zero-copy neighbor lookups (EPIC-020 US-004).
+        self.graph.edge_store.build_read_snapshot();
         Ok(())
     }
 
-    /// Compacts all named sparse indexes to disk (EPIC-062 / SPARSE-04).
-    // Deliberately exclusive for the whole loop, as the comment below
-    // records: mutation paths hold this same guard from WAL append through
-    // in-memory application, so releasing it mid-compaction would let a write
-    // land between a snapshot publication and its WAL reset.
-    #[expect(clippy::significant_drop_tightening)]
+    /// The edge store's copy and the length of the edge WAL's acknowledged
+    /// entries the copy holds, both read under the WAL's append lock; `None`
+    /// when no snapshot is needed: a collection that never had an edge, or
+    /// a snapshot beside an empty WAL — every edge change WAL-appends
+    /// before applying and the WAL is cut only behind a durable snapshot,
+    /// so the snapshot then holds every edge.
+    ///
+    /// LOCK ORDER: edge_wal_lock(3b) → the edge store's own locks.
+    fn capture_edge_snapshot(&self) -> Result<Option<(crate::collection::graph::EdgeStore, u64)>> {
+        let snapshot_exists = is_there(&self.storage.path.join("edge_store.bin"))?;
+        let wal_path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
+        let edge_changes = self.graph.edge_wal_lock.lock();
+        if self.graph.edge_store.is_empty() && !snapshot_exists {
+            return Ok(None);
+        }
+        let wal_holds_bytes = len_of(&wal_path)?.is_some_and(|len| len > 0);
+        if snapshot_exists && !wal_holds_bytes {
+            return Ok(None);
+        }
+        let covered = edge_changes.acknowledged_len(&wal_path, "Edge WAL")?;
+        let snapshot = self.graph.edge_store.to_merged_edge_store();
+        drop(edge_changes);
+        Ok(Some((snapshot, covered)))
+    }
+
+    /// Compacts to disk every named sparse index whose WAL holds a change
+    /// (EPIC-062 / SPARSE-04), one after the other ([`Self::compact_sparse_index`]).
+    /// The flush claims `sparse_snapshot` throughout, so two flushes never
+    /// interleave; one that finds it claimed leaves the compaction to the
+    /// other ([`SnapshotClaim`]).
     fn flush_sparse_indexes(&self) -> Result<()> {
-        // Exclusive across snapshot publication and WAL reset. Mutation paths
-        // hold the same guard from WAL append through in-memory application.
-        let indexes = self.query.sparse_indexes.write();
-        for (name, idx) in indexes.iter() {
+        let Some(_claim) = SnapshotClaim::take(&self.query.sparse_snapshot) else {
+            return Ok(());
+        };
+        let names: Vec<String> = self.query.sparse_indexes.read().keys().cloned().collect();
+        for name in names {
             // WAL-before-apply means a clean index (empty WAL + published
             // snapshot) is byte-equal to its snapshot: skip the full
             // postings rewrite the unconditional compaction paid per flush.
-            if crate::index::sparse::persistence::needs_compaction(&self.storage.path, name) {
-                crate::index::sparse::persistence::compact_named(&self.storage.path, name, idx)?;
+            if crate::index::sparse::persistence::needs_compaction(&self.storage.path, &name) {
+                self.compact_sparse_index(&name)?;
             }
         }
         Ok(())
+    }
+
+    /// Compacts the sparse index `name`: copies it, and reads the point of
+    /// its WAL the copy holds the entries up to, under `sparse_indexes`
+    /// held exclusively and the sparse WAL's append lock — every change
+    /// holds both across its WAL append and its apply, so the copy holds
+    /// exactly the entries before that point; writes and publishes the
+    /// snapshot with both released — a sparse change or a delete waits for
+    /// the in-memory copy, not for the write and its fsyncs; then takes
+    /// them again only to rewrite the WAL behind the snapshot, keeping the
+    /// entries appended since. The manifest records the point, so an open
+    /// before the rewrite replays the WAL from there
+    /// (`index::sparse::persistence`, STORAGE_FORMAT).
+    ///
+    /// LOCK ORDER: sparse_indexes(9, exclusive) → sparse_wal(9a), released;
+    /// then taken again.
+    fn compact_sparse_index(&self, name: &str) -> Result<()> {
+        use crate::index::sparse::persistence;
+        let Some(captured) = self.capture_sparse_index(name)? else {
+            return Ok(());
+        };
+        let generation = persistence::write_captured(&self.storage.path, &captured)?;
+        #[cfg(test)]
+        flush_hooks::sparse_snapshot_published();
+        let _indexes = self.query.sparse_indexes.write();
+        let mut tail = self.query.sparse_wal.lock();
+        persistence::keep_wal_after(&mut tail, &self.storage.path, &captured, generation)
+    }
+
+    /// The copy of the sparse index `name` a compaction writes, with the
+    /// point of its WAL it holds the entries up to, taken under
+    /// `sparse_indexes` held exclusively and the sparse WAL's append lock;
+    /// `None` when there is no such index.
+    ///
+    /// LOCK ORDER: sparse_indexes(9, exclusive) → sparse_wal(9a).
+    fn capture_sparse_index(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::index::sparse::persistence::CapturedSnapshot>> {
+        let indexes = self.query.sparse_indexes.write();
+        let mut tail = self.query.sparse_wal.lock();
+        indexes
+            .get(name)
+            .map(|index| {
+                crate::index::sparse::persistence::capture_named(
+                    &mut tail,
+                    &self.storage.path,
+                    name,
+                    index,
+                )
+            })
+            .transpose()
     }
 }
 
@@ -464,17 +527,18 @@ impl Collection {
 impl Collection {
     /// Saves the collection configuration to disk.
     ///
-    /// Uses atomic write-tmp-fsync-rename to prevent torn writes on crash.
+    /// Replaced whole, one save at a time ([`ConfigFile`](super::config_file)).
     ///
     /// Under the `test-fault-injection` cargo feature, checks a
     /// process-wide flag first and returns a synthetic `Error::Io`
     /// without touching the file system. This seam lets downstream
-    /// crates (velesdb-server tests in particular) exercise the
-    /// rollback path of `apply_advanced_config` without needing a
-    /// real disk-full or permission error. The check is a single
+    /// crates (velesdb-server tests in particular) refuse a create or
+    /// a change of the config without needing a real disk-full or
+    /// permission error. The check is a single
     /// atomic load and is optimised out entirely when the feature
     /// is disabled.
     pub(crate) fn save_config(&self) -> Result<()> {
+        let _alive = self.alive()?;
         #[cfg(feature = "test-fault-injection")]
         {
             if crate::fault_injection::should_fail_save_config() {
@@ -486,13 +550,8 @@ impl Collection {
         }
 
         // `config()` carries the live size as `point_count`, and releases the
-        // config lock before the disk I/O below, which ends in two fsyncs.
-        let config = self.config();
-        let config_path = self.storage.path.join("config.json");
-        let tmp_path = self.storage.path.join("config.json.tmp");
-        let config_data = serde_json::to_string_pretty(&config)
-            .map_err(|e| Error::Serialization(e.to_string()))?;
-        write_config_file(&tmp_path, &config_path, &config_data)
+        // config lock before the disk I/O, which ends in two fsyncs.
+        self.storage.config_file.save(|| self.config())
     }
 
     /// Vacuums the HNSW index of this collection, rebuilding the
@@ -509,6 +568,7 @@ impl Collection {
     /// Returns an error if the underlying HNSW vacuum fails (for
     /// instance, when the index's exact-distance features are off).
     pub(crate) fn vacuum_hnsw_index(&self) -> Result<usize> {
+        let _alive = self.alive()?;
         self.storage
             .index
             .vacuum()
@@ -524,6 +584,7 @@ impl Collection {
     ///
     /// Returns an error if the compaction I/O fails.
     pub(crate) fn compact_vector_storage(&self) -> Result<usize> {
+        let _alive = self.alive()?;
         let reclaimed = self
             .storage
             .vector_storage
@@ -541,11 +602,33 @@ impl Collection {
         // re-indexes only unmapped ids, so after a crash they would stay
         // stored and unreachable by graph search (#2246).
         self.drain_async_index_builder()?;
-        self.storage.index.save(&self.storage.path)?;
-        self.generations
-            .inserts_since_last_hnsw_save
-            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.save_hnsw()?;
         Ok(reclaimed)
+    }
+}
+
+/// A flush's claim on the snapshot of an index whose WAL holds every
+/// acknowledged change durably — the edge store's, a sparse index's — for
+/// as long as it lives: from the copy of the index to the drop of the WAL
+/// entries the snapshot holds. A flush that finds the claim taken leaves
+/// the snapshot to the one holding it, which nothing it acknowledged
+/// depends on: the snapshot only shortens the WAL a later open replays.
+/// A flag, not a lock, so nothing waits on it.
+struct SnapshotClaim<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> SnapshotClaim<'a> {
+    /// Claims `flag`, or `None` when another flush holds it.
+    fn take(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for SnapshotClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -553,29 +636,3 @@ impl Collection {
 #[cfg(test)]
 #[path = "flush_hooks.rs"]
 pub(crate) mod flush_hooks;
-
-/// Writes `data` to `tmp_path`, fsyncs it and renames it over `config_path`,
-/// then fsyncs the directory entry.
-///
-/// The file contents are fsynced before the rename, but the *rename* is only
-/// durable once the directory entry is fsynced. `config.json` is
-/// authoritative and not reconstructible (HNSW params, storage mode, advanced
-/// config), so a power loss right after a create/reconfigure could otherwise
-/// leave a data directory whose collection has no loadable config. This
-/// mirrors the barrier `storage::atomic_write` applies everywhere else.
-fn write_config_file(
-    tmp_path: &std::path::Path,
-    config_path: &std::path::Path,
-    data: &str,
-) -> Result<()> {
-    use std::io::Write;
-
-    let file = std::fs::File::create(tmp_path)?;
-    let mut writer = std::io::BufWriter::new(file);
-    writer.write_all(data.as_bytes())?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    std::fs::rename(tmp_path, config_path)?;
-    crate::storage::atomic_write::sync_parent_directory(config_path)?;
-    Ok(())
-}

@@ -33,46 +33,6 @@ fn test_transform_point_with_mapping() {
 }
 
 #[test]
-fn test_normalize_vector() {
-    let vec = vec![3.0, 4.0];
-    let normalized = Transformer::normalize_vector(&vec);
-
-    assert!((normalized[0] - 0.6).abs() < 0.001);
-    assert!((normalized[1] - 0.8).abs() < 0.001);
-
-    // Check unit length
-    let norm: f32 = normalized.iter().map(|x| x * x).sum::<f32>().sqrt();
-    assert!((norm - 1.0).abs() < 0.001);
-}
-
-#[test]
-fn test_normalize_zero_vector() {
-    let vec = vec![0.0, 0.0, 0.0];
-    let normalized = Transformer::normalize_vector(&vec);
-    assert_eq!(normalized, vec![0.0, 0.0, 0.0]);
-}
-
-#[test]
-fn test_quantize_sq8() {
-    let vec = vec![0.0, 0.5, 1.0];
-    let quantized = Transformer::quantize_sq8(&vec);
-
-    assert_eq!(quantized[0], 0);
-    assert_eq!(quantized[1], 127); // ~128
-    assert_eq!(quantized[2], 255);
-}
-
-#[test]
-fn test_quantize_binary() {
-    let vec = vec![1.0, -1.0, 0.5, -0.5, 1.0, -1.0, 0.1, -0.1];
-    let binary = Transformer::quantize_binary(&vec);
-
-    // First byte: 1 0 1 0 1 0 1 0 = 0xAA = 170
-    assert_eq!(binary.len(), 1);
-    assert_eq!(binary[0], 0b10101010);
-}
-
-#[test]
 fn test_transform_batch() {
     let transformer = Transformer::default();
 

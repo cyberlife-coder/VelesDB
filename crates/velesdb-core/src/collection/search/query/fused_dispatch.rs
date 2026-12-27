@@ -20,7 +20,7 @@ impl Collection {
     /// guard-rail fires.
     pub(super) fn dispatch_fused_query(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         limit: usize,
@@ -40,9 +40,17 @@ impl Collection {
             .and_then(Self::extract_metadata_filter)
             .map(|c| crate::filter::Filter::new(crate::filter::Condition::from(c)));
         let source = super::WindowScoreSource::fused(&strategy);
-        let results = self.multi_query_search(&slices, limit, strategy, filter.as_ref())?;
-        self.warn_if_window_capped(stmt, results.len());
-        self.finalize_ranked_and_check(stmt, params, results, ctx, source)
+        // A graph predicate beside it is decided on the fused rows, so all
+        // of them are read when there is one.
+        let fetch = super::select_dispatch::main_select_execution_limit(extracted, limit);
+        let mut results = self.multi_query_search(&slices, fetch, strategy, filter.as_ref())?;
+        self.warn_if_window_capped(&query.select, results.len());
+        if !extracted.graph_match_predicates.is_empty() {
+            let mut graph_cache = super::where_eval::GraphMatchEvalCache::default();
+            results =
+                self.post_filter_graph_where(&query.select, params, results, &mut graph_cache)?;
+        }
+        self.finalize_ranked_and_check(query, params, results, ctx, source)
     }
 }
 

@@ -247,7 +247,11 @@ fn test_with_unknown_mode_returns_query_error() {
 /// A bad mode fails every query shape, including those that return before
 /// the main search (union, `NEAR_FUSED`), the `quality` alias, and a bad mode
 /// an earlier, valid one shadows; so does a mode that is not a string. The
-/// same queries with a good mode run (#2267).
+/// same queries with a good mode run (#2267) where the search reads its
+/// mode; a `NEAR_FUSED` runs its branches at the configured quality and a
+/// `similarity()` under `OR` takes the exact scan, so a good mode there is
+/// refused as an option the statement does not read (`V022`) where it was
+/// accepted and dropped.
 #[test]
 fn test_with_bad_mode_fails_every_query_shape() {
     let (_dir, col) = setup_with_options_collection();
@@ -266,8 +270,15 @@ fn test_with_bad_mode_fails_every_query_shape() {
         "SELECT * FROM docs WHERE vector NEAR_FUSED [$v, $w] LIMIT 5 WITH (mode = {m})",
     ] {
         let good = shape.replace("{m}", "'fast'");
-        col.execute_query_str(&good, &params)
-            .unwrap_or_else(|e| panic!("{good}: {e}"));
+        let ran = col.execute_query_str(&good, &params);
+        // The fused search and the exact scan (a `similarity()` under `OR`
+        // beside a filter) read no mode: a valid one is refused (`V022`).
+        if shape.contains("NEAR_FUSED") || shape.contains(" OR ") {
+            let err = ran.expect_err(&good);
+            assert!(err.to_string().contains("V022"), "{good}: {err}");
+        } else {
+            ran.unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
         for bad in ["'acurate'", "5", "true"] {
             let query = shape.replace("{m}", bad);
             let err = col.execute_query_str(&query, &params).expect_err(&query);
@@ -827,19 +838,20 @@ fn test_rerank_true_with_mode_fast() {
 
 // --- E2E edge cases ---
 
+/// A `WITH` key no statement reads is refused (`V022`) where it was
+/// accepted and ignored: a misspelt `ef_search` ran at the default.
 #[test]
-fn test_with_unknown_option_key_ignored() {
+fn test_with_unknown_option_key_refused() {
     let (_dir, col) = setup_with_options_collection();
     let mut params = HashMap::new();
     params.insert("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]));
-    // Unknown WITH options should be silently ignored
-    let results = col
-        .execute_query_str(
-            "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (ef_search=128, bogus_option=42)",
-            &params,
-        )
-        .expect("unknown options should not cause errors");
-    assert_eq!(results.len(), 5);
+    for option in ["bogus_option=42", "no_option=128", "quantization='dual'"] {
+        let query = format!(
+            "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (ef_search=128, {option})"
+        );
+        let err = col.execute_query_str(&query, &params).expect_err(&query);
+        assert!(err.to_string().contains("[V022]"), "{query}: {err}");
+    }
 }
 
 #[test]
@@ -972,17 +984,24 @@ fn test_fusion_k_parameter_passed_to_hybrid_search() {
     );
 }
 
+/// A search option on a statement that runs no vector search is refused
+/// (`V022`): it was accepted and steered nothing. The time budget, which
+/// every SELECT reads, is still accepted there.
 #[test]
-fn test_metadata_only_query_ignores_with_mode() {
+fn test_metadata_only_query_refuses_a_search_option() {
     let (_dir, col) = setup_with_options_collection();
     let params = HashMap::new();
-    // Metadata-only query (no vector search) — WITH mode should be harmless
+    for option in ["mode='accurate'", "ef_search=128", "rerank=true"] {
+        let query = format!("SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH ({option})");
+        let err = col.execute_query_str(&query, &params).expect_err(&query);
+        assert!(err.to_string().contains("[V022]"), "{query}: {err}");
+    }
     let results = col
         .execute_query_str(
-            "SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH (mode='accurate')",
+            "SELECT * FROM docs WHERE idx > 10 LIMIT 5 WITH (timeout_ms=30000)",
             &params,
         )
-        .expect("metadata query with mode should not error");
+        .expect("a metadata query reads its time budget");
     assert!(!results.is_empty());
 }
 
@@ -1092,16 +1111,118 @@ fn test_collection_aggregate_rejects_a_bad_mode() {
     let (_dir, col) = setup_with_options_collection();
     let params = HashMap::new();
     let parse = |q: &str| crate::velesql::Parser::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
-    col.execute_aggregate(
-        &parse("SELECT COUNT(*) FROM docs WITH (mode = 'fast')"),
-        &params,
-    )
-    .expect("a good mode runs");
+    // A mode the parser reads, on an aggregation that runs no vector
+    // search and so reads none (`V022`).
+    let unread = col
+        .execute_aggregate(
+            &parse("SELECT COUNT(*) FROM docs WITH (mode = 'fast')"),
+            &params,
+        )
+        .expect_err("an aggregation with no vector search reads no mode");
+    assert!(unread.to_string().contains("V022"), "{unread}");
     for bad in ["'acurate'", "5"] {
         let query = format!("SELECT COUNT(*) FROM docs WITH (mode = {bad})");
         let err = col
             .execute_aggregate(&parse(&query), &params)
             .expect_err(&query);
         assert!(err.to_string().contains("V013"), "{query}: {err}");
+    }
+}
+
+// ============================================================================
+// F. The search options reach the dense stream of a NEAR + text MATCH hybrid
+// ============================================================================
+
+/// 20 points with a `title` the BM25 branch reads, capped so that it refuses
+/// `perfect`: which quality the dense stream runs at becomes observable.
+fn setup_hybrid_collection() -> (TempDir, Collection) {
+    let dir = TempDir::new().unwrap();
+    let col = Collection::create(dir.path().join("hybrid_opts"), 4, DistanceMetric::Cosine)
+        .expect("create collection");
+    let points: Vec<Point> = (0u64..20)
+        .map(|i| {
+            let fi = i as f32;
+            Point {
+                id: i,
+                vector: vec![fi / 20.0, 1.0 - fi / 20.0, 0.5, 0.3],
+                payload: Some(serde_json::json!({ "idx": i, "title": format!("alpha note {i}") })),
+                sparse_vectors: None,
+            }
+        })
+        .collect();
+    col.upsert(points).expect("upsert");
+    col.set_runtime_limits(crate::collection::RuntimeLimits {
+        max_perfect_mode_vectors: 1,
+        ..crate::collection::RuntimeLimits::default()
+    });
+    (dir, col)
+}
+
+fn hybrid_params() -> HashMap<String, serde_json::Value> {
+    HashMap::from([("v".to_string(), serde_json::json!([0.5, 0.5, 0.5, 0.3]))])
+}
+
+/// `WITH (mode = 'perfect')` on a NEAR + text MATCH runs the dense stream at
+/// `perfect`, so a collection that refuses `perfect` refuses the query — with
+/// and without a metadata filter beside them, the two streams the hybrid runs.
+/// It used to run the dense stream at the configured quality and answer.
+#[test]
+fn test_hybrid_near_and_text_match_run_the_dense_stream_at_the_with_quality() {
+    let (_dir, col) = setup_hybrid_collection();
+    for query in [
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (mode = 'perfect')",
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' AND idx >= 0 \
+         LIMIT 5 WITH (mode = 'perfect')",
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (quality = 'perfect') USING FUSION (strategy = 'maximum')",
+    ] {
+        let err = col
+            .execute_query_str(query, &hybrid_params())
+            .expect_err(query);
+        assert!(
+            err.to_string().contains("max_perfect_mode_vectors"),
+            "{query}: {err}"
+        );
+        let runs = query.replace("'perfect'", "'accurate'");
+        assert!(!col
+            .execute_query_str(&runs, &hybrid_params())
+            .expect(&runs)
+            .is_empty());
+    }
+}
+
+/// `WITH (rerank = false)` on a NEAR + text MATCH suppresses the rerank the
+/// configured quality would run in the dense stream, as on a NEAR alone.
+#[test]
+fn test_hybrid_near_and_text_match_read_the_rerank_option() {
+    use crate::index::hnsw::index::RERANK_PASSES;
+    let (_dir, col) = setup_hybrid_collection();
+    let passes = |query: &str| {
+        RERANK_PASSES.with(|p| p.set(0));
+        col.execute_query_str(query, &hybrid_params()).expect(query);
+        RERANK_PASSES.with(std::cell::Cell::get)
+    };
+    let alone = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (rerank = false)";
+    assert_eq!(passes(alone), 0, "CONTROL: {alone}");
+    assert!(
+        passes("SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (rerank = true)") > 0,
+        "CONTROL: a forced rerank is observable"
+    );
+    for query in [
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (rerank = false)",
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' AND idx >= 0 \
+         LIMIT 5 WITH (rerank = false)",
+    ] {
+        assert_eq!(passes(query), 0, "{query}");
+    }
+    for query in [
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' LIMIT 5 \
+         WITH (rerank = true)",
+        "SELECT * FROM docs WHERE vector NEAR $v AND title MATCH 'alpha' AND idx >= 0 \
+         LIMIT 5 WITH (rerank = true)",
+    ] {
+        assert!(passes(query) > 0, "{query}");
     }
 }

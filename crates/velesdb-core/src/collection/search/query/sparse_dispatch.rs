@@ -17,13 +17,14 @@ impl Collection {
     /// Dispatches sparse-only or hybrid dense+sparse search.
     pub(super) fn dispatch_sparse_query<const CEILING: usize>(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         extracted: &ExtractedComponents,
         svs: &crate::velesql::SparseVectorSearch,
         limit: usize,
         ctx: &crate::guardrails::QueryContext,
     ) -> Result<Vec<SearchResult>> {
+        let stmt = &query.select;
         let has_graph_predicates = !extracted.graph_match_predicates.is_empty();
 
         // GraphFirst by anchor ids (sparse-only): AND-required MATCH
@@ -55,7 +56,7 @@ impl Collection {
         }
 
         self.finalize_ranked_and_check(
-            stmt,
+            query,
             params,
             results,
             ctx,
@@ -96,8 +97,9 @@ impl Collection {
         )))
     }
 
-    /// Fetches sparse/hybrid results at `limit` within the anchors, or at
-    /// `CEILING` when graph predicates must be checked after the fetch.
+    /// Fetches sparse/hybrid results at `limit`, or at `CEILING` when graph
+    /// predicates must be checked after the fetch: without anchors, or with
+    /// some the WHERE holds beside them under `OR` / `NOT`.
     fn fetch_sparse_results<const CEILING: usize>(
         &self,
         stmt: &crate::velesql::SelectStatement,
@@ -122,7 +124,12 @@ impl Collection {
                 execution_limit,
             );
         };
-        self.execute_sparse_search_in_anchors(svs, params, fetch.filter, limit, Some(anchor_ids))
+        let residual = stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(super::graph_prefilter::has_residual_graph_predicate);
+        let depth = if residual { CEILING } else { limit };
+        self.execute_sparse_search_in_anchors(svs, params, fetch.filter, depth, Some(anchor_ids))
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))
     }
 
@@ -149,7 +156,7 @@ impl Collection {
         let Some(cond) = stmt.where_clause.as_ref() else {
             return Ok(None);
         };
-        self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache)
+        self.compute_required_anchor_ids(cond, params, graph_cache)
     }
 
     /// Executes either a sparse-only or hybrid dense+sparse search.
@@ -191,13 +198,7 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         match stmt.where_clause.as_ref() {
             Some(cond) => self
-                .apply_where_condition_to_results_with_cache(
-                    results,
-                    cond,
-                    params,
-                    &stmt.from_alias,
-                    cache,
-                )
+                .apply_where_condition_to_results_with_cache(results, cond, params, cache)
                 .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e)),
             None => Ok(results),
         }
@@ -206,21 +207,23 @@ impl Collection {
     /// Apply the statement's output limit to sparse, fused and exact
     /// similarity searches through the shared SELECT post-processing path.
     /// A vector GROUP BY aggregates all their ranked matches before this
-    /// limit. [`Self::validate_let_binding_support`] checks their LET support.
+    /// limit, and its `LET` bindings read the rows they are given.
     pub(super) fn finalize_ranked_results(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         results: Vec<SearchResult>,
         rank_inputs: super::WindowRankInputs<'_>,
     ) -> Result<Vec<SearchResult>> {
+        let stmt = &query.select;
         // Intentional saturating clamp: a missing or out-of-range limit collapses
         // to `MAX_LIMIT` rather than erroring.
         let final_limit =
             usize::try_from(stmt.limit.unwrap_or(crate::velesql::DEFAULT_SELECT_LIMIT))
                 .unwrap_or(MAX_LIMIT)
                 .min(MAX_LIMIT);
-        self.apply_select_postprocessing(stmt, results, params, final_limit, &[], rank_inputs)
+        let lets = &query.let_bindings;
+        self.apply_select_postprocessing(stmt, results, params, final_limit, lets, rank_inputs)
     }
 
     /// The SELECT post-processing of a ranked fetch's rows
@@ -234,7 +237,7 @@ impl Collection {
     /// A post-processing error or a guard-rail violation.
     pub(super) fn finalize_ranked_and_check(
         &self,
-        stmt: &crate::velesql::SelectStatement,
+        query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
         results: Vec<SearchResult>,
         ctx: &crate::guardrails::QueryContext,
@@ -242,10 +245,10 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         let results = self
             .finalize_ranked_results(
-                stmt,
+                query,
                 params,
                 results,
-                super::WindowRankInputs::new(source, &ctx.window_rank_inputs),
+                super::WindowRankInputs::new(source, ctx),
             )
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         self.check_guardrails_and_record(ctx, results.len())?;

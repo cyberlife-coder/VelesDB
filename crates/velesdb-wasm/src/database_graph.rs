@@ -90,11 +90,7 @@ impl DatabaseInner {
     /// (`NodeNotFound`), or an explicit id is already taken (`EdgeExists`).
     pub(crate) fn add_edge(&mut self, collection: &str, edge: EdgeInput) -> Result<u64, ExecError> {
         self.require_collection(collection)?;
-        for node in [edge.source, edge.target] {
-            if !self.has_node(collection, node) {
-                return Err(velesdb_core::Error::NodeNotFound(node).into());
-            }
-        }
+        self.require_endpoints(collection, edge.source, edge.target)?;
         self.graph_store(collection).borrow_mut().insert_edge(
             edge.id,
             edge.source,
@@ -196,6 +192,28 @@ impl DatabaseInner {
             Err(velesdb_core::Error::CollectionNotFound(
                 collection.to_string(),
             ))
+        }
+    }
+
+    /// Refuses an edge of `collection` whose source or target is no node of
+    /// it ([`Self::has_node`]), as core's `add_edge` does: an edge to a node
+    /// that was never stored would dangle.
+    ///
+    /// # Errors
+    ///
+    /// Core's `NodeNotFound` (`VELES-022`) naming the first missing endpoint.
+    pub(crate) fn require_endpoints(
+        &self,
+        collection: &str,
+        source: u64,
+        target: u64,
+    ) -> Result<(), velesdb_core::Error> {
+        match [source, target]
+            .into_iter()
+            .find(|&node| !self.has_node(collection, node))
+        {
+            Some(missing) => Err(velesdb_core::Error::NodeNotFound(missing)),
+            None => Ok(()),
         }
     }
 

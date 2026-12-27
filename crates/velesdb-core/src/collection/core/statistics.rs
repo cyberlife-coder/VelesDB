@@ -3,12 +3,14 @@
 //! Provides the `analyze()` method for collecting runtime statistics
 //! to support cost-based query planning.
 
+use super::row_reads::payload_to_index;
 use crate::collection::query_cost::cost_model::{calibrate_cost_factors, OperationCostFactors};
 use crate::collection::stats::{CollectionStats, IndexStats, StatsCollector};
 use crate::collection::Collection;
 use crate::error::Error;
 use crate::storage::PayloadStorage;
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::time::{Duration, Instant};
 
 /// Converts a `usize` to `u64`, saturating to `u64::MAX` on overflow.
@@ -18,6 +20,9 @@ use std::time::{Duration, Instant};
 fn saturating_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
+
+/// Total size, distinct values and null counts of the payloads sampled.
+type PayloadStats = (u64, HashMap<String, HashSet<String>>, HashMap<String, u64>);
 
 /// TTL for cached collection statistics used by the cost-based query planner.
 const STATS_TTL: Duration = Duration::from_secs(30);
@@ -48,11 +53,11 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if statistics cannot be collected.
+    /// The I/O error of a payload of the samples the system cannot read:
+    /// statistics without it would be another collection's.
     ///
     /// Counts that would not fit `u64` saturate to `u64::MAX` rather than panic
     /// (see [`saturating_u64`]); on 64-bit systems this is not reachable in practice.
-    #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn analyze(&self) -> Result<CollectionStats, Error> {
         let mut collector = StatsCollector::new();
 
@@ -60,7 +65,7 @@ impl Collection {
         // and per-column cardinality analysis (EPIC-046 future work)
         collector.set_row_count(saturating_u64(self.row_count()));
 
-        let (payload_size_bytes, distinct_values, null_counts) = self.sample_payload_stats();
+        let (payload_size_bytes, distinct_values, null_counts) = self.sample_payload_stats()?;
 
         collector.set_total_size(payload_size_bytes);
 
@@ -74,7 +79,7 @@ impl Collection {
         }
 
         // Histogram construction: separate 10K-row sample for equi-depth histograms
-        let mut column_values = self.sample_column_values_for_histograms(10_000);
+        let mut column_values = self.sample_column_values_for_histograms(10_000)?;
         for (col_name, values) in &mut column_values {
             collector.build_histogram(col_name, values, 64);
         }
@@ -109,9 +114,7 @@ impl Collection {
     // The read guard spans the sampling loop and the function ends with it;
     // every retrieve in the loop needs it and nothing after the loop exists.
     #[expect(clippy::significant_drop_tightening)]
-    fn sample_payload_stats(
-        &self,
-    ) -> (u64, HashMap<String, HashSet<String>>, HashMap<String, u64>) {
+    fn sample_payload_stats(&self) -> io::Result<PayloadStats> {
         let mut distinct_values: HashMap<String, HashSet<String>> = HashMap::new();
         let mut null_counts: HashMap<String, u64> = HashMap::new();
         let mut payload_size_bytes = 0u64;
@@ -119,7 +122,7 @@ impl Collection {
         let payload_storage = self.storage.payload_storage.read();
         let ids = payload_storage.ids();
         for id in ids.into_iter().take(1_000) {
-            let Ok(Some(payload)) = payload_storage.retrieve(id) else {
+            let Some(payload) = payload_to_index(&payload_storage, id)? else {
                 continue;
             };
             if let Ok(payload_bytes) = serde_json::to_vec(&payload) {
@@ -131,7 +134,7 @@ impl Collection {
             }
         }
 
-        (payload_size_bytes, distinct_values, null_counts)
+        Ok((payload_size_bytes, distinct_values, null_counts))
     }
 
     /// Accumulates distinct values and null counts from one payload object's fields.
@@ -163,7 +166,10 @@ impl Collection {
     /// String ordinal ranking is computed per-column: all sampled strings are
     /// collected, sorted lexicographically, deduplicated, and each string is
     /// mapped to its 0-based index in the sorted unique list.
-    fn sample_column_values_for_histograms(&self, max_samples: usize) -> HashMap<String, Vec<f64>> {
+    fn sample_column_values_for_histograms(
+        &self,
+        max_samples: usize,
+    ) -> io::Result<HashMap<String, Vec<f64>>> {
         let payload_storage = self.storage.payload_storage.read();
         let ids = payload_storage.ids();
 
@@ -172,19 +178,13 @@ impl Collection {
         let mut string_values: HashMap<String, Vec<String>> = HashMap::new();
 
         for id in ids.into_iter().take(max_samples) {
-            if let Ok(Some(payload)) = payload_storage.retrieve(id) {
-                if let Some(obj) = payload.as_object() {
-                    for (key, value) in obj {
-                        Self::collect_column_value(
-                            key,
-                            value,
-                            &mut numeric_values,
-                            &mut string_values,
-                        );
-                    }
-                }
+            let payload = payload_to_index(&payload_storage, id)?;
+            for (key, value) in payload.iter().filter_map(|p| p.as_object()).flatten() {
+                Self::collect_column_value(key, value, &mut numeric_values, &mut string_values);
             }
         }
+
+        drop(payload_storage);
 
         // Second pass: convert string ordinal ranks and merge into result
         for (col, strings) in string_values {
@@ -192,7 +192,7 @@ impl Collection {
             numeric_values.entry(col).or_default().extend(ranks);
         }
 
-        numeric_values
+        Ok(numeric_values)
     }
 
     /// Collects a single payload field value into the appropriate accumulator.

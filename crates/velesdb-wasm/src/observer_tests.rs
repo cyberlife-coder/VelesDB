@@ -404,7 +404,7 @@ impl WasmObserver for RecordingObserver {
 ///      which a per-collection policy would not recognise.
 #[test]
 fn match_gate_names_the_collection_param_target() {
-    let mut inner = DatabaseInner::new();
+    let mut inner = crate::graph_nodes_tests::with_nodes("kg", [1, 2]);
     crate::velesql_exec::execute(
         &mut inner,
         "INSERT EDGE INTO kg (source = 1, target = 2, label = 'R')",
@@ -447,12 +447,7 @@ fn match_gate_names_the_default_graph() {
 #[test]
 fn match_gate_names_every_collection_the_match_reads() {
     let mut inner = seeded_metadata_db();
-    crate::velesql_exec::execute(
-        &mut inner,
-        "INSERT EDGE INTO graph (source = 1, target = 2, label = 'R')",
-        None,
-    )
-    .expect("test: seed graph");
+    crate::graph_nodes_tests::seed_edge(&mut inner, "graph", (1, 2), "R");
     let observer = Rc::new(RecordingObserver {
         seen: std::cell::RefCell::new(Vec::new()),
     });

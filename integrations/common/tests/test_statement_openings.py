@@ -10,7 +10,7 @@ a trailing comment was refused for the comment, not for what it is.
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import List
 
 import pytest
 
@@ -24,24 +24,17 @@ from velesdb_common.statements import (
     UNCLASSIFIED,
     admit_read_statement,
 )
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+from velesdb_test_remedies import ListsOnly
 
 OWN = "docs"
 
 
-class _WithoutVerdicts:
-    def __init__(self, parsed: Any) -> None:
-        self._parsed = parsed
-
-    def __getattr__(self, name: str) -> Any:
-        if name in ("read_collections", "is_aggregation"):
-            raise AttributeError(name)
-        return getattr(self._parsed, name)
-
-
 @pytest.fixture(autouse=True)
-def fallback(monkeypatch):
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: _WithoutVerdicts(real(query_str)))
+def fallback():
+    """The binding names no collection a statement reads: the fallback decides."""
+    with parsed_as(WithoutVerdicts):
+        yield
 
 
 METHODS = [
@@ -92,17 +85,10 @@ def test_a_collection_parameter_is_refused_with_the_same_opening(method, runs, o
     assert message.startswith(f"{opening} on this store's collection 'docs'"), message
 
 
-class _ListsOnly(_WithoutVerdicts):
-    """A binding whose parse names the collections it reads, and no aggregation verdict."""
-
-    def read_collections(self) -> List[str]:
-        return [OWN]
-
-
 @pytest.fixture
-def lists_only(monkeypatch):
-    real = statements._parse
-    monkeypatch.setattr(statements, "_parse", lambda query_str: _ListsOnly(real(query_str)))
+def lists_only():
+    with parsed_as(ListsOnly):
+        yield
 
 
 def test_a_statement_that_cannot_be_classified_is_refused_with_the_method_that_runs_it(lists_only):

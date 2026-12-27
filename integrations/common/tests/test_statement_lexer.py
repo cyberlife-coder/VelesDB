@@ -24,6 +24,14 @@ from velesdb_common.statements import (  # noqa: E402
     admit_read_statement,
     lex,
 )
+from velesdb_test_bindings import WithoutVerdicts, parsed_as
+
+
+@pytest.fixture
+def fallback():
+    """The binding names no collection a statement reads: the fallback decides."""
+    with parsed_as(WithoutVerdicts):
+        yield
 
 OWN = "docs"
 
@@ -55,7 +63,7 @@ def _parses(statement: str) -> None:
         "union-after-backtick-quote", "union-after-dq-quote", "union-after-doubled-quote", "join",
     ],
 )
-def test_a_construct_that_reads_another_collection_is_refused_by_name(statement, construct):
+def test_a_construct_that_reads_another_collection_is_refused_by_name(fallback, statement, construct):
     _parses(statement)
 
     with pytest.raises(ValueError) as refusal:
@@ -73,7 +81,7 @@ def test_a_construct_that_reads_another_collection_is_refused_by_name(statement,
     "statement",
     ["MATCH (a@other) RETURN a LIMIT 5", "MATCH (a@docs)-[r]->(b@other) RETURN a LIMIT 5"],
 )
-def test_a_match_annotation_naming_another_collection_is_refused(statement):
+def test_a_match_annotation_naming_another_collection_is_refused(fallback, statement):
     _parses(statement)
 
     for check in (

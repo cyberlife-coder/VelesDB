@@ -1,7 +1,9 @@
 //! Tests for `streaming` module - Streaming BFS traversal.
 
 use super::streaming::*;
+use super::traversal::reconstruct_path;
 use super::{EdgeStore, GraphEdge, DEFAULT_MAX_DEPTH};
+use rustc_hash::FxHashMap;
 use std::time::{Duration, Instant};
 
 fn create_test_edge_store() -> EdgeStore {
@@ -117,8 +119,8 @@ fn test_bfs_iterator_visited_overflow() {
     let mut iter = BfsIterator::new(&store, 1, config);
 
     // Drive the iterator: with max_visited=2 on a 4-node graph the visited
-    // set overflows on the second pop (node 2 -> node 3), after which cycle
-    // tracking is disabled and traversal continues unbounded.
+    // set overflows on the second pop (node 2 -> node 3), after which the
+    // parent map alone deduplicates.
     let mut count = 0;
     while iter.next().is_some() {
         count += 1;
@@ -371,4 +373,66 @@ fn test_streaming_parent_pointer_csr_path() {
         vec![100, 101, 102],
         "CSR path: 1->2->3->4 via edges 100,101,102"
     );
+}
+
+#[test]
+fn overflow_on_a_cycle_terminates_with_one_result_per_node() {
+    // 1 -> 2 -> 3 -> 2: the visited set overflows on node 3, and the edge
+    // back to 2 must not re-parent 2 under 3 (a parent cycle never ends).
+    let mut store = EdgeStore::new();
+    for (id, source, target) in [(100, 1, 2), (101, 2, 3), (102, 3, 2)] {
+        store
+            .add_edge(GraphEdge::new(id, source, target, "KNOWS").unwrap())
+            .unwrap();
+    }
+    let config = StreamingConfig::default()
+        .with_max_depth(5)
+        .with_max_visited(2)
+        .with_deadline(Instant::now() + Duration::from_secs(5));
+
+    let mut iter = BfsIterator::new(&store, 1, config);
+    // Capped: a re-parented node would come back at every depth, so a broken
+    // dedup fails the assertion below instead of running on.
+    let reached: Vec<(u64, u32, Vec<u64>)> = iter
+        .by_ref()
+        .take(16)
+        .map(|r| (r.target_id, r.depth, r.path))
+        .collect();
+
+    assert!(iter.is_visited_overflow(), "the phenomenon under test");
+    assert_eq!(
+        reached,
+        vec![(2, 1, vec![100]), (3, 2, vec![100, 101])],
+        "each node once, at its shortest path"
+    );
+}
+
+#[test]
+fn overflow_never_yields_the_source() {
+    // 1 -> 2 -> 1 with a visited set that overflows on the way back.
+    let mut store = EdgeStore::new();
+    for (id, source, target) in [(100, 1, 2), (101, 2, 1)] {
+        store
+            .add_edge(GraphEdge::new(id, source, target, "KNOWS").unwrap())
+            .unwrap();
+    }
+    let config = StreamingConfig::default()
+        .with_max_depth(4)
+        .with_max_visited(1);
+
+    let mut iter = BfsIterator::new(&store, 1, config);
+    let reached: Vec<u64> = iter.by_ref().map(|r| r.target_id).collect();
+
+    assert!(iter.is_visited_overflow(), "the phenomenon under test");
+    assert_eq!(reached, vec![2]);
+}
+
+#[test]
+fn a_path_through_a_broken_parent_map_stops_at_one_edge_per_entry() {
+    // 2 and 3 are each other's parent: no chain from them reaches source 1.
+    let parents = FxHashMap::from_iter([(2, (3, 20)), (3, (2, 30))]);
+    assert_eq!(reconstruct_path(2, 1, &parents), vec![30, 20]);
+    // Control: a tree's longest path has exactly one edge per entry.
+    let parents = FxHashMap::from_iter([(2, (1, 20)), (3, (2, 30))]);
+    assert_eq!(reconstruct_path(3, 1, &parents), vec![20, 30]);
 }

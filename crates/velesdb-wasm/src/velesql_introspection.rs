@@ -1,7 +1,8 @@
 //! Introspection dispatch for the WASM VelesQL executor (S4-13).
 //!
 //! Supports:
-//! - `SHOW COLLECTIONS` → one row per collection `(name, type, dimension)`
+//! - `SHOW COLLECTIONS` → one row per collection, core's `(name, type)`
+//!   ([`velesdb_core::velesql::show_collections_rows`])
 //! - `DESCRIBE COLLECTION <name>` → `(name, type, dimension, metric)`
 //! - `EXPLAIN <query>` → synthetic plan emitted as one row per logical step.
 
@@ -28,19 +29,20 @@ pub(crate) fn execute(
     }
 }
 
-/// `SHOW COLLECTIONS` — one synthetic row per registered collection.
+/// `SHOW COLLECTIONS` — core's rows: each registered collection's name and
+/// type, by name, a row's id its position. `SHOW COLLECTIONS` reads no collection, so the
+/// read gate is asked nothing, and the row carries nothing a read of the
+/// collection answers (its dimension is `DESCRIBE COLLECTION`'s, a gated
+/// read): a caller the gate denies learns no more than core tells it.
 fn show_collections(db: &DatabaseInner) -> Result<Vec<QueryResultRow>, ExecError> {
-    let mut rows = Vec::new();
-    for (name, dim, is_metadata) in db.collection_summaries() {
-        let kind = if is_metadata { "metadata" } else { "vector" };
-        let payload = serde_json::json!({
-            "name": name,
-            "type": kind,
-            "dimension": dim,
-        });
-        rows.push(QueryResultRow::synthetic(payload)?);
-    }
-    Ok(rows)
+    let held = db
+        .collection_summaries()
+        .into_iter()
+        .map(|(name, _, is_metadata)| (name, if is_metadata { "metadata" } else { "vector" }));
+    velesdb_core::velesql::show_collections_rows(held)
+        .into_iter()
+        .map(|(id, row)| Ok(QueryResultRow::synthetic(row)?.with_id(id)))
+        .collect()
 }
 
 /// `DESCRIBE COLLECTION <name>` — a single synthetic row with metadata.
@@ -48,9 +50,8 @@ fn describe_collection(
     db: &DatabaseInner,
     stmt: &DescribeCollectionStatement,
 ) -> Result<Vec<QueryResultRow>, ExecError> {
-    // DESCRIBE exposes the collection's metadata (count, metric) — a read the
-    // gate decides like any other.
-    db.check_query_access(&stmt.name, crate::observer::WasmQueryOperationKind::Select)?;
+    // DESCRIBE exposes the collection's metadata (count, metric): a read the
+    // gate has decided like any other (`velesql_exec::execute`).
     let store = db.get_shared_store(&stmt.name)?;
     let borrowed = store.borrow();
     let kind = if borrowed.dimension() == 0 {

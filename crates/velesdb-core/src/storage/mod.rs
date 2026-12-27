@@ -15,21 +15,32 @@
 //!   existing WAL framing for replication consumers (no on-disk format change)
 #![allow(clippy::doc_markdown)] // Storage docs include API and platform identifiers.
 
+mod append_log;
 pub mod async_ops;
 pub(crate) mod atomic_write;
 mod change_log;
 mod compaction;
 mod guard;
 mod histogram;
+#[cfg(test)]
+mod kept_tail_tests;
 mod log_payload;
 mod log_payload_io;
+mod log_readers;
 pub mod metrics;
 mod mmap;
 mod mmap_capacity;
+#[cfg(all(test, unix))]
+pub(crate) mod power_cut_hooks;
+pub(crate) mod presence;
+#[cfg(test)]
+mod presence_tests;
+pub(crate) mod quarantine;
 mod sharded_index;
 #[cfg(test)]
 mod sharded_index_tests;
 pub(crate) mod snapshot;
+pub(crate) mod temporary_files;
 mod traits;
 pub mod vector_bytes;
 #[cfg(test)]
@@ -57,19 +68,23 @@ mod idx_persistence_tests;
 #[cfg(test)]
 mod log_payload_tests;
 #[cfg(test)]
-mod log_payload_torn_tests;
-#[cfg(test)]
 mod loom_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
 mod mmap_durability_tests;
+#[cfg(all(test, unix))]
+mod power_cut_tests;
+#[cfg(test)]
+mod refused_write_tests;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
 mod storage_reliability_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unread_undo_tests;
 #[cfg(test)]
 mod wal_recovery_tests;
 
@@ -83,12 +98,14 @@ pub(crate) use mmap::HeldVectorIds;
 pub use mmap::MmapStorage;
 pub use traits::{PayloadStorage, VectorStorage};
 
-/// The payload WAL's fault seam, for the collection tests that drive a
-/// write into a failed barrier.
-#[cfg(test)]
-pub(crate) use log_payload_io::fail_next_wal_flush;
 pub use wal_cursor::{WalConsumerId, WalCursor, WalPosition, WalRecord, WalWatermarkRegistry};
 pub use wal_cursor_reader::LogWalCursor;
+
+pub(crate) use append_log::LogPlace;
+/// The names a test arms a fault of a store's log for
+/// (`index::wal_framing::fault`).
+#[cfg(test)]
+pub(crate) use append_log::{PAYLOAD_LOG, VECTOR_LOG};
 
 /// Parses payload-snapshot bytes with the parser [`LogPayloadStorage`] runs
 /// when it opens, and discards the parsed index.

@@ -115,6 +115,20 @@ impl Query {
         self.match_clause.is_some()
     }
 
+    /// Whether the statement is an aggregation, which
+    /// `Database::execute_aggregate` runs: a SELECT with aggregate functions
+    /// (`COUNT`, `SUM`, ...) or a `GROUP BY`, but not a vector
+    /// `NEAR ... GROUP BY`, which a search runs
+    /// ([`SelectStatement::is_aggregation_query`]). Every surface routes a
+    /// statement by this one test — core's `Database::execute_statement`, REST
+    /// `/query`, the CLI, the Python and Tauri bindings, WASM's
+    /// `isAggregation` — so none sends a statement to the other engine. A
+    /// MATCH, an `EXPLAIN` or any other statement is not one.
+    #[must_use]
+    pub fn is_aggregation(&self) -> bool {
+        self.is_select_query() && self.select.is_aggregation_query()
+    }
+
     /// Returns true if this is a SELECT query.
     #[must_use]
     pub fn is_select_query(&self) -> bool {
@@ -168,9 +182,34 @@ impl Query {
         if self.dml.is_some() && !self.is_select_edges_query() {
             return false;
         }
+        self.explained().is_none_or(Self::is_read_only)
+    }
+
+    /// The read an `EXPLAIN` statement carries — the statement it plans —
+    /// or `None` when this is no `EXPLAIN`. One level only: the grammar
+    /// admits no `EXPLAIN EXPLAIN`.
+    ///
+    /// ```
+    /// use velesdb_core::velesql::Parser;
+    ///
+    /// let explain = Parser::parse("EXPLAIN SELECT * FROM docs").expect("parses");
+    /// let read = explain.explained().expect("an EXPLAIN carries a read");
+    /// assert_eq!(read.select.from, "docs");
+    /// assert!(read.explained().is_none());
+    /// ```
+    #[must_use]
+    pub fn explained(&self) -> Option<&Self> {
         match &self.introspection {
-            Some(IntrospectionStatement::Explain(inner)) => inner.is_read_only(),
-            _ => true,
+            Some(IntrospectionStatement::Explain(inner)) => Some(inner),
+            _ => None,
+        }
+    }
+
+    /// [`Self::explained`], to rewrite the read an `EXPLAIN` carries.
+    pub(crate) fn explained_mut(&mut self) -> Option<&mut Self> {
+        match &mut self.introspection {
+            Some(IntrospectionStatement::Explain(inner)) => Some(inner),
+            _ => None,
         }
     }
 
@@ -178,6 +217,14 @@ impl Query {
     #[must_use]
     pub fn is_select_edges_query(&self) -> bool {
         matches!(self.dml, Some(DmlStatement::SelectEdges(_)))
+    }
+
+    /// Whether this is a DML statement that writes: every one but
+    /// `SELECT EDGES`, which reads ([`Self::is_dml_query`] answers whether
+    /// the statement parsed as DML at all).
+    #[must_use]
+    pub fn is_dml_write(&self) -> bool {
+        self.is_dml_query() && !self.is_select_edges_query()
     }
 
     /// Iterates every HAVING clause of the query — the main SELECT plus every

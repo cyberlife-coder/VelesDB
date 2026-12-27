@@ -11,13 +11,13 @@ use std::hash::Hash;
 
 use rustc_hash::FxHasher;
 
-/// A number as a group key: an integer — an integral float that an `i64` or
+/// A number as a group or join key: an integer — an integral float that an `i64` or
 /// `u64` holds included (`1.0`, `-0.0`, `2^53`) — or any other float by its
 /// bits. Two numbers are one key exactly when
 /// [`compare_json_values`](super::compare_json_values) finds
 /// them equal: no other float equals an integer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum NumberKey {
+pub(super) enum NumberKey {
     Integer(i128),
     Float(u64),
 }
@@ -28,7 +28,7 @@ const U64_RANGE_END: f64 = 18_446_744_073_709_551_616.0;
 const I64_RANGE_START: f64 = -9_223_372_036_854_775_808.0;
 
 impl NumberKey {
-    fn of(n: &serde_json::Number) -> Self {
+    pub(super) fn of(n: &serde_json::Number) -> Self {
         if let Some(integer) = super::json_order::integer(n) {
             return Self::Integer(integer);
         }

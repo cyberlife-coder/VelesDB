@@ -87,6 +87,105 @@ fn test_g1_rejected_under_not() {
 }
 
 // =============================================================================
+// A joined side anchors nothing: a predicate walks the FROM collection's graph
+// =============================================================================
+
+/// A side is named by its alias, or by its table when it has none; the FROM
+/// side's own name and one that names no side anchor the FROM rows.
+#[test]
+fn test_an_anchor_on_a_joined_side_is_rejected() {
+    for (join, anchor) in [
+        ("docs AS d JOIN other AS o ON d.k = o.id", "o"),
+        ("docs JOIN other AS o ON docs.k = o.id", "o"),
+        ("docs AS d LEFT JOIN other ON d.k = other.id", "other"),
+        ("docs AS d FULL JOIN docs AS m ON d.k = m.id", "m"),
+        ("docs AS d RIGHT JOIN docs ON d.k = docs.id", "docs"),
+        (
+            "docs AS d JOIN other AS o ON d.k = o.id JOIN third AS t ON o.k = t.id",
+            "t",
+        ),
+    ] {
+        let base = if join.starts_with("docs AS d") {
+            "d"
+        } else {
+            "docs"
+        };
+        for wrap in ["{}", "NOT ({})", "d.x = 1 OR {}", "d.x = 1 AND ({})"] {
+            let sql = |anchor: &str| {
+                let pattern = format!("MATCH ({anchor})-[:R]->(z)");
+                format!(
+                    "SELECT * FROM {join} WHERE {}",
+                    wrap.replace("{}", &pattern)
+                )
+            };
+            let msg = validate(&sql(anchor)).expect_err(&sql(anchor)).to_string();
+            assert!(msg.contains("V011"), "{msg}");
+            assert!(
+                msg.contains(&format!(
+                    "'{anchor}' names a joined side, and a MATCH predicate in SELECT WHERE is \
+                     anchored on the FROM collection"
+                )),
+                "{msg}"
+            );
+            assert!(msg.contains(&format!("MATCH ({base})-[:R]->(z)")), "{msg}");
+            for held in [base, "free"] {
+                validate(&sql(held)).unwrap_or_else(|e| panic!("{}: {e}", sql(held)));
+            }
+        }
+    }
+}
+
+/// The FROM side's name binds explicitly whether it is an alias or a table:
+/// no guard of an implicit anchor applies to it, and a joined table that goes
+/// by an alias takes no name from it.
+#[test]
+fn test_the_from_side_named_by_its_table_is_an_explicit_anchor() {
+    for sql in [
+        "SELECT * FROM c JOIN d AS o ON c.k = o.id WHERE MATCH (c)-[:R]->(o)",
+        "SELECT * FROM c JOIN d AS o ON c.k = o.id \
+         WHERE MATCH (c)-[:R]->(x) AND MATCH (c)-[:S]->(y)",
+        "SELECT * FROM c JOIN c AS m ON c.k = m.id WHERE MATCH (c)-[:R]->(x)",
+    ] {
+        validate(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
+
+/// Two sides under one name: the refusal says to alias one, not to anchor the
+/// pattern on the name it is anchored on.
+#[test]
+fn test_two_sides_under_the_anchor_s_name_are_refused_for_their_name() {
+    for sql in [
+        "SELECT * FROM c JOIN c ON c.k = c.id WHERE MATCH (c)-[:R]->(x)",
+        "SELECT * FROM c AS d JOIN d ON d.k = d.id WHERE MATCH (d)-[:R]->(x)",
+    ] {
+        let query = Parser::parse(sql).expect("test: parses");
+        let msg = crate::velesql::ensure_runnable(&query)
+            .expect_err(sql)
+            .to_string();
+        assert!(
+            msg.contains("two sides of a JOIN are named"),
+            "{sql}: {msg}"
+        );
+    }
+}
+
+/// A joined alias elsewhere in the pattern: accepted after the FROM alias,
+/// where it names a node of the pattern, and refused by G1 otherwise, without
+/// the advice to anchor on it.
+#[test]
+fn test_a_joined_alias_past_the_anchor() {
+    let from = "SELECT * FROM docs AS d JOIN other AS o ON d.k = o.id WHERE";
+    validate(&format!("{from} MATCH (d)-[:R]->(o)")).expect("anchored on the FROM alias");
+    let msg = validate(&format!("{from} MATCH (z)-[:R]->(o)"))
+        .expect_err("G1")
+        .to_string();
+    assert!(
+        msg.contains("V011") && msg.contains("MATCH (d)-[:R]->(o)"),
+        "{msg}"
+    );
+}
+
+// =============================================================================
 // G2: implicit anchor shared with another graph predicate is ambiguous
 // =============================================================================
 

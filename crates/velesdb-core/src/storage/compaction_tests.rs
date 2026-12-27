@@ -5,7 +5,8 @@
 //! Covers `punch_hole()`, `CompactionContext::compact()`,
 //! `fragmentation_ratio()`, and atomicity guarantees.
 
-use super::compaction::{punch_hole, CompactionContext};
+use super::append_log::{AppendLog, VECTOR_LOG};
+use super::compaction::{punch_hole, settle_index_before_staging, CompactionContext};
 use super::sharded_index::ShardedIndex;
 use super::traits::VectorStorage;
 use super::wal_cursor::WalWatermarkRegistry;
@@ -13,8 +14,9 @@ use super::MmapStorage;
 
 use memmap2::MmapMut;
 use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 use std::fs::OpenOptions;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tempfile::tempdir;
 
@@ -574,7 +576,7 @@ type ContextParts = (
     ShardedIndex,
     RwLock<MmapMut>,
     AtomicUsize,
-    RwLock<BufWriter<std::fs::File>>,
+    RwLock<AppendLog>,
 );
 
 /// Builds a `CompactionContext` from raw parts for isolated unit testing.
@@ -615,13 +617,7 @@ fn build_context_parts(
     }
     mmap.flush()?;
 
-    // Create WAL file
-    let wal_path = dir.join("vectors.wal");
-    let wal_file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&wal_path)?;
-    let wal = BufWriter::new(wal_file);
+    let wal = AppendLog::open(&dir.join("vectors.wal"), VECTOR_LOG)?;
 
     Ok((
         index,
@@ -962,4 +958,77 @@ fn test_compact_finalize_failure_keeps_data_file_on_compacted_file() {
         read_back, stored,
         "survivors after growth past a failed finalize"
     );
+}
+
+/// A compaction replaces files: they keep their mode, as every file the
+/// engine replaces does.
+#[cfg(unix)]
+#[test]
+fn a_compaction_opens_the_vectors_to_no_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().expect("tempdir");
+    let mut storage = storage_with_vectors(dir.path(), 4, &[1, 2, 3]);
+    storage.flush_full().expect("test: its index too");
+    let files = ["vectors.dat", "vectors.idx"].map(|name| dir.path().join(name));
+    for file in &files {
+        let closed = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(file, closed).expect("test: closed to others");
+    }
+    storage.delete(1).expect("delete");
+
+    assert!(storage.compact().expect("compact") > 0);
+
+    for file in &files {
+        let found = std::fs::metadata(file).expect("test: there");
+        assert_eq!(found.permissions().mode() & 0o777, 0o600, "{file:?}");
+    }
+}
+
+/// What is in the way of a compaction's new file is not written through: a
+/// link there leads to a file that is not the collection's.
+#[cfg(unix)]
+#[test]
+fn a_compaction_writes_through_no_link() {
+    let dir = tempdir().expect("tempdir");
+    let mut storage = storage_with_vectors(dir.path(), 4, &[1, 2, 3]);
+    storage.flush_full().expect("test: its index too");
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"another's").expect("test: file");
+    for name in ["vectors.dat.tmp", "vectors.idx.tmp"] {
+        std::os::unix::fs::symlink(&other, dir.path().join(name)).expect("test: link");
+    }
+    storage.delete(1).expect("delete");
+
+    assert!(storage.compact().expect("compact") > 0);
+
+    assert_eq!(std::fs::read(&other).expect("test: there"), b"another's");
+    for name in ["vectors.dat", "vectors.idx"] {
+        let found = std::fs::symlink_metadata(dir.path().join(name)).expect("test: there");
+        assert!(found.is_file(), "{name} is a link");
+    }
+}
+
+/// A compaction that failed left both its files. The next one takes the
+/// index away before the data file: a process that stops in between leaves
+/// no index alone, which the next open would take for a compaction's that
+/// was done.
+#[test]
+fn a_compaction_tried_again_leaves_no_index_of_the_one_that_failed() {
+    let dir = tempdir().expect("tempdir");
+    let ids = [1, 2, 3];
+    drop(storage_with_vectors(dir.path(), 4, &ids));
+    let mut storage = MmapStorage::new(dir.path(), 4).expect("test: its index is written");
+    storage.flush_full().expect("test: nothing left in the log");
+    drop(storage);
+    let [data, index] = ["vectors.dat.tmp", "vectors.idx.tmp"].map(|name| dir.path().join(name));
+    std::fs::write(&data, b"half-built").expect("test: data stage");
+    let staged = postcard::to_allocvec(&FxHashMap::<u64, usize>::default()).expect("test: index");
+    std::fs::write(&index, staged).expect("test: index stage");
+
+    settle_index_before_staging(dir.path(), &data, &index).expect("settled");
+
+    // It stops where the data file of the first one is gone.
+    crate::storage::presence::present(std::fs::remove_file(&data)).expect("test: gone");
+    let storage = MmapStorage::new(dir.path(), 4).expect("reopen");
+    assert_eq!(storage.len(), ids.len());
 }

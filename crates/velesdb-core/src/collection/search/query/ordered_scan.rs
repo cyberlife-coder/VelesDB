@@ -119,17 +119,20 @@ impl NativeScanScores<'_> {
 }
 
 impl ScanPlan {
+    /// The score source of the search this scan stands in for. A large
+    /// anchor set is read on the index restricted to the anchors' bitmap,
+    /// as `opts` ask ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores)).
     fn native_index(
         &self,
         collection: &Collection,
         extracted: &ExtractedComponents,
+        opts: &QuerySearchOptions,
     ) -> Option<crate::index::hnsw::index::IndexRowScores> {
         match extracted.ordered_index_scores {
             Some(OrderedIndexScores::Anchors) => self.anchors.as_ref().map(|_| {
                 collection
-                    .storage
-                    .index
-                    .bitmap_row_scores(collection.runtime_search_quality())
+                    .planned_index_read(opts)
+                    .row_scores(&collection.storage.index, true)
             }),
             Some(OrderedIndexScores::Index(source)) => Some(source),
             None => None,
@@ -160,11 +163,10 @@ impl Collection {
         pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         if finalization.extracted.requests_dense_search() {
-            let quality = search_opts.resolved_quality(self.runtime_search_quality());
-            self.enforce_perfect_mode_limit(quality)?;
-        }
-        if !finalization.let_bindings.is_empty() {
-            Self::validate_let_binding_support(finalization.extracted)?;
+            // The scan ranks every admitted row exactly, which meets any
+            // quality; it reads the options as every dense stream does, so a
+            // `perfect` over the cap is refused here too.
+            self.index_read(search_opts)?;
         }
         let mut results = self
             .ordered_scan_rows(finalization, search_opts, pq_scores)
@@ -202,13 +204,11 @@ impl Collection {
             window.leading,
         )?;
         let mut native =
-            self.native_scan_scores(&plan, context.extracted, pq_scores, window.leading);
+            self.native_scan_scores(&plan, context.extracted, opts, pq_scores, window.leading);
         #[cfg(feature = "gpu")]
         if let Some(scores) = &mut native {
             self.load_ordered_graph_hits(scores, &plan, context, opts)?;
         }
-        #[cfg(not(feature = "gpu"))]
-        let _ = opts;
         let now_secs = now_unix_secs();
         for chunk in plan.ids.chunks(CHUNK) {
             let mut rows = self.scan_chunk(chunk, context, &plan, now_secs, &mut graph_cache)?;
@@ -224,13 +224,14 @@ impl Collection {
         &self,
         plan: &'q ScanPlan,
         extracted: &ExtractedComponents,
+        opts: &QuerySearchOptions,
         pq: bool,
         leading: usize,
     ) -> Option<NativeScanScores<'q>> {
         if leading == 0 || plan.ids.is_empty() {
             return None;
         }
-        let index = plan.native_index(self, extracted);
+        let index = plan.native_index(self, extracted, opts);
         let query = plan.near.as_deref().filter(|_| pq || index.is_some())?;
         Some(NativeScanScores {
             anchors: plan.anchors.as_ref(),
@@ -265,6 +266,7 @@ impl Collection {
                     scores.query,
                     depth,
                     scores.metric,
+                    self.index_read(opts)?,
                 )?,
                 None => self.ordered_device_hits(context, scores.query, opts, depth)?,
             };
@@ -372,7 +374,6 @@ impl Collection {
         if let Some(bitmap) = extracted
             .ordered_prefilter
             .as_ref()
-            .filter(|p| p.covers_scan)
             .and_then(|p| p.bitmap.as_ref())
         {
             return Ok(bitmap.iter().map(u64::from).collect());
@@ -399,7 +400,7 @@ impl Collection {
             return Ok(None);
         };
         if !extracted.graph_match_predicates.is_empty() {
-            return self.compute_required_anchor_ids(cond, params, &stmt.from_alias, graph_cache);
+            return self.compute_required_anchor_ids(cond, params, graph_cache);
         }
         let metadata_only =
             extracted.vector_search.is_none() && extracted.similarity_conditions.is_empty();
@@ -427,13 +428,7 @@ impl Collection {
                     })
             )
         });
-        // Secondary indexes read a literal top-level key (`backfill_single_payload`).
-        // A WHERE with that dotted spelling follows a nested path.
-        let nested = Self::index_reads_dotted_field(&metadata);
         let filter = crate::filter::Filter::new(crate::filter::Condition::from(metadata));
-        if nested {
-            return filter.condition.point_ids().map(HashSet::from_iter);
-        }
         if has_range {
             if let Some(bitmap) = self.ordered_range_bitmap(&filter) {
                 return Some(bitmap.iter().map(u64::from).collect());
@@ -441,16 +436,6 @@ impl Collection {
         }
         self.try_index_accelerated_ids(&filter)
             .map(HashSet::from_iter)
-    }
-
-    pub(super) fn index_reads_dotted_field(metadata: &crate::velesql::Condition) -> bool {
-        use crate::velesql::{condition_tree::any_subtree, Condition};
-        any_subtree(metadata, &|leaf| match leaf {
-            Condition::Comparison(c) => c.column.contains('.'),
-            Condition::Between(c) => c.column.contains('.'),
-            Condition::In(c) => c.column.contains('.'),
-            _ => false,
-        })
     }
 
     /// Every row id of `universe`, read under the storage guards.
@@ -495,7 +480,6 @@ impl Collection {
             metric,
             now_secs,
             score: plan.score(),
-            from_aliases: &context.stmt.from_alias,
         };
         let mut rows = Vec::new();
         for &id in chunk {

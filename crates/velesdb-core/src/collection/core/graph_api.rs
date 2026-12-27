@@ -78,11 +78,12 @@ impl Collection {
     /// collection.add_edge(edge)?;
     /// ```
     pub fn add_edge(&self, edge: GraphEdge) -> Result<()> {
+        let _alive = self.alive()?;
         edge.ensure_persistable()?;
 
         // Position 1, hoisted before the storage guards below (positions 2
-        // and 3) so the acquisition order is never 3 → 1 (see LOCK ORDERING
-        // in collection/types.rs).
+        // and 3) so the acquisition order is never 3 → 1 (see
+        // docs/CONCURRENCY_MODEL.md, "Collection-level lock order").
         let schema = self.non_schemaless_graph_schema();
 
         // Positions 2 then 3, held from the referential-integrity check
@@ -93,6 +94,23 @@ impl Collection {
         let nodes = self.stored_nodes();
         Self::validate_edge_referential_integrity(&nodes, schema.as_ref(), &edge)?;
 
+        self.log_and_apply_edge(edge)?;
+
+        // Bump write generation so any cached plan for this collection is
+        // invalidated on the next query (CACHE-01).
+        self.generations
+            .write_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        // Released only now, AFTER the edge is fully durable — see the
+        // concurrency guarantee this enforces.
+        drop(nodes);
+        Ok(())
+    }
+
+    /// Logs `edge` to the edge WAL, then applies it to the store, under the
+    /// WAL lock. The caller holds the storage guards of [`Self::add_edge`].
+    fn log_and_apply_edge(&self, edge: GraphEdge) -> Result<()> {
         // WAL-before-apply (crash durability): log the edge to the edge WAL
         // before mutating the in-memory store, so a crash between the two
         // replays the edge on the next open. Unconditional: the append only
@@ -105,25 +123,22 @@ impl Collection {
         // like live execution) and concurrent appends can never interleave
         // a multi-write entry. Position 3b — acquired here while STILL
         // holding `nodes` (positions 2 and 3): see `GraphStore::edge_wal_lock`.
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
+        // An edge the store refuses is refused before it is logged: its id
+        // is read under the lock every change of the store's edges holds,
+        // so what the WAL holds is what the store applied. A refused edge
+        // left in the WAL would be replayed onto any snapshot that no
+        // longer holds the edge it collided with.
+        if self.graph.edge_store.contains_edge(edge.id()) {
+            return Err(Error::EdgeExists(edge.id()));
+        }
         crate::collection::graph::edge_wal::wal_append_add(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             &edge,
         )?;
 
-        self.graph.edge_store.add_edge(edge)?;
-
-        // Bump write generation so any cached plan for this collection is
-        // invalidated on the next query (CACHE-01).
-        self.generations
-            .write_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        // Released only now, AFTER the edge is fully durable — see the
-        // concurrency guarantee this enforces.
-        drop(nodes);
-        Ok(())
+        self.graph.edge_store.add_edge(edge)
     }
 
     /// Adds multiple edges in batch with crash-durable WAL logging.
@@ -144,6 +159,7 @@ impl Collection {
     /// nest too deep (see [`Self::add_edge`]); either fails the whole batch
     /// before anything is written.
     pub fn add_edges_batch(&self, edges: Vec<GraphEdge>) -> Result<usize> {
+        let _alive = self.alive()?;
         if edges.is_empty() {
             return Ok(0);
         }
@@ -168,14 +184,17 @@ impl Collection {
         // them back after a restart, whatever the collection type. The WAL
         // lock spans append + apply (see add_edge). Position 3b, acquired
         // while STILL holding `nodes` (positions 2 and 3).
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
+        // Only the edges the store will take are logged (see add_edge).
+        let edges = self.edges_the_store_takes(edges);
         crate::collection::graph::edge_wal::wal_append_add_batch(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             &edges,
         )?;
 
         let count = self.graph.edge_store.add_edges_batch(edges);
+        drop(edge_wal);
 
         if count > 0 {
             self.generations
@@ -185,6 +204,17 @@ impl Collection {
         // Released only once the batch is applied (see add_edge).
         drop(nodes);
         Ok(count)
+    }
+
+    /// The edges of a batch the store will take: those whose id it does not
+    /// hold, the first of each id. The caller holds the edge WAL lock, so
+    /// the store's edges do not change until the batch is applied.
+    fn edges_the_store_takes(&self, edges: Vec<GraphEdge>) -> Vec<GraphEdge> {
+        let mut ids = std::collections::HashSet::with_capacity(edges.len());
+        edges
+            .into_iter()
+            .filter(|edge| !self.graph.edge_store.contains_edge(edge.id()) && ids.insert(edge.id()))
+            .collect()
     }
 
     /// Replays the edge WAL on top of the loaded `edge_store` snapshot.
@@ -201,7 +231,11 @@ impl Collection {
     pub(crate) fn replay_edge_wal(&self) -> Result<u64> {
         use crate::collection::graph::edge_wal::{wal_path_for_edges, wal_replay};
         let wal_path = wal_path_for_edges(&self.storage.path);
-        let replayed = wal_replay(&wal_path, &self.graph.edge_store)?;
+        let replayed = wal_replay(
+            &mut self.graph.edge_wal_lock.lock(),
+            &wal_path,
+            &self.graph.edge_store,
+        )?;
         if replayed > 0 {
             // Refresh the CSR read snapshot so traversals see replayed edges.
             self.graph.edge_store.build_read_snapshot();
@@ -215,8 +249,8 @@ impl Collection {
     /// Reads `config` — lock order position **1**. Callers MUST call this
     /// BEFORE [`Self::stored_nodes`] (positions 2 and 3): resolving the
     /// schema after the storage guards would invert the documented
-    /// acquisition order to 3 → 1 (see LOCK ORDERING in
-    /// `collection/types.rs`).
+    /// acquisition order to 3 → 1 (see `docs/CONCURRENCY_MODEL.md`,
+    /// "Collection-level lock order").
     /// The clone is bound first so the `config` guard dies with that statement.
     pub(super) fn non_schemaless_graph_schema(&self) -> Option<GraphSchema> {
         let declared = self.storage.config.read().graph_schema.clone();
@@ -263,7 +297,8 @@ impl Collection {
     /// removing a stored payload the payload store's. `delete()` therefore
     /// blocks until the read guards are released — by which point the edge
     /// is already durable, and its own edge cascade
-    /// (`cascade_delete_node_edges`) will see and remove it. Both guards are
+    /// (`remove_rows_with_edges`, run under those write guards around the
+    /// node's removal) will see and remove it. Both guards are
     /// held, not the payload store's alone, so the guarantee asks nothing of
     /// which guards a write removing a vector happens to take. This closes
     /// the race the previous version of this check left open (drop the read
@@ -504,6 +539,17 @@ impl Collection {
         self.remove_edge_detailed(edge_id).removed()
     }
 
+    /// Removes an edge by ID: `Ok(false)` only when there was no such edge.
+    /// The one place an [`EdgeRemoval`] becomes an answer or an error.
+    pub(crate) fn try_remove_edge(&self, edge_id: u64) -> Result<bool> {
+        match self.remove_edge_detailed(edge_id) {
+            EdgeRemoval::Removed => Ok(true),
+            EdgeRemoval::Absent => Ok(false),
+            EdgeRemoval::Failed(reason) => Err(crate::Error::Storage(reason)),
+            EdgeRemoval::Dropped(name) => Err(crate::Error::CollectionDropped(name)),
+        }
+    }
+
     /// Removes an edge from the graph by ID, reporting WHY when it does not
     /// happen.
     ///
@@ -512,6 +558,11 @@ impl Collection {
     /// leaves the store unmutated and durability broken — and an index
     /// desynchronisation inside the store.
     pub(crate) fn remove_edge_detailed(&self, edge_id: u64) -> EdgeRemoval {
+        let _alive = match self.alive() {
+            Ok(alive) => alive,
+            Err(crate::Error::CollectionDropped(name)) => return EdgeRemoval::Dropped(name),
+            Err(other) => return EdgeRemoval::Failed(other.to_string()),
+        };
         // Cheap pre-check: a remove of a non-existent id must not create or
         // grow the WAL with junk tombstones (a racing remove between this
         // check and the append still replays as a harmless no-op).
@@ -525,9 +576,9 @@ impl Collection {
         // there, and a caller that treats this as "already gone" would be
         // silently wrong. Unconditional for the same reason as add_edge; the
         // WAL lock spans append + apply.
-        let _wal_guard = self.graph.edge_wal_lock.lock();
-        #[cfg(feature = "persistence")]
+        let mut edge_wal = self.graph.edge_wal_lock.lock();
         if let Err(e) = crate::collection::graph::edge_wal::wal_append_remove(
+            &mut edge_wal,
             &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
             edge_id,
         ) {
@@ -559,9 +610,7 @@ impl Collection {
     #[cfg(all(test, feature = "persistence"))]
     pub(crate) fn break_edge_wal_for_test(&self) -> std::io::Result<()> {
         let path = crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path);
-        if path.is_file() {
-            std::fs::remove_file(&path)?;
-        }
+        crate::storage::presence::present(std::fs::remove_file(&path))?;
         std::fs::create_dir_all(&path)
     }
 
@@ -645,7 +694,8 @@ impl Collection {
         results
     }
 
-    /// BFS traversal using the core `concurrent_bfs_stream` iterator.
+    /// BFS traversal using `TraversalConfig`, over the CSR snapshot or the
+    /// per-shard edges.
     ///
     /// Wraps [`Self::traverse_bfs_config_inner`] with traversal metrics timing.
     #[must_use]
@@ -666,21 +716,8 @@ impl Collection {
     ) -> Vec<TraversalResult> {
         use crate::collection::graph::{concurrent_bfs_stream, StreamingConfig, MAX_VISITED_SIZE};
 
-        // Issue #905 debounce: only pay for the O(N+E) CSR rebuild when the
-        // snapshot is already authoritative (no pending writes) or enough
-        // writes have accumulated to make the rebuild worthwhile. While the
-        // snapshot is stale-but-below-threshold we serve from the
-        // authoritative per-shard streaming path instead of rebuilding on
-        // every read — correct results, no stale data, no rebuild.
-        if self.graph.edge_store.csr_is_authoritative() || self.graph.edge_store.csr_rebuild_due() {
-            // Prefer the lock-free CSR snapshot path when available (Issue #491).
-            let snapshot = self.graph.edge_store.get_csr_snapshot();
-            // Guard: only use the CSR path when the snapshot has been populated
-            // (node_count > 0). An empty snapshot means no edges have been
-            // ingested yet, so we fall through to the per-shard streaming BFS.
-            if snapshot.node_count() > 0 {
-                return crate::collection::graph::bfs_traverse_csr(&snapshot, source_id, config);
-            }
+        if let Some(snapshot) = self.graph.edge_store.traversal_snapshot() {
+            return crate::collection::graph::bfs_traverse_csr(&snapshot, source_id, config);
         }
 
         // Fallback: streaming BFS via per-shard locks (also the correctness
@@ -717,16 +754,15 @@ impl Collection {
     /// Inner DFS traversal without metrics (see [`Self::traverse_dfs_config`]).
     ///
     /// Runs the loop [`crate::collection::graph::dfs_traverse`] runs on a
-    /// standalone `EdgeStore`, over this collection's sharded edge store.
+    /// standalone `EdgeStore`, over the edges this collection's BFS reads
+    /// ([`dfs_traverse_concurrent`](crate::collection::graph::dfs_traverse_concurrent)).
     #[must_use]
     fn traverse_dfs_config_inner(
         &self,
         source_id: u64,
         config: &TraversalConfig,
     ) -> Vec<TraversalResult> {
-        crate::collection::graph::dfs_traverse_with(source_id, config, |node| {
-            self.graph.edge_store.get_outgoing(node)
-        })
+        crate::collection::graph::dfs_traverse_concurrent(&self.graph.edge_store, source_id, config)
     }
 
     /// Parallel BFS traversal from multiple start nodes using rayon.

@@ -98,6 +98,21 @@ fn test_mirror_parity_across_operators() {
     }
 }
 
+/// Built without a payload that could not be read, the mirror would leave
+/// its row out of every filter it answers.
+#[test]
+fn a_mirror_that_cannot_read_a_payload_is_not_built() {
+    let (_dir, col) = setup_collection();
+
+    let fault = crate::storage::presence::fault::at_the_next_look("a payload");
+    col.build_payload_mirror();
+    drop(fault);
+
+    assert!(!mirror_built(&col));
+    col.build_payload_mirror();
+    assert!(mirror_built(&col));
+}
+
 #[test]
 fn test_mirror_stays_in_sync_after_upsert_and_delete() {
     let (_dir, col) = setup_collection();

@@ -293,7 +293,7 @@ fn append_unmatched_left_rows(
 ///
 /// `USING` with multiple columns is currently not supported because execution
 /// path relies on a single primary key lookup.
-pub(crate) fn resolve_join_condition(join: &JoinClause) -> Option<JoinCondition> {
+fn resolve_join_condition(join: &JoinClause) -> Option<JoinCondition> {
     if let Some(condition) = &join.condition {
         return Some(normalize_join_condition(condition, join));
     }

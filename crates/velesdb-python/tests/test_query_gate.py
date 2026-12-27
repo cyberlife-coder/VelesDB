@@ -20,10 +20,10 @@ read gate. This module proves the rest of the Python read surface does too:
 * ``PyGraphCollection.schema`` / ``has_embeddings`` / ``__repr__`` — collection
   metadata reads gated the same way (#2589); ``name`` stays ungated like
   ``Collection.name``.
-* ``Collection.explain()`` is gated too: its plan is calibrated by
-  ``analyze()``, which walks the column store — a denied read must refuse
-  rather than leak the statistics. ``PyGraphCollection.explain()`` stays
-  ungated by design: it builds a plan and reads no data.
+* ``Collection.explain()`` / ``PyGraphCollection.explain()`` are
+  ``Database.explain`` of the retargeted statement, gated the same way: the
+  plan is calibrated by the collection's statistics, so a denied read must
+  refuse rather than leak them.
 * With no observer registered, every path behaves exactly as before
   (zero-overhead allow).
 """
@@ -163,21 +163,24 @@ def test_explain_analyze_deny_fails_closed():
 
 
 def test_explain_deny_fails_closed():
-    """``explain()`` calibrates the plan with ``analyze()``, which walks the
-    column store — a denied read must refuse rather than leak the statistics."""
+    """``explain()`` calibrates the plan with the collection's statistics —
+    a denied read must refuse rather than leak them."""
     with _Db(observer=_deny_reads) as db:
         collection = _seed(db)
         with pytest.raises(Exception):
             collection.explain("SELECT * FROM docs LIMIT 10")
 
 
-def test_graph_explain_stays_ungated_plan_only():
-    """``PyGraphCollection.explain()`` builds the plan from the AST alone —
-    no stats walk — so it stays ungated by design."""
+def test_graph_explain_is_gated_like_the_database_plan():
+    """``PyGraphCollection.explain()`` is ``Database.explain`` of the
+    retargeted statement, so it goes through the same read gate: a denied
+    read is refused, as it is on the database."""
     with _Db(observer=_deny_reads) as db:
         graph = _seed_graph(db)
-        plan = graph.explain("MATCH (n) RETURN n LIMIT 10")
-    assert "tree" in plan
+        with pytest.raises(Exception):
+            graph.explain("MATCH (n) RETURN n LIMIT 10")
+        with pytest.raises(Exception):
+            db.explain("MATCH (n) RETURN n LIMIT 10", params={"_collection": "kg"})
 
 
 # ---------------------------------------------------------------------------
@@ -522,13 +525,20 @@ def test_explain_analyze_from_name_is_nominal():
 
 
 def test_query_compound_operands_execute_on_wrapped_collection():
-    """UNION operands also carried nominal FROM names on the leaf."""
+    """An operand written with the statement's own nominal name reads the
+    wrapped collection; one naming another collection is refused, never
+    answered with the wrapped collection's rows."""
     with _Db() as db:
         collection = _seed(db)
         results = collection.query(
             "SELECT * FROM a WHERE tenant = 'acme' "
-            "UNION SELECT * FROM b WHERE tenant = 'other'"
+            "UNION SELECT * FROM a WHERE tenant = 'other'"
         )
+        with pytest.raises(Exception, match="'b'"):
+            collection.query(
+                "SELECT * FROM a WHERE tenant = 'acme' "
+                "UNION SELECT * FROM b WHERE tenant = 'other'"
+            )
     assert {r["node_id"] for r in results} == {1, 2}
 
 
@@ -599,3 +609,99 @@ def test_collection_query_still_runs_reads():
         assert len(collection.query_ids("SELECT * FROM docs LIMIT 10")) == 2
         stats = collection.explain_analyze("SELECT * FROM docs LIMIT 10")["actual_stats"]
         assert stats["actual_rows"] == 2
+
+
+# ---------------------------------------------------------------------------
+# The scoping holds at every level of the statement. Core owns the rule
+# (`velesql::read_on_collection`) for every binding that hands out collection
+# handles: the top-level FROM was retargeted, but a qualified column, a
+# subquery, a self-join, SELECT EDGES and the statement under an EXPLAIN were
+# read as written, so the handle read past its own collection or matched
+# nothing.
+# ---------------------------------------------------------------------------
+
+
+def _seed_docs_and_other(db):
+    """``docs`` holds ids 1 and 2 (n = 1, 2); ``other`` holds id 9 (n = 99)."""
+    docs = db.create_collection("docs", dimension=DIM)
+    docs.upsert(
+        [
+            {"id": 1, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"n": 1}},
+            {"id": 2, "vector": [0.9, 0.1, 0.0, 0.0], "payload": {"n": 2}},
+        ]
+    )
+    other = db.create_collection("other", dimension=DIM)
+    other.upsert([{"id": 9, "vector": [1.0, 0.0, 0.0, 0.0], "payload": {"n": 99}}])
+    return docs
+
+
+def test_query_keeps_the_written_from_name_as_an_alias():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query_ids("SELECT * FROM kb WHERE kb.n > 1 LIMIT 10")
+        placeholder = docs.query_ids("SELECT * FROM vectors WHERE vectors.n > 1 LIMIT 10")
+    assert _ids(rows) == {2}
+    assert _ids(placeholder) == {2}
+
+
+def test_query_refuses_a_from_naming_another_collection():
+    """A FROM naming no collection is a placeholder for the handle's own; one
+    naming another collection read the handle's rows as that one's."""
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        for method in (docs.query, docs.query_ids):
+            with pytest.raises(ValueError, match="'other'"):
+                method("SELECT * FROM other WHERE other.n > 1 LIMIT 10")
+
+
+def test_query_subquery_on_the_written_name_reads_the_handle():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query_ids(
+            "SELECT * FROM kb WHERE n < (SELECT MAX(n) FROM kb) LIMIT 10"
+        )
+        placeholder = docs.query_ids(
+            "SELECT * FROM vectors WHERE n < (SELECT MAX(n) FROM vectors) LIMIT 10"
+        )
+    # MAX is read on docs (2), not on any collection named as written.
+    assert _ids(rows) == {1}
+    assert _ids(placeholder) == {1}
+
+
+def test_query_self_join_on_the_written_name_reads_the_handle():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        rows = docs.query("SELECT * FROM vectors v JOIN vectors w ON v.id = w.id LIMIT 10")
+    assert len(rows) == 2
+
+
+def test_query_explain_describes_the_read_the_handle_runs():
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        plan = str(docs.query("EXPLAIN SELECT * FROM kb WHERE n > 5 LIMIT 3"))
+    assert "docs" in plan
+    assert "kb" not in plan
+
+
+def test_graph_query_select_edges_reads_the_handle():
+    with _Db() as db:
+        graph = _seed_graph(db)  # kg: edge 1
+        elsewhere = db.create_graph_collection("kg2", dimension=DIM)
+        elsewhere.upsert_node(7, {"_labels": ["Doc"]}, [1.0, 0.0, 0.0, 0.0])
+        elsewhere.upsert_node(8, {"_labels": ["Doc"]}, [0.9, 0.1, 0.0, 0.0])
+        elsewhere.add_edge({"id": 5, "source": 7, "target": 8, "label": "REL"})
+        rows = graph.query_ids("SELECT EDGES FROM g")
+        with pytest.raises(ValueError, match="'kg2'"):
+            graph.query_ids("SELECT EDGES FROM kg2")
+    assert _ids(rows) == {1}
+
+
+def test_query_returns_an_aggregation_as_one_row_and_query_ids_refuses_it():
+    """`query` returns an aggregation as its one row, not the points it
+    counted; `query_ids` returns row ids, which an aggregate's rows have none
+    of, so it refuses one rather than invent an id."""
+    with _Db() as db:
+        docs = _seed_docs_and_other(db)
+        assert docs.query("SELECT COUNT(*) FROM kb") == [{"count": 2}]
+        with pytest.raises(ValueError, match="aggregation"):
+            docs.query_ids("SELECT COUNT(*) FROM kb")

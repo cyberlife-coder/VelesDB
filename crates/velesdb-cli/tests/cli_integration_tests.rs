@@ -845,3 +845,23 @@ fn test_the_launcher_keeps_the_repl_history_out_of_the_real_home() {
         scratch.display()
     );
 }
+
+/// A local model at an `http://` address is asked on a system without root
+/// certificates, as a minimal container is.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_agent_asks_an_http_model_without_root_certificates() {
+    let dir = TempDir::new().expect("tempdir");
+    velesdb_cmd()
+        .arg("agent")
+        .arg(dir.path())
+        .args(["what", "collections", "exist"])
+        .env("VELESDB_AGENT_URL", "http://127.0.0.1:1")
+        .env("SSL_CERT_FILE", "/dev/null")
+        .env("SSL_CERT_DIR", "/dev/null")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "no LLM reachable at http://127.0.0.1:1",
+        ));
+}

@@ -79,6 +79,32 @@ pub fn validate_vector_is_finite(vector: &[f32]) -> Result<()> {
     Ok(())
 }
 
+/// Validates that the two arrays of a sparse vector pair every index with a
+/// value.
+///
+/// `SparseVector`'s fields are public, so a caller can build one with
+/// `indices` and `values` of different lengths. The sparse WAL declares a
+/// frame from `indices.len()` and writes one pair per zipped element: an
+/// unpaired index makes the frame shorter than it says, and replay reads the
+/// next frame's bytes as this one's.
+/// [`SparseVector::try_from_parallel`](crate::sparse_index::SparseVector::try_from_parallel)
+/// runs this for every surface that pairs two arrays, and a collection for
+/// every vector it stores or searches with, so all answer alike.
+///
+/// # Errors
+///
+/// Returns [`crate::error::Error::InvalidVector`] with both lengths.
+pub(crate) fn validate_sparse_parts_are_paired(indices: &[u32], values: &[f32]) -> Result<()> {
+    if indices.len() == values.len() {
+        return Ok(());
+    }
+    Err(Error::InvalidVector(format!(
+        "sparse vector has {} indices but {} values",
+        indices.len(),
+        values.len()
+    )))
+}
+
 /// Validates that every weight of a sparse vector is finite.
 ///
 /// The sparse twin of [`validate_vector_is_finite`]: a `NaN` weight makes
@@ -90,7 +116,9 @@ pub fn validate_vector_is_finite(vector: &[f32]) -> Result<()> {
 ///
 /// Returns [`crate::error::Error::InvalidVector`] naming the first offending
 /// term and its weight.
-pub fn validate_sparse_vector_is_finite(vector: &crate::sparse_index::SparseVector) -> Result<()> {
+pub(crate) fn validate_sparse_vector_is_finite(
+    vector: &crate::sparse_index::SparseVector,
+) -> Result<()> {
     for (&term, &weight) in vector.indices.iter().zip(&vector.values) {
         if !weight.is_finite() {
             return Err(Error::InvalidVector(format!(

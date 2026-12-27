@@ -18,6 +18,8 @@ mod bm25_term_dict;
 mod bm25_term_dict_tests;
 #[cfg(test)]
 mod bm25_tests;
+#[cfg(feature = "persistence")]
+pub(crate) mod dir_life;
 pub mod hnsw;
 mod posting_list;
 #[cfg(test)]
@@ -25,6 +27,8 @@ mod posting_list_tests;
 pub mod secondary;
 pub mod sparse;
 pub mod trigram;
+#[cfg(feature = "persistence")]
+pub(crate) mod wal_appender;
 #[cfg(feature = "persistence")]
 pub(crate) mod wal_framing;
 

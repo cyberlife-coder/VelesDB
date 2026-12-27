@@ -138,12 +138,17 @@ mod geo_distance_tests;
 pub mod gpu;
 #[cfg(test)]
 mod gpu_tests;
+pub mod graph_walk;
+#[cfg(test)]
+mod graph_walk_tests;
 pub mod guardrails;
 #[cfg(all(test, feature = "persistence"))]
 mod guardrails_tests;
 pub mod half_precision;
 #[cfg(test)]
 mod half_precision_tests;
+#[cfg(test)]
+pub(crate) mod hook_guard;
 #[cfg(feature = "persistence")]
 pub mod index;
 #[cfg(feature = "internal-bench")]
@@ -309,7 +314,7 @@ mod database;
 pub mod observer;
 
 #[cfg(feature = "persistence")]
-pub use database::{Database, GatedRead, MatchScoring};
+pub use database::{Database, GatedRead, HandleRead, MatchScoring, VectorSettings};
 #[cfg(feature = "persistence")]
 pub use observer::DatabaseObserver;
 #[cfg(feature = "persistence")]

@@ -32,6 +32,7 @@
 //! (`scan_ids_with_filter`); the translation layer (`translate`) is designed
 //! so false negatives are impossible (strict type-match eligibility).
 
+use crate::collection::core::row_reads::payload_to_index;
 use crate::column_store::{AutoVacuumConfig, ColumnStore, ColumnType, ColumnValue, VacuumConfig};
 use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
@@ -408,6 +409,9 @@ impl crate::collection::types::Collection {
     /// lock with no other collection lock held, so concurrent writers block
     /// here during the build and re-apply their batch afterwards (idempotent),
     /// keeping the mirror complete.
+    ///
+    /// The mirror stays unbuilt when a payload cannot be read: built without
+    /// it, it would leave its row out of every filter it answers.
     pub(crate) fn build_payload_mirror(&self) {
         let mut guard = self.storage.payload_mirror.state.write();
         if guard.is_some() {
@@ -424,7 +428,9 @@ impl crate::collection::types::Collection {
             if !seen.insert(id) {
                 continue;
             }
-            let payload = payload_storage.retrieve(id).ok().flatten();
+            let Ok(payload) = payload_to_index(&payload_storage, id) else {
+                return;
+            };
             if !state.upsert_row(id, payload.as_ref()) {
                 return; // u32 row space exhausted — leave mirror unbuilt
             }

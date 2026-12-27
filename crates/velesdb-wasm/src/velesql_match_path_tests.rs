@@ -150,10 +150,10 @@ fn given_a_variable_length_relationship_when_matching_then_it_is_rejected_not_mi
     // wrong paths. Until ranges are implemented here, refuse them.
     let mut db = DatabaseInner::new();
     chain_of_five(&mut db);
-    let query =
-        Parser::parse("MATCH (a:P)-[:R*1..3]->(b:P) RETURN a, b LIMIT 10").expect("test: parse");
+    let sql = "MATCH (a:P)-[:R*1..3]->(b:P) RETURN a, b LIMIT 10";
+    let params = Some(r#"{"_collection": "graph"}"#);
 
-    let err = execute_match(&mut db, &query, &Params::new()).expect_err("test: rejected");
+    let err = crate::velesql_exec::execute(&mut db, sql, params).expect_err("test: rejected");
 
     assert!(
         err.to_string().contains("Variable-length"),

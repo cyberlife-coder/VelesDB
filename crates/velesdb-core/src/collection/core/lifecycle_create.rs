@@ -78,7 +78,9 @@ impl Collection {
         if !skip_dimension_check {
             validate_dimension(config.dimension)?;
         }
-        std::fs::create_dir_all(&path)?;
+        // As an open does: the directory stays the collection's whatever a
+        // link on the way leads to later.
+        let path = crate::index::dir_life::made(path)?;
 
         let collection = Self::assemble(Self::init_collection_parts(path, config, hnsw_params)?);
         collection.save_config()?;
@@ -138,12 +140,11 @@ impl Collection {
     /// Creates a new collection with custom HNSW parameters and an explicit
     /// PQ rescore oversampling factor.
     ///
-    /// This is the most expressive vector constructor: callers pass a fully
-    /// populated [`HnswParams`] (including `alpha`, `max_elements`, and any
-    /// future fields) together with an explicit `pq_rescore_oversampling`
-    /// override. It is the single underlying factory: `VectorCollection`'s
-    /// constructors and the test-only `create_with_hnsw_params` (which pins
-    /// the PQ factor to its engine default of `Some(4)`) call it.
+    /// Callers pass a fully populated [`HnswParams`] (including `alpha`,
+    /// `max_elements`, and any future fields) together with an explicit
+    /// `pq_rescore_oversampling` override. `VectorCollection`'s constructors that take HNSW parameters
+    /// call it; [`Collection::create_configured`] is what it, and a creation
+    /// by the database, go through.
     ///
     /// Passing `pq_rescore_oversampling = None` keeps the on-disk config
     /// in "no explicit override" mode, which allows later migrations to
@@ -164,12 +165,35 @@ impl Collection {
         hnsw_params: crate::index::hnsw::HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<Self> {
-        let config = CollectionConfig {
-            pq_rescore_oversampling,
-            hnsw_params: Some(hnsw_params),
-            ..Self::base_config(Self::name_from_path(&path), dimension, metric, storage_mode)
-        };
-        Self::create_from_config(path, config, Some(hnsw_params))
+        Self::create_configured(path, dimension, metric, storage_mode, |config| {
+            config.hnsw_params = Some(hnsw_params);
+            config.pq_rescore_oversampling = pq_rescore_oversampling;
+        })
+    }
+
+    /// Creates a new vector collection whose `config.json` is the default one
+    /// of its shape as `set` leaves it. `storage_mode` wins over the copy HNSW
+    /// parameters carry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory cannot be created or the config
+    /// cannot be saved.
+    pub fn create_configured(
+        path: PathBuf,
+        dimension: usize,
+        metric: DistanceMetric,
+        storage_mode: StorageMode,
+        set: impl FnOnce(&mut CollectionConfig),
+    ) -> Result<Self> {
+        let name = Self::name_from_path(&path);
+        let mut config = Self::base_config(name, dimension, metric, storage_mode);
+        set(&mut config);
+        if let Some(params) = config.hnsw_params.as_mut() {
+            params.storage_mode = storage_mode;
+        }
+        let hnsw_params = config.hnsw_params;
+        Self::create_from_config(path, config, hnsw_params)
     }
 
     /// Creates a new collection with `AsyncIndexBuilder` configuration.

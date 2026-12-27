@@ -399,10 +399,9 @@ impl ScalarQuantizer {
     /// the size cap or the decoded shape is inconsistent with `dimension`.
     pub fn load(dir: &std::path::Path) -> Result<Option<Self>, crate::error::Error> {
         let path = dir.join("sq8.idx");
-        if !path.exists() {
+        let Some(file_len) = crate::storage::presence::len_of(&path)? else {
             return Ok(None);
-        }
-        let file_len = std::fs::metadata(&path)?.len();
+        };
         if file_len > MAX_SQ8_INDEX_BYTES {
             return Err(crate::error::Error::IndexCorrupted(format!(
                 "SQ8 quantizer file is {file_len} bytes, exceeds cap {MAX_SQ8_INDEX_BYTES}"

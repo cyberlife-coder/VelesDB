@@ -54,12 +54,14 @@ fn default_strategy() -> String {
     "bfs".to_string()
 }
 
+/// Core's traversal defaults: a request that leaves `max_depth` or `limit`
+/// out runs with what `TraversalConfig::default()` would use.
 fn default_max_depth() -> u32 {
-    3
+    velesdb_core::collection::graph::DEFAULT_MAX_DEPTH
 }
 
 fn default_limit() -> usize {
-    100
+    velesdb_core::collection::graph::DEFAULT_TRAVERSAL_LIMIT
 }
 
 /// Response from graph traversal.

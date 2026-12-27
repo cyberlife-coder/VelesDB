@@ -281,8 +281,9 @@ fn test_loom_parallel_insert_no_contention() {
 // Models the fix in `collection/core/graph_api.rs`: `add_edge` holds the
 // payload-store READ guard from the endpoint-existence check through the
 // edge-store write (the WAL mutex is acquired WHILE that read guard is
-// still held). `delete()` needs the payload-store WRITE guard to remove a
-// node, so it cannot interleave between the check and the write anymore.
+// still held). `delete()` holds the payload-store WRITE guard from the
+// edge cascade through the node's removal, so it cannot interleave between
+// the check and the write, and no edge is added to a node it removes.
 //
 // The real path is loom-incompatible (the WAL append fsyncs to disk, and
 // loom cannot model syscalls) — same limitation already documented for the
@@ -325,16 +326,22 @@ mod loom_payload_guard {
             true
         }
 
-        /// Mirrors `delete()`: the payload write guard is dropped BEFORE
-        /// the WAL mutex is taken for the edge cascade (same as
-        /// `crud_read_delete.rs`'s `cascade_delete_node_edges`).
+        /// Mirrors `delete()`: under the payload write guard, the edge
+        /// cascade takes the WAL mutex and removes the node's edges, and
+        /// then the node is removed (`crud_read_delete.rs`'s
+        /// `remove_rows_with_edges`, called under the delete's storage
+        /// write guards, applies the node's removal before its edges'; the
+        /// order inside the guard is not observable).
         pub fn delete(&self, node: u64) {
-            self.payload.write().unwrap().remove(&node);
-            let _wal = self.wal.lock().unwrap();
-            self.edges
-                .write()
-                .unwrap()
-                .retain(|(s, t)| *s != node && *t != node);
+            let mut payload = self.payload.write().unwrap();
+            {
+                let _wal = self.wal.lock().unwrap();
+                self.edges
+                    .write()
+                    .unwrap()
+                    .retain(|(s, t)| *s != node && *t != node);
+            }
+            payload.remove(&node);
         }
 
         pub fn has_phantom_edge(&self, node: u64) -> bool {
@@ -378,5 +385,213 @@ fn loom_payload_guard_excludes_delete_during_edge_write() {
             !graph.has_phantom_edge(1),
             "fixed lock order must never leave a phantom edge"
         );
+    });
+}
+
+// ============================================================================
+// Test 7: `NameLocks`: one holder per collection name, and a waiter woken when
+// it is released
+// ============================================================================
+//
+// Models `database/name_locks.rs` with loom's mutex and condvar: `lock`
+// waits on the condvar while the name is held, the guard's drop removes the
+// name and notifies every waiter.
+mod loom_name_locks {
+    use loom::sync::{Condvar, Mutex};
+    use std::collections::HashSet;
+
+    pub struct NameLocks {
+        held: Mutex<HashSet<&'static str>>,
+        released: Condvar,
+    }
+
+    impl NameLocks {
+        pub fn new() -> Self {
+            Self {
+                held: Mutex::new(HashSet::new()),
+                released: Condvar::new(),
+            }
+        }
+
+        /// `NameLocks::lock`, then `section`, then the guard's drop.
+        pub fn with(&self, name: &'static str, section: impl FnOnce()) {
+            let mut held = self.held.lock().unwrap();
+            while held.contains(name) {
+                held = self.released.wait(held).unwrap();
+            }
+            held.insert(name);
+            drop(held);
+
+            section();
+
+            self.held.lock().unwrap().remove(name);
+            self.released.notify_all();
+        }
+    }
+}
+
+/// Two threads locking one name never hold it together, and neither waits
+/// forever: loom reports a deadlock if a waiter is never woken.
+#[test]
+fn loom_name_locks_exclude_and_wake() {
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+    loom::model(|| {
+        let locks = Arc::new(loom_name_locks::NameLocks::new());
+        let inside = Arc::new(AtomicUsize::new(0));
+        let section = |inside: &AtomicUsize| {
+            assert_eq!(
+                inside.fetch_add(1, Ordering::AcqRel),
+                0,
+                "two threads hold one name"
+            );
+            inside.fetch_sub(1, Ordering::AcqRel);
+        };
+        let (l, i) = (Arc::clone(&locks), Arc::clone(&inside));
+        let other = thread::spawn(move || l.with("docs", || section(&i)));
+        locks.with("docs", || section(&inside));
+        other.join().unwrap();
+    });
+}
+
+/// A name held does not hold up another name: each thread waits for the
+/// other inside its own name's section, which deadlocks if one name's lock
+/// waited for the other's.
+#[test]
+fn loom_name_locks_two_names_do_not_wait_for_each_other() {
+    use loom::sync::atomic::{AtomicBool, Ordering};
+    loom::model(|| {
+        let locks = Arc::new(loom_name_locks::NameLocks::new());
+        let a_in = Arc::new(AtomicBool::new(false));
+        let (l, a) = (Arc::clone(&locks), Arc::clone(&a_in));
+        let other = thread::spawn(move || {
+            l.with("a", || a.store(true, Ordering::Release));
+        });
+        locks.with("b", || {
+            while !a_in.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+        });
+        other.join().unwrap();
+    });
+}
+
+// ============================================================================
+// Test 8: freshness of the CSR snapshot
+// ============================================================================
+//
+// Models `collection/graph/edge_concurrent/csr_state.rs`: a writer counts its
+// mutation after its shard change, a build reads that count before the shards
+// and publishes both together, one build at a time. `ArcSwap` has no loom
+// version, so the published pair sits behind a lock here.
+mod loom_csr_state {
+    use loom::sync::atomic::{AtomicU64, Ordering};
+    use loom::sync::{Mutex, MutexGuard, RwLock};
+
+    /// `edges` stands for one shard: its number of edges.
+    pub struct CsrModel {
+        edges: RwLock<u64>,
+        mutations: AtomicU64,
+        build: Mutex<()>,
+        /// The edges a build read, and the count it read before them.
+        published: RwLock<(u64, u64)>,
+    }
+
+    impl CsrModel {
+        pub fn new() -> Self {
+            Self {
+                edges: RwLock::new(0),
+                mutations: AtomicU64::new(0),
+                build: Mutex::new(()),
+                published: RwLock::new((0, 0)),
+            }
+        }
+
+        pub fn write(&self) {
+            *self.edges.write().unwrap() += 1;
+            self.mutations.fetch_add(1, Ordering::AcqRel);
+        }
+
+        pub fn published(&self) -> (u64, u64) {
+            *self.published.read().unwrap()
+        }
+
+        fn current(&self) -> Option<u64> {
+            let (edges, counted) = self.published();
+            (counted == self.mutations.load(Ordering::Acquire)).then_some(edges)
+        }
+
+        fn attempt(&self, _building: &MutexGuard<'_, ()>) {
+            let counted = self.mutations.load(Ordering::Acquire);
+            let edges = *self.edges.read().unwrap();
+            *self.published.write().unwrap() = (edges, counted);
+        }
+
+        /// Edges a traversal sees: it builds only when no one else does, and
+        /// reads the shard unless the snapshot is current.
+        pub fn traverse(&self) -> u64 {
+            if self.current().is_none() {
+                if let Ok(building) = self.build.try_lock() {
+                    self.attempt(&building);
+                }
+            }
+            self.current()
+                .unwrap_or_else(|| *self.edges.read().unwrap())
+        }
+
+        /// Edges in the snapshot a caller without a fallback is given.
+        pub fn snapshot(&self) -> u64 {
+            if self.current().is_none() {
+                let building = self.build.lock().unwrap();
+                if self.current().is_none() {
+                    self.attempt(&building);
+                }
+            }
+            self.published().0
+        }
+    }
+}
+
+use loom_csr_state::CsrModel;
+
+#[test]
+fn loom_csr_readers_see_their_own_write_during_another_build() {
+    loom::model(|| {
+        let store = Arc::new(CsrModel::new());
+        let threads: Vec<_> = [CsrModel::traverse, CsrModel::snapshot]
+            .into_iter()
+            .map(|read| {
+                let store = Arc::clone(&store);
+                thread::spawn(move || {
+                    store.write();
+                    assert!(read(&store) >= 1, "the caller's own write");
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(store.traverse(), 2);
+        assert_eq!(store.snapshot(), 2);
+    });
+}
+
+#[test]
+fn loom_csr_snapshot_never_goes_back() {
+    loom::model(|| {
+        let store = Arc::new(CsrModel::new());
+        store.write();
+        let builder = Arc::clone(&store);
+        let builds = thread::spawn(move || builder.snapshot());
+        let writer = Arc::clone(&store);
+        let writes = thread::spawn(move || {
+            writer.write();
+            writer.traverse()
+        });
+        let first = store.published();
+        let second = store.published();
+        assert!(second.0 >= first.0 && second.1 >= first.1);
+        assert!(builds.join().unwrap() >= 1);
+        assert_eq!(writes.join().unwrap(), 2);
+        assert_eq!(store.snapshot(), 2);
     });
 }

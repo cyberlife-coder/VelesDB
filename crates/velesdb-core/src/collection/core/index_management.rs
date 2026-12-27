@@ -3,10 +3,14 @@
 #[path = "index_range_bitmap.rs"]
 mod range;
 
+use super::row_reads::payload_to_index;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::secondary::IdSet;
 use crate::index::{JsonValue, SecondaryIndex};
 use crate::lock_audit::RwLock;
+use crate::storage::PayloadStorage;
+use crate::velesql::json_path::payload_path;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -34,6 +38,23 @@ pub struct IndexInfo {
 }
 
 impl Collection {
+    /// Returns the current index generation counter: how many times the
+    /// collection's index set has changed since it was opened.
+    #[must_use]
+    pub(crate) fn index_generation(&self) -> u64 {
+        self.generations
+            .index_generation
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Bumps the index generation counter: the index set a plan reads has
+    /// changed. `Relaxed`, as `bump_analyze_generation`.
+    pub(crate) fn bump_index_generation(&self) {
+        self.generations
+            .index_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Creates a secondary metadata index for a payload field.
     ///
     /// When the index already exists, triggers a backfill to ensure all
@@ -51,20 +72,21 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if persisting the updated `config.json` fails — a
-    /// `CREATE INDEX` whose authority cannot be persisted is surfaced rather
-    /// than silently lost on restart — and [`Error::Config`] for the field
-    /// name `@velesql.point_id`, reserved for `VelesQL`'s point id: an index
-    /// under it would answer `id` predicates from payloads.
+    /// The I/O error of a payload that cannot be read, or of the write of
+    /// `config.json`: no index is created then, and one that exists keeps
+    /// what it held. [`Error::Config`] for the field name
+    /// `@velesql.point_id`, reserved for `VelesQL`'s point id: an index under
+    /// it would answer `id` predicates from payloads.
     ///
     /// [`Error::Config`]: crate::error::Error::Config
     pub fn create_index(&self, field_name: &str) -> Result<()> {
+        let _alive = self.alive()?;
         if field_name == crate::filter::POINT_ID_FIELD {
             return Err(crate::error::Error::Config(format!(
                 "index field `{field_name}` is reserved for VelesQL's point id"
             )));
         }
-        self.build_and_backfill_secondary_index(field_name);
+        let is_new = self.build_and_backfill_secondary_index(field_name)?;
         // Record the field in the persisted authority. `BTreeSet::insert`
         // returns `false` when the field is already tracked, so a no-op CREATE
         // does not rewrite + fsync config.json. The write guard is released at
@@ -77,71 +99,63 @@ impl Collection {
             .indexed_fields
             .insert(field_name.to_string());
         if newly_tracked {
-            self.save_config()?;
+            self.save_config().inspect_err(|_| {
+                self.storage
+                    .config
+                    .write()
+                    .indexed_fields
+                    .remove(field_name);
+                if is_new {
+                    self.query.secondary_indexes.write().remove(field_name);
+                    self.bump_index_generation();
+                }
+            })?;
         }
         Ok(())
     }
 
-    /// Inserts the secondary index entry if absent and backfills it from
-    /// existing payloads, **without** touching the persisted authority.
+    /// Builds the secondary index of `field_name` from the payloads and puts
+    /// it in place, whether one was there or not — a path that skipped
+    /// per-point index updates once left points out — **without** touching
+    /// the persisted authority: [`create_index`](Self::create_index) then
+    /// records the field in `config.indexed_fields`, and for
+    /// `restore_secondary_indexes_from_config` it is there. Returns whether
+    /// the field had no index.
     ///
-    /// Shared by [`create_index`](Self::create_index) — which then records the
-    /// field in `config.indexed_fields` — and `restore_secondary_indexes_from_config`,
-    /// where the config set is already the authority, so neither path rewrites
-    /// `config.json` during an open-time restore. The backfill runs for an
-    /// existing index too, to catch points a path that skipped per-point
-    /// index updates once stored.
-    ///
-    /// The index is filled before any reader can see it, and no write lands
-    /// while it fills: a filtered search builds its prefilter bitmap from the
-    /// secondary indexes (`Collection::ranked_within_prefilter`), and one
+    /// The index is whole before any reader can see it, and no write lands
+    /// while it is built: a filtered search builds its prefilter bitmap from
+    /// the secondary indexes (`Collection::ranked_within_prefilter`), and one
     /// built from an index still empty set every candidate aside.
     ///
-    /// LOCK ORDER: payload_storage(3), read → secondary_indexes(6), write,
-    /// both held through the fill.
-    pub(crate) fn build_and_backfill_secondary_index(&self, field_name: &str) {
-        use crate::storage::PayloadStorage;
-
-        let payload_storage = self.storage.payload_storage.read();
-        let mut indexes = self.query.secondary_indexes.write();
-        let is_new = !indexes.contains_key(field_name);
-        let SecondaryIndex::BTree(tree) = indexes
-            .entry(field_name.to_string())
-            .or_insert_with(|| SecondaryIndex::BTree(parking_lot::RwLock::new(BTreeMap::new())));
-        let tree = tree.get_mut();
-        for id in PayloadStorage::ids(&*payload_storage) {
-            Self::backfill_single_payload(&*payload_storage, id, field_name, tree);
-        }
-        drop(indexes);
-        drop(payload_storage);
-        #[cfg(test)]
-        super::write_hooks::after_index_visible();
-
-        if !is_new {
-            tracing::debug!(
-                field = field_name,
-                "create_index: backfilled existing index (bulk insert recovery)"
-            );
-        }
-    }
-
-    /// Indexes a single payload entry for the given field, if present.
+    /// # Errors
     ///
-    /// Callers are responsible for deduplication (see
-    /// `build_and_backfill_secondary_index`).
-    fn backfill_single_payload(
-        payload_storage: &dyn crate::storage::PayloadStorage,
-        id: u64,
-        field_name: &str,
-        tree_guard: &mut std::collections::BTreeMap<JsonValue, crate::index::secondary::IdSet>,
-    ) {
-        if let Ok(Some(payload)) = payload_storage.retrieve(id) {
-            if let Some(val) = payload.get(field_name) {
-                if let Some(key) = JsonValue::from_json(val) {
-                    tree_guard.entry(key).or_default().insert(id);
-                }
+    /// The I/O error of a payload that cannot be read (`row_reads.rs`): the
+    /// indexes are as they were.
+    ///
+    /// LOCK ORDER: payload_storage(3), read, held throughout →
+    /// secondary_indexes(6), write.
+    pub(crate) fn build_and_backfill_secondary_index(&self, field_name: &str) -> Result<bool> {
+        let payload_storage = self.storage.payload_storage.read();
+        let mut tree: BTreeMap<JsonValue, IdSet> = BTreeMap::new();
+        for id in payload_storage.ids() {
+            let payload = payload_to_index(&payload_storage, id)?;
+            let value = payload.as_ref().and_then(|p| payload_path(p, field_name));
+            if let Some(key) = value.and_then(JsonValue::from_json) {
+                tree.entry(key).or_default().insert(id);
             }
         }
+        let index = SecondaryIndex::BTree(parking_lot::RwLock::new(tree));
+        let mut indexes = self.query.secondary_indexes.write();
+        let replaced = indexes.insert(field_name.to_string(), index);
+        drop(indexes);
+        drop(payload_storage);
+        let is_new = replaced.is_none();
+        if is_new {
+            self.bump_index_generation();
+        }
+        #[cfg(test)]
+        super::write_hooks::after_index_visible();
+        Ok(is_new)
     }
 
     /// Drops a secondary metadata index for a payload field.
@@ -160,12 +174,19 @@ impl Collection {
     /// [`CollectionConfig::indexed_fields`]: crate::collection::types::CollectionConfig::indexed_fields
     #[must_use]
     pub fn drop_secondary_index(&self, field_name: &str) -> bool {
+        // Through a handle whose collection was dropped, nothing is dropped.
+        let Ok(_alive) = self.alive() else {
+            return false;
+        };
         let removed_from_map = self
             .query
             .secondary_indexes
             .write()
             .remove(field_name)
             .is_some();
+        if removed_from_map {
+            self.bump_index_generation();
+        }
         let untracked = self
             .storage
             .config
@@ -583,12 +604,14 @@ impl Collection {
     /// Returns Ok(()) on success. Index creation is idempotent.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn create_property_index(&self, label: &str, property: &str) -> Result<()> {
+        let _alive = self.alive()?;
         let mut index = self.graph.property_index.write();
         index.create_index(label, property);
         drop(index);
         self.graph
             .property_index_dirty
             .store(true, std::sync::atomic::Ordering::Release);
+        self.bump_index_generation();
         Ok(())
     }
 
@@ -604,12 +627,14 @@ impl Collection {
     /// Returns Ok(()) on success. Index creation is idempotent.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn create_range_index(&self, label: &str, property: &str) -> Result<()> {
+        let _alive = self.alive()?;
         let mut index = self.graph.range_index.write();
         index.create_index(label, property);
         drop(index);
         self.graph
             .range_index_dirty
             .store(true, std::sync::atomic::Ordering::Release);
+        self.bump_index_generation();
         Ok(())
     }
 
@@ -697,6 +722,7 @@ impl Collection {
     /// Returns an error if underlying index stores fail while dropping.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn drop_index(&self, label: &str, property: &str) -> Result<bool> {
+        let _alive = self.alive()?;
         // Try property index first
         let dropped_prop = self
             .graph
@@ -707,6 +733,7 @@ impl Collection {
             self.graph
                 .property_index_dirty
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.bump_index_generation();
             return Ok(true);
         }
 
@@ -716,6 +743,7 @@ impl Collection {
             self.graph
                 .range_index_dirty
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.bump_index_generation();
         }
         Ok(dropped_range)
     }
@@ -775,13 +803,13 @@ impl Collection {
     /// Returns an error if vector storage reordering fails, or if the
     /// reordered index cannot be persisted.
     pub fn reorder_for_locality(&self) -> Result<()> {
+        let _alive = self.alive()?;
         // The save below would otherwise persist mappings the async builder
         // registered for ids not yet in the graph (see
         // `compact_vector_storage`); draining first also lets the renumbering
         // cover them.
         self.drain_async_index_builder()?;
         self.storage.index.reorder_for_locality()?;
-        self.storage.index.save(&self.storage.path)?;
-        Ok(())
+        self.save_hnsw()
     }
 }

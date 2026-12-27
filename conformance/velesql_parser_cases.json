@@ -445,7 +445,7 @@
     {
       "id": "P088",
       "query": "EXPLAIN MATCH (a)-[:REL]->(b) RETURN a",
-      "should_parse": false
+      "should_parse": true
     },
     {
       "id": "P089",

@@ -310,7 +310,8 @@ impl Collection {
     ///
     /// Must be called before `stream_insert`; otherwise stream inserts fail
     /// with "not configured". Mirrors the REST `/stream/enable` endpoint and
-    /// the Tauri binding. Calling it again replaces the existing ingester.
+    /// the Tauri binding. Calling it again goes on under the new settings,
+    /// and keeps the points that wait to be written.
     ///
     /// Args:
     ///     config: Optional `StreamingIngestConfig`. Defaults to the engine
@@ -345,6 +346,8 @@ impl Collection {
     ///
     /// Raises:
     ///     RuntimeError: If the streaming buffer is full or not configured.
+    ///     CollectionDroppedError: If the collection was deleted since this
+    ///         object was opened.
     ///
     /// Example:
     ///     >>> count = collection.stream_insert([
@@ -367,7 +370,7 @@ impl Collection {
                 .map_err(core_err)?;
             self.inner
                 .stream_insert_batch(parsed)
-                .map_err(stream_insert_err)
+                .map_err(|err| stream_insert_err(err, &self.name))
         })?;
         Ok(queued)
     }
@@ -459,7 +462,14 @@ fn convert_payloads(
 
 /// A full buffer, an unconfigured or a dead pipeline is a `RuntimeError`; a
 /// point an upsert would refuse never gets here, `stream_insert` checks it
-/// first and raises what that upsert raises.
-fn stream_insert_err(err: velesdb_core::BackpressureError) -> PyErr {
+/// first and raises what that upsert raises. A collection dropped since
+/// this object was opened raises `CollectionDroppedError`, as every other
+/// write of it does.
+fn stream_insert_err(err: velesdb_core::BackpressureError, collection: &str) -> PyErr {
+    if matches!(err, velesdb_core::BackpressureError::CollectionDropped) {
+        return core_err(velesdb_core::Error::CollectionDropped(
+            collection.to_string(),
+        ));
+    }
     pyo3::exceptions::PyRuntimeError::new_err(format!("Stream insert failed: {err}"))
 }

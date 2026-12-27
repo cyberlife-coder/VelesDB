@@ -9,7 +9,7 @@ fn test_chromadb_connector_new() {
         database: None,
     };
 
-    let connector = ChromaDBConnector::new(config);
+    let connector = ChromaDBConnector::new(config).expect("a connector");
     assert_eq!(connector.source_type(), "chromadb");
     assert!(connector.collection_id.is_none());
 }
@@ -38,7 +38,7 @@ fn test_base_url_with_tenant() {
         database: Some("my_db".to_string()),
     };
 
-    let connector = ChromaDBConnector::new(config);
+    let connector = ChromaDBConnector::new(config).expect("a connector");
     let url = connector.base_url();
     assert!(url.contains("tenants/my_tenant/databases/my_db"));
 }

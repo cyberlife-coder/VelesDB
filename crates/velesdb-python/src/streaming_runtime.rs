@@ -6,7 +6,7 @@
 //! has none, so the bindings host a single shared multi-thread runtime here.
 //! Entering it around `enable_streaming` lets the drain task be scheduled; the
 //! task then lives on this runtime — which is intentionally never shut down —
-//! for the lifetime of the process.
+//! until the stream ends.
 
 use std::sync::OnceLock;
 

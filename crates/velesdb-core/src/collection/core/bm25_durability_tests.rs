@@ -13,9 +13,10 @@
 //!   snapshot.
 //!
 //! `load_bm25_index` reconstructs the whole index from payloads when the
-//! snapshot is ABSENT, but when a snapshot is present it loads it and replays
-//! the WAL on top — and nothing rebuilds what a lost WAL entry took with it.
-//! These tests pin both halves of that behaviour.
+//! snapshot is ABSENT; when one is present it loads it, replays the WAL on
+//! top, and indexes again every payload stored since (`bm25_coverage.rs`), so
+//! an entry the WAL lost costs nothing either. These tests pin both halves of
+//! that behaviour.
 
 #![cfg(all(test, feature = "persistence"))]
 
@@ -83,16 +84,11 @@ fn without_a_snapshot_the_payloads_rebuild_the_index_even_with_no_wal() {
     }
 }
 
-/// With a snapshot, a lost WAL entry is NOT rebuilt — the document stays in the
-/// payload store but disappears from text search.
-///
-/// This is the behaviour the batched fix must not make reachable for
-/// acknowledged writes. It is pinned here as the engine's current contract, not
-/// endorsed: the data is recoverable in principle (the payload still holds the
-/// text) but nothing recovers it automatically, and no public primitive asks
-/// for a rebuild.
+/// With a snapshot, a lost WAL entry is caught up from the payload store. It
+/// used to leave the document out of text search for good: stored, and never
+/// found.
 #[test]
-fn with_a_snapshot_a_lost_wal_entry_is_not_rebuilt_from_payloads() {
+fn with_a_snapshot_a_lost_wal_entry_is_caught_up_from_the_payloads() {
     let dir = tempfile::tempdir().expect("temp dir");
     {
         let col = seeded(&dir, 2);
@@ -126,35 +122,9 @@ fn with_a_snapshot_a_lost_wal_entry_is_not_rebuilt_from_payloads() {
 
     let reopened = Collection::open(PathBuf::from(dir.path())).expect("reopen");
 
-    // The snapshot half survives.
-    for id in 1..=2 {
-        assert!(
-            found(&reopened, id),
-            "document {id} was in the snapshot and must survive"
-        );
+    for id in 1..=3 {
+        assert!(found(&reopened, id), "document {id} is searchable");
     }
-    // The WAL half does not, and is not rebuilt.
-    assert!(
-        !found(&reopened, 3),
-        "a snapshot short-circuits the payload rebuild, so a lost WAL entry stays \
-         lost to text search — if this now passes, the engine gained an automatic \
-         reconciliation and #1797's durability argument must be re-stated"
-    );
-
-    // But the text itself was never lost: the payload store still has it. That
-    // is what makes this recoverable in principle rather than data loss.
-    let payload = reopened
-        .get(&[3])
-        .into_iter()
-        .next()
-        .flatten()
-        .and_then(|p| p.payload)
-        .expect("document 3 is still in the payload store");
-    assert_eq!(
-        payload.get("content").and_then(serde_json::Value::as_str),
-        Some("alpha document 3"),
-        "the payload store is canonical and must still carry the text"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +141,7 @@ fn with_a_snapshot_a_lost_wal_entry_is_not_rebuilt_from_payloads() {
 /// Before the fix this failed with N opens / N flushes / N syncs, because the
 /// bulk path called `update_text_index` per point and each call opened the
 /// WAL, wrote one frame and `sync_all()`ed it. The batch now goes through
-/// `apply_payload_effects` (`crud_indexing.rs`), one WAL append.
+/// `apply_payload_text` (`crud_indexing.rs`), one WAL append.
 #[test]
 fn bulk_text_documents_use_one_wal_sync() {
     const N: u64 = 8;
@@ -298,34 +268,23 @@ fn every_acknowledged_document_survives_reopen() {
     }
 }
 
-/// A WAL failure returns `Err` AND leaves the in-memory index untouched.
-///
-/// This is the ordering claim the counters cannot make. The WAL path is broken
-/// by putting a DIRECTORY where `bm25.wal` belongs, so opening it for append
-/// fails deterministically on any platform — no fault-injection hooks, no
-/// timing. If the index were mutated before the durability barrier, the search
-/// below would find the documents even though nothing was acknowledged.
+/// A WAL that takes nothing — a DIRECTORY where `bm25.wal` belongs — fails
+/// no write: the rows are stored, and the text index follows them, now and
+/// at the next open, which reads them from the payloads.
 #[test]
-fn a_wal_failure_is_propagated_and_leaves_the_index_untouched() {
+fn a_wal_that_takes_nothing_costs_no_text_of_a_stored_row() {
     let dir = tempfile::tempdir().expect("temp dir");
     let col = Collection::create(PathBuf::from(dir.path()), DIM, DistanceMetric::Cosine)
         .expect("created");
     std::fs::create_dir(wal_path(&dir)).expect("obstruct the WAL path with a directory");
 
-    let result = col.upsert_bulk(&text_points(4));
+    col.upsert_bulk(&text_points(4)).expect("rows stored");
+    assert!((1..=4).all(|id| found(&col, id)), "found at once");
+    drop(col);
 
-    assert!(
-        result.is_err(),
-        "a WAL that cannot be written must not be reported as success"
-    );
-    for id in 1..=4 {
-        assert!(
-            !found(&col, id),
-            "document {id} was never acknowledged, so it must not be in the \
-             in-memory index — mutating memory before the fsync would make an \
-             unacknowledged batch visible and unrecoverable"
-        );
-    }
+    std::fs::remove_dir(wal_path(&dir)).expect("clear the WAL path");
+    let reopened = Collection::open(PathBuf::from(dir.path())).expect("reopen");
+    assert!((1..=4).all(|id| found(&reopened, id)), "and reopened");
 }
 
 /// A batch with no indexable text writes nothing to the BM25 WAL.
@@ -474,7 +433,7 @@ fn a_truncated_final_frame_preserves_prior_complete_frames() {
 ///
 /// The same body is run before and after the fix (by temporarily restoring a
 /// per-document call in place of the bulk path's single
-/// `update_text_index_for_entries` call, now `apply_payload_effects`), so the two columns are produced by
+/// `update_text_index_for_entries` call, now `apply_payload_text`), so the two columns are produced by
 /// identical measurement code on the same machine.
 #[test]
 #[ignore = "writes tens of thousands of documents; run deliberately, on a machine at rest"]
@@ -572,7 +531,9 @@ fn wal_truncate_is_a_durability_barrier() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = wal_path(&dir);
+    let appends = crate::index::wal_appender::WalAppender::new();
     wal_append_batch(
+        &mut appends.lock(),
         &path,
         &[WalOp::Add {
             id: 1,
@@ -582,7 +543,7 @@ fn wal_truncate_is_a_durability_barrier() {
     .expect("append");
 
     let ((), counts) = crate::index::wal_framing::io_counters::count_wal_io(&path, || {
-        wal_truncate(&path).expect("truncate");
+        wal_truncate(&mut appends.lock(), &path).expect("truncate");
     });
     assert_eq!(
         counts.syncs, 1,

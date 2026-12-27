@@ -11,8 +11,8 @@
 //!
 //! Rather than grow a second procedure beside the first, the single-node entry
 //! point is now a batch of one. `PayloadStorage::store` and
-//! `LogPayloadStorage::store_batch` both funnel into `store_batch_inner` —
-//! same `write_store_record`, same `sync_wal_or_resync`, same
+//! `LogPayloadStorage::store_batch` both funnel into `write_all` —
+//! same records, same append (`storage::append_log`), same
 //! `maybe_auto_snapshot` — so a one-element batch writes byte-identical WAL and
 //! pays exactly the barrier the single-node contract already promised. One
 //! procedure means the label index, the property indexes and the mirror
@@ -22,8 +22,10 @@
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
-use super::size::StoreEffect;
+use super::row_reads::old_payloads;
+use super::size::{RowStores, StoreEffect};
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
 use crate::error::Result;
 
 use super::graph_property_index_wiring::extract_labels;
@@ -65,112 +67,109 @@ impl Collection {
     /// batch commits nothing — the prefix before the offending entry is not
     /// left behind, which is what the per-node loop did.
     pub fn store_node_payloads(&self, entries: &[(u64, &Value)]) -> Result<()> {
+        self.run_write(|| self.write_node_payloads(entries))
+    }
+
+    /// The write of [`Self::store_node_payloads`].
+    fn write_node_payloads(&self, entries: &[(u64, &Value)]) -> Result<(Report, ())> {
         if entries.is_empty() {
-            return Ok(());
+            return Ok((Report::Upserted(0), ()));
         }
 
         let deduped = dedup_last_wins(entries);
         self.validate_node_payload_batch(&deduped)?;
-        let written = self.write_deduped_node_payloads(&deduped, &[]);
+        self.write_node_payloads_as_rows(&deduped)?;
         // Node payload writes bypass the upsert mirror hooks — drop the
         // payload mirror so it can never serve stale columnar data — and
         // bump the write generation so any cached plan for this collection
         // is invalidated on the next query (CACHE-01). Once for the batch,
-        // not once per node, and after a failed write too: the records it
-        // left readable are new.
+        // not once per node. A refused write did both as it was taken back.
         self.invalidate_caches_and_bump_generation();
-        written?;
-        self.report_upsert(entries.len());
-        Ok(())
+        Ok((Report::Upserted(entries.len()), ()))
     }
 
     /// The write half of [`Self::store_node_payloads`], for a batch its
-    /// caller has validated ([`Self::validate_node_payload_batch`]) and
-    /// reports to the observer itself: `Collection::upsert` writes a graph's
-    /// payload-only rows through here beside its embedded ones.
-    ///
-    /// Each id of `create_if_absent` — a row carrying no payload, which
-    /// keeps the one stored — is written with an empty payload where no node
-    /// is stored, as an upsert of it would create the node; it is decided
-    /// under the storage guards, so a node a concurrent write creates is
-    /// never overwritten. Returns the ids it created. The caller brings the
-    /// payload mirror and the write generation in line, after a failed write
-    /// too.
-    pub(super) fn write_node_payloads(
-        &self,
-        entries: &[(u64, &Value)],
-        create_if_absent: &[u64],
-    ) -> Result<Vec<u64>> {
-        if entries.is_empty() && create_if_absent.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.write_deduped_node_payloads(&dedup_last_wins(entries), create_if_absent)
+    /// caller has validated ([`Self::validate_node_payload_batch`]): a row
+    /// write of its ids ([`Self::write_rows`]) storing them
+    /// ([`Self::store_node_payloads_in`]), then the histograms
+    /// ([`Self::finish_node_payloads`]).
+    fn write_node_payloads_as_rows(&self, entries: &[(u64, &Value)]) -> Result<()> {
+        let empty = empty_payload();
+        let ids = node_ids(entries, &[]);
+        let written = self.write_rows_whole(&ids, false, |stores| {
+            let written = self.store_node_payloads_in(stores, entries, &[], &empty)?;
+            self.change_node_text(stores, &written);
+            Ok(written)
+        })?;
+        self.finish_node_payloads(&written);
+        Ok(())
     }
 
-    /// Writes a batch holding each id once under one barrier — with an empty
-    /// payload for each id of `create_if_absent` that stores no node
-    /// ([`Self::write_node_payloads`]) — and brings every payload-derived
-    /// index in line with what storage then holds: the secondary, label and
-    /// range indexes under the storage guard, as every write maintains them
-    /// ([`Self::index_payload_writes`]). The size moves by the nodes it created
-    /// ([`Self::write_payloads_beside_vectors`], which hands over the vector
-    /// store a graph asks "is this id a node" of). Returns the ids of
-    /// `create_if_absent` it created.
+    /// Stores node payloads through a row write's `stores` — each id once,
+    /// the last entry of a repeated id winning — under one barrier, with an
+    /// `empty` payload for each id of `create_if_absent` that stores no node
+    /// (a row carrying no payload, which keeps the one stored: where no node
+    /// is stored, an upsert of it creates one; it is decided under the
+    /// storage guards, so a node a concurrent write creates is never
+    /// overwritten). The secondary, label and range indexes follow what
+    /// storage then holds under the storage guard, as every write maintains
+    /// them ([`Self::index_payload_writes`]); the size moves by the nodes it
+    /// created ([`RowStores::payloads_beside_vectors`], which hands over
+    /// whether an id holds a vector, which a graph asks "is this id a node"
+    /// of). BM25 follows ([`Self::change_node_text`]) once every log of the
+    /// row write has accepted it.
     ///
-    /// The effects every write path shares — BM25 and the histograms
-    /// ([`Self::apply_payload_effects`]) — follow a batch the store wrote:
-    /// their WAL never leads payload durability, so a failed write runs none
-    /// of them. The in-memory label, range and secondary indexes follow what
-    /// storage then holds, read back per node
-    /// ([`Self::reindex_after_failed_node_write`]).
-    fn write_deduped_node_payloads(
+    /// The histograms are left to [`Self::finish_node_payloads`], once the
+    /// row write released its locks; the caller brings the payload mirror and
+    /// the write generation in line.
+    ///
+    /// # Errors
+    ///
+    /// The store's refusal, with nothing stored.
+    pub(super) fn store_node_payloads_in<'v>(
         &self,
-        deduped: &[(u64, &Value)],
+        stores: &RowStores<'_>,
+        entries: &[(u64, &'v Value)],
         create_if_absent: &[u64],
-    ) -> Result<Vec<u64>> {
-        let empty = Value::Object(serde_json::Map::new());
-        let touched: Vec<u64> = deduped
-            .iter()
-            .map(|&(node_id, _)| node_id)
-            .chain(create_if_absent.iter().copied())
-            .collect();
-        // LOCK ORDER: as `write_payloads_beside_vectors` (on a graph that
-        // may change its nodes, node_locks(1c) first), then
-        // payload_storage(3) → as `index_payload_writes`.
-        let written = self.write_payloads_beside_vectors(
-            self.row_universe(),
-            &touched,
-            StoreEffect::Stores,
-            |has_vector, storage| {
-                let batch = node_batch(deduped, create_if_absent, &empty, has_vector, storage);
+        empty: &'v Value,
+    ) -> Result<NodePayloads<'v>> {
+        let deduped = dedup_last_wins(entries);
+        let ids = node_ids(&deduped, create_if_absent);
+        let write =
+            stores.payloads_beside_vectors(&ids, StoreEffect::Stores, |has_vector, storage| {
+                let batch = node_batch(&deduped, create_if_absent, empty, has_vector, storage);
                 self.store_node_batch(storage, batch)
-            },
-        );
+            });
+        Ok(NodePayloads {
+            write: write?,
+            given: deduped.len(),
+        })
+    }
+
+    /// The BM25 change of a node-payload write, under the row write's
+    /// `text_wal` guard.
+    pub(super) fn change_node_text(&self, stores: &RowStores<'_>, written: &NodePayloads<'_>) {
         let NodeBatchWrite {
-            ids,
             batch,
             old_payloads,
-            stored,
-            read_back,
-        } = written;
-        if ids.is_empty() {
-            // Every row kept a stored node: nothing was written.
-            return Ok(Vec::new());
-        }
-        let held: Vec<Option<&Value>> = match &read_back {
-            None => batch.iter().map(|&(_, payload)| Some(payload)).collect(),
-            Some(read_back) => read_back.iter().map(Option::as_ref).collect(),
-        };
+        } = &written.write;
+        self.apply_payload_text(&node_writes(batch), old_payloads, |adds, removes| {
+            stores.change_text_index(adds, removes);
+        });
+    }
 
-        let effects = match stored {
-            Ok(()) => {
-                let writes: Vec<(u64, Option<&Value>)> = ids.iter().copied().zip(held).collect();
-                self.apply_payload_effects(&writes, &old_payloads)
-            }
-            Err(error) => Err(error.into()),
-        };
-        let created = ids[deduped.len()..].to_vec();
-        effects.map(|()| created)
+    /// The end of a node-payload write ([`Self::store_node_payloads_in`]),
+    /// once its row write released its locks: the histograms follow the
+    /// batch. Returns the ids of `create_if_absent` the write created.
+    ///
+    /// LOCK ORDER: stats_io_mutex(12), with no other collection lock held.
+    pub(super) fn finish_node_payloads(&self, written: &NodePayloads<'_>) -> Vec<u64> {
+        let NodeBatchWrite {
+            batch,
+            old_payloads,
+        } = &written.write;
+        self.apply_payload_histograms(&node_writes(batch), old_payloads);
+        batch[written.given..].iter().map(|&(id, _)| id).collect()
     }
 
     /// Stores `batch` — each id once — under the one barrier, and brings the
@@ -189,28 +188,17 @@ impl Collection {
         &self,
         storage: &mut crate::storage::LogPayloadStorage,
         batch: Vec<(u64, &'v Value)>,
-    ) -> NodeBatchWrite<'v> {
-        let ids: Vec<u64> = batch.iter().map(|&(node_id, _)| node_id).collect();
-        let old_payloads = Self::collect_old_payloads_by_id(ids.iter().copied(), storage);
+    ) -> Result<NodeBatchWrite<'v>> {
+        let ids = batch.iter().map(|&(node_id, _)| node_id);
+        let old_payloads = old_payloads(ids, storage)?;
         // The one barrier. `store_batch` applies the configured durability
         // mode once for the group, where N calls to `store` applied it N times.
-        let stored = storage.store_batch(&batch);
-        let read_back = if stored.is_ok() {
-            let writes = batch
-                .iter()
-                .map(|&(node_id, payload)| (node_id, Some(payload)));
-            self.index_payload_writes(writes, &old_payloads);
-            None
-        } else {
-            Some(self.reindex_after_failed_node_write(storage, &ids, &old_payloads))
-        };
-        NodeBatchWrite {
-            ids,
+        storage.store_batch(&batch)?;
+        self.index_payload_writes(node_writes(&batch).into_iter(), &old_payloads);
+        Ok(NodeBatchWrite {
             batch,
             old_payloads,
-            stored,
-            read_back,
-        }
+        })
     }
 
     /// Rejects the batch before any mutation, so a bad entry commits nothing.
@@ -232,26 +220,6 @@ impl Collection {
             self.validate_node_labels_against_schema(payload)?;
         }
         Ok(())
-    }
-
-    /// Reindexes the nodes of a batch whose write returned an error, and
-    /// returns what storage now holds for each of `ids`.
-    ///
-    /// A failed batch is not all-or-nothing: `LogPayloadStorage` makes each
-    /// record readable as it writes it, so the records before the error are
-    /// readable, and all of them when only the sync failed. The indexes follow
-    /// what storage now holds, read back per node; a node the write never
-    /// reached reads back its old payload and keeps its entries.
-    pub(super) fn reindex_after_failed_node_write(
-        &self,
-        storage: &crate::storage::LogPayloadStorage,
-        ids: &[u64],
-        old_payloads: &[Option<Value>],
-    ) -> Vec<Option<Value>> {
-        let held = Self::read_back_payloads(storage, ids);
-        let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
-        self.index_payload_writes(writes, old_payloads);
-        held
     }
 
     /// Enforces strict-schema node-type validation for a node payload write.
@@ -276,19 +244,44 @@ impl Collection {
     }
 }
 
+/// A node-payload write as [`Collection::store_node_payloads_in`] left it
+/// under its row write's locks, for [`Collection::finish_node_payloads`].
+pub(super) struct NodePayloads<'v> {
+    /// What the store wrote.
+    write: NodeBatchWrite<'v>,
+    /// How many of `write.ids` the entries gave; the rest it created.
+    given: usize,
+}
+
 /// A node batch as [`Collection::store_node_batch`] wrote it.
 struct NodeBatchWrite<'v> {
-    /// The ids of `batch`, in order.
-    ids: Vec<u64>,
     /// What the batch wrote, each id once.
     batch: Vec<(u64, &'v Value)>,
     /// Each id's payload before the batch.
     old_payloads: Vec<Option<Value>>,
-    /// How the write ended.
-    stored: std::io::Result<()>,
-    /// What storage holds for each id after a failed write; `None` when the
-    /// write succeeded and holds `batch`.
-    read_back: Option<Vec<Option<Value>>>,
+}
+
+/// Each id of `batch`, with the payload it writes.
+fn node_writes<'v>(batch: &[(u64, &'v Value)]) -> Vec<(u64, Option<&'v Value>)> {
+    batch
+        .iter()
+        .map(|&(node_id, payload)| (node_id, Some(payload)))
+        .collect()
+}
+
+/// An empty JSON object: the payload a node-payload write creates a node
+/// with ([`Collection::store_node_payloads_in`]).
+pub(super) fn empty_payload() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+/// The ids a node-payload write names: its entries', then `create_if_absent`.
+fn node_ids(entries: &[(u64, &Value)], create_if_absent: &[u64]) -> Vec<u64> {
+    entries
+        .iter()
+        .map(|&(node_id, _)| node_id)
+        .chain(create_if_absent.iter().copied())
+        .collect()
 }
 
 /// The batch a node-payload write stores: `deduped`, then an `empty` payload

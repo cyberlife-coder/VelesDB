@@ -19,16 +19,16 @@ impl SparseVectorExpr {
     ///
     /// Returns [`Error::QueryParameter`] if the bind parameter is missing or
     /// has the wrong shape, or [`Error::InvalidVector`] for a weight that is
-    /// not finite.
+    /// not finite or for `indices` and `values` of different lengths (the
+    /// error [`SparseVector::try_from_parallel`] returns on every surface).
     pub fn resolve(
         &self,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<SparseVector> {
-        let vector = self.parse(params)?;
-        // A JSON weight past f32 (`1e300`) narrows to infinity: the same
-        // finite check every typed sparse search runs.
-        crate::validation::validate_sparse_vector_is_finite(&vector)?;
-        Ok(vector)
+        // A JSON weight past f32 (`1e300`) narrows to infinity, and a literal
+        // may be built by hand: the form every typed sparse search takes its
+        // query to.
+        Ok(self.parse(params)?.normal_form()?.into_owned())
     }
 
     /// Reads the sparse vector this expression names, unchecked.
@@ -74,15 +74,7 @@ fn try_parse_structured_sparse(
         .map_err(|e| Error::invalid_parameter(name, format!("indices: {e}")))?;
     let values: Vec<f32> = serde_json::from_value(values_val.clone())
         .map_err(|e| Error::invalid_parameter(name, format!("values: {e}")))?;
-    if indices.len() != values.len() {
-        return Err(Error::invalid_parameter(
-            name,
-            "indices and values must have equal length",
-        ));
-    }
-    Ok(Some(SparseVector::new(
-        indices.into_iter().zip(values).collect(),
-    )))
+    SparseVector::try_from_parallel(&indices, &values).map(Some)
 }
 
 /// Parses shorthand sparse vector format: `{"12": 0.8, "45": 0.3}`.
@@ -103,3 +95,7 @@ fn parse_shorthand_sparse(
     }
     Ok(SparseVector::new(pairs))
 }
+
+#[cfg(test)]
+#[path = "sparse_vector_expr_tests.rs"]
+mod tests;

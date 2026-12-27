@@ -1,0 +1,231 @@
+//! Filter pushdown analysis for JOIN optimization (EPIC-031 US-006).
+//!
+//! This module analyzes WHERE conditions and classifies predicates by their
+//! data source, enabling filters to be pushed down before JOIN operations
+//! for significant performance improvements.
+
+use super::condition_tree::leaf_column;
+use crate::velesql::{Condition, JoinClause};
+use std::collections::HashSet;
+
+/// Result of pushdown analysis, classifying conditions by data source.
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_field_names)]
+pub struct PushdownAnalysis {
+    /// Filters that can be applied to ColumnStore before JOIN.
+    pub column_store_filters: Vec<Condition>,
+    /// Filters that should remain on graph traversal (pre-traversal).
+    pub graph_filters: Vec<Condition>,
+    /// Filters that must be applied after JOIN (cross-source predicates).
+    pub post_join_filters: Vec<Condition>,
+}
+
+impl PushdownAnalysis {
+    /// Creates an empty pushdown analysis.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns true if any filters can be pushed down.
+    #[cfg(feature = "persistence")]
+    #[must_use]
+    pub fn has_pushdown(&self) -> bool {
+        !self.column_store_filters.is_empty()
+    }
+
+    /// Returns the total number of conditions analyzed.
+    #[cfg(feature = "persistence")]
+    #[must_use]
+    pub fn total_conditions(&self) -> usize {
+        self.column_store_filters.len() + self.graph_filters.len() + self.post_join_filters.len()
+    }
+}
+
+/// Each predicate of `condition` by the source it reads: `graph_vars` names
+/// the base side, `join_tables` the joined ones. Public as
+/// `collection::search::query::pushdown::analyze_for_pushdown`.
+pub(crate) fn classify_where(
+    condition: &Condition,
+    graph_vars: &HashSet<String>,
+    join_tables: &HashSet<String>,
+) -> PushdownAnalysis {
+    let mut analysis = PushdownAnalysis::new();
+    classify_condition(condition, graph_vars, join_tables, &mut analysis);
+    analysis
+}
+
+/// The names the sides `joins` bring go by, each side its one name
+/// ([`super::side_alias`]): the table of an aliased side names no side here,
+/// for an earlier one may go by it.
+#[must_use]
+pub fn extract_join_tables(joins: &[JoinClause]) -> HashSet<String> {
+    let name = |join: &JoinClause| super::side_alias(join.alias.as_deref(), &join.table).to_owned();
+    joins.iter().map(name).collect()
+}
+
+/// The names of the sides the INNER joins bring: the only join sides a WHERE
+/// predicate may be pushed below. Under a LEFT, RIGHT or FULL join a
+/// predicate on the outer side must see the null-filled row — pushed below,
+/// `WHERE c.id IS NULL` would filter the join side before the join and the
+/// unmatched rows it means to find would all pass. Nor is anything pushed
+/// below an INNER join a RIGHT or FULL one follows: the row the predicate
+/// drops there is one a later joined point matches.
+#[must_use]
+pub fn pushable_join_tables(joins: &[JoinClause]) -> HashSet<String> {
+    let past_outer = joins
+        .iter()
+        .rposition(JoinClause::keeps_unmatched_side_rows)
+        .map_or(0, |last| last + 1);
+    let inner: Vec<JoinClause> = joins[past_outer..]
+        .iter()
+        .filter(|join| matches!(join.join_type, crate::velesql::JoinType::Inner))
+        .cloned()
+        .collect();
+    extract_join_tables(&inner)
+}
+
+/// Whether `condition` reads only the columns of `tables` — the pushed
+/// predicates one join side's store is filtered by.
+#[cfg(feature = "persistence")]
+pub(crate) fn reads_only(condition: &Condition, tables: &HashSet<String>) -> bool {
+    get_condition_source(condition, &HashSet::new(), tables) == Source::ColumnStore
+}
+
+/// Routes a condition clone into the appropriate analysis bucket by source.
+fn route_to_bucket(condition: &Condition, source: Source, analysis: &mut PushdownAnalysis) {
+    match source {
+        Source::ColumnStore => analysis.column_store_filters.push(condition.clone()),
+        Source::Graph => analysis.graph_filters.push(condition.clone()),
+        Source::Mixed | Source::Unknown => analysis.post_join_filters.push(condition.clone()),
+    }
+}
+
+/// Classifies a condition and adds it to the appropriate category.
+fn classify_condition(
+    condition: &Condition,
+    graph_vars: &HashSet<String>,
+    join_tables: &HashSet<String>,
+    analysis: &mut PushdownAnalysis,
+) {
+    match condition {
+        // AND: recursively classify both sides
+        Condition::And(left, right) => {
+            classify_condition(left, graph_vars, join_tables, analysis);
+            classify_condition(right, graph_vars, join_tables, analysis);
+        }
+
+        // OR: must keep together, classify based on combined sources
+        Condition::Or(left, right) => {
+            let combined = combine_sources(
+                get_condition_source(left, graph_vars, join_tables),
+                get_condition_source(right, graph_vars, join_tables),
+            );
+            route_to_bucket(condition, combined, analysis);
+        }
+
+        // NOT: classify based on inner condition source
+        Condition::Not(inner) => {
+            let source = get_condition_source(inner, graph_vars, join_tables);
+            route_to_bucket(condition, source, analysis);
+        }
+
+        // Group: unwrap and classify inner
+        Condition::Group(inner) => {
+            classify_condition(inner, graph_vars, join_tables, analysis);
+        }
+
+        // Leaf conditions: classify by column reference
+        _ => {
+            let source = get_condition_source(condition, graph_vars, join_tables);
+            route_to_bucket(condition, source, analysis);
+        }
+    }
+}
+
+/// Data source for a condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// Condition references only ColumnStore columns.
+    ColumnStore,
+    /// Condition references only graph variables.
+    Graph,
+    /// Condition references both sources.
+    Mixed,
+    /// Unable to determine source.
+    Unknown,
+}
+
+/// Determines the data source for a condition.
+fn get_condition_source(
+    condition: &Condition,
+    graph_vars: &HashSet<String>,
+    join_tables: &HashSet<String>,
+) -> Source {
+    match condition {
+        Condition::And(left, right) | Condition::Or(left, right) => {
+            let left_source = get_condition_source(left, graph_vars, join_tables);
+            let right_source = get_condition_source(right, graph_vars, join_tables);
+            combine_sources(left_source, right_source)
+        }
+        Condition::Not(inner) | Condition::Group(inner) => {
+            get_condition_source(inner, graph_vars, join_tables)
+        }
+        // The embeddings are the collection's own, whatever name the vector
+        // field goes by.
+        Condition::Similarity(_) => Source::Graph,
+        // A leaf that names no column is a vector search or a graph pattern,
+        // which the collection answers.
+        leaf => leaf_column(leaf).map_or(Source::Graph, |column| {
+            classify_column(column, graph_vars, join_tables)
+        }),
+    }
+}
+
+/// Classifies a column reference to determine its data source.
+///
+/// Supports both simple column names and qualified names (table.column).
+/// - Qualified names with known table → ColumnStore or Graph
+/// - Qualified names with unknown table → Unknown (for post-join filtering)
+/// - Unqualified names → Graph (collection columns)
+fn classify_column(
+    column: &str,
+    graph_vars: &HashSet<String>,
+    join_tables: &HashSet<String>,
+) -> Source {
+    // Check for qualified name: table.column
+    if let Some((table, _column)) = column.split_once('.') {
+        if join_tables.contains(table) {
+            return Source::ColumnStore;
+        }
+        if graph_vars.contains(table) {
+            return Source::Graph;
+        }
+        // Unknown table prefix - cannot determine source
+        return Source::Unknown;
+    }
+
+    // Design: Unqualified column names default to Graph (collection layer).
+    // This follows SQL convention where unqualified names in JOIN queries refer
+    // to the "main" table (here: the MATCH clause graph pattern).
+    // Users must qualify ColumnStore columns explicitly: prices.amount, not just amount.
+    Source::Graph
+}
+
+/// Combines two sources into a single classification.
+///
+/// Unknown is treated conservatively - combining with Unknown yields Unknown
+/// to ensure conditions with unresolved references go to post_join_filters.
+fn combine_sources(a: Source, b: Source) -> Source {
+    match (a, b) {
+        (Source::ColumnStore, Source::ColumnStore) => Source::ColumnStore,
+        (Source::Graph, Source::Graph) => Source::Graph,
+        // Unknown must propagate conservatively - don't inherit other source
+        (Source::Unknown, _) | (_, Source::Unknown) => Source::Unknown,
+        _ => Source::Mixed,
+    }
+}
+
+#[cfg(all(test, feature = "persistence"))]
+#[path = "pushdown_tests.rs"]
+mod tests;

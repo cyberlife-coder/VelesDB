@@ -175,8 +175,8 @@ async fn ping_server(config: &UpdateCheckConfig, payload: UpdateCheckPayload) {
 
     match tokio::time::timeout(timeout, send_update_check(&config.endpoint, &payload)).await {
         Ok(Ok(response)) => handle_response(&payload.version, &response),
-        Ok(Err(_)) => {
-            tracing::trace!("Update check skipped (network unavailable)");
+        Ok(Err(error)) => {
+            tracing::trace!(%error, "Update check skipped");
         }
         Err(_) => {
             tracing::trace!("Update check skipped (timeout)");
@@ -204,15 +204,27 @@ pub async fn check_for_updates_with(config: &UpdateCheckConfig, context: &Update
     run(config, context, Cadence::Once).await;
 }
 
-async fn send_update_check(
-    endpoint: &str,
-    payload: &UpdateCheckPayload,
-) -> Result<UpdateCheckResponse, reqwest::Error> {
+/// The client of the update check, on the program's rustls provider. A client
+/// built where the program installed none would panic.
+///
+/// # Errors
+///
+/// No provider is installed, or the client cannot be built.
+fn http_client() -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        return Err("the program installed no rustls crypto provider".into());
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5)) // Hard limit
         .build()?;
+    Ok(client)
+}
 
-    let response = client
+async fn send_update_check(
+    endpoint: &str,
+    payload: &UpdateCheckPayload,
+) -> Result<UpdateCheckResponse, Box<dyn std::error::Error + Send + Sync>> {
+    let response = http_client()?
         .post(endpoint)
         .json(payload)
         .send()

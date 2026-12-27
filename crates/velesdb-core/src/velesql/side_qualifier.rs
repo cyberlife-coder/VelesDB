@@ -12,7 +12,7 @@
 //! One resolver for every reader of a base condition: the collection query
 //! pipeline (`Collection::bind_query_where`, which a JOIN's base query runs
 //! through too), the JOIN text-`MATCH` qualifier rule
-//! (`Database::resolve_join_text_matches`) and the WASM executor.
+//! (`join_where.rs`) and the WASM executor.
 
 use super::condition_tree::map_leaf_columns;
 use super::{Condition, SelectStatement};
@@ -55,7 +55,7 @@ pub(crate) fn base_column<'c>(column: &'c str, base: &str) -> Option<&'c str> {
 /// other column, and every leaf without one, as it is.
 #[must_use]
 pub fn resolve_base_qualifiers(condition: &Condition, base: &str) -> Condition {
-    map_leaf_columns(condition, &|column| {
+    map_leaf_columns(condition, &|_, column| {
         base_column(column, base).map(str::to_string)
     })
 }

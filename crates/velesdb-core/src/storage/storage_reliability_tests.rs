@@ -7,11 +7,11 @@
 )]
 //! Tests for storage reliability fixes (Issues #316, #317, #318).
 
+use super::append_log::Barrier;
 use super::sharded_index::ShardedIndex;
 use super::*;
 use rustc_hash::FxHashMap;
 use serial_test::serial;
-use std::io::Write as _;
 use std::sync::Arc;
 use tempfile::tempdir;
 
@@ -151,8 +151,7 @@ fn test_wal_replay_recovers_unflushed_stores() {
         storage.store(2, &[4.0, 5.0, 6.0]).unwrap();
 
         // Flush WAL to disk but do NOT call storage.flush() (which persists index)
-        storage.wal().write().flush().unwrap();
-        storage.wal().write().get_ref().sync_all().unwrap();
+        storage.wal().write().barrier(Barrier::Synced).unwrap();
         // Flush mmap too so vector bytes are on disk
         storage.mmap().write().flush().unwrap();
 
@@ -189,8 +188,7 @@ fn test_wal_replay_recovers_deletes() {
 
         // Now delete one — written to WAL but NOT flushed to index
         storage.delete(1).unwrap();
-        storage.wal().write().flush().unwrap();
-        storage.wal().write().get_ref().sync_all().unwrap();
+        storage.wal().write().barrier(Barrier::Synced).unwrap();
         // Do NOT call storage.flush() — crash
     }
 
@@ -261,8 +259,7 @@ fn test_wal_replay_truncates_after_success() {
     {
         let mut storage = MmapStorage::new(&path, dim).unwrap();
         storage.store(1, &[1.0, 2.0, 3.0]).unwrap();
-        storage.wal().write().flush().unwrap();
-        storage.wal().write().get_ref().sync_all().unwrap();
+        storage.wal().write().barrier(Barrier::Synced).unwrap();
         storage.mmap().write().flush().unwrap();
     }
 
@@ -352,8 +349,7 @@ fn test_torn_only_wal_tail_truncated_so_later_write_recovers() {
     {
         let mut storage = MmapStorage::new(&path, dim).unwrap();
         storage.store(5, &[1.0, 2.0, 3.0]).unwrap();
-        storage.wal().write().flush().unwrap();
-        storage.wal().write().get_ref().sync_all().unwrap();
+        storage.wal().write().barrier(Barrier::Synced).unwrap();
     }
 
     let storage = MmapStorage::new(&path, dim).unwrap();
@@ -411,8 +407,7 @@ fn store_behind_initial_wal(initial_wal: &[u8]) -> Option<Vec<f32>> {
     {
         let mut storage = MmapStorage::new(&path, dim).unwrap();
         storage.store(5, &[1.0, 2.0, 3.0]).unwrap();
-        storage.wal().write().flush().unwrap();
-        storage.wal().write().get_ref().sync_all().unwrap();
+        storage.wal().write().barrier(Barrier::Synced).unwrap();
     }
     MmapStorage::new(&path, dim).unwrap().retrieve(5).unwrap()
 }
