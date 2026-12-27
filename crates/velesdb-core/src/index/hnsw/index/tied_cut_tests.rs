@@ -164,6 +164,56 @@ fn a_walk_that_stops_on_an_admitted_row_is_not_read_deeper() {
     assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [32]);
 }
 
+/// Twenty rows apart, then forty the graph ties, then sixty apart: nearest
+/// first, by id but for the tied ones, whose stored vectors rank them by id
+/// highest first.
+fn tied_past_the_first_walk() -> HnswIndex {
+    let index = HnswIndex::new(2, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..120_u16 {
+        let vector = match id {
+            0..20 => [1.0, 0.01 * f32::from(id + 1)],
+            20..60 => [1e-10 * f32::from(id), 1.0],
+            _ => [-0.01 * f32::from(id - 59), 1.0],
+        };
+        index.insert(u64::from(id), &vector);
+    }
+    index
+}
+
+/// The retry of a walk that admitted too few rows ends where the retry did,
+/// not where the first walk did: here the first walk stops among rows apart,
+/// and its retry inside a tie, which is read past like any other.
+#[test]
+fn the_cut_after_a_retry_is_where_it_ended() {
+    let index = tied_past_the_first_walk();
+    let tied = ids_where(120, |id| (20..60).contains(&id));
+    let first = index.search_hnsw_only_filtered(&QUERY, 16, 16, &tied);
+    assert!(first.rows.is_empty(), "PREMISE: the first walk admits none");
+    let retry = index.search_hnsw_only_filtered(&QUERY, 32, 32, &tied);
+    let last = retry.rows.last().map(|row| row.score);
+    assert!(last.is_some(), "PREMISE: the retry admits rows");
+    assert_eq!(
+        retry.cut, last,
+        "PREMISE: the retry's cut is inside the tie"
+    );
+    assert_ne!(first.cut, last, "PREMISE: the first walk's cut is not");
+
+    let before = auto_walks();
+    let rows = index
+        .search_with_quality_and_bitmap(&QUERY, 1, SearchQuality::Custom(16), &tied)
+        .expect("test: bitmap search");
+
+    assert_eq!(
+        auto_walks() - before,
+        2 + DEEPER_WALKS,
+        "the walk, its retry, then the deeper walks past the tie"
+    );
+    let exact = index
+        .full_scan_with_bitmap(&QUERY, 1, &tied)
+        .expect("test: scan");
+    assert_eq!(bits(&rows), bits(&exact));
+}
+
 /// The premise of reading past a tie under Cosine and Jaccard only: under
 /// the other metrics the graph's score is the stored vector's, bit for bit.
 #[test]

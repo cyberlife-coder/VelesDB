@@ -185,3 +185,50 @@ fn a_filtered_search_scan_scores_only_the_rows_its_filter_passes() {
         "the scan scored rows the filter refuses"
     );
 }
+
+/// An index whose every answer leaves the read short, however deep the ask,
+/// is asked [`MAX_ASKS`] times, then the read scans: each ask is sized by a
+/// rate that keeps missing, and stays cheaper than the scan for a hundred
+/// more.
+#[test]
+fn a_read_whose_estimate_keeps_missing_scans_after_max_asks() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = lined(dir.path(), 1_000, |_| true);
+    let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 5, 5);
+
+    let read = read_where(&collection, &want, 2, |_| true);
+
+    assert_eq!(read.asks.len(), MAX_ASKS, "{read:?}");
+    let last = read.asks[MAX_ASKS - 1];
+    assert!(
+        last * 10 < 1_000,
+        "PREMISE: the cost rule still allows another ask: {read:?}"
+    );
+    assert_eq!(read.scans, 1, "{read:?}");
+    assert_eq!(read.hits, (FIRST..FIRST + 5).collect::<Vec<_>>());
+}
+
+/// A batch scores the few rows an index names exactly, one scan per query,
+/// as a single search does. Here the walk of the whole collection would fill
+/// the page too, the rows the filter passes being the nearest: only the scans
+/// tell the two apart, whatever the graph.
+#[test]
+fn a_batch_scans_the_few_rows_an_index_names() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = lined(dir.path(), 1_000, |id| id < FIRST + 10);
+    collection.create_index("k").expect("test: index");
+    let rare = Some(Filter::new(Condition::eq("k", 1)));
+    let queries: [&[f32]; 3] = [&QUERY; 3];
+    let (scans, scored) = (exact_scans(), exact_scored());
+
+    let batch = collection
+        .search_batch_with_filters(&queries, 5, &[rare.clone(), None, rare])
+        .expect("test: batch");
+
+    for (at, hits) in batch.iter().enumerate() {
+        let ids: Vec<u64> = hits.iter().map(|r| r.point.id).collect();
+        assert_eq!(ids, (FIRST..FIRST + 5).collect::<Vec<_>>(), "query {at}");
+    }
+    assert_eq!(exact_scans() - scans, 2, "one scan per filtered query");
+    assert_eq!(exact_scored() - scored, 20, "the ten rows named, twice");
+}

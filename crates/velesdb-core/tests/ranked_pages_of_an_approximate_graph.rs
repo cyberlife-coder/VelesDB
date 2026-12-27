@@ -229,7 +229,9 @@ fn a_batch_mixing_exact_and_walked_queries_answers_each_as_its_own() {
 }
 
 /// A batch scores the rows an index names exactly too, where a walk of this
-/// graph would miss one of the nearest for some of its queries.
+/// graph would miss one of the nearest for some of its queries. That miss
+/// depends on the graph: `a_batch_scans_the_few_rows_an_index_names`
+/// (`collection/search/live_plan_tests.rs`) counts the scans, whatever it is.
 #[test]
 fn a_batch_under_a_rare_indexed_filter_reads_the_exact_ranking() {
     let (_dir, db) = sparsely_linked(StorageMode::Full);
