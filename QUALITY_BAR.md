@@ -197,7 +197,7 @@ These signals are tracked but do not block release individually:
 | BDD scenario coverage | All VelesQL syntax features | `crates/velesdb-core/tests/bdd/` |
 | Doctest compilation | All `pub fn` doctests compile | `cargo test --doc` in CI |
 | Promise contract sync | All numeric claims in README backed by benchmark commands | `scripts/check-promise-contract.py` in CI |
-| Binary size | `velesdb-server` ≤ 14 MiB, `velesdb` (CLI) ≤ 11.5 MiB, `velesdb-migrate` ≤ 7.75 MiB (stripped release; every raise is justified in the script) | `scripts/check_binary_size.py` in CI (Binary Size Gate job) |
+| Binary size | `velesdb-server` ≤ 14 MiB, `velesdb` (CLI) ≤ 11.5 MiB, `velesdb-migrate` ≤ 8.5 MiB (stripped release; the commit that raises one says why) | `scripts/check_binary_size.py` in CI (Binary Size Gate job) |
 | TODO governance | Every TODO/FIXME/HACK carries an issue tag: `[EPIC-XXX/US-YYY]`, `(PREFIX-NNN)` (e.g. `(EPIC-001)`, `(US-GRAPH-01)`), `#123`, or `#issue` | `scripts/check-todo-annotations.py` |
 | RUSTSEC | All advisories tracked or justified in `deny.toml` | `cargo deny check` in CI (Security Audit job) |
 | npm advisories | No tracked `package-lock.json` carries a high or critical advisory, unless that advisory's GHSA id is accepted in `scripts/npm-audit-accepted.json` with a package, a reason and a `review_by` date at most 180 days ahead; an expired acceptance refuses again | `scripts/npm-audit-gate.py` in CI (`npm-audit` job, Gate Contracts); the 180-day cap by its contract test in `scripts/tests/test_npm_audit_gate.py` |

@@ -15,9 +15,11 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum file size for local imports (100MB).
 pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
-/// Creates a configured HTTP client with timeout.
+/// Creates a configured HTTP client with timeout. `ring` becomes the
+/// program's rustls cryptography, unless the program installed one.
 #[must_use]
 pub fn create_http_client() -> Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     Client::builder()
         .timeout(DEFAULT_TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
@@ -37,7 +39,8 @@ const ALLOWED_SCHEMES: &[&str] = &["http", "https", "redis", "rediss", "postgres
 /// Validates a URL for use as a migration source or sink endpoint.
 ///
 /// Applies anti-SSRF checks aligned with OWASP guidance:
-/// 1. Scheme must belong to [`ALLOWED_SCHEMES`].
+/// 1. The scheme must be `http`, `https`, `redis`, `rediss`, `postgres` or
+///    `postgresql`.
 /// 2. URL userinfo (`user:pass@host`) is rejected; credentials must be
 ///    supplied via the connector's explicit authentication fields.
 /// 3. Host component must be present and non-empty.
@@ -405,7 +408,7 @@ pub async fn check_response(
     ))
 }
 
-/// Builds an [`ExtractedBatch`] from collected points using numeric offset pagination.
+/// Builds an [`ExtractedBatch`](crate::connectors::ExtractedBatch) from collected points using numeric offset pagination.
 ///
 /// Computes `has_more` by comparing `points.len()` to `batch_size`, and
 /// produces `next_offset = current + points.len()` when there are more results.

@@ -167,9 +167,9 @@ openapi = ["dep:utoipa"]
 ## (`velesql/parser/robustness_tests.rs`) aborts if this line is dropped.
 persistence = ["dep:memmap2", "dep:rayon", "dep:tokio", "dep:fs2", "pest/std"]
 update-check = [
+    "persistence",
     "dep:reqwest",
     "dep:rustls",
-    "dep:rustls-platform-verifier",
     "dep:tokio",
     "dep:sha2",
     "dep:hex",
@@ -444,8 +444,9 @@ version = "0.4.3"
 optional = true
 
 # The update check posts one JSON body: no HTTP/2, no charset tables, and no
-# cryptography of its own. `ring` is given to it (`update_check::check`): the
-# default features link `aws-lc-rs`, 1.5 MiB in every binary and binding.
+# cryptography: a provider is the program's to choose. One enabled here would
+# make a program that uses rustls with another one panic, for rustls then has
+# two to choose from.
 [dependencies.reqwest]
 version = "0.13.2"
 default-features = false
@@ -455,11 +456,7 @@ optional = true
 [dependencies.rustls]
 version = "0.23.27"
 default-features = false
-features = ["ring", "std", "tls12"]
-optional = true
-
-[dependencies.rustls-platform-verifier]
-version = "0.6"
+features = ["std"]
 optional = true
 
 [dependencies.fs2]

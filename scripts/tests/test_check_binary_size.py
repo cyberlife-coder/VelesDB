@@ -39,7 +39,7 @@ MIB = 1024 * 1024
 CEILINGS = {
     "velesdb-server": int(14 * MIB),
     "velesdb": int(11.5 * MIB),
-    "velesdb-migrate": int(7.75 * MIB),
+    "velesdb-migrate": int(8.5 * MIB),
 }
 
 REFUSED, ACCEPTED = 1, 0
@@ -93,7 +93,7 @@ class BinarySizeGateTests(unittest.TestCase):
         A ceiling put below them fails here, before CI builds to find out.
         """
         result = self.run_guard(
-            {"velesdb-server": 13710136, "velesdb": 11251264, "velesdb-migrate": 7419376}
+            {"velesdb-server": 13657472, "velesdb": 11146016, "velesdb-migrate": 8180648}
         )
         self.assertEqual(result.returncode, ACCEPTED, result.stdout + result.stderr)
 

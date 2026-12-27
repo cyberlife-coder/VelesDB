@@ -31,12 +31,13 @@ MIB = 1024 * 1024
 BINARIES = [
     # 14.92 / 12.55 / 9.94 MiB on the ubuntu x86_64 runner while `aws-lc-rs`
     # was linked beside `ring`, by default features nobody asked for, and a
-    # gRPC stack by the rate limiter's. Without them, built on one machine:
-    # 13.08 / 10.73 / 7.08 MiB. The runner's builds are about 0.2 MiB larger.
-    # The server's ceiling holds the README's "~14 MB"; the others leave 5 %.
+    # gRPC stack by the rate limiter's. Without them, and with `ring` in place
+    # of the system's OpenSSL in `velesdb-migrate`, built on one machine:
+    # 13.02 / 10.63 / 7.80 MiB. The runner's builds are about 0.2 MiB larger.
+    # The server's ceiling holds the README's "~14 MB"; the others leave 6 %.
     ("velesdb-server", 14 * MIB),
     ("velesdb", 11.5 * MIB),
-    ("velesdb-migrate", 7.75 * MIB),
+    ("velesdb-migrate", 8.5 * MIB),
 ]
 
 

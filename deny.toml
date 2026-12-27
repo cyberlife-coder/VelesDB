@@ -183,6 +183,13 @@ license-files = []
 multiple-versions = "warn"
 wildcards = "allow"
 
+# One crate that links the system's TLS library makes every binary built with
+# it need that library at run time, the server and the CLI included.
+deny = [
+    { crate = "openssl-sys", reason = "TLS is rustls with ring" },
+    { crate = "native-tls", reason = "TLS is rustls with ring" },
+]
+
 # Skip duplicate warnings for transitive dependencies we can't control
 skip = [
     # base64 0.21.x used by ron/swift-rs/tauri, 0.22.x by hyper-util/plist/reqwest

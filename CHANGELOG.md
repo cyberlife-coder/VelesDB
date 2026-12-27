@@ -38,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the message. Migration: a caller that keeps a collection handle across a
   delete gets it again from the database before writing.
 
+- **BREAKING (core, Rust API, feature `update-check`): the update check uses
+  the rustls crypto provider of the program** (2026-12-27). Before: the
+  feature linked `aws-lc-rs` and used it. Now: `velesdb-core` links no
+  provider. A program that enables the feature calls
+  `rustls::crypto::CryptoProvider::install_default` before
+  `spawn_update_check_with`, `spawn_update_heartbeat` or
+  `check_for_updates_with`; where none is installed, the check is skipped.
+  `velesdb-server` and `velesdb` install `ring`. The feature is off by
+  default, and now enables `persistence`, without which it did not compile.
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
   (core, 2026-12-24). Before: a collection handle outlives its `Database`,
@@ -4074,10 +4083,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Could not automatically determine the process-level CryptoProvider": two
   cryptography libraries were linked, `ring` and `aws-lc-rs`, and none was
   named. Now: the server names `ring`. No certificate or option changes.
-- **The binaries link one cryptography library, `ring`** (2026-12-27).
-  Before: the update check and `velesdb agent` had `aws-lc-rs` for theirs, and
-  the rate limiter brought a gRPC stack the server does not use. Now: both
-  use `ring`, over HTTP/1.1, and the gRPC stack is gone.
+- **An HTTPS client that waits does not hold the server's stop** (HTTPS,
+  2026-12-27). Before: a connection kept open, or one that had not completed
+  its TLS handshake, was waited for until the shutdown timeout, 30 seconds by
+  default, and the write-ahead logs are flushed after that: `docker stop`
+  kills the process after 10. Now: such a connection is closed at once, as it
+  is over HTTP, and a request in progress is still answered. A TLS handshake
+  has 10 seconds.
+- **The released binaries need no OpenSSL** (2026-12-27). Before:
+  `velesdb-migrate` used the system's TLS library, and the release, which
+  builds the three programs together, linked `libssl.so.3` in
+  `velesdb-server` and `velesdb` as well: on a Linux without it none started.
+  Now: every HTTPS client of the three uses rustls with `ring`, and the gRPC
+  stack that the rate limiter brought is gone. The clients accept TLS 1.2
+  and 1.3; a source database that offers an older version is refused.
 - **A `POST /collections` with advanced settings touches no other collection**
   (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
   and `async_index_builder` were stored in a second step, which looked the

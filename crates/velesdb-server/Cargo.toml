@@ -61,7 +61,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 ] }
 rustls-pemfile = "2"
 hyper = "1.6.0"
-hyper-util = { version = "0.1.12", features = ["tokio", "server-auto"] }
+hyper-util = { version = "0.1.12", features = [
+    "tokio",
+    "server-auto",
+    "service",
+] }
 
 # OpenAPI/Swagger documentation
 utoipa = { version = "6.0.0", features = ["axum_extras"] }

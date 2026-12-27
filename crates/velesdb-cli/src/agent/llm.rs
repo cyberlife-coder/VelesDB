@@ -62,10 +62,9 @@ pub fn backend(endpoint: &LlmEndpoint) -> Result<Backend, String> {
 }
 
 /// A client that gives up after `timeout`; `http://` or `https://`, by the
-/// URL. `ring` becomes the program's cryptography, unless it has one: the
-/// client is built with none of its own.
+/// URL.
 fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::helpers::install_crypto_provider();
     reqwest::Client::builder()
         .timeout(timeout)
         .build()

@@ -290,6 +290,7 @@ struct StreamQueue {
 
 /// A panic of a write leaves the queue fit for use: it releases both locks,
 /// the points that wait are whole, and `collection` is replaced in one step.
+/// The points it was writing are lost.
 impl std::panic::RefUnwindSafe for StreamQueue {}
 
 impl StreamQueue {

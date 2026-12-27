@@ -59,7 +59,7 @@ base64 = { workspace = true }
 chrono = "0.4.39"
 
 # LLM backend for `velesdb agent` (Ollama probe and generate): the crates and
-# the features core's update check links already.
+# the features core's update check links already. `ring` serves both.
 reqwest = { version = "0.13.2", default-features = false, features = [
     "json",
     "rustls-no-provider",

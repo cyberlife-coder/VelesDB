@@ -29,12 +29,17 @@ fn load_private_key(key_path: &str) -> anyhow::Result<rustls::pki_types::Private
         .ok_or_else(|| anyhow::anyhow!("no private key found in '{key_path}'"))
 }
 
+/// Makes `ring` the cryptography of the program, unless it has one: the update
+/// check uses the program's.
+#[cfg(feature = "update-check")]
+pub(crate) fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Load TLS configuration from PEM certificate and private key files.
 ///
-/// Returns a [`TlsAcceptor`] ready for use with `tokio` TCP streams. The
-/// cryptography is `ring`'s, named here: `ServerConfig::builder()` takes the
-/// process's default, and panics when the features of the build link two
-/// providers and nobody installed one.
+/// Returns a [`TlsAcceptor`] ready for use with `tokio` TCP streams, with
+/// `ring` as its cryptography.
 ///
 /// # Errors
 ///

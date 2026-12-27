@@ -192,11 +192,9 @@ async fn test_retryable_http_timeout_error() {
         .mount(&server)
         .await;
 
-    let error = reqwest::Client::builder()
-        .timeout(Duration::from_millis(50))
-        .build()
-        .expect("client")
+    let error = crate::connectors::common::create_http_client()
         .get(server.uri())
+        .timeout(Duration::from_millis(50))
         .send()
         .await
         .expect_err("the response arrives after the client timeout");

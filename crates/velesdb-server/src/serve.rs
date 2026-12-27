@@ -9,14 +9,16 @@
 //! binary and the CLI subcommand.
 
 use axum::serve::ListenerExt;
-use axum::{extract::ConnectInfo, http::HeaderValue, middleware::Next, Router};
+use axum::{extract::ConnectInfo, http::HeaderValue, middleware::Next, Extension, Router};
 use clap::Parser;
 use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
-use tower::ServiceExt;
+use tower::Layer;
 use tower_http::trace::TraceLayer;
 
 use crate::connections::{CountedStream, CountingListener, OpenConnection};
@@ -342,12 +344,16 @@ async fn serve(
     Ok(())
 }
 
-/// Accepts TLS connections until a shutdown signal is received.
+/// How long a client has to complete its TLS handshake.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Accepts TLS connections until a shutdown signal is received. Each holds a
+/// clone of `stopping` until it ends.
 async fn tls_accept_loop(
     listener: tokio::net::TcpListener,
     tls_acceptor: TlsAcceptor,
     app: Router,
-    active_conns: Arc<std::sync::atomic::AtomicUsize>,
+    stopping: watch::Receiver<()>,
     metrics: Arc<OperationalMetrics>,
 ) {
     let shutdown = tokio::signal::ctrl_c();
@@ -362,7 +368,12 @@ async fn tls_accept_loop(
                 match result {
                     Ok((stream, peer_addr)) => {
                         let open = OpenConnection::new(Arc::clone(&metrics));
-                        spawn_tls_connection(stream, peer_addr, tls_acceptor.clone(), app.clone(), active_conns.clone(), open);
+                        let served = serve_tls_connection(stream, peer_addr, tls_acceptor.clone(), app.clone(), stopping.clone());
+                        tokio::spawn(async move {
+                            // Counted in `velesdb_active_connections` until this task ends.
+                            let _open = open;
+                            served.await;
+                        });
                     }
                     Err(e) => {
                         tracing::warn!("Failed to accept TCP connection: {e}");
@@ -381,50 +392,43 @@ async fn tls_accept_loop(
     }
 }
 
-fn spawn_tls_connection(
+/// Serves one TLS connection until the client ends it or the server stops: a
+/// request in progress is then answered, and a connection that waits for one,
+/// or has not completed its handshake, is closed at once.
+async fn serve_tls_connection(
     stream: tokio::net::TcpStream,
     peer_addr: SocketAddr,
     acceptor: TlsAcceptor,
     app: Router,
-    conns: Arc<std::sync::atomic::AtomicUsize>,
-    open: OpenConnection,
+    mut stopping: watch::Receiver<()>,
 ) {
-    conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    tokio::spawn(async move {
-        // Counted in `velesdb_active_connections` until this task ends.
-        let _open = open;
-        let Ok(tls_stream) = acceptor.accept(stream).await else {
-            tracing::debug!("TLS handshake failed");
-            conns.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            return;
-        };
+    let handshake = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream));
+    let tls_stream = tokio::select! {
+        done = handshake => match done {
+            Ok(Ok(tls_stream)) => tls_stream,
+            Ok(Err(error)) => return tracing::debug!("TLS handshake failed: {error}"),
+            Err(_) => return tracing::debug!("TLS handshake timed out"),
+        },
+        _ = stopping.changed() => return,
+    };
 
-        let io = hyper_util::rt::TokioIo::new(tls_stream);
-        let hyper_service = hyper::service::service_fn(move |mut request| {
-            let clone = app.clone();
-            // The rate limiter's `SmartIpKeyExtractor` reads `ConnectInfo<SocketAddr>`
-            // from request extensions. The plaintext path supplies it via
-            // `into_make_service_with_connect_info`, but this manual hyper TLS
-            // path builds the service by hand, so it must insert `ConnectInfo`
-            // itself. Without it every HTTPS request that carries no
-            // `X-Forwarded-For`/`X-Real-Ip`/`Forwarded` header (i.e. every
-            // normal REST client) failed key extraction and got a blanket 500,
-            // making TLS + rate limiting — both on by default in production —
-            // unusable together.
-            request.extensions_mut().insert(ConnectInfo(peer_addr));
-            async move { clone.oneshot(request).await }
-        });
-
-        if let Err(err) =
-            hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
-                .serve_connection_with_upgrades(io, hyper_service)
-                .await
-        {
-            tracing::debug!("TLS connection error: {err}");
+    let io = hyper_util::rt::TokioIo::new(tls_stream);
+    // The rate limiter finds the client's address where axum would put it.
+    let app = Extension(ConnectInfo(peer_addr)).layer(app);
+    let service = hyper_util::service::TowerToHyperService::new(app);
+    let server = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let connection = server.serve_connection_with_upgrades(io, service);
+    tokio::pin!(connection);
+    let ended = tokio::select! {
+        ended = connection.as_mut() => ended,
+        _ = stopping.changed() => {
+            connection.as_mut().graceful_shutdown();
+            connection.await
         }
-
-        conns.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-    });
+    };
+    if let Err(error) = ended {
+        tracing::debug!("TLS connection error: {error}");
+    }
 }
 
 async fn serve_tls(
@@ -441,38 +445,33 @@ async fn serve_tls(
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("VelesDB server listening on https://{}", addr);
 
-    let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (stop, stopping) = watch::channel(());
     tls_accept_loop(
         listener,
         tls_acceptor,
         app,
-        active_conns.clone(),
+        stopping,
         Arc::clone(&state.operational_metrics),
     )
     .await;
 
-    drain_connections(&active_conns, shutdown_timeout_secs).await;
+    drain_tls_connections(stop, Duration::from_secs(shutdown_timeout_secs)).await;
     flush_and_exit(&state);
     Ok(())
 }
 
-/// Waits for active connections to complete, up to the drain timeout.
-async fn drain_connections(active_conns: &std::sync::atomic::AtomicUsize, timeout_secs: u64) {
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
-
-    loop {
-        let count = active_conns.load(std::sync::atomic::Ordering::Relaxed);
-        if count == 0 {
-            tracing::info!("All active connections drained");
-            break;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(
-                "Drain timeout ({timeout_secs}s) reached with {count} active connection(s)"
-            );
-            break;
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+/// Tells every TLS connection to end, and waits until each has, at most
+/// `timeout`.
+async fn drain_tls_connections(stop: watch::Sender<()>, timeout: Duration) {
+    stop.send_replace(());
+    if tokio::time::timeout(timeout, stop.closed()).await.is_ok() {
+        tracing::info!("All connections drained");
+    } else {
+        tracing::warn!(
+            "Drain timeout ({}s) reached with {} active connection(s)",
+            timeout.as_secs(),
+            stop.receiver_count()
+        );
     }
 }
 
@@ -551,6 +550,7 @@ async fn run(cfg: ServerConfig, config_path: Option<PathBuf>) -> anyhow::Result<
     {
         let (check_config, check_context) =
             crate::config::update_check_plan(config_path.as_deref(), &cfg.data_dir);
+        crate::tls::install_crypto_provider();
         velesdb_core::spawn_update_heartbeat(check_config, check_context);
     }
 
