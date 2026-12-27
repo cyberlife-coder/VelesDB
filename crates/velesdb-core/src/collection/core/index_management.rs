@@ -385,10 +385,13 @@ impl Collection {
         keys: impl IntoIterator<Item = &'k JsonValue>,
     ) -> Option<Vec<u64>> {
         let indexes = self.query.secondary_indexes.read();
-        let SecondaryIndex::BTree(tree) = indexes.get(field_name)?;
-        let tree = tree.read();
-        let held = keys.into_iter().filter_map(|key| tree.get(key));
-        Some(held.flat_map(|ids| ids.to_vec()).collect())
+        let ids = indexes.get(field_name).map(|SecondaryIndex::BTree(tree)| {
+            let tree = tree.read();
+            let held = keys.into_iter().filter_map(|key| tree.get(key));
+            held.flat_map(IdSet::to_vec).collect()
+        });
+        drop(indexes);
+        ids
     }
 
     /// Builds a pre-filter bitmap from a [`Filter`](crate::filter::Filter) using secondary indexes.

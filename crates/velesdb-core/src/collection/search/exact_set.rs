@@ -66,17 +66,17 @@ impl Collection {
 
     /// [`Self::scored_by_graph`] on hydrated rows, their order kept.
     pub(super) fn score_rows_by_graph(&self, query: &[f32], rows: &mut [SearchResult]) {
-        let scored = rows
+        let hits = rows
             .iter()
             .map(|row| ScoredResult::new(row.point.id, row.score))
             .collect();
-        let scores: FxHashMap<u64, f32> = self
-            .scored_by_graph(query, scored)
+        let by_graph: FxHashMap<u64, f32> = self
+            .scored_by_graph(query, hits)
             .into_iter()
             .map(Into::into)
             .collect();
         for row in rows {
-            if let Some(&score) = scores.get(&row.point.id) {
+            if let Some(&score) = by_graph.get(&row.point.id) {
                 row.score = score;
             }
         }

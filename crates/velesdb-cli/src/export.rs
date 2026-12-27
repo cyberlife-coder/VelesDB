@@ -93,23 +93,21 @@ fn record_of(point: &Point, include_vectors: bool) -> serde_json::Value {
     helpers::point_to_export_record(point.id, vector, &point.payload)
 }
 
+/// Writes one element of a pretty JSON array, after its opening bracket or the
+/// comma that parts it from the one before.
+fn write_element<W: Write>(out: &mut W, first: bool, record: &serde_json::Value) -> Result<()> {
+    writeln!(out, "{}", if first { "[" } else { "," })?;
+    let pretty = serde_json::to_string_pretty(record)?;
+    write!(out, "  {}", pretty.replace('\n', "\n  "))?;
+    Ok(())
+}
+
 /// Streams records as a pretty JSON array, byte-identical to
 /// `serde_json::to_string_pretty` of the full `Vec<Value>`.
 fn write_json<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let mut count = 0usize;
     for_each_point(scan, |point| {
-        if count == 0 {
-            writeln!(out, "[")?;
-        } else {
-            writeln!(out, ",")?;
-        }
-        let pretty = serde_json::to_string_pretty(&record_of(point, include_vectors))?;
-        for (i, line) in pretty.lines().enumerate() {
-            if i > 0 {
-                writeln!(out)?;
-            }
-            write!(out, "  {line}")?;
-        }
+        write_element(&mut out, count == 0, &record_of(point, include_vectors))?;
         count += 1;
         Ok(())
     })?;
@@ -158,6 +156,16 @@ fn csv_cell(payload: &Point, key: &str) -> String {
     }
 }
 
+/// The CSV cells of one point, in the header's order.
+fn csv_row(point: &Point, columns: &[String], include_vectors: bool) -> Result<Vec<String>> {
+    let mut row = vec![point.id.to_string()];
+    if include_vectors {
+        row.push(serde_json::to_string(&point.vector)?);
+    }
+    row.extend(columns.iter().map(|key| csv_cell(point, key)));
+    Ok(row)
+}
+
 /// Streams records as CSV: `id`, `vector` (JSON array) when included, then one
 /// column per payload key. `data import` reads this layout back — the
 /// `vector` JSON array and remaining columns re-enter the payload.
@@ -174,12 +182,7 @@ fn write_csv<W: Write>(out: W, scan: &Scan<'_>, include_vectors: bool) -> Result
 
     let mut count = 0usize;
     for_each_point(scan, |point| {
-        let mut row: Vec<String> = vec![point.id.to_string()];
-        if include_vectors {
-            row.push(serde_json::to_string(&point.vector)?);
-        }
-        row.extend(columns.iter().map(|key| csv_cell(point, key)));
-        writer.write_record(&row)?;
+        writer.write_record(csv_row(point, &columns, include_vectors)?)?;
         count += 1;
         Ok(())
     })?;

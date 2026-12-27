@@ -64,13 +64,16 @@ impl OrderedAnchors {
     }
 }
 
+/// Whether a row, its id and payload given, is one a search may return.
+type RowJudge<'a> = dyn Fn(u64, Option<&serde_json::Value>) -> bool + 'a;
+
 /// What an anchored search admits its anchors by, beside being anchors.
 #[derive(Clone, Copy)]
 struct AnchorFilter<'a> {
     /// The metadata conditions of the WHERE.
     metadata: Option<&'a crate::filter::Filter>,
     /// The whole WHERE, when a graph predicate of it is not required.
-    judge: Option<&'a dyn Fn(u64, Option<&serde_json::Value>) -> bool>,
+    judge: Option<&'a RowJudge<'a>>,
 }
 
 impl<'a> AnchorFilter<'a> {
@@ -364,19 +367,19 @@ impl Collection {
 
     /// Exact anchored scoring: hydrates every anchor, applies `filter`,
     /// scores against `query`, and returns the polarity-sorted top-`limit`,
-    /// each row with the score `scores` names. Exhaustive by construction.
+    /// each row with the score `source` names. Exhaustive by construction.
     fn score_anchors_exact(
         &self,
         query: &[f32],
         anchor_ids: &HashSet<u64>,
         filter: AnchorFilter<'_>,
         limit: usize,
-        scores: IndexRowScores,
+        source: IndexRowScores,
     ) -> Vec<SearchResult> {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
 
-        let mut scored = Vec::new();
+        let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
             for point in self.get(chunk).into_iter().flatten() {
                 if !filter.admits(point.id, point.payload.as_ref()) {
@@ -384,26 +387,26 @@ impl Collection {
                 }
                 // The score the bitmap walk of a larger anchor set gives the
                 // row: its vector in the form the index stores it. A
-                // length-mismatched vector can't be scored against `query`;
+                // length-mismatched vector can't be rows against `query`;
                 // skip it rather than fabricate a score.
                 let index = &self.storage.index;
                 let Some(score) = index.near_score_as_stored(query, &point.vector) else {
                     continue;
                 };
-                scored.push(SearchResult::new(point, score));
+                rows.push(SearchResult::new(point, score));
             }
         }
-        if scores == IndexRowScores::Graph {
-            self.score_rows_by_graph(query, &mut scored);
+        if source == IndexRowScores::Graph {
+            self.score_rows_by_graph(query, &mut rows);
         }
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
-        scored.sort_unstable_by(|a, b| {
+        rows.sort_unstable_by(|a, b| {
             crate::distance::rank_scores(a.score, b.score, higher_is_better)
                 .then(a.point.id.cmp(&b.point.id))
         });
-        scored.truncate(limit);
-        crate::collection::search::tag_vector_component_scores(&mut scored);
-        scored
+        rows.truncate(limit);
+        crate::collection::search::tag_vector_component_scores(&mut rows);
+        rows
     }
 
     /// Anchored unranked fetch: hydrates the anchor set in deterministic
