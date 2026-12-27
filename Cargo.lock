@@ -6998,7 +6998,6 @@ dependencies = [
  "clap",
  "futures",
  "governor",
- "hyper",
  "hyper-util",
  "rcgen",
  "rustls",
