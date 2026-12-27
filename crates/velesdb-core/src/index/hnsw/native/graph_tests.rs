@@ -163,49 +163,6 @@ fn test_heuristic_selection_prefers_diverse_neighbors() {
     );
 }
 
-#[allow(clippy::cast_precision_loss)]
-#[test]
-fn test_heuristic_fills_quota_with_closest_if_needed() {
-    let engine = CpuDistance::new(DistanceMetric::Euclidean);
-    let hnsw = NativeHnsw::new(engine, 16, 100, 100);
-
-    // Insert vectors
-    for i in 0..10 {
-        hnsw.insert(&[i as f32; 32]).expect("test");
-    }
-
-    let candidates: Vec<(NodeId, f32)> = (0..10).map(|i| (i, i as f32)).collect();
-
-    let selected = hnsw.select_neighbors(&candidates, 8);
-
-    // Should fill up to max even if heuristic rejects some
-    assert_eq!(
-        selected.len(),
-        8,
-        "Should fill quota with closest candidates"
-    );
-    let candidate_ids: std::collections::HashSet<NodeId> =
-        candidates.iter().map(|(id, _)| *id).collect();
-    assert!(
-        selected.iter().all(|id| candidate_ids.contains(id)),
-        "all selected must be input candidates"
-    );
-    assert!(
-        selected.contains(&0) && selected.contains(&1),
-        "the two closest must be selected"
-    );
-    assert!(
-        !selected.contains(&9),
-        "the farthest candidate (9) must be the one dropped — proves the quota is filled by closeness, not arbitrarily"
-    );
-    let unique: std::collections::HashSet<_> = selected.iter().collect();
-    assert_eq!(
-        unique.len(),
-        selected.len(),
-        "no duplicate neighbors after backfill"
-    );
-}
-
 #[test]
 fn test_recall_with_heuristic_selection() {
     // Test that heuristic selection maintains good recall

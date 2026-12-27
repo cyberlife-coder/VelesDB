@@ -74,7 +74,7 @@ pub struct CreateCollectionRequest {
     /// HNSW `ef_construction` parameter. Auto-tuned if omitted.
     #[serde(default)]
     pub hnsw_ef_construction: Option<usize>,
-    /// HNSW alpha for VAMANA neighbor diversification. Default: 1.2.
+    /// How many links a node of the graph keeps: 1.0, the default, or more.
     #[serde(default)]
     pub hnsw_alpha: Option<f32>,
     /// HNSW initial max elements capacity. Auto-tuned if omitted.

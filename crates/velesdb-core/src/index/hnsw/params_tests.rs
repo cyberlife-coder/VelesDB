@@ -326,12 +326,12 @@ fn test_hnsw_params_for_dataset_size_500k_768d() {
 }
 
 // =============================================================================
-// Alpha (VAMANA diversification) parameter tests
+// Alpha parameter tests
 // =============================================================================
 
 #[test]
 fn test_hnsw_params_alpha_default_all_constructors() {
-    // Every constructor must produce alpha = 1.2 by default
+    // Every constructor must produce the default alpha, 1.0
     let constructors: Vec<(&str, HnswParams)> = vec![
         ("default", HnswParams::default()),
         ("auto(128)", HnswParams::auto(128)),
@@ -359,8 +359,8 @@ fn test_hnsw_params_alpha_default_all_constructors() {
     ];
     for (name, params) in &constructors {
         assert!(
-            (params.alpha - 1.2).abs() < f32::EPSILON,
-            "{name}() alpha should be 1.2, got {}",
+            (params.alpha - 1.0).abs() < f32::EPSILON,
+            "{name}() alpha should be 1.0, got {}",
             params.alpha
         );
     }
@@ -425,12 +425,12 @@ fn test_hnsw_params_implements_eq() {
 #[test]
 fn test_hnsw_params_alpha_backward_compat_missing_field() {
     // Persisted configs from before alpha was added won't have the field.
-    // Deserialization must default to 1.2.
+    // Deserialization must default to 1.0.
     let json = r#"{"max_connections":32,"ef_construction":400,"max_elements":100000}"#;
     let params: HnswParams = serde_json::from_str(json).expect("test: backward compat deserialize");
     assert!(
-        (params.alpha - 1.2).abs() < f32::EPSILON,
-        "missing alpha field should default to 1.2, got {}",
+        (params.alpha - 1.0).abs() < f32::EPSILON,
+        "missing alpha field should default to 1.0, got {}",
         params.alpha
     );
 }

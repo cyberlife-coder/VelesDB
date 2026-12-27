@@ -34,7 +34,7 @@ pub struct HnswOptions {
     /// Initial capacity (grows automatically if exceeded).
     #[pyo3(get, set)]
     pub max_elements: Option<usize>,
-    /// VAMANA alpha for neighbor diversification (default: 1.2).
+    /// How many links a node keeps: 1.0, the default, or more.
     #[pyo3(get, set)]
     pub alpha: Option<f32>,
     /// PQ rescore oversampling factor. Applied only to collections

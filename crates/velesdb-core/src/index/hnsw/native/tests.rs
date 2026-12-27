@@ -178,8 +178,7 @@ fn test_native_hnsw_with_alpha_diversification() {
 }
 
 #[test]
-fn test_native_hnsw_alpha_default_is_vamana() {
-    // Default alpha should be DEFAULT_ALPHA (1.2, VAMANA recommendation)
+fn test_native_hnsw_alpha_default() {
     let engine = CachedSimdDistance::new(DistanceMetric::Euclidean, 32);
     let hnsw = NativeHnsw::new(engine, 16, 100, 100);
 

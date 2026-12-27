@@ -7,7 +7,7 @@
 //!
 //! - `insert`: Vector insertion and layer growth
 //! - `search`: k-NN search, multi-entry search, and layer-level search
-//! - `neighbors`: Neighbor selection (VAMANA diversification) and bidirectional connections
+//! - `neighbors`: The links a node takes and those it keeps when another links back
 //! - `layers`: The layers and their lock, whose accessors record its rank
 //! - `anchors`: Reachability anchors, one protected base-layer in-edge per node (#2259)
 
@@ -52,15 +52,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// writes, rare, take the promotion lock (#2259).
 pub const NO_ENTRY_POINT: usize = usize::MAX;
 
-/// Default VAMANA alpha for neighbor diversification.
-///
-/// Alpha > 1.0 biases `select_neighbors` toward graph navigability:
-/// a candidate is accepted when `alpha * candidate_dist <= dist_to_selected`,
-/// so higher alpha keeps neighbors that are farther from each other, producing
-/// a more connected graph with better recall for all search modes.
-///
-/// 1.2 is the value recommended by the VAMANA paper (Subramanya et al., 2019).
-pub const DEFAULT_ALPHA: f32 = 1.2;
+/// The default `alpha` of the rule that chooses a node's links (see the
+/// `neighbors` module): HNSW's own rule.
+pub const DEFAULT_ALPHA: f32 = 1.0;
 
 /// Native HNSW index implementation.
 ///
@@ -110,11 +104,8 @@ pub struct NativeHnsw<D: DistanceEngine> {
     pub(in crate::index::hnsw::native) ef_construction: usize,
     /// Level multiplier for layer selection (1/ln(M))
     pub(in crate::index::hnsw::native) level_mult: f64,
-    /// VAMANA alpha parameter for neighbor diversification (default: 1.2).
-    ///
-    /// Alpha > 1.0 biases neighbor selection toward diversity over proximity,
-    /// producing a more navigable graph with better recall across all search
-    /// modes. The value 1.2 follows the VAMANA paper recommendation.
+    /// The `alpha` of the rule that chooses a node's links ([`DEFAULT_ALPHA`]
+    /// unless given).
     pub(in crate::index::hnsw::native) alpha: f32,
     /// Maximum consecutive candidates without improving the result set before
     /// early termination, counted only once the set holds `ef` nodes
@@ -196,7 +187,7 @@ fn initial_arena_capacity(max_elements: usize) -> usize {
 }
 
 impl<D: DistanceEngine> NativeHnsw<D> {
-    /// Creates a new native HNSW index with VAMANA diversification (`alpha = 1.2`).
+    /// Creates a new native HNSW index with [`DEFAULT_ALPHA`].
     ///
     /// Vector storage is initialized lazily on the first `insert()` call,
     /// using the dimension of the first inserted vector.
@@ -221,7 +212,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Creates a new native HNSW index with a known vector dimension.
     ///
     /// Pre-allocates contiguous vector storage for cache-friendly access.
-    /// Uses `DEFAULT_ALPHA` (1.2) for VAMANA diversification.
+    /// Uses [`DEFAULT_ALPHA`].
     ///
     /// # Errors
     ///
@@ -246,8 +237,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Creates a new native HNSW index with a known dimension and custom alpha.
     ///
     /// Pre-allocates contiguous vector storage for cache-friendly access.
-    /// `alpha` controls VAMANA neighbor diversification: 1.0 = no diversification,
-    /// 1.2 = recommended default, >1.2 = more diversity.
+    /// The larger `alpha`, from 1.0 up, the more links a node keeps.
     ///
     /// # Errors
     ///
@@ -395,7 +385,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         ContiguousVectors::new(dimension, capacity)
     }
 
-    /// Creates a new native HNSW index with VAMANA-style diversification.
+    /// Creates a new native HNSW index with a custom alpha.
     #[must_use]
     pub fn with_alpha(
         distance: D,

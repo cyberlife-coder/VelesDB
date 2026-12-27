@@ -319,5 +319,9 @@ pub(crate) mod scan_window;
 mod global_pool_tests;
 
 #[cfg(test)]
+#[path = "far_groups_tests.rs"]
+mod far_groups_tests;
+
+#[cfg(test)]
 #[path = "csr_refresh_tests.rs"]
 mod csr_refresh_tests;

@@ -119,7 +119,7 @@ replaced.
 | collection_type | string | No | `vector` (default), `metadata_only`, or `graph` (see [CollectionType](#collectiontype-descriptor)) |
 | hnsw_m | integer | No | Tuned HNSW: bi-directional links per node |
 | hnsw_ef_construction | integer | No | Tuned HNSW: candidate list size during build |
-| hnsw_alpha | float | No | VAMANA neighbor-diversification factor (≥ 1.0) |
+| hnsw_alpha | float | No | How many links a node of the graph keeps: 1.0 (the default) or more |
 | hnsw_max_elements | integer | No | Initial HNSW capacity (pre-size for bulk import) |
 | pq_rescore_oversampling | integer | No | Rescore oversampling factor of a quantized storage mode |
 | deferred_indexing | object | No | `enabled` (boolean), `merge_threshold` and `max_buffer_age_ms` (integers), each optional |

@@ -135,7 +135,7 @@ parameters. Omit them to let VelesDB derive values from the vector dimension:
 |-------|---------|----------------------|
 | `hnsw_m` | Max neighbor connections per node | 24 (≤256 dim) / 32 (>256 dim) |
 | `hnsw_ef_construction` | Build-time search breadth | 300 (≤256 dim) / 400 (>256 dim) |
-| `hnsw_alpha` | VAMANA neighbor-diversification factor | 1.2 |
+| `hnsw_alpha` | How many links a node of the graph keeps, from 1.0 up | 1.0 |
 | `hnsw_max_elements` | Initial capacity hint (pre-sizing for bulk import) | 100000 |
 
 ```bash

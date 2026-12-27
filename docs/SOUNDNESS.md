@@ -44,7 +44,7 @@ VelesDB uses `unsafe` code in the following categories:
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
-| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
+| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **FFI** | WASM byte reinterpretation; a napi trait method that is `unsafe` by signature | `velesdb-wasm/src/serialization.rs`, `velesdb-node/src/tasks.rs` |
@@ -793,16 +793,15 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 
 ## HNSW Graph Unsafe Operations
 
-### Unchecked Vector Access: `neighbors.rs`, `search.rs`, `search_state.rs`
+### Unchecked Vector Access: `search.rs`, `search_state.rs`
 
 **Modules**:
-- `crates/velesdb-core/src/index/hnsw/native/graph/neighbors.rs`
 - `crates/velesdb-core/src/index/hnsw/native/graph/search.rs`
 - `crates/velesdb-core/src/index/hnsw/native/graph/search_state.rs`
 
 **Operation**: `vectors.get_unchecked(node_id)` on `ContiguousVectors`
 
-These three files form the HNSW search and neighbor selection hot path. They
+These two files form the HNSW search hot path. They
 use `get_unchecked` to eliminate bounds checks on vector access during graph
 traversal, where the node IDs are guaranteed valid by construction.
 
@@ -821,13 +820,6 @@ traversal, where the node IDs are guaranteed valid by construction.
    A file violating any of these is rejected with `InvalidData` at load, so no
    out-of-range ID ever reaches `get_unchecked` on the search hot path (the
    release-mode OOB read class is closed at the source).
-
-**Usage in `neighbors.rs`** (neighbor selection with VAMANA diversification):
-```rust
-// SAFETY: candidate_id is a valid node_id from search results,
-// which only contains IDs of successfully inserted nodes.
-let candidate_vec = unsafe { vectors.get_unchecked(candidate_id) };
-```
 
 **Usage in `search.rs`** (greedy descent + layer search):
 ```rust
