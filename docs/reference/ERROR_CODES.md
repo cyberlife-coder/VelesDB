@@ -161,7 +161,7 @@ version incompatibility, or internal bugs:
 
 - **Variant**: `Io(std::io::Error)`
 - **Message**: `IO error: {details}`
-- **Cause**: An underlying I/O operation failed. Wraps `std::io::Error` via `#[from]`.
+- **Cause**: An underlying I/O operation failed. Wraps `std::io::Error` via `#[from]`. An `UPDATE`, or a `DELETE` whose `WHERE` names no id, that has to read a row whose stored payload cannot be read is refused with it, and changes no row (to a caller whose reads a scope's filter narrows, such a row is not there instead, and the statement goes on without it); so is a write that replaces a payload the system fails to read.
 - **Resolution**: Check file system permissions, disk space, and whether the data directory is accessible. Review the inner `std::io::Error` for specifics (e.g., `NotFound`, `PermissionDenied`).
 - **Recoverable**: Yes (depends on the underlying I/O error)
 

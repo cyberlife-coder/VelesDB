@@ -5,8 +5,10 @@
 //! limit.  DDL operations (CREATE/DROP/ALTER/ANALYZE/TRUNCATE) remain in
 //! `ddl_executor.rs`.
 
+use crate::collection::UnreadRow;
 use crate::{Error, Result, SearchResult};
 
+use super::read_authorization::GateDecisions;
 use super::Database;
 
 impl Database {
@@ -40,11 +42,15 @@ impl Database {
     ///
     /// Returns an error if the collection is not found or not writable, a
     /// named id is not a point id, or the WHERE holds a vector or graph
-    /// predicate (DML filters on metadata).
+    /// predicate (DML filters on metadata); the storage error of a payload
+    /// the WHERE is decided on and that cannot be read, with nothing removed.
+    /// Under a row scope its row is not there instead
+    /// ([`Self::unread_written_row`]).
     pub(super) fn execute_delete(
         &self,
         stmt: &crate::velesql::DeleteStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
         self.check_dml_mutation("DELETE", &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
@@ -54,7 +60,8 @@ impl Database {
         // before any row is read.
         debug_assert!(crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause)).is_ok());
         let where_clause = crate::velesql::bind_condition(&stmt.where_clause, params)?;
-        let ids = Self::delete_target_ids(&collection, &where_clause)?;
+        let unread = self.unread_written_row(&stmt.table, decisions)?;
+        let ids = Self::delete_target_ids(&collection, &where_clause, unread)?;
         collection.delete(&ids)?;
         Ok(Vec::new())
     }
@@ -62,17 +69,19 @@ impl Database {
     /// The ids a DELETE with the bound `where_clause` removes: those
     /// `id = N` / `id IN (...)` name, whatever they carry (a graph node
     /// without a vector included); for any other WHERE, the rows it selects,
-    /// as UPDATE selects them (`Collection::rows_where`).
+    /// as UPDATE selects them (`Collection::rows_to_write`). Under a scope the
+    /// gate joined it to the WHERE, which then names no id outright.
     fn delete_target_ids(
         collection: &crate::collection::Collection,
         where_clause: &crate::velesql::Condition,
+        unread: UnreadRow,
     ) -> Result<Vec<u64>> {
         if let Some(named) = point_ids_named(where_clause) {
             return named;
         }
         let filter = Self::build_dml_filter("DELETE", where_clause)?;
         Ok(collection
-            .rows_where(Some(&filter))
+            .rows_to_write(Some(&filter), unread)?
             .iter()
             .map(|point| point.id)
             .collect())

@@ -4162,6 +4162,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read: `get`, which returns no error, still returns such a row without a
   payload.
 
+- **An `UPDATE` or a `DELETE` does not take a payload it cannot read for an
+  absent one** (core, REST server, CLI, Python, Node, mobile, Tauri,
+  2026-12-26). Before, as in 8.2.0: an `UPDATE` over a row whose stored
+  payload could not be read — its bytes damaged, or one read the system
+  failed — applied its `SET` list to nothing, wrote the row back without its
+  other fields and answered success: `{"tag": "old", "keep": 7}` became
+  `{"x": 1}`. A `DELETE` whose `WHERE` names no id decided it on such a row
+  as on one without a payload, so `WHERE tag IS NULL` removed a row that has
+  a `tag`. After: the statement fails with the error of the read
+  (`VELES-011`, HTTP 500 on REST) before any of its rows is written, those
+  that could be read included. A statement that names its ids reads those
+  only. A row whose bytes are damaged now refuses every `UPDATE`, and every
+  `DELETE` that names no id, that has to read it, whether its `WHERE` would
+  have kept the row or not: the log names the row, and `DELETE … WHERE id =
+  …` or an `UPSERT` of it is the way out. `SELECT`, `get` and the other
+  plain reads answer as before. For a caller an observer narrows with a
+  scope's filter, such a row cannot be shown to be theirs, so it is not
+  there: their `UPDATE` or `DELETE`, by id or not, goes on without it, does
+  not count it and answers as for an id that does not exist, and only the
+  log says so. A limit is left, as in 8.2.0: damage that is there when the
+  collection is opened can go unseen. An open skips a payload whose checksum
+  is wrong and logs a warning; the row then reads with the payload it had
+  before that one, or with none, and an `UPDATE` or a `DELETE` takes that for
+  what the row holds.
+
 - **A closed database can be opened again at once** (core, REST server, CLI,
   Python, Node, mobile, Tauri, memory, 2026-12-27). Before, as in 8.2.0: the
   lock of the data directory was left to the closing of its file. A program

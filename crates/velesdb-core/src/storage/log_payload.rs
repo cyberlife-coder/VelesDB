@@ -602,6 +602,8 @@ impl PayloadStorage for LogPayloadStorage {
     }
 
     fn retrieve(&self, id: u64) -> io::Result<Option<serde_json::Value>> {
+        #[cfg(test)]
+        super::presence::fault::refused(Path::new("a payload"))?;
         let index = self.index.read();
         let Some(&offset) = index.get(&id) else {
             return Ok(None);

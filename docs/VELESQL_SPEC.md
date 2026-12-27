@@ -3527,6 +3527,35 @@ with `VELES-010`, checked before any `$name` is bound — so such a `WHERE` is
 `VELES-010` even when its parameter is unbound, and an unbound parameter of a
 metadata `WHERE` is `VELES-038`.
 
+In core, a row whose payload is stored and cannot be read — the system fails
+the read, or its bytes are damaged — is not a row without a payload. An
+`UPDATE`, or a `DELETE` whose `WHERE` does not name ids, that has to read it
+fails with the error of the read (`VELES-011`). Every row is read before one is
+written, so a statement over several rows of which one cannot be read changes
+none of them. The rows it has to read are those `WHERE id = …` names, those a secondary index
+narrows the `WHERE` to, or else every row of the collection; a warning in the log
+names the one that failed. A row whose bytes are damaged can still be removed by
+`DELETE … WHERE id = …` or stated again by an `UPSERT`, which decide nothing on
+its payload. A `SELECT` still answers such a row, without its payload.
+
+Where a scope's filter narrows what the caller reads, no `UPDATE` or `DELETE` of
+theirs takes such a row, not even under a scope that is decided on the id alone:
+whether its `WHERE` names the row's id or not, the statement leaves the row as
+it is, does not count it, and answers as for an id no row has. Only the log says
+that a row was left out. A `SELECT` decides the scope on the row without its
+payload: `tenant IS NULL` and `id < 4` can hold for it, `tenant = 'a'` and
+`NOT (tenant = 'a')` cannot.
+
+Two things a statement cannot promise. Damage that is there when a collection is
+opened can go unseen: the open skips a payload whose checksum is wrong, with a
+warning in the log, and the row reads with the payload it had before that one,
+or with none; a statement takes that for what the row holds. And the rows of an
+`UPDATE` are written together: once it has returned, all of them are, and one
+that returns an error leaves the rows as they were, but a process that stops, or
+a power cut, before it returns can leave a part of them written
+(`docs/CONCURRENCY_MODEL.md`, "What a row write is after a crash", which also
+says when a refused write is not yet taken back on disk).
+
 Each row is written back by what it stores. The `vector` column is required in
 a vector collection (`VELES-010` without it) and refused in a metadata
 collection or a graph without embeddings (`VELES-014`, as the collection API
@@ -3556,7 +3585,8 @@ have found:
 - An `UPDATE` or a `DELETE` selects rows, with a `WHERE` or without one: a
   `SELECT` of the target. A denial refuses the statement with the observer's
   error, as it refuses the `SELECT`. A scope joins the `WHERE`: a row outside
-  it is neither written nor counted, as if it were not there.
+  it is neither written nor counted, as if it were not there. Nor is a row
+  whose stored payload cannot be read ("Which rows DML reads and writes").
 - A `DELETE EDGE` selects an edge: the read `SELECT EDGES` makes. A denial
   refuses it, and so does a scope with a filter (`VELES-009`), which edges
   have no row to apply to.
