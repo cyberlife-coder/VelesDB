@@ -78,13 +78,10 @@ impl ChangeLog {
         if self.forgotten > since {
             return None;
         }
-        Some(
-            self.entries
-                .iter()
-                .filter(|&&(revision, _)| revision > since)
-                .map(|&(_, id)| id)
-                .collect(),
-        )
+        let first = self
+            .entries
+            .partition_point(|&(revision, _)| revision <= since);
+        Some(self.entries.range(first..).map(|&(_, id)| id).collect())
     }
 }
 

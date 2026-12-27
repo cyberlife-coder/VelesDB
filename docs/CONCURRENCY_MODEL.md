@@ -915,7 +915,9 @@ indexer's buffer, all at position 11) are taken on the search path as well
 as the write path: every vector search merges the points they hold but the
 index does not yet reach with the index's results
 (`collection/search/pending.rs`), so a point is found from the moment its
-write returns. A search takes each lock only to copy the ids out, with no
+write returns. The ids `upsert_bulk` is placing in the graph's arena are read
+with them (`AsyncIndexBuilder::placing`): a placement moves an id to a node no
+walk reaches before the id is queued. A search takes each lock only to copy the ids out, with no
 other lock held. It then scores each id on what vector storage holds for it
 now — read under the `vector_storage` (2) read guard 256 ids at a time, the
 guard released between chunks and before the merge, no position-11 lock
@@ -945,16 +947,48 @@ only after indexing it — insert, then remove:
   drops only the ids it settled, or links its placed ids and drops them
   once linked (only a flush removes from its queues, and one flush runs at
   a time);
-- the deferred indexer copies its entries, has the merge below index their
-  ids, then retires only the copied entries of the ids it settled, so an
-  entry written again meanwhile, or whose insert failed, stays for the next
-  merge.
+- the deferred indexer copies its entries — an id and the number of its
+  write, no vector — has the merge below index their ids, then retires only
+  the copied entries of the ids it settled, so an id written again meanwhile,
+  or whose insert failed, stays for the next merge.
 
 Every point the walk can miss is therefore in the copy: if a source's drop
 came before the copy, the insert came before the walk, and the walk can
 reach the point; otherwise the copy holds it. Copied after the walk
 instead, a source could have lost a point the walk had already missed. A
 point found both ways is returned once, scored from storage.
+
+**Rows written during a search.** The index and the stores are read one after
+the other, so a row can be written in between, and a write stores a row before
+it indexes it. Three things tell a search which rows that concerns, read
+before the pending ids (`Collection::writes_seen`,
+`collection/search/rewritten.rs`):
+
+- the revision of the vector store's `ChangeLog`, recorded under its write
+  guard;
+- the revision of the index's own `ChangeLog` of the ids moved from one node
+  to another (`ShardedMappings::moved`), a mutex taken under the id's shard
+  lock and held across the move, so a search sees a move done or finds it in
+  the log after;
+- the ids of the writes running between their stores and their index
+  (`StoringRows`, `collection/core/storing.rs`), a mutex.
+
+Both mutexes are leaves: a search takes them one at a time, and no collection
+lock is taken under them. Under the storage guards the search takes its rows
+from, a row the index found that was stored since, or that a write was still
+storing, is scored on what storage holds, and an id moved since is added,
+scored the same way. A log keeps a bounded number of changes: a search during
+which more were made asks the index again, twice at most, then scores every
+row it found on storage. An exact scan scores before it judges its rows; it
+starts again when a row it kept was stored in between, twice at most, then
+keeps those rows, ranked on what storage holds.
+
+**Two writes of one row** store it one after the other under its node lock
+(1c), released before they index it: they can reach the index in the other
+order, and so can a write and a delete. Each write ends by looking at what was
+stored or deleted since its own store and hands those of its rows to
+`Collection::index_current` (`Collection::settle_index`), so the index ends
+with what storage holds whichever write reaches it last.
 
 **The merge into the index** (`Collection::index_current`) reads the ids'
 vectors from storage and inserts them 256 at a time, holding the
@@ -981,7 +1015,7 @@ merge inserts under the read guard, and no path takes `vector_storage`
 while holding an index lock. An id the graph already holds as storage
 does (compared in the form the graph keeps it, `stores_unit_norm`) is not
 inserted again. The merge settles an id it inserted, found held already,
-found deleted, or found holding a vector of the wrong dimension (logged and
+found deleted and took out of the index, or found holding a vector of the wrong dimension (logged and
 left out of the index: no merge could insert it). One it could not read or
 insert stays queued, for the next merge. A chunk the graph refuses (its
 insert is all-or-nothing) is retried one id at a time, each read and

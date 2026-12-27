@@ -12,6 +12,7 @@
 use super::{Nearest, Reach};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::search::ranked::{Admission, Ranked};
+use crate::collection::search::rewritten::RESTARTS;
 use crate::collection::types::Collection;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
 use crate::velesql::FilterStrategy;
@@ -61,9 +62,31 @@ impl Collection {
         };
         #[cfg(test)]
         super::EXACT_SCORED.with(|count| count.set(count.get() + candidates.len()));
-        let mut scored = self.score_current(want.query, &candidates);
+        let mut restarts = 0;
+        loop {
+            let last = restarts >= RESTARTS;
+            if let Some(page) = self.rank_exactly(want, &candidates, accept, last, &finish) {
+                return page;
+            }
+            restarts += 1;
+        }
+    }
+
+    /// The `k` nearest of `ids`, scored then walked; `None` when a row kept
+    /// was written in between, so another row may belong in its place. The
+    /// `last` time, such a row stays, ranked on the vector storage holds.
+    fn rank_exactly<T>(
+        &self,
+        want: &Nearest<'_>,
+        ids: &[u64],
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+        last: bool,
+        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
+    ) -> Option<T> {
+        let snapshot = self.snapshot_pending();
+        let mut scored = self.score_current(want.query, ids);
         if want.graph_scores {
-            scored = self.scored_by_graph(want.query, scored);
+            scored = self.scored_by_graph(want.query, scored, &snapshot);
         }
         let scored = scored.into_iter().map(Into::into).collect();
         let ranked = Ranked::by_metric(scored, want.metric.higher_is_better());
@@ -72,9 +95,26 @@ impl Collection {
             within: |_| true,
             accept,
         };
-        self.walk_admitted(ranked, want.k, &admission, |kept, vectors, payloads, _| {
-            finish(kept, vectors, payloads)
-        })
+        self.walk_admitted(
+            ranked,
+            want.k,
+            &admission,
+            |mut kept, vectors, payloads, _| {
+                let written = snapshot.seen().stored_since(vectors);
+                if kept.iter().any(|&(id, _)| written(id)) {
+                    if !last {
+                        return None;
+                    }
+                    for (id, score) in kept.iter_mut().filter(|&&mut (id, _)| written(id)) {
+                        let now = self.stored_score(want.query, *id, vectors);
+                        *score = now.unwrap_or(*score);
+                    }
+                    let better = want.metric.higher_is_better();
+                    kept.sort_by(|a, b| crate::distance::rank_scores(a.1, b.1, better));
+                }
+                Some(finish(kept, vectors, payloads))
+            },
+        )
     }
 
     /// The ids of `ids` that store a vector, hold a live payload and that

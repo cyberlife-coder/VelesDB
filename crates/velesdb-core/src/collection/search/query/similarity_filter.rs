@@ -3,6 +3,7 @@
 //! Extracted from query/mod.rs for complexity reduction (EPIC-044).
 
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
+use crate::collection::search::pending::PendingSnapshot;
 use crate::collection::types::Collection;
 use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
@@ -384,6 +385,7 @@ impl Collection {
         let metric = config.metric;
         let higher_is_better = metric.higher_is_better();
 
+        let snapshot = self.snapshot_pending();
         let scan = self.scan_rows_tracked(RowScope::Embedded, metadata_filter, scan_cap, None);
         if scan.results.len() >= scan_cap && scan.unscanned_ids > 0 {
             // Observability (WO-D2): the #901 pathological-query guard
@@ -403,7 +405,7 @@ impl Collection {
         }
 
         let mut topk = super::bounded_top_k::BoundedTopK::new(limit, higher_is_better);
-        for r in self.scored_rows(scan.results, query, scores) {
+        for r in self.scored_rows(scan.results, query, scores, &snapshot) {
             topk.offer(r);
         }
 
@@ -430,6 +432,7 @@ impl Collection {
         rows: Vec<SearchResult>,
         query: &[f32],
         scores: IndexRowScores,
+        snapshot: &PendingSnapshot,
     ) -> Vec<SearchResult> {
         let index = &self.storage.index;
         let mut rows: Vec<SearchResult> = rows
@@ -440,7 +443,7 @@ impl Collection {
             })
             .collect();
         if scores == IndexRowScores::Graph {
-            self.score_rows_by_graph(query, &mut rows);
+            self.score_rows_by_graph(query, &mut rows, snapshot);
         }
         rows
     }

@@ -109,6 +109,9 @@ mod sparse_lifecycle;
 #[cfg(all(test, feature = "persistence"))]
 mod sparse_open_tests;
 mod statistics;
+mod storing;
+#[cfg(all(test, feature = "persistence"))]
+mod storing_tests;
 #[cfg(feature = "persistence")]
 mod streaming_ops;
 #[cfg(all(test, feature = "persistence"))]
@@ -137,6 +140,7 @@ pub(crate) use config_file::ConfigFile;
 pub use index_management::IndexInfo;
 pub use scroll::ScrollBatch;
 pub(crate) use size::NodeLocks;
+pub(crate) use storing::{Storing, StoringRows};
 
 // All implementations are in submodules, no re-exports needed here
 // as they extend the Collection type defined in types.rs

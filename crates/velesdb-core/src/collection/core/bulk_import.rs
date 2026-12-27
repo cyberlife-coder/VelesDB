@@ -77,7 +77,9 @@ impl Collection {
         let vector_refs = raw_vector_refs(vectors, ids, dimension);
         let payload_entries = raw_payload_entries(ids, payloads);
         // The raw buffer carries no sparse vectors.
-        self.store_vectors_and_payloads(
+        // Named until the index holds them, or a queue every search reads.
+        let storing = self.storage.storing.begin(ids.iter().copied());
+        let (_, stored_at) = self.store_vectors_and_payloads(
             &vector_refs,
             &payload_entries,
             &BTreeMap::new(),
@@ -85,6 +87,7 @@ impl Collection {
         )?;
 
         let inserted = self.bulk_index_or_defer(&vector_refs);
+        self.settle_index(storing, stored_at);
         self.invalidate_caches_and_bump_generation();
         Ok((Report::Upserted(inserted), inserted))
     }

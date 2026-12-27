@@ -124,7 +124,9 @@ impl Collection {
         let sparse_batch = Self::collect_sparse_batch(points.iter().chain(beside))?;
         let entries = Self::payload_entries(points);
         let nodes = NodeRows::of(beside);
-        let created =
+        // Named until the index holds them, or a queue every search reads.
+        let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
+        let (created, stored_at) =
             self.store_vectors_and_payloads(&vector_refs, &entries, &sparse_batch, &nodes)?;
 
         // The V2 fast path writes vectors directly into the graph store and
@@ -144,6 +146,7 @@ impl Collection {
         } else {
             self.bulk_index_or_defer(&vector_refs)
         };
+        self.settle_index(storing, stored_at);
         self.note_written_rows(points, entries.len() == points.len());
         if !beside.is_empty() {
             self.note_written_rows(beside, nodes.carry_payloads());
@@ -216,11 +219,16 @@ impl Collection {
         vector_refs: &[(u64, &[f32])],
         points: &[Point],
     ) -> (Result<()>, bool) {
+        // A placement moves an id to a node no walk reaches: the builder names
+        // the ids from before it until they are queued.
+        let _placing = aib.placing(vector_refs.iter().map(|&(id, _)| id));
         let place = || DirectVectorWriter::new(&self.storage.index).write_batch_direct(vector_refs);
         #[cfg(test)]
         let placed = super::write_hooks::placement(place);
         #[cfg(not(test))]
         let placed = place();
+        #[cfg(test)]
+        super::write_hooks::after_placement();
         let needs_flush = match &placed {
             Ok(Some(_)) => aib.enqueue_placed(vector_refs.iter().map(|&(id, _)| id)),
             Ok(None) | Err(_) => aib.enqueue(points.iter().map(|p| p.id)),
@@ -232,7 +240,8 @@ impl Collection {
     /// durability barrier for the whole batch, then brings every index
     /// derived from the payloads in line with them; returns the ids of the
     /// rows without a vector it created, `nodes` being those written with
-    /// the batch. Shared by `upsert_bulk` and `upsert_bulk_from_raw`.
+    /// the batch, and the vector store's revision once it stored the vectors
+    /// ([`Self::settle_index`]). Shared by `upsert_bulk` and `upsert_bulk_from_raw`.
     ///
     /// The batch is stored whole or not at all, by the rule of every row
     /// write ([`Self::write_rows_whole`]), under the node locks of its ids:
@@ -257,14 +266,14 @@ impl Collection {
         entries: &[(u64, &serde_json::Value)],
         sparse_batch: &SparseBatch,
         nodes: &NodeRows<'_>,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<(Vec<u64>, u64)> {
         let ids: Vec<u64> = vector_refs
             .iter()
             .map(|&(id, _)| id)
             .chain(nodes.ids())
             .collect();
         let writes = stored_writes(entries);
-        let (old_payloads, written) =
+        let (old_payloads, written, stored_at) =
             self.write_rows_whole(&ids, !sparse_batch.is_empty(), |stores| {
                 let old_payloads = self.store_payload_entries(stores, entries)?;
                 let written = nodes.store(self, stores)?;
@@ -276,12 +285,12 @@ impl Collection {
                     stores.change_text_index(adds, removes);
                 });
                 self.change_node_text(stores, &written);
-                Ok((old_payloads, written))
+                Ok((old_payloads, written, stores.vectors_stored_at()))
             })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
         self.apply_payload_histograms(&writes, &old_payloads);
-        Ok(self.finish_node_payloads(&written))
+        Ok((self.finish_node_payloads(&written), stored_at))
     }
 
     /// The `(id, payload)` of every point that carries a payload, in order.

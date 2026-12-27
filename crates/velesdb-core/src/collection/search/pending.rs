@@ -45,6 +45,7 @@ use std::sync::Arc;
 use roaring::RoaringBitmap;
 use rustc_hash::FxHashSet;
 
+use super::rewritten::WritesSeen;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
@@ -124,19 +125,31 @@ impl<'a> PendingRestriction<'a> {
 /// The unindexed ids — the async builder's and the deferred indexer's, each
 /// once, sorted — read before an index search.
 #[derive(Clone, Debug)]
-pub(crate) struct PendingSnapshot(Arc<[u64]>);
+pub(crate) struct PendingSnapshot {
+    ids: Arc<[u64]>,
+    /// Where the search starts among the writes (`rewritten.rs`).
+    seen: WritesSeen,
+}
 
 impl PendingSnapshot {
-    /// A snapshot naming `ids`, in any order.
-    pub(crate) fn new(mut ids: Vec<u64>) -> Self {
+    /// A snapshot naming `ids`, in any order, read after `seen`.
+    pub(crate) fn new(mut ids: Vec<u64>, seen: WritesSeen) -> Self {
         ids.sort_unstable();
         ids.dedup();
-        Self(ids.into())
+        Self {
+            ids: ids.into(),
+            seen,
+        }
     }
 
     /// Whether `id` is unindexed.
     pub(super) fn holds(&self, id: u64) -> bool {
-        self.0.binary_search(&id).is_ok()
+        self.ids.binary_search(&id).is_ok()
+    }
+
+    /// Where the search starts among the writes.
+    pub(super) fn seen(&self) -> &WritesSeen {
+        &self.seen
     }
 }
 
@@ -152,29 +165,38 @@ pub(crate) struct IndexAnswer {
 pub(crate) struct Merged {
     pub(crate) rows: Vec<ScoredResult>,
     counting: Counting,
+    /// Where the search started among the writes, `None` when it asked no
+    /// index.
+    pub(super) seen: Option<WritesSeen>,
+    /// The rows scored again because they were written meanwhile
+    /// ([`Collection::bring_current`]).
+    pub(super) rewritten: FxHashSet<u64>,
 }
 
 /// Which rows of a [`Merged`] answer no unseen indexed row can precede, as far
 /// as the walk can tell.
 #[derive(Debug)]
 enum Counting {
-    /// Every row: nothing was unindexed, or the index gave all it can.
+    /// Every row: the index gave all it can.
     Every,
     /// The rows that rank no later than this score, the last the index gave:
     /// it gave as many as asked, and the ones it did not give rank after.
     UpTo(f32),
     /// The rows of the index alone: it gave fewer than asked and holds
     /// others, so its walk was cut short and says nothing of where the others
-    /// rank.
+    /// rank. One written since the walk is not such a row.
     Indexed(PendingSnapshot),
 }
 
 impl Merged {
-    /// The rows of an index that had nothing to merge.
-    pub(crate) const fn indexed(rows: Vec<ScoredResult>) -> Self {
+    /// `rows`, all of which count, with nothing written since they were read.
+    #[cfg(test)]
+    pub(crate) fn indexed(rows: Vec<ScoredResult>) -> Self {
         Self {
             rows,
             counting: Counting::Every,
+            seen: None,
+            rewritten: FxHashSet::default(),
         }
     }
 
@@ -185,7 +207,9 @@ impl Merged {
             Counting::UpTo(last) => {
                 crate::distance::rank_scores(row.score, *last, higher_is_better).is_le()
             }
-            Counting::Indexed(pending) => !pending.holds(row.id),
+            Counting::Indexed(pending) => {
+                !pending.holds(row.id) && !self.rewritten.contains(&row.id)
+            }
         }
     }
 }
@@ -216,8 +240,12 @@ impl Counting {
 
 impl Collection {
     /// Reads every unindexed id. Take it **before** the index search whose
-    /// results it is merged with (see the module doc).
+    /// results it is merged with (see the module doc). Where the search
+    /// starts among the writes is noted first: a row a write stored or moved
+    /// before is then in the index, in a queue read after, or named by the
+    /// write still running.
     pub(crate) fn snapshot_pending(&self) -> PendingSnapshot {
+        let seen = self.writes_seen();
         let mut ids = self
             .streaming
             .async_index_builder
@@ -228,7 +256,7 @@ impl Collection {
         if let Some(deferred) = self.streaming.deferred_indexer.load().as_ref() {
             ids.extend(deferred.ids());
         }
-        PendingSnapshot::new(ids)
+        PendingSnapshot::new(ids, seen)
     }
 
     /// Runs `index_search` (given how many results to return) between a
@@ -281,7 +309,7 @@ impl Collection {
         mut rows: Vec<ScoredResult>,
         index_search: impl Fn(usize) -> Result<Vec<ScoredResult>>,
     ) -> Result<IndexAnswer> {
-        let cap = k.saturating_add(pending.0.len());
+        let cap = k.saturating_add(pending.ids.len());
         let mut asked = k;
         loop {
             let masked = rows.iter().filter(|r| pending.holds(r.id)).count();
@@ -314,8 +342,17 @@ impl Collection {
         metric: DistanceMetric,
         restriction: PendingRestriction<'_>,
     ) -> Merged {
-        if pending.0.is_empty() {
-            return Merged::indexed(answer.rows);
+        let seen = Some(pending.seen.clone());
+        let rewritten = FxHashSet::default();
+        if pending.ids.is_empty() {
+            // Only a row written meanwhile can fail to count.
+            let counting = Counting::of(&answer, pending, metric, || false);
+            return Merged {
+                rows: answer.rows,
+                counting,
+                seen,
+                rewritten,
+            };
         }
         let counting = Counting::of(&answer, pending, metric, || {
             let given: FxHashSet<u64> = answer.rows.iter().map(|row| row.id).collect();
@@ -326,36 +363,31 @@ impl Collection {
         let mut rows = answer.rows;
         rows.retain(|row| !pending.holds(row.id));
         let admitted: Vec<u64> = pending
-            .0
+            .ids
             .iter()
             .copied()
             .filter(|&id| restriction.admits(id))
             .collect();
         rows.extend(self.score_current(query, &admitted));
         metric.top_k_scored_results(&mut rows, keep);
-        Merged { rows, counting }
+        Merged {
+            rows,
+            counting,
+            seen,
+            rewritten,
+        }
     }
 
-    /// Scores each id on the vector storage holds for it now, in the form
-    /// the index stores it
-    /// ([`crate::index::hnsw::HnswIndex::score_as_stored`]): the score the
-    /// index's search gives the row once it is indexed. An id storage no
-    /// longer holds is skipped.
+    /// Scores each id on the vector storage holds for it now
+    /// ([`Self::stored_score`]). An id storage no longer holds is skipped.
     pub(super) fn score_current(&self, query: &[f32], ids: &[u64]) -> Vec<ScoredResult> {
-        let index = &self.storage.index;
         let mut scored = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(SCORE_CHUNK) {
             let storage = self.storage.vector_storage.read();
-            for &id in chunk {
-                let Ok(Some(vector)) = storage.retrieve_ref(id) else {
-                    continue;
-                };
-                if let Ok(vector) = vector.as_slice() {
-                    if vector.len() == query.len() {
-                        scored.push(ScoredResult::new(id, index.score_as_stored(query, vector)));
-                    }
-                }
-            }
+            scored.extend(chunk.iter().filter_map(|&id| {
+                let score = self.stored_score(query, id, &storage)?;
+                Some(ScoredResult::new(id, score))
+            }));
             drop(storage);
         }
         scored
@@ -363,7 +395,8 @@ impl Collection {
 
     /// Indexes what storage holds now for `ids` and returns the ids it
     /// settled: inserted, already held by the graph as storage holds them
-    /// (`HnswIndex::insert_batch_unless_indexed`), no longer in storage, or
+    /// (`HnswIndex::insert_batch_unless_indexed`), no longer in storage and so
+    /// taken out of the index, or
     /// holding a vector of the wrong dimension, which no merge could index
     /// (logged, and left out of the index rather than re-queued forever).
     /// An id it could not read or insert is not returned, so the merge that
@@ -436,7 +469,11 @@ impl Collection {
                     );
                     settled.push(id);
                 }
-                Ok(None) => settled.push(id),
+                Ok(None) => {
+                    // A write that indexed it after its delete left it there.
+                    self.storage.index.remove(id);
+                    settled.push(id);
+                }
                 Err(e) => kept.unread(&e),
             }
         }

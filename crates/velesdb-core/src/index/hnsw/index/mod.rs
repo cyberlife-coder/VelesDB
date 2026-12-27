@@ -240,6 +240,19 @@ impl HnswIndex {
         self.mappings.iter().all(|(id, _)| known(id))
     }
 
+    /// Where a search starts among the moves of ids from one node to another
+    /// ([`Self::moved_since`]).
+    pub(crate) fn moves(&self) -> u64 {
+        self.mappings.moves()
+    }
+
+    /// The ids another node names since `since` ([`Self::moves`]): a walk may
+    /// have passed the old node of one and met no other. `None` when they are
+    /// more than are kept.
+    pub(crate) fn moved_since(&self, since: u64) -> Option<Vec<u64>> {
+        self.mappings.moved_since(since)
+    }
+
     /// Returns the number of vector slots in the graph's `ContiguousVectors`
     /// (live vectors + tombstones).
     ///

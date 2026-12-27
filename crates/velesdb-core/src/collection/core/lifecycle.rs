@@ -195,6 +195,7 @@ impl Collection {
             text_index,
             text_wal: Arc::new(RwLock::new(text_wal)),
             node_locks: Arc::new(super::size::NodeLocks::new()),
+            storing: Arc::default(),
             pq_cache: Arc::new(RwLock::new(HashMap::new())),
             pq_quantizer: Arc::new(RwLock::new(None)),
             pq_training_buffer: Arc::new(RwLock::new(VecDeque::new())),

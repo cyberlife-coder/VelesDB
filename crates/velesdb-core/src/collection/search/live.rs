@@ -44,6 +44,7 @@
 //! live rows the read accepts.
 
 use super::pending::Merged;
+use super::rewritten::{Current, RESTARTS};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
@@ -88,6 +89,15 @@ pub(super) enum Reach<'q> {
 }
 
 impl Reach<'_> {
+    /// Whether the index search returns `id`: a restricted one passes an id
+    /// no bitmap can hold.
+    fn admits(self, id: u64) -> bool {
+        match self {
+            Self::Stored => true,
+            Self::Within(members) => u32::try_from(id).map_or(true, |id| members.contains(id)),
+        }
+    }
+
     /// Whether the search is meant to reach `id`. A restricted index search
     /// passes an id no bitmap can hold (over `u32::MAX`) unread: it is no
     /// member, and counting it as one would settle a read early.
@@ -460,15 +470,23 @@ impl Collection {
         finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
     ) -> Result<T> {
         let mut last: Option<ShortAnswer> = None;
+        let mut restarts = 0;
         while let Some(asked) = want.ask_after(last.as_ref()) {
             let mut candidates = nearest(asked)?;
             index_answered();
+            let vector_storage = self.storage.vector_storage.read();
+            let payload_storage = self.storage.payload_storage.read();
+            let admits = |id| want.reach.admits(id);
+            let current = self.bring_current(&mut candidates, want.query, admits, &vector_storage);
+            if current == Current::MayLack && restarts < RESTARTS {
+                // The same ask again, of an index that holds what changed.
+                restarts += 1;
+                continue;
+            }
             super::resolve::sort_scored_by_metric(
                 &mut candidates.rows,
                 want.metric.higher_is_better(),
             );
-            let vector_storage = self.storage.vector_storage.read();
-            let payload_storage = self.storage.payload_storage.read();
             let now = crate::collection::expiry::now_unix_secs();
             let judged = judge(
                 &candidates,
@@ -570,3 +588,7 @@ mod page_tests;
 #[cfg(test)]
 #[path = "live_pending_tests.rs"]
 mod pending_tests;
+
+#[cfg(test)]
+#[path = "live_rewrite_tests.rs"]
+mod rewrite_tests;

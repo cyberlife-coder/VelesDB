@@ -1,7 +1,7 @@
 //! Deferred indexer for high-throughput sequential vector inserts.
 //!
-//! The [`DeferredIndexer`] buffers incoming vectors in a single write buffer
-//! while they await insertion into the HNSW graph; every search reads the
+//! The [`DeferredIndexer`] buffers the ids of stored points in a single write
+//! buffer while they await insertion into the HNSW graph; every search reads the
 //! buffered ids (`DeferredIndexer::ids`) before its index search and scores
 //! those points on what storage holds for them
 //! (`collection/search/pending.rs`). This decouples the write path (fast,
@@ -30,7 +30,7 @@
 //! A merge is serialized by an atomic flag, not a lock, so nothing is held
 //! while it takes the storage and index locks.
 
-use super::delta::DeltaBuffer;
+use super::delta::{DeltaBuffer, Entry};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -196,11 +196,28 @@ impl DeferredIndexer {
         self.config.enabled
     }
 
-    /// Pushes a vector into the write buffer.
+    /// Buffers `id`, whose vector storage holds: the one passed is not kept.
     ///
     /// Activates the buffer lazily on first write. Returns `true` if
     /// the buffer has reached `merge_threshold`, signaling the caller
     /// to trigger a merge.
+    ///
+    /// No-op if deferred indexing is disabled.
+    pub fn push(&self, id: u64, _vector: Vec<f32>) -> bool {
+        self.note(std::iter::once(id))
+    }
+
+    /// Buffers every id, whose vectors storage holds: those passed are not
+    /// kept.
+    ///
+    /// Returns `true` if the buffer has reached `merge_threshold`.
+    /// No-op if deferred indexing is disabled.
+    pub fn extend(&self, entries: impl IntoIterator<Item = (u64, Vec<f32>)>) -> bool {
+        self.note(entries.into_iter().map(|(id, _)| id))
+    }
+
+    /// Buffers `ids`, whose vectors are stored. Returns `true` if the buffer
+    /// has reached `merge_threshold`, signaling the caller to trigger a merge.
     ///
     /// No-op if deferred indexing is disabled.
     ///
@@ -211,26 +228,13 @@ impl DeferredIndexer {
     /// between push and the threshold check, causing a missed merge signal.
     /// The next push will re-trigger. A push racing a merge is kept: a merge
     /// retires only the entries it copied.
-    pub fn push(&self, id: u64, vector: Vec<f32>) -> bool {
+    pub(crate) fn note(&self, ids: impl IntoIterator<Item = u64>) -> bool {
         if !self.config.enabled {
             return false;
         }
-        self.buffer.push(id, vector);
+        self.buffer.note(ids);
         self.note_push_time();
-        self.buffer.len() >= self.config.merge_threshold || self.buffer_expired()
-    }
-
-    /// Batch-pushes vectors into the write buffer.
-    ///
-    /// Returns `true` if the buffer has reached `merge_threshold`.
-    /// No-op if deferred indexing is disabled.
-    pub fn extend(&self, entries: impl IntoIterator<Item = (u64, Vec<f32>)>) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-        self.buffer.extend(entries);
-        self.note_push_time();
-        self.buffer.len() >= self.config.merge_threshold || self.buffer_expired()
+        self.should_merge()
     }
 
     /// Removes `id` from the buffer: the point was deleted.
@@ -285,7 +289,7 @@ impl DeferredIndexer {
 /// later one skipping.
 pub(crate) struct DeferredMerge<'a> {
     indexer: &'a DeferredIndexer,
-    entries: Vec<(u64, Vec<f32>)>,
+    entries: Vec<Entry>,
 }
 
 impl DeferredMerge<'_> {
@@ -298,22 +302,18 @@ impl DeferredMerge<'_> {
     /// names: those the merge indexed from storage, found indexed already,
     /// or found deleted. An id it did not settle (its read or insert
     /// failed) stays buffered, as does an entry written again since it was
-    /// copied, which holds a newer vector, for the next merge.
+    /// copied, for the next merge.
     ///
-    /// Entries are compared by value: an id rewritten during the merge to
-    /// the very vector the merge copied (A, then B, then A again, with the
-    /// merge reading B in between) is retired although the index then holds
-    /// B. That takes two rewrites of one id inside one merge, the last back
-    /// to the copied vector; until the id's next write, a search reaches it
-    /// at B while storage holds A. A per-entry write sequence would close it;
-    /// it is not kept.
+    /// Entries are told apart by the write that buffered them, not by their
+    /// vector: an id rewritten twice during the merge, back to the vector the
+    /// merge copied, is another entry too.
     pub(crate) fn finish(self, settled: &[u64]) {
         let settled: rustc_hash::FxHashSet<u64> = settled.iter().copied().collect();
-        let retired: Vec<(u64, &[f32])> = self
+        let retired: Vec<Entry> = self
             .entries
             .iter()
+            .copied()
             .filter(|(id, _)| settled.contains(id))
-            .map(|(id, vector)| (*id, vector.as_slice()))
             .collect();
         self.indexer.buffer.retire(&retired);
     }

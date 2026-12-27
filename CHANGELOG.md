@@ -4397,6 +4397,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A search while rows are rewritten returns each row with its own score, and
+  leaves none out** (core, REST server, CLI, Tauri, Python, Node, mobile,
+  2026-12-27). A search reads the index, then the stored rows. In 8.2.0 a row
+  rewritten in between came back with its new vector and payload beside the
+  score and the rank of its old vector, or not at all when the index had moved
+  it to a new node during the walk. After: such a row is scored on the vector
+  returned with it and ranked by that score, on every vector search, `NEAR`
+  and `ORDER BY similarity()` page. The ranks of a hybrid or fused search are
+  still those of its component searches.
+
+- **Two writes of one point at the same time leave the index on the vector
+  stored last** (core, REST server, CLI, Tauri, Python, Node, mobile,
+  2026-12-27). In 8.2.0 the write that reached the index last won there,
+  whichever vector was stored: every later search scored the point on a vector
+  it no longer had, until its next write or a rebuild of the index. A point
+  deleted while it was being written could stay in the index the same way,
+  where searches skipped it. After: a write ends by bringing the index to what
+  is stored for the points another write changed meanwhile.
+
+- **A point rewritten twice while deferred indexing merges it is indexed as it
+  was written last** (core, 2026-12-27). A merge told the writes of a point
+  apart by their vectors, so A, then B, then A again could leave B in the
+  index. The buffer now numbers its writes, and no longer keeps a second copy
+  of each vector: the ones passed to `DeferredIndexer::push` and `extend` are
+  not kept.
+
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
   `deferred_indexing` or `async_index_builder`, a search scores the rows not

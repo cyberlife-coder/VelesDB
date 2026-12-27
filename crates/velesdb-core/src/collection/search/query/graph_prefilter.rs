@@ -416,6 +416,7 @@ impl Collection {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
 
+        let snapshot = self.snapshot_pending();
         let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
             for point in self.get(chunk).into_iter().flatten() {
@@ -434,7 +435,7 @@ impl Collection {
             }
         }
         if source == IndexRowScores::Graph {
-            self.score_rows_by_graph(query, &mut rows);
+            self.score_rows_by_graph(query, &mut rows, &snapshot);
         }
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
         rows.sort_unstable_by(|a, b| {

@@ -187,6 +187,10 @@ pub(crate) struct StorageState {
     /// Lock order position: **1c**.
     pub(super) node_locks: Arc<crate::collection::core::NodeLocks>,
 
+    /// The rows whose write has not reached the index yet
+    /// (`collection/core/storing.rs`). Its lock is a leaf.
+    pub(super) storing: Arc<crate::collection::core::StoringRows>,
+
     /// Which ids `vector_storage` and `payload_storage` hold, readable
     /// without their guards: what a graph's write reads of the store it does
     /// not write, under its node locks (`collection/core/size.rs`).
