@@ -86,9 +86,13 @@ features = [
 # the crate's own code free of unsafe while retaining a durable replacement.
 version = "0.4.4"
 
-# EPIC-033/US-003: Linux hole-punch (fallocate)
-[target.'cfg(target_os = "linux")'.dependencies.libc]
-version = "0.2.186"
+# `fallocate(2)` as a safe call: the hole a deleted vector leaves, and the
+# blocks of a file that is about to be mapped. The floor is velesdb-memory's:
+# two for one package fail cargo's minimal-versions build.
+[target.'cfg(target_os = "linux")'.dependencies.rustix]
+version = "1"
+default-features = false
+features = ["fs", "std"]
 
 [dependencies.rand]
 workspace = true
@@ -162,7 +166,14 @@ openapi = ["dep:utoipa"]
 ## fired there. `pest_stack_guard_refuses_nesting_the_prescan_never_sees`
 ## (`velesql/parser/robustness_tests.rs`) aborts if this line is dropped.
 persistence = ["dep:memmap2", "dep:rayon", "dep:tokio", "dep:fs2", "pest/std"]
-update-check = ["dep:reqwest", "dep:tokio", "dep:sha2", "dep:hex"]
+update-check = [
+    "persistence",
+    "dep:reqwest",
+    "dep:rustls",
+    "dep:tokio",
+    "dep:sha2",
+    "dep:hex",
+]
 loom = ["dep:loom"]
 ## Test-only fault injection seams. Exposes RAII guards in
 ## `velesdb_core::fault_injection` that force specific internal
@@ -432,9 +443,20 @@ optional = true
 version = "0.4.3"
 optional = true
 
+# The update check posts one JSON body: no HTTP/2, no charset tables, and no
+# cryptography: a provider is the program's to choose. One enabled here would
+# make a program that uses rustls with another one panic, for rustls then has
+# two to choose from.
 [dependencies.reqwest]
 version = "0.13.2"
-features = ["json"]
+default-features = false
+features = ["json", "rustls-no-provider", "system-proxy"]
+optional = true
+
+[dependencies.rustls]
+version = "0.23.27"
+default-features = false
+features = ["std"]
 optional = true
 
 [dependencies.fs2]

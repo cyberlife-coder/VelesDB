@@ -26,12 +26,15 @@ pub struct SupabaseConnector {
 
 impl SupabaseConnector {
     /// Creates a new Supabase connector with the given configuration.
-    #[must_use]
-    pub fn new(config: SupabaseConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Its HTTP client cannot be built.
+    pub fn new(config: SupabaseConfig) -> Result<Self> {
+        Ok(Self {
             config,
-            client: create_http_client(),
-        }
+            client: create_http_client()?,
+        })
     }
 
     /// Normalise a user-declared Supabase metric (or pgvector operator

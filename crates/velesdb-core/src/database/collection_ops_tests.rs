@@ -603,5 +603,10 @@ fn collection_dir_refuses_names_that_escape_data_dir() {
             db.collection_dir(bad).is_err(),
             "collection_dir must refuse {bad:?}"
         );
+        let staging = dir.path().join(".creating-1-0");
+        assert!(
+            Database::dir_in(&staging, bad).is_err(),
+            "a staging directory must refuse {bad:?}"
+        );
     }
 }

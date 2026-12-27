@@ -15,20 +15,25 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum file size for local imports (100MB).
 pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
-/// Creates a configured HTTP client with timeout.
-#[must_use]
-pub fn create_http_client() -> Client {
-    Client::builder()
-        .timeout(DEFAULT_TIMEOUT)
-        .connect_timeout(Duration::from_secs(10))
+/// Creates a configured HTTP client with timeout. `ring` becomes the
+/// program's rustls cryptography, unless the program installed one. On a
+/// system that has no root certificates, as a minimal container has none,
+/// `http://` sources are read and no `https://` server is trusted.
+///
+/// # Errors
+///
+/// The client cannot be built, whatever certificates it is given.
+pub fn create_http_client() -> Result<Client> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = || {
+        Client::builder()
+            .timeout(DEFAULT_TIMEOUT)
+            .connect_timeout(Duration::from_secs(10))
+    };
+    let client = builder()
         .build()
-        .unwrap_or_else(|err| {
-            tracing::warn!(
-                error = %err,
-                "Failed to build HTTP client with timeouts; falling back to default (unbounded timeout)"
-            );
-            Client::new()
-        })
+        .or_else(|_| builder().tls_certs_only([]).build())?;
+    Ok(client)
 }
 
 /// URL schemes accepted by migration connectors.
@@ -37,7 +42,8 @@ const ALLOWED_SCHEMES: &[&str] = &["http", "https", "redis", "rediss", "postgres
 /// Validates a URL for use as a migration source or sink endpoint.
 ///
 /// Applies anti-SSRF checks aligned with OWASP guidance:
-/// 1. Scheme must belong to [`ALLOWED_SCHEMES`].
+/// 1. The scheme must be `http`, `https`, `redis`, `rediss`, `postgres` or
+///    `postgresql`.
 /// 2. URL userinfo (`user:pass@host`) is rejected; credentials must be
 ///    supplied via the connector's explicit authentication fields.
 /// 3. Host component must be present and non-empty.
@@ -405,7 +411,7 @@ pub async fn check_response(
     ))
 }
 
-/// Builds an [`ExtractedBatch`] from collected points using numeric offset pagination.
+/// Builds an [`ExtractedBatch`](crate::connectors::ExtractedBatch) from collected points using numeric offset pagination.
 ///
 /// Computes `has_more` by comparing `points.len()` to `batch_size`, and
 /// produces `next_offset = current + points.len()` when there are more results.

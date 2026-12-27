@@ -15,6 +15,12 @@
 //! - The full description, including what the receiving server stores, is
 //!   `docs/guides/CONFIGURATION.md`.
 //!
+//! # Cryptography
+//!
+//! The check is sent through rustls, with the provider the program installed
+//! (`rustls::crypto::CryptoProvider::install_default`). It is skipped where
+//! none is. `velesdb` and `velesdb-server` install `ring`.
+//!
 //! # Disabling
 //!
 //! ```bash

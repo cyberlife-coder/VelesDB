@@ -214,7 +214,7 @@ client to be compatible with. Supported platforms:
 |---|---|---|
 | Linux x86_64 (`x86_64-unknown-linux-gnu`) | Supported | Release binary; CI `cargo check --all-features` |
 | Windows x86_64 (`x86_64-pc-windows-msvc`) | Supported | Release binary; CI `cargo check --all-features` |
-| macOS Apple Silicon (`aarch64-apple-darwin`) | Supported | Release binary; the `native-tls` HTTP backend is chosen for this target |
+| macOS Apple Silicon (`aarch64-apple-darwin`) | Supported | Release binary |
 | macOS Intel (`x86_64-apple-darwin`) | Supported | Release binary |
 | Linux ARM64, other targets | Build from source | Not covered by the release matrix |
 | Rust toolchain | 1.90+ | Workspace MSRV |

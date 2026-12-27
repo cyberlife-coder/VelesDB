@@ -98,7 +98,7 @@ fn test_elasticsearch_config_with_query() {
 
 #[test]
 fn test_elasticsearch_connector_new() {
-    let connector = ElasticsearchConnector::new(test_config());
+    let connector = ElasticsearchConnector::new(test_config()).expect("a connector");
     assert_eq!(connector.source_type(), "elasticsearch");
 }
 
@@ -106,7 +106,7 @@ fn test_elasticsearch_connector_new() {
 fn test_elasticsearch_build_search_url() {
     let mut config = test_config();
     config.index = "my-vectors".to_string();
-    let connector = ElasticsearchConnector::new(config);
+    let connector = ElasticsearchConnector::new(config).expect("a connector");
     assert_eq!(
         connector.build_search_url(),
         "http://localhost:9200/my-vectors/_search"
@@ -117,7 +117,7 @@ fn test_elasticsearch_build_search_url() {
 fn test_elasticsearch_build_search_url_trailing_slash() {
     let mut config = test_config();
     config.url = "http://localhost:9200/".to_string();
-    let connector = ElasticsearchConnector::new(config);
+    let connector = ElasticsearchConnector::new(config).expect("a connector");
     assert_eq!(
         connector.build_search_url(),
         "http://localhost:9200/vectors/_search"
@@ -126,7 +126,7 @@ fn test_elasticsearch_build_search_url_trailing_slash() {
 
 #[test]
 fn test_elasticsearch_build_count_url() {
-    let connector = ElasticsearchConnector::new(test_config());
+    let connector = ElasticsearchConnector::new(test_config()).expect("a connector");
     assert_eq!(
         connector.build_count_url(),
         "http://localhost:9200/vectors/_count"
@@ -135,7 +135,7 @@ fn test_elasticsearch_build_count_url() {
 
 #[test]
 fn test_elasticsearch_parse_vector_success() {
-    let connector = ElasticsearchConnector::new(test_config());
+    let connector = ElasticsearchConnector::new(test_config()).expect("a connector");
     let source = serde_json::json!({"embedding": [0.1, 0.2, 0.3], "title": "Test"});
     let vector = connector.parse_vector(&source).unwrap();
     assert_eq!(vector, vec![0.1, 0.2, 0.3]);
@@ -143,14 +143,14 @@ fn test_elasticsearch_parse_vector_success() {
 
 #[test]
 fn test_elasticsearch_parse_vector_missing() {
-    let connector = ElasticsearchConnector::new(test_config());
+    let connector = ElasticsearchConnector::new(test_config()).expect("a connector");
     let source = serde_json::json!({"title": "No vector"});
     assert!(connector.parse_vector(&source).is_err());
 }
 
 #[test]
 fn test_elasticsearch_extract_payload() {
-    let connector = ElasticsearchConnector::new(test_config());
+    let connector = ElasticsearchConnector::new(test_config()).expect("a connector");
     let source = serde_json::json!({"embedding": [0.1], "title": "Test", "count": 42});
     let payload = connector.extract_payload(&source);
     assert_eq!(payload.len(), 2);
@@ -161,7 +161,7 @@ fn test_elasticsearch_extract_payload() {
 fn test_elasticsearch_extract_payload_filtered() {
     let mut config = test_config();
     config.payload_fields = vec!["title".to_string()];
-    let connector = ElasticsearchConnector::new(config);
+    let connector = ElasticsearchConnector::new(config).expect("a connector");
     let source = serde_json::json!({"embedding": [0.1], "title": "T", "count": 42});
     let payload = connector.extract_payload(&source);
     assert_eq!(payload.len(), 1);

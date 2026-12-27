@@ -61,25 +61,39 @@ pub fn backend(endpoint: &LlmEndpoint) -> Result<Backend, String> {
     }
 }
 
+/// A client that gives up after `timeout`; `http://` or `https://`, by the
+/// URL. On a system that has no root certificates, as a minimal container has
+/// none, `http://` works and no `https://` server is trusted.
+fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+    crate::helpers::install_crypto_provider();
+    let builder = || reqwest::Client::builder().timeout(timeout);
+    builder()
+        .build()
+        .or_else(|_| builder().tls_certs_only([]).build())
+        .map_err(cause)
+}
+
+/// What went wrong with a request, down to its first cause.
+fn cause(error: reqwest::Error) -> String {
+    format!("{:#}", anyhow::Error::new(error))
+}
+
 /// `GET {probe}` with the 400 ms budget; any failure is the cause string.
 fn probe_tags(probe: &str) -> Result<serde_json::Value, String> {
     let rt = runtime().ok_or_else(|| "agent runtime unavailable".to_string())?;
     rt.block_on(async move {
-        let resp = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(400))
-            .build()
-            .map_err(|e| format!("{e}"))?
+        let resp = http_client(std::time::Duration::from_millis(400))?
             .get(probe)
             .send()
             .await
-            .map_err(|e| format!("no LLM reachable at {probe}: {e}"))?;
+            .map_err(|e| format!("no LLM reachable at {probe}: {}", cause(e)))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("{probe}: status code {status}"));
         }
         resp.json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("bad ollama response from {probe}: {e}"))
+            .map_err(|e| format!("bad ollama response from {probe}: {}", cause(e)))
     })
 }
 
@@ -182,16 +196,12 @@ fn step(b: &Backend, system: &str, transcript: &str) -> Result<String, String> {
     let url = format!("{}/api/generate", b.url);
     let rt = runtime().ok_or_else(|| "agent runtime unavailable".to_string())?;
     rt.block_on(async move {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(|e| format!("{e}"))?;
-        let resp = client
+        let resp = http_client(std::time::Duration::from_secs(60))?
             .post(&url)
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{url}: {}", cause(e)))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("{url}: status code {status}"));
@@ -199,7 +209,7 @@ fn step(b: &Backend, system: &str, transcript: &str) -> Result<String, String> {
         let v: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| format!("bad ollama response: {e}"))?;
+            .map_err(|e| format!("bad ollama response: {}", cause(e)))?;
         v.get("response")
             .and_then(|r| r.as_str())
             .map(str::to_string)

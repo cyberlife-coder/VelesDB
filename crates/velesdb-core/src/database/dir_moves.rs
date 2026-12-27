@@ -27,8 +27,8 @@
 //! `config.json` is no collection, to 8.2.0 neither; one with the
 //! tombstone is a deleted one ([`is_deleted`]), and no getter, list, load
 //! or second delete sees a collection there. What it holds is removed once
-//! the database closed its handle, or, while another handle keeps a file
-//! open, by the next create of the name or the next open
+//! the database closed its handle, or, while Windows keeps a file another
+//! handle has open or mapped, by the next create of the name or the next open
 //! ([`remove_deleted`]). The tombstone goes last, with the directory.
 //!
 //! A directory with both `config.json` and the tombstone is a collection:
@@ -155,15 +155,21 @@ pub(super) fn is_deleted(dir: &Path) -> io::Result<bool> {
 
 /// Removes the deleted directory `dir` ([`is_deleted`]) from under its
 /// collection's name: renamed aside, then removed. Where it cannot be
-/// renamed it is emptied of what can be removed, all but the tombstone.
+/// renamed it is emptied of what can be removed, all but the tombstone, and
+/// the rename tried again: Windows removes a file that is open, unless it is
+/// mapped or whoever opened it does not share its removal, and renames the
+/// directory once no such file is left in it.
 ///
 /// # Errors
 ///
 /// The I/O error of the sync of the tombstone, with nothing removed, or of
-/// the rename: `dir` is then still there, and still deleted.
+/// the second rename: `dir` is then still there, and still deleted.
 pub(super) fn remove_deleted(dir: &Path) -> io::Result<()> {
     sync_parent_directory(&dir.join(TOMBSTONE))?;
-    let aside = move_aside(dir).inspect_err(|_| empty(dir))?;
+    let aside = move_aside(dir).or_else(|_| {
+        empty(dir);
+        move_aside(dir)
+    })?;
     if synced(&aside) {
         remove_or_log(&aside);
     }

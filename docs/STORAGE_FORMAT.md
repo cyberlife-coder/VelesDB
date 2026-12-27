@@ -61,8 +61,8 @@ the collection open; Windows refuses it then, and so can a mount point.
 The collection's `config.json` is renamed to `.velesdb-deleted` instead,
 the tombstone, and the directory is no collection from there on: it holds
 no `config.json`, which 8.2.0 takes for no collection too. Its files are
-removed once the database has closed them, or, if something else keeps
-them open, by the next create of the name — refused with `VELES-039`
+removed once the database has closed them, or, if Windows keeps one that
+something else has open or mapped, by the next create of the name — refused with `VELES-039`
 until it can — or the next open of the database. When both renames fail,
 the delete fails and has changed nothing. A directory with both
 `config.json` and the tombstone is a collection, and the tombstone is

@@ -53,7 +53,7 @@ fn test_weaviate_connector_new() {
         properties: vec!["title".to_string()],
     };
 
-    let connector = WeaviateConnector::new(config);
+    let connector = WeaviateConnector::new(config).expect("a connector");
     assert_eq!(connector.source_type(), "weaviate");
 }
 

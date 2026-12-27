@@ -1026,8 +1026,8 @@ or mapped, so there the delete is committed inside the directory, by the
 rename of its `config.json` to the tombstone (`database/dir_moves.rs`).
 After the commit the delete unregisters the collection, stops its stream,
 drops the handle the registry held, with no registry locked, and removes
-what is left; a file another handle keeps open is left to the next create
-of the name or the next open. A stream's handle is no such one: it is in
+what is left; a file Windows keeps, because another handle has it open or
+mapped, is left to the next create of the name or the next open. A stream's handle is no such one: it is in
 the stream's queue, which the delete empties (`StreamIngester::let_go`), and
 the points that wait are refused and logged. Between the commit and the
 unregistering a getter still
