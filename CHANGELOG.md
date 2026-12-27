@@ -4931,9 +4931,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (d)-[:R]->(y) LIMIT 2` read the two nearest rows of the first pattern, then
   dropped those the second one excludes: a short page, or an empty one, while
   rows matched. After: it reads more candidates before the second pattern
-  drops any. A `NEAR` reads the over-fetch window of `docs/VELESQL_SPEC.md`,
-  so its page is short only where the rows the second pattern keeps rank
-  beyond that window; a `SPARSE_NEAR` reads up to 100 000 candidates.
+  drops any. A `NEAR` reads until its page is full or no row is left (next
+  entry); a `SPARSE_NEAR` reads up to 100 000 candidates.
+
+- **A `NEAR` beside a graph pattern under `NOT` or `OR` returns every match
+  its `LIMIT` allows** (core, every surface, 2026-12-27). `vector NEAR $v AND
+  NOT MATCH (d)-[:R]->(x) LIMIT 1` judged a window of the nearest rows, at
+  most 10 000, and returned a short page, or an empty one, when the rows
+  without the edge ranked beyond it. After: the search judges each row it
+  finds by the whole `WHERE` and reads on until the page is full or every row
+  is read, the pattern alone or beside a required one. **Cost:** a pattern few
+  rows satisfy reads the payload of every row. A graph pattern beside a
+  `similarity()` threshold, or a `NEAR` fused with a text `MATCH` or a
+  `SPARSE_NEAR`, keeps its window (`docs/VELESQL_SPEC.md`).
+
+- **`WITH (rerank = false)` applies to a `NEAR` within few graph anchors**
+  (core, every surface, 2026-12-27). A `NEAR` beside a required graph pattern
+  that binds at most 10 000 rows ignored it and gave its rows the stored
+  vectors' scores. After: they carry the graph's scores, ordered by a column or
+  not, as every other `NEAR` under that option. Migration: drop the option for
+  the stored vectors' scores.
 
 - **A `NEAR` beside a `similarity()` under `OR` or `NOT` ranks and scores the
   rows** (core, every surface, 2026-12-27). `vector NEAR $a AND

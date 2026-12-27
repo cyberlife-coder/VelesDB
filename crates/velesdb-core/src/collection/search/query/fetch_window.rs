@@ -306,7 +306,7 @@ impl Collection {
         true
     }
 
-    fn anchored_near(extracted: &ExtractedComponents) -> bool {
+    pub(super) fn anchored_near(extracted: &ExtractedComponents) -> bool {
         extracted.vector_search.is_some()
             && extracted.similarity_conditions.is_empty()
             && !extracted.graph_match_predicates.is_empty()
@@ -382,12 +382,13 @@ impl Collection {
         if !extracted.similarity_conditions.is_empty() {
             return NearPath::Search;
         }
+        // Its rows are judged by the whole WHERE (`graph_judge.rs`).
+        if !extracted.graph_match_predicates.is_empty() {
+            return NearPath::Search;
+        }
         let Some(cond) = extracted.filter_condition.as_ref() else {
             return NearPath::Search;
         };
-        if !extracted.graph_match_predicates.is_empty() && Self::condition_contains_or(cond) {
-            return NearPath::Search;
-        }
         let Some(metadata) = Self::extract_metadata_filter(cond) else {
             return NearPath::Search;
         };

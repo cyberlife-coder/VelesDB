@@ -96,9 +96,11 @@ Rules:
   retrieval is exhaustive within its anchor set (NEAR, metadata-only,
   sparse-only and `NOT similarity()` shapes; a NEAR fused with a text
   `MATCH` ranks both branches within the anchors its metadata conditions
-  match). Residual shapes (predicates under `OR`/`NOT`, `similarity()`
-  cascades, a text `MATCH` without a `NEAR`, hybrid dense+sparse fusion)
-  keep the windowed execution: a ranked fetch filters an
+  match). A `NEAR` beside a predicate under `OR`/`NOT` judges each row it
+  finds by the whole WHERE and reads until the page is full or no row is
+  left. Residual shapes (`similarity()` cascades, a text `MATCH` without a
+  `NEAR`, hybrid dense+sparse fusion, a predicate under `OR`/`NOT` beside a
+  `NEAR` fused with a text `MATCH`) keep the windowed execution: a ranked fetch filters an
   over-fetched window of ten times the larger of `OFFSET + LIMIT` and 100
   candidates, at most 10 000 or `OFFSET + LIMIT` when that is more
   (rows ranked beyond it are not returned); unranked shapes scan up to

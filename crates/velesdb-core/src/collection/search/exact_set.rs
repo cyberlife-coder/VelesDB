@@ -11,6 +11,7 @@ use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::scored_result::ScoredResult;
 use crate::velesql::{decide_filter_strategy, FilterDecisionMode, FilterStrategy};
+use rustc_hash::FxHashMap;
 
 impl Collection {
     /// The planner's strategy for the measured selectivity of `bitmap`.
@@ -61,5 +62,23 @@ impl Collection {
         index.score_admitted_rows(query, &mut rows, IndexRowScores::Graph);
         rows.extend(unindexed);
         rows
+    }
+
+    /// [`Self::scored_by_graph`] on hydrated rows, their order kept.
+    pub(super) fn score_rows_by_graph(&self, query: &[f32], rows: &mut [SearchResult]) {
+        let scored = rows
+            .iter()
+            .map(|row| ScoredResult::new(row.point.id, row.score))
+            .collect();
+        let scores: FxHashMap<u64, f32> = self
+            .scored_by_graph(query, scored)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        for row in rows {
+            if let Some(&score) = scores.get(&row.point.id) {
+                row.score = score;
+            }
+        }
     }
 }

@@ -119,9 +119,11 @@ impl NativeScanScores<'_> {
 }
 
 impl ScanPlan {
-    /// The score source of the search this scan stands in for. A large
-    /// anchor set is read on the index restricted to the anchors' bitmap,
-    /// as `opts` ask ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores)).
+    /// The score source of the search this scan stands in for, `None` when it
+    /// is the stored vectors as the scan reads them. A large anchor set is
+    /// read on the index restricted to the anchors' bitmap, as `opts` ask
+    /// ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores));
+    /// a small one is scored row by row, by the graph when they ask for it.
     fn native_index(
         &self,
         collection: &Collection,
@@ -129,11 +131,15 @@ impl ScanPlan {
         opts: &QuerySearchOptions,
     ) -> Option<IndexRowScores> {
         match extracted.ordered_index_scores {
-            Some(OrderedIndexScores::Anchors) => self.anchors.as_ref().map(|_| {
-                collection
-                    .planned_index_read(opts)
-                    .row_scores(&collection.storage.index, true)
-            }),
+            Some(OrderedIndexScores::Anchors) => {
+                let read = collection.planned_index_read(opts);
+                let index = &collection.storage.index;
+                match &self.anchors {
+                    Some(_) => Some(read.row_scores(index, true)),
+                    None => Some(read.scan_row_scores(index))
+                        .filter(|scores| *scores == IndexRowScores::Graph),
+                }
+            }
             Some(OrderedIndexScores::Index(source)) => Some(source),
             None => None,
         }
@@ -233,6 +239,14 @@ impl Collection {
         })
     }
 
+    /// Whether a device walks the graph for the read this scan stands in for:
+    /// none does for a set of anchors scored row by row.
+    #[cfg(feature = "gpu")]
+    fn walks_on_device(&self, plan: &ScanPlan, context: &QueryFinalizationContext<'_>) -> bool {
+        let by_row = plan.anchors.is_none() && Self::anchored_near(context.extracted);
+        !by_row && self.storage.index.has_graph_score_device()
+    }
+
     /// A compound order ranks one relation. Capture its native graph scores
     /// at the same reference depth for every page, respecting an anchored bitmap.
     #[cfg(feature = "gpu")]
@@ -243,9 +257,7 @@ impl Collection {
         context: &QueryFinalizationContext<'_>,
         opts: &QuerySearchOptions,
     ) -> Result<()> {
-        if scores.index == Some(IndexRowScores::Graph)
-            && self.storage.index.has_graph_score_device()
-        {
+        if scores.index == Some(IndexRowScores::Graph) && self.walks_on_device(plan, context) {
             let depth = self.vector_count().min(super::MAX_LIMIT);
             let hits = match &plan.anchors {
                 Some(anchors) => self.ordered_anchor_hits(

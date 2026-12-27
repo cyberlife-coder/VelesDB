@@ -163,3 +163,34 @@ fn an_anchored_near_scores_a_row_alike_with_and_without_an_order() {
         );
     }
 }
+
+/// Few enough anchors to score one by one: each row carries the score the
+/// `NEAR` gives it alone under the same options, ordered or not.
+#[test]
+fn a_near_within_few_anchors_scores_a_row_as_the_near_alone() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: open");
+    db.create_graph_collection_with_embeddings(
+        "nodes",
+        GraphSchema::schemaless(),
+        DIM,
+        DistanceMetric::Cosine,
+    )
+    .expect("test: graph");
+    let graph = db.get_graph_collection("nodes").expect("test: collection");
+    for id in 1..=EMBEDDED {
+        graph
+            .upsert_node(id, &json!({"kind": "row"}), Some(vector(id)))
+            .expect("test: embedding");
+    }
+    for with in WITH {
+        let near = "SELECT * FROM nodes AS d WHERE vector NEAR $v";
+        for order in ["", " ORDER BY id ASC"] {
+            assert_one_score_per_row(
+                &db,
+                &format!("{near} LIMIT 300{with}"),
+                &format!("{near} AND MATCH (d){order} LIMIT 300{with}"),
+            );
+        }
+    }
+}

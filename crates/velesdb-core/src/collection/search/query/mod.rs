@@ -41,6 +41,7 @@ mod extraction;
 mod extraction_tests;
 mod fetch_window;
 mod fused_dispatch;
+mod graph_judge;
 mod graph_prefilter;
 mod hybrid_sparse;
 #[cfg(test)]

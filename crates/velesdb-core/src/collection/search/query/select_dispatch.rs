@@ -11,6 +11,8 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::SearchResult;
 
+use super::graph_judge::{judged_depth, GraphJudge};
+use super::graph_prefilter::has_residual_graph_predicate;
 use super::{ExtractedComponents, MAX_LIMIT};
 use crate::velesql::distinct_evaluator;
 
@@ -331,7 +333,9 @@ impl Collection {
     /// Applicable when the WHERE clause AND-requires at least one MATCH
     /// predicate and the fetch is either plain NEAR or unranked — the
     /// similarity()-cascade and BM25 text-fusion shapes keep their dedicated
-    /// scoring pipelines (the post-filter window applies there).
+    /// scoring pipelines (the post-filter window applies there). A plain NEAR
+    /// beside a predicate it does not require is judged by the whole WHERE
+    /// (`graph_judge.rs`), within the anchors or without any.
     ///
     /// Returns `Ok(None)` to fall through to the regular dispatch.
     fn try_anchored_fetch(
@@ -349,20 +353,49 @@ impl Collection {
         if !anchored_fetch_applies(extracted, cond) {
             return Ok(None);
         }
-        let Some(anchor_ids) = self.compute_required_anchor_ids(cond, params, graph_cache)? else {
-            return Ok(None);
+        let anchors = self.compute_required_anchor_ids(cond, params, graph_cache)?;
+        let anchors = anchors.as_ref();
+        let Some(vector) = extracted.vector_search.as_ref() else {
+            return anchors
+                .map(|ids| self.fetch_anchor_candidates(ids, cond, params, graph_cache, limit))
+                .transpose();
         };
-        let results = match extracted.vector_search.as_ref() {
-            Some(vector) => self.search_near_with_anchor_ids(
-                vector,
-                &anchor_ids,
-                extracted.filter_condition.as_ref(),
-                anchored_near_window(extracted, cond, limit),
-                search_opts,
-            )?,
-            None => self.fetch_anchor_candidates(&anchor_ids, cond, params, graph_cache, limit)?,
-        };
-        Ok(Some(results))
+        if let Some(ids) = anchors.filter(|_| !has_residual_graph_predicate(cond)) {
+            let filter = extracted.filter_condition.as_ref();
+            return self
+                .search_near_with_anchor_ids(vector, ids, filter, limit, search_opts)
+                .map(Some);
+        }
+        let predicates = &extracted.graph_match_predicates;
+        let judge = GraphJudge::new(self, cond, predicates, params, graph_cache)?;
+        let rows = self.judged_near(vector, anchors, cond, &judge, limit, search_opts)?;
+        judge.settle(rows).map(Some)
+    }
+
+    /// The `limit` nearest rows `judge` admits: `NEAR` beside a graph
+    /// predicate under `OR` or `NOT`, within `anchors` when others are
+    /// required.
+    fn judged_near(
+        &self,
+        vector: &[f32],
+        anchors: Option<&std::collections::HashSet<u64>>,
+        cond: &crate::velesql::Condition,
+        judge: &GraphJudge<'_>,
+        limit: usize,
+        opts: &super::QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        if let Some(anchors) = anchors {
+            return self.search_judged_anchors(vector, anchors, Some(cond), judge, limit, opts);
+        }
+        let bound = Self::postfilter_metadata(Some(cond), false);
+        self.search_accepting(
+            vector,
+            limit,
+            judged_depth(limit),
+            bound.as_ref(),
+            opts,
+            &|id, payload| judge.admits(id, payload),
+        )
     }
 
     /// Anchored hybrid fetch for the `(graph MATCH ∧ text MATCH ∧ NEAR)` shape.
@@ -585,20 +618,6 @@ fn anchored_fetch_applies(
         && Collection::extract_match_query(cond).is_none()
 }
 
-/// The window an anchored NEAR reads: the statement's, unless a graph predicate
-/// the anchors do not decide is still to drop some of the rows read.
-fn anchored_near_window(
-    extracted: &ExtractedComponents,
-    cond: &crate::velesql::Condition,
-    limit: usize,
-) -> usize {
-    if super::graph_prefilter::has_residual_graph_predicate(cond) {
-        main_select_execution_limit(extracted, limit)
-    } else {
-        limit
-    }
-}
-
 /// How the main SELECT fetches its candidates, decided before anything is
 /// read: the candidate window, whether a graph `OR` reads every candidate
 /// (so no metadata prefilter narrows them), and the cost-based strategy with
@@ -612,9 +631,9 @@ struct MainSelectFetch {
 
 /// Fetch window for the main SELECT path.
 ///
-/// The bounded over-fetch window only makes sense when the fetch is RANKED
-/// (vector NEAR or similarity() threshold): "rows ranked beyond the window"
-/// is a meaningful trade-off there. The metadata/scan paths fetch by
+/// The bounded over-fetch window ([`judged_depth`]) only makes sense when the
+/// fetch is RANKED (a hybrid's NEAR or a similarity() threshold): "rows ranked
+/// beyond the window" is a meaningful trade-off there. The metadata/scan paths fetch by
 /// ascending id — capping them would silently drop graph matches depending on
 /// their ids, so they keep the exhaustive MAX_LIMIT window (sparse
 /// queries never reach here; they are dispatched by `try_early_return_path`).
@@ -625,32 +644,10 @@ pub(super) fn main_select_execution_limit(extracted: &ExtractedComponents, limit
     let has_ranked_fetch =
         extracted.vector_search.is_some() || !extracted.similarity_conditions.is_empty();
     match (has_graph_predicates, has_ranked_fetch) {
-        (true, true) => graph_overfetch_limit(limit),
+        (true, true) => judged_depth(limit),
         (true, false) => MAX_LIMIT,
         (false, _) => limit,
     }
-}
-
-/// Bounded over-fetch for SELECTs combining graph MATCH predicates with a
-/// RANKED fetch (`vector NEAR` or a `similarity()` threshold).
-///
-/// Graph predicates are evaluated AFTER the vector fetch
-/// (`apply_where_condition_to_results`), so the fetch over-samples to leave
-/// the graph filter enough surviving candidates: the read's candidate depth
-/// ([`crate::fusion::candidate_depth`]), one depth for every page within the
-/// candidate floor, so a one-row page finds the row a longer page puts
-/// there. The depth is capped at 10_000 candidates (never below the user
-/// limit): each one is hydrated. Trade-off: graph-matching rows ranked
-/// beyond the window are not surfaced; exhaustive retrieval should
-/// pre-filter by graph anchor ids instead.
-///
-/// Unranked metadata/scan fetches must NOT use this bound: they iterate by
-/// ascending id, so a capped window would silently drop graph matches based
-/// on their ids (those paths keep `MAX_LIMIT`).
-fn graph_overfetch_limit(limit: usize) -> usize {
-    const GRAPH_OVERFETCH_CAP: usize = 10_000;
-    let depth = crate::fusion::candidate_depth(limit, crate::fusion::GRAPH_JUDGED_OVERSAMPLING);
-    limit.max(depth.min(GRAPH_OVERFETCH_CAP))
 }
 
 /// Injects evaluated LET binding values into each result's payload.

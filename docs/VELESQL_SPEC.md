@@ -1126,7 +1126,7 @@ oversampling:
 | Each branch of a `NEAR_FUSED` | 5 |
 | The pool of a product-quantized `NEAR` | the collection's `oversampling` |
 | The pool of a `NEAR` under `WITH (rerank = true)` | 4 |
-| The rows a graph `MATCH` under `OR` or `NOT` is judged on (at most 10 000) | 10 |
+| The rows a graph `MATCH` under `OR` or `NOT` is judged on (at most 10 000; a plain `NEAR` they leave short of `LIMIT` reads deeper) | 10 |
 
 Every page of such a read whose `OFFSET + LIMIT` is at most 100 ranks the
 same candidates, a score tie by ascending id, so it is a window of one
@@ -1504,10 +1504,18 @@ A dense `NEAR` fused with a text `MATCH` takes it too: both hybrid
 branches rank only the anchors the WHERE's metadata conditions match, the
 text branch exhaustively, the vector branch as the anchored `NEAR` above.
 
-**Execution note (over-fetch window, residual shapes).** Query shapes that
-cannot use the anchored fetch keep the windowed execution: graph predicates
-under `OR`/`NOT`, combinations with a `similarity()` threshold cascade, a
-text `MATCH` without a `NEAR`, or hybrid dense+sparse fusion. There, a ranked fetch
+**Execution note (a graph predicate under `OR`/`NOT` beside a `NEAR`).** The
+search judges each row it finds by the whole `WHERE` and reads deeper until
+the page is full or every row is read, as for a metadata filter: it returns
+`LIMIT` rows, or every row the `WHERE` holds for when fewer do. A pattern few
+rows satisfy reads the payload of every row; make the pattern required, or add
+an indexed condition, to read fewer.
+
+**Execution note (over-fetch window, residual shapes).** The other query
+shapes that cannot use the anchored fetch keep the windowed execution: a
+graph predicate beside a `similarity()` threshold cascade, a text `MATCH`
+without a `NEAR`, or hybrid dense+sparse fusion, and one under `OR`/`NOT`
+beside a `NEAR` with a text `MATCH`. There, a ranked fetch
 retrieves up to ten times the larger of `OFFSET + LIMIT` and 100 candidates
 (at most 10 000, or `OFFSET + LIMIT` when that is more) and keeps those that
 satisfy the pattern (rows ranked beyond the window are not returned —

@@ -6,7 +6,6 @@ use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::types::Collection;
 use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
-use crate::scored_result::ScoredResult;
 use crate::storage::{PayloadStorage, VectorStorage};
 
 use super::row_universe::{AscendingIds, RowScope, RowUniverse};
@@ -441,14 +440,7 @@ impl Collection {
             })
             .collect();
         if scores == IndexRowScores::Graph {
-            let mut graph: Vec<ScoredResult> = rows
-                .iter()
-                .map(|r| ScoredResult::new(r.point.id, r.score))
-                .collect();
-            index.score_admitted_rows(query, &mut graph, IndexRowScores::Graph);
-            for (row, scored) in rows.iter_mut().zip(graph) {
-                row.score = scored.score;
-            }
+            self.score_rows_by_graph(query, &mut rows);
         }
         rows
     }

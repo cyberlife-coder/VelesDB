@@ -161,6 +161,49 @@ impl Collection {
         opts: &crate::collection::search::query::QuerySearchOptions,
         prepared: SearchBitmap<'_>,
     ) -> Result<Vec<T>> {
+        let bitmap = prepared.resolve(self, filter);
+        let search = self.filtered_index_search(bitmap.as_deref(), opts);
+        let first_ask = self.first_ask(search, k, over_fetch, filter, opts);
+        self.nearest_by_filtered_search(search, query, k, first_ask, opts, &|id, payload| {
+            filter.matches_point(id, payload)
+        })
+    }
+
+    /// The `k` nearest live rows `accept` takes, or every one of them when
+    /// it takes fewer than `k`: [`Self::search_projected_with_filter`] for a
+    /// condition no payload filter holds whole. `bound`, a payload filter
+    /// every row it takes passes, restricts the search to the rows its
+    /// secondary indexes name; the index is asked for `first_ask` candidates
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_projected_with_filter`].
+    pub(super) fn search_accepting(
+        &self,
+        query: &[f32],
+        k: usize,
+        first_ask: usize,
+        bound: Option<&crate::filter::Filter>,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Result<Vec<SearchResult>> {
+        let bitmap = bound.and_then(|filter| self.build_prefilter_bitmap(filter));
+        let search = self.filtered_index_search(bitmap.as_ref(), opts);
+        self.nearest_by_filtered_search(search, query, k, first_ask, opts, accept)
+    }
+
+    /// The `k` nearest live rows `accept` takes of those `search` finds, the
+    /// index asked for `first_ask` candidates first.
+    fn nearest_by_filtered_search<T: LiveHit>(
+        &self,
+        search: FilteredIndexSearch<'_>,
+        query: &[f32],
+        k: usize,
+        first_ask: usize,
+        opts: &crate::collection::search::query::QuerySearchOptions,
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Result<Vec<T>> {
         let metric = self.validate_query_and_read_metric(query)?;
         // Parity item E: `index_read` gates a `perfect` search over its cap
         // before any index dispatch, on the unfiltered entry points and here
@@ -172,18 +215,13 @@ impl Collection {
         } else {
             self.planned_index_read(opts)
         };
-        let bitmap = prepared.resolve(self, filter);
-        let search = self.filtered_index_search(bitmap.as_deref(), opts);
         opts.record_executed_strategy(search.strategy());
-        let budget = self.first_ask(search, k, over_fetch, filter, opts);
-        let want = Nearest::judging(query, metric, k, budget)
+        let want = Nearest::judging(query, metric, k, first_ask)
             .recording(opts.executed_strategy_probe.as_deref())
             .scored_by(search.row_scores(read, &self.storage.index));
-        self.nearest_live_where(
-            &search.restrict(want),
-            |id, payload| filter.matches_point(id, payload),
-            |n| self.run_filtered_index_search(search, query, n, read, metric, opts),
-        )
+        self.nearest_live_where(&search.restrict(want), accept, |n| {
+            self.run_filtered_index_search(search, query, n, read, metric, opts)
+        })
     }
 
     /// How many candidates a filtered search first asks the index for, to

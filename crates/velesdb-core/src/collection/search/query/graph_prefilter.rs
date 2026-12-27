@@ -14,17 +14,20 @@
 //! - **Sparse + MATCH**: the anchor set feeds the sparse index's per-id
 //!   filter, so the fetch is exact at `limit` (see `hybrid_sparse.rs`).
 //!
-//! Predicates under `OR`/`NOT` are not required and contribute no prefilter;
-//! those query shapes keep the post-filter execution. The exact WHERE
-//! post-filter always runs afterwards (with the warmed predicate cache, so
-//! anchor sets are never evaluated twice).
+//! Predicates under `OR`/`NOT` are not required and contribute no prefilter:
+//! a `NEAR` judges its rows by them as it finds them (`graph_judge.rs`), the
+//! other shapes keep the post-filter execution. The exact WHERE post-filter
+//! always runs afterwards (with the warmed predicate cache, so anchor sets are
+//! never evaluated twice).
 
+use super::graph_judge::{judged_depth, GraphJudge};
 use super::where_eval::GraphMatchEvalCache;
 use crate::collection::search::index_read::IndexRead;
 use crate::collection::search::live::Nearest;
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::velesql::{Condition, FilterStrategy, GraphMatchPredicate};
 use std::collections::HashSet;
@@ -58,6 +61,30 @@ impl OrderedAnchors {
                 .as_ref()
                 .is_none_or(|bitmap| bitmap.contains(id))
         })
+    }
+}
+
+/// What an anchored search admits its anchors by, beside being anchors.
+#[derive(Clone, Copy)]
+struct AnchorFilter<'a> {
+    /// The metadata conditions of the WHERE.
+    metadata: Option<&'a crate::filter::Filter>,
+    /// The whole WHERE, when a graph predicate of it is not required.
+    judge: Option<&'a dyn Fn(u64, Option<&serde_json::Value>) -> bool>,
+}
+
+impl<'a> AnchorFilter<'a> {
+    /// The anchors `metadata` matches.
+    fn by_metadata(metadata: Option<&'a crate::filter::Filter>) -> Self {
+        Self {
+            metadata,
+            judge: None,
+        }
+    }
+
+    fn admits(&self, id: u64, payload: Option<&serde_json::Value>) -> bool {
+        self.metadata.is_none_or(|f| f.matches_point(id, payload))
+            && self.judge.is_none_or(|judge| judge(id, payload))
     }
 }
 
@@ -146,6 +173,31 @@ impl Collection {
         self.search_near_within_anchors(vector, anchor_ids, metadata_filter.as_ref(), limit, opts)
     }
 
+    /// [`Self::search_near_with_anchor_ids`] admitting the anchors by the
+    /// whole WHERE, `judge`, whose metadata conditions `filter_condition`
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_near_within_anchors`].
+    pub(super) fn search_judged_anchors(
+        &self,
+        vector: &[f32],
+        anchor_ids: &HashSet<u64>,
+        filter_condition: Option<&Condition>,
+        judge: &GraphJudge<'_>,
+        limit: usize,
+        opts: &QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        let metadata = Self::postfilter_metadata(filter_condition, false);
+        let judge = |id: u64, payload: Option<&serde_json::Value>| judge.admits(id, payload);
+        let filter = AnchorFilter {
+            metadata: metadata.as_ref(),
+            judge: Some(&judge),
+        };
+        self.search_filtered_anchors(vector, anchor_ids, filter, limit, opts)
+    }
+
     /// [`Self::search_near_with_anchor_ids`] admitting the anchors by a
     /// payload `filter` already lowered: the top-`limit` vector neighbors
     /// among the anchors it matches.
@@ -158,6 +210,18 @@ impl Collection {
         vector: &[f32],
         anchor_ids: &HashSet<u64>,
         filter: Option<&crate::filter::Filter>,
+        limit: usize,
+        opts: &QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        let filter = AnchorFilter::by_metadata(filter);
+        self.search_filtered_anchors(vector, anchor_ids, filter, limit, opts)
+    }
+
+    fn search_filtered_anchors(
+        &self,
+        vector: &[f32],
+        anchor_ids: &HashSet<u64>,
+        filter: AnchorFilter<'_>,
         limit: usize,
         opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
@@ -184,12 +248,12 @@ impl Collection {
                 anchor_ids,
                 filter,
                 limit,
-                metric.higher_is_better(),
+                read.scan_row_scores(&self.storage.index),
             ));
         }
         let want =
             Nearest::rows(vector, metric, limit).recording(opts.executed_strategy_probe.as_deref());
-        let bitmap = self.anchor_bitmap(anchor_ids, filter);
+        let bitmap = self.anchor_bitmap(anchor_ids, filter.metadata);
         self.read_anchor_bitmap(want, &bitmap, filter, read)
     }
 
@@ -248,25 +312,28 @@ impl Collection {
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
         let bitmap = Self::bitmap_for_anchors(ids.iter().copied(), anchors.indexed.as_ref());
         let want = Nearest::rows(vector, metric, limit);
-        self.read_anchor_bitmap(want, &bitmap, anchors.filter.as_ref(), read)
+        let filter = AnchorFilter::by_metadata(anchors.filter.as_ref());
+        self.read_anchor_bitmap(want, &bitmap, filter, read)
     }
 
     /// `want`'s nearest anchors: the index search restricted to `bitmap`,
-    /// each candidate judged by the anchors and `metadata_filter`.
+    /// each candidate judged by the anchors and `filter`.
     fn read_anchor_bitmap<T: super::super::live::LiveHit>(
         &self,
         want: Nearest<'_>,
         bitmap: &roaring::RoaringBitmap,
-        metadata_filter: Option<&crate::filter::Filter>,
+        filter: AnchorFilter<'_>,
         read: IndexRead,
     ) -> Result<Vec<T>> {
         let (vector, metric, limit) = (want.query, want.metric, want.k);
         // Residual (non-indexed) metadata conditions are applied after the
         // fetch — oversample for them; pure graph prefilters need no slack.
-        let candidates_k = metadata_filter
-            .map_or(limit, |f| {
+        let wanted = filter.judge.map_or(limit, |_| judged_depth(limit));
+        let candidates_k = filter
+            .metadata
+            .map_or(wanted, |f| {
                 super::super::vector_filter::compute_oversampled_k(
-                    limit,
+                    wanted,
                     f,
                     Some(&self.get_stats()),
                 )
@@ -274,16 +341,15 @@ impl Collection {
             .min(super::MAX_LIMIT);
         // The pending points get the same restriction as the index: the
         // anchors (narrowed by the indexed metadata), and the residual
-        // metadata filter the nearest live rows are judged by below.
+        // conditions the nearest live rows are judged by below.
         let restriction = crate::collection::search::pending::PendingRestriction::within(bitmap)
-            .post_filtered_if(metadata_filter.is_some());
+            .post_filtered_if(filter.metadata.is_some() || filter.judge.is_some());
         // The anchors judge every candidate too: an index search passes an id
         // no bitmap can hold unread. The search reaches the bitmap's members
         // alone: an answer holding every stored one settles the read, however
         // short, and an exact scan scores them alone.
         let accept = |id: u64, payload: Option<&serde_json::Value>| {
-            u32::try_from(id).is_ok_and(|id| bitmap.contains(id))
-                && metadata_filter.is_none_or(|filter| filter.matches_point(id, payload))
+            u32::try_from(id).is_ok_and(|id| bitmap.contains(id)) && filter.admits(id, payload)
         };
         let want = want
             .asking(candidates_k)
@@ -296,16 +362,16 @@ impl Collection {
         })
     }
 
-    /// Exact anchored scoring: hydrates every anchor, applies the metadata
-    /// filter, scores against `query`, and returns the polarity-sorted
-    /// top-`limit`. Exhaustive by construction.
+    /// Exact anchored scoring: hydrates every anchor, applies `filter`,
+    /// scores against `query`, and returns the polarity-sorted top-`limit`,
+    /// each row with the score `scores` names. Exhaustive by construction.
     fn score_anchors_exact(
         &self,
         query: &[f32],
         anchor_ids: &HashSet<u64>,
-        metadata_filter: Option<&crate::filter::Filter>,
+        filter: AnchorFilter<'_>,
         limit: usize,
-        higher_is_better: bool,
+        scores: IndexRowScores,
     ) -> Vec<SearchResult> {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
@@ -313,9 +379,7 @@ impl Collection {
         let mut scored = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
             for point in self.get(chunk).into_iter().flatten() {
-                if metadata_filter
-                    .is_some_and(|f| !f.matches_point(point.id, point.payload.as_ref()))
-                {
+                if !filter.admits(point.id, point.payload.as_ref()) {
                     continue;
                 }
                 // The score the bitmap walk of a larger anchor set gives the
@@ -329,6 +393,10 @@ impl Collection {
                 scored.push(SearchResult::new(point, score));
             }
         }
+        if scores == IndexRowScores::Graph {
+            self.score_rows_by_graph(query, &mut scored);
+        }
+        let higher_is_better = self.storage.config.read().metric.higher_is_better();
         scored.sort_unstable_by(|a, b| {
             crate::distance::rank_scores(a.score, b.score, higher_is_better)
                 .then(a.point.id.cmp(&b.point.id))

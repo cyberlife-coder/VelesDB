@@ -75,7 +75,7 @@ fn read_anchors(collection: &Collection, query: &[f32], anchors: &HashSet<u64>) 
     let bitmap = collection.anchor_bitmap(anchors, None);
     let want = super::Nearest::rows(query, DistanceMetric::Cosine, K);
     let hits: Vec<crate::SearchResult> = collection
-        .read_anchor_bitmap(want, &bitmap, None, read)
+        .read_anchor_bitmap(want, &bitmap, super::AnchorFilter::by_metadata(None), read)
         .expect("test: read the anchor bitmap");
     hits.iter().map(|hit| hit.point.id).collect()
 }
