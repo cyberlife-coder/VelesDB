@@ -2,7 +2,7 @@
 //!
 //! Brute-force and GPU search methods are in `brute_force.rs`.
 
-use super::{HnswIndex, IndexRowScores, NativeSearch};
+use super::{BitmapSearch, HnswIndex, IndexRowScores, NativeSearch};
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
@@ -216,7 +216,7 @@ impl HnswIndex {
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> crate::error::Result<Vec<ScoredResult>> {
-        self.search_bitmap(query, k, quality, allowed_ids, NativeSearch::Bitmap)
+        self.search_bitmap(query, k, quality, allowed_ids, BitmapSearch::Walk)
     }
 
     /// The unrestricted search a `rerank` option asks for, at `quality`:

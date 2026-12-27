@@ -22,8 +22,8 @@ pub(crate) enum IndexRowScores {
     Graph,
     /// The stored vector's score, as the exhaustive scan computes it.
     Arena,
-    /// The stored vector's score, as the scan of a bitmap's rows computes
-    /// it.
+    /// The stored vector's score, as a search restricted to a bitmap
+    /// computes it, on the host.
     Bitmap,
     /// The stored vector's score, as a rescoring of the walk's candidates
     /// computes it — on the device when the pool the search rescores is
@@ -37,18 +37,27 @@ pub(crate) enum IndexRowScores {
 pub(crate) enum NativeSearch {
     /// The search of a quality profile, nothing else asked.
     Automatic,
-    /// The graph walk restricted to a bitmap of admitted ids.
-    Bitmap,
     /// The caller asked for the stored vectors' scores (`rerank = true`).
     #[cfg(feature = "persistence")]
     Reranked,
     /// The caller asked for the graph's scores (`rerank = false`).
     #[cfg(feature = "persistence")]
     GraphOnly,
-    /// The exact scan of a bitmap's rows, and a bitmap walk whose caller
-    /// asked for the stored vectors' scores.
+}
+
+/// Which of the index's searches restricted to a bitmap of admitted ids
+/// runs. None of them scores on a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BitmapSearch {
+    /// The graph walk among the admitted ids, nothing else asked.
+    Walk,
+    /// The caller asked for the graph's scores (`rerank = false`).
     #[cfg(feature = "persistence")]
-    BitmapScan,
+    GraphOnly,
+    /// The exact scan of the bitmap's rows, and a walk whose caller asked
+    /// for the stored vectors' scores (`rerank = true`).
+    #[cfg(feature = "persistence")]
+    Stored,
 }
 
 #[cfg(feature = "persistence")]
@@ -61,14 +70,17 @@ impl NativeSearch {
             Some(false) => Self::GraphOnly,
         }
     }
+}
 
+#[cfg(feature = "persistence")]
+impl BitmapSearch {
     /// The search restricted to a bitmap a `rerank` option asks for: the
     /// exact `scan` of its rows, or the graph walk among them.
-    pub(crate) const fn within_bitmap(rerank: Option<bool>, scan: bool) -> Self {
+    pub(crate) const fn of(rerank: Option<bool>, scan: bool) -> Self {
         match (rerank, scan) {
             (Some(false), _) => Self::GraphOnly,
-            (Some(true), _) | (None, true) => Self::BitmapScan,
-            (None, false) => Self::Bitmap,
+            (Some(true), _) | (None, true) => Self::Stored,
+            (None, false) => Self::Walk,
         }
     }
 }
@@ -82,8 +94,6 @@ impl HnswIndex {
     /// |---|---|
     /// | `GraphOnly` | the graph (`Perfect` still reads every row) |
     /// | `Reranked` | the stored vectors, rescored |
-    /// | `BitmapScan` | the stored vectors, clamped |
-    /// | `Bitmap` | the stored vectors, clamped: the scan of the bitmap under `Perfect` or on an index small enough to scan, else the walk; the graph with exact distances off |
     /// | `Automatic` | the stored vectors: the exhaustive scan under `Perfect` or on an index small enough to scan, else rescored; the graph with exact distances off |
     ///
     /// `Perfect` scans every stored vector, so its rows carry their stored
@@ -102,10 +112,30 @@ impl HnswIndex {
             NativeSearch::GraphOnly => IndexRowScores::Graph,
             #[cfg(feature = "persistence")]
             NativeSearch::Reranked => self.rerank_row_scores(quality, k),
-            #[cfg(feature = "persistence")]
-            NativeSearch::BitmapScan => IndexRowScores::Bitmap,
-            NativeSearch::Bitmap => self.bitmap_walk_scores(quality),
             NativeSearch::Automatic => self.automatic_scores(quality, k),
+        }
+    }
+
+    /// The scorer of the rows a search restricted to a bitmap returns at
+    /// `quality`, whatever their number: the graph's or the stored vectors',
+    /// clamped, always on the host.
+    ///
+    /// | search | scorer |
+    /// |---|---|
+    /// | `GraphOnly` | the graph (`Perfect` still reads every admitted row) |
+    /// | `Stored` | the stored vectors |
+    /// | `Walk` | the stored vectors: the scan of the bitmap under `Perfect` or on an index small enough to scan, else the walk; the graph with exact distances off |
+    pub(crate) fn bitmap_row_scores(
+        &self,
+        search: BitmapSearch,
+        quality: SearchQuality,
+    ) -> IndexRowScores {
+        match search {
+            #[cfg(feature = "persistence")]
+            BitmapSearch::GraphOnly => IndexRowScores::Graph,
+            #[cfg(feature = "persistence")]
+            BitmapSearch::Stored => IndexRowScores::Bitmap,
+            BitmapSearch::Walk => self.bitmap_walk_scores(quality),
         }
     }
 

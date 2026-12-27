@@ -313,7 +313,9 @@ device rerank threshold (`GpuAccelerator::should_rerank_gpu`). The reads of
 one statement family do not rescore the same number of rows: a bounded read
 (`ORDER BY similarity() DESC LIMIT n`) picks its device from the pool it
 rescores (its oversampled pool, or the rows its walk read), a read of the
-whole ranking (a compound sort key) from the whole index. On an index large enough
+whole ranking (a compound sort key) from the whole index. A search restricted
+to a bitmap (an indexed filter's rows, graph anchors) is not concerned: it is
+always rescored on the host. On an index large enough
 for the second to pass the threshold and the first not to, the same row can
 carry a host score on a short page and a device score in the ordered scan;
 a device reduction can differ from the host's in its last bits. Hamming and

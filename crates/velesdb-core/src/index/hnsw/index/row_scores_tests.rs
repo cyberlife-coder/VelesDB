@@ -3,7 +3,7 @@
 
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::index::rerank::take_rescorings;
-use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
+use crate::index::hnsw::index::{BitmapSearch, HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::VectorIndex;
 use crate::scored_result::ScoredResult;
 use crate::SearchQuality;
@@ -151,7 +151,7 @@ fn the_scorer_of_a_default_search_does_not_depend_on_its_depth() {
                 "{quality:?} pool={pool}"
             );
             assert_eq!(
-                index.row_scores(NativeSearch::Bitmap, quality, pool),
+                index.bitmap_row_scores(BitmapSearch::Walk, quality),
                 IndexRowScores::Bitmap,
                 "{quality:?} pool={pool}"
             );
@@ -163,7 +163,7 @@ fn the_scorer_of_a_default_search_does_not_depend_on_its_depth() {
         IndexRowScores::Arena
     );
     assert_eq!(
-        index.row_scores(NativeSearch::Bitmap, perfect, 10),
+        index.bitmap_row_scores(BitmapSearch::Walk, perfect),
         IndexRowScores::Bitmap
     );
 }
@@ -184,12 +184,12 @@ fn an_index_without_exact_distances_scores_by_the_graph() {
         IndexRowScores::Arena
     );
     assert_eq!(
-        index.row_scores(NativeSearch::Bitmap, SearchQuality::Balanced, 10),
+        index.bitmap_row_scores(BitmapSearch::Walk, SearchQuality::Balanced),
         IndexRowScores::Graph
     );
     // A `Perfect` bitmap search scans its bitmap's rows whatever the index.
     assert_eq!(
-        index.row_scores(NativeSearch::Bitmap, SearchQuality::Perfect, 10),
+        index.bitmap_row_scores(BitmapSearch::Walk, SearchQuality::Perfect),
         IndexRowScores::Bitmap
     );
 }
@@ -207,7 +207,7 @@ fn an_index_small_enough_to_scan_scores_as_its_scan_does() {
             "{quality:?}"
         );
         assert_eq!(
-            index.row_scores(NativeSearch::Bitmap, quality, 10),
+            index.bitmap_row_scores(BitmapSearch::Walk, quality),
             IndexRowScores::Bitmap,
             "{quality:?}"
         );

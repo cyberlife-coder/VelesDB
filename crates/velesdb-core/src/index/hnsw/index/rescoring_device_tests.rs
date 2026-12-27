@@ -1,18 +1,36 @@
-//! Every rescoring of rows on their stored vectors takes its device from
-//! the one decision ([`HnswIndex::rescores_on_device`]) and is recorded at
-//! the one rescoring entry ([`HnswIndex::rerank_candidates`]): a bitmap
-//! walk's page and a pool no search decided before (a PQ pool) included,
-//! which used to score on the host without either.
+//! Every rescoring of rows on their stored vectors is recorded at the one
+//! rescoring entry ([`HnswIndex::rerank_candidates`]) and takes its device
+//! from the one decision ([`HnswIndex::rescores_on_device`]), a pool no
+//! search decided before (a PQ pool) included; a search restricted to a
+//! bitmap asks for none and rescores on the host.
 
 use super::take_rescorings;
 use crate::distance::DistanceMetric;
-use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
+#[cfg(feature = "persistence")]
+use crate::index::hnsw::index::BitmapSearch;
+use crate::index::hnsw::index::HnswIndex;
 use crate::index::VectorIndex;
 use crate::scored_result::ScoredResult;
+#[cfg(any(feature = "gpu", feature = "persistence"))]
 use crate::SearchQuality;
 
 const DIM: usize = 8;
 const ROWS: u64 = 400;
+
+#[cfg(any(feature = "gpu", feature = "persistence"))]
+const WIDE: usize = 1_024;
+#[cfg(any(feature = "gpu", feature = "persistence"))]
+const WIDE_ROWS: u64 = 400;
+
+#[cfg(any(feature = "gpu", feature = "persistence"))]
+fn wide(id: u64) -> Vec<f32> {
+    (0..WIDE as u64)
+        .map(|axis| {
+            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
+            f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
+        })
+        .collect()
+}
 
 fn vector(id: u64) -> Vec<f32> {
     (0..8_u64)
@@ -42,36 +60,41 @@ fn without_a_device_every_pool_rescores_on_the_host() {
     }
 }
 
-/// A bitmap walk rescores its page through the rescoring entry, on the
-/// device the search's scorer names.
+/// A search restricted to a bitmap rescores its page on the host, whatever
+/// its caller's `rerank` option, though a `gpu` build would send a pool of
+/// that size to the device; the graph's scores are rescored nowhere.
+#[cfg(feature = "persistence")]
 #[test]
-fn a_bitmap_walk_rescores_its_page_through_the_one_decision() {
-    let index = index();
-    let allowed: roaring::RoaringBitmap = (0..u32::try_from(ROWS).expect("test: rows"))
-        .filter(|id| id % 2 == 0)
-        .collect();
-    let quality = SearchQuality::Balanced;
-    let IndexRowScores::Rerank { device } =
-        index.row_scores(NativeSearch::Automatic, quality, index.len())
-    else {
-        panic!("premise: an index with exact distances rescores a bitmap walk");
-    };
-    take_rescorings();
-    let rows = index
-        .search_bitmap(
-            &vector(ROWS + 7),
-            10,
-            quality,
-            &allowed,
-            NativeSearch::Automatic,
-        )
-        .expect("test: bitmap search");
-    let rescorings = take_rescorings();
-    assert_eq!(rows.len(), 10);
-    assert!(!rescorings.is_empty(), "the page was rescored unrecorded");
-    for (on_device, rescored) in rescorings {
-        assert_eq!(on_device, device, "the search's device");
-        assert!(rescored >= rows.len(), "{rescored} rows rescored");
+fn a_search_restricted_to_a_bitmap_rescores_on_the_host() {
+    let index = HnswIndex::new(WIDE, DistanceMetric::Cosine).expect("test: index");
+    for id in 0..WIDE_ROWS {
+        index.insert(id, &wide(id));
+    }
+    let every: roaring::RoaringBitmap = (0..400).collect();
+    let page = 300;
+    assert_eq!(
+        index.rescores_on_device(page),
+        cfg!(feature = "gpu"),
+        "premise: only a gpu build sends this page to the device"
+    );
+    for (rerank, rescored) in [(None, true), (Some(true), true), (Some(false), false)] {
+        take_rescorings();
+        let rows = index
+            .search_bitmap(
+                &wide(WIDE_ROWS + 7),
+                page,
+                SearchQuality::Balanced,
+                &every,
+                BitmapSearch::of(rerank, false),
+            )
+            .expect("test: bitmap search");
+        let rescorings = take_rescorings();
+        assert_eq!(rows.len(), page, "{rerank:?}");
+        assert_eq!(!rescorings.is_empty(), rescored, "{rerank:?}");
+        for (on_device, read) in rescorings {
+            assert!(!on_device, "{rerank:?}: rescored on the device");
+            assert!(read >= page, "{rerank:?}: {read} rows rescored");
+        }
     }
 }
 
@@ -101,21 +124,6 @@ fn the_device_decision_turns_at_the_threshold() {
     assert!(!index.rescores_on_device(at), "pool {at}");
     assert!(index.rescores_on_device(at + 1), "pool {}", at + 1);
     assert!(!index.rescores_on_device(0));
-}
-
-#[cfg(feature = "gpu")]
-const WIDE: usize = 1_024;
-#[cfg(feature = "gpu")]
-const WIDE_ROWS: u64 = 400;
-
-#[cfg(feature = "gpu")]
-fn wide(id: u64) -> Vec<f32> {
-    (0..WIDE as u64)
-        .map(|axis| {
-            let mixed = (id * 31 + axis * 17).wrapping_mul(2_654_435_761) % 1_000;
-            f32::from(u16::try_from(mixed).expect("test: below 1000")) / 1_000.0 + 0.001
-        })
-        .collect()
 }
 
 /// Every rescoring path passes the device the decision gives its pool, not

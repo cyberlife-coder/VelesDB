@@ -294,7 +294,7 @@ fn perfect_scores_a_fast_insert_index_on_its_stored_vectors_on_every_path() {
 #[cfg(feature = "persistence")]
 #[test]
 fn perfect_reads_every_row_whatever_rerank() {
-    use crate::index::hnsw::index::{HnswIndex, NativeSearch};
+    use crate::index::hnsw::index::{BitmapSearch, HnswIndex};
     use crate::index::VectorIndex;
     use crate::SearchQuality;
     let spread = |id: u64| -> Vec<f32> {
@@ -327,7 +327,7 @@ fn perfect_reads_every_row_whatever_rerank() {
                 10,
                 SearchQuality::Perfect,
                 &every,
-                NativeSearch::within_bitmap(rerank, false),
+                BitmapSearch::of(rerank, false),
             )
             .expect("test: bitmap scan");
         assert_eq!(bits(&page), bits(&scanned), "{rerank:?}");

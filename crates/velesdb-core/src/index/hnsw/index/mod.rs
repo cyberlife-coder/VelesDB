@@ -31,7 +31,7 @@ mod bitmap_walk;
 mod row_scores;
 #[cfg(test)]
 pub(crate) use batch::UnlessIndexed;
-pub(crate) use row_scores::{IndexRowScores, NativeSearch};
+pub(crate) use row_scores::{BitmapSearch, IndexRowScores, NativeSearch};
 mod brute_force;
 mod constructors;
 mod rerank;

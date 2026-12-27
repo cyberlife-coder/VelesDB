@@ -14,7 +14,7 @@
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
-use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
+use crate::index::hnsw::index::{BitmapSearch, HnswIndex, IndexRowScores};
 use crate::scored_result::ScoredResult;
 
 #[cfg(test)]
@@ -57,15 +57,15 @@ impl IndexRead {
         match bitmap {
             None => index.search_as(query, n, self.quality, self.rerank),
             Some(bitmap) => {
-                index.search_bitmap(query, n, self.quality, bitmap, self.native_within(false))
+                index.search_bitmap(query, n, self.quality, bitmap, self.within_bitmap(false))
             }
         }
     }
 
     /// The index's search this read runs among the members of a bitmap:
     /// their exact `scan`, or the walk restricted to them.
-    fn native_within(self, scan: bool) -> NativeSearch {
-        NativeSearch::within_bitmap(self.rerank, scan)
+    fn within_bitmap(self, scan: bool) -> BitmapSearch {
+        BitmapSearch::of(self.rerank, scan)
     }
 
     /// The score each row of a full-depth [`Self::nearest`] carries, for
@@ -74,7 +74,7 @@ impl IndexRead {
     /// own, so a row scores alike whether it is searched or scanned.
     pub(crate) fn row_scores(self, index: &HnswIndex, restricted: bool) -> IndexRowScores {
         if restricted {
-            return index.row_scores(self.native_within(false), self.quality, index.len());
+            return index.bitmap_row_scores(self.within_bitmap(false), self.quality);
         }
         index.full_depth_row_scores(self.quality, self.rerank)
     }
@@ -83,7 +83,7 @@ impl IndexRead {
     /// scored exactly: their stored vectors', or the graph's when the
     /// options ask for it.
     pub(crate) fn scan_row_scores(self, index: &HnswIndex) -> IndexRowScores {
-        index.row_scores(self.native_within(true), self.quality, index.len())
+        index.bitmap_row_scores(self.within_bitmap(true), self.quality)
     }
 
     /// Whether this read walks `index`'s whole arena, scoring every row

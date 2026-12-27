@@ -1,7 +1,7 @@
 //! The graph walk restricted to a bitmap of admitted ids.
 
 use super::tied_cut::{Walked, MAX_BITMAP_WALK};
-use super::{HnswIndex, IndexRowScores, NativeSearch};
+use super::{BitmapSearch, HnswIndex, IndexRowScores};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 
@@ -61,12 +61,13 @@ impl HnswIndex {
 
     /// The `k` nearest rows of `allowed_ids` by `search` — the bitmap walk,
     /// or what a `rerank` option makes of it
-    /// ([`NativeSearch::within_bitmap`]): an exact scan of the bitmap when
+    /// ([`BitmapSearch::of`]): an exact scan of the bitmap when
     /// the search reads every row, else the bitmap walk, its rows scored as
-    /// [`Self::row_scores`] says `search` scores them: the rows with a claim
+    /// [`Self::bitmap_row_scores`] says `search` scores them: the rows with a claim
     /// on the page — the walk read past a cut that splits a tie of the
     /// graph, the same cut rule as the unrestricted walk
-    /// ([`Self::read_past_tied_cut`]) — on their stored vectors.
+    /// ([`Self::read_past_tied_cut`]) — on their stored vectors, on the host
+    /// whatever their number.
     ///
     /// # Errors
     ///
@@ -77,10 +78,10 @@ impl HnswIndex {
         k: usize,
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
-        search: NativeSearch,
+        search: BitmapSearch,
     ) -> crate::error::Result<Vec<ScoredResult>> {
         self.validate_dimension(query)?;
-        let scorer = self.row_scores(search, quality, self.len());
+        let scorer = self.bitmap_row_scores(search, quality);
         // Special-quality modes must not be flattened into a single ef pass
         // (#2268): Perfect and small collections get the filtered exact scan,
         // Adaptive and AutoTune get the two-phase escalation — filtered, so
@@ -94,9 +95,9 @@ impl HnswIndex {
             return Ok(rows);
         }
         let walk = |scale: usize| self.bitmap_walk(query, k, scale, quality, allowed_ids);
-        let mut rows = self.read_past_tied_cut(k, walk);
-        let device = scorer == IndexRowScores::Rerank { device: true };
-        self.rescore_and_sort(query, &mut rows, device);
+        let read = self.read_past_tied_cut(k, walk);
+        let mut rows = self.rerank_candidates(query, &read, false);
+        self.metric.sort_scored_results(&mut rows);
         rows.truncate(k);
         Ok(rows)
     }
@@ -121,13 +122,6 @@ impl HnswIndex {
             self.metric.sort_scored_results(&mut rows);
         }
         Ok(rows)
-    }
-
-    /// `rows`, each with the score of its stored vector, best first, scored
-    /// on `device` — the decision [`Self::row_scores`] made for the search.
-    fn rescore_and_sort(&self, query: &[f32], rows: &mut Vec<ScoredResult>, device: bool) {
-        *rows = self.rerank_candidates(query, rows, device);
-        self.metric.sort_scored_results(rows);
     }
 
     /// Every admitted candidate the bitmap walk for `k` rows reads, at

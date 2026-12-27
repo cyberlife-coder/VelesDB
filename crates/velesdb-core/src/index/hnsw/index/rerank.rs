@@ -154,7 +154,8 @@ impl HnswIndex {
     }
 
     /// Rescores `candidates` on their stored vectors, on the device when
-    /// `device` says so — the decision [`Self::rescores_on_device`] made for
+    /// `device` says so — never for a search restricted to a bitmap, else
+    /// the decision [`Self::rescores_on_device`] made for
     /// the pool, passed down; none is made here. Falls back to SIMD when
     /// there is no device, the metric has no device scorer, or the device
     /// fails. Both return the mapped rows in input order.
