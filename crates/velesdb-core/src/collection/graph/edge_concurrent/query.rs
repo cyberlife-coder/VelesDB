@@ -307,6 +307,15 @@ impl ConcurrentEdgeStore {
         self.shards[shard_idx].read().outgoing_degree(node_id)
     }
 
+    /// Whether `node_id` has an edge, in either direction, read from its
+    /// shard — which holds both directions of the node's edges — never
+    /// from a snapshot: a delete's cascade decides on it.
+    #[must_use]
+    pub(crate) fn has_stored_edges(&self, node_id: u64) -> bool {
+        let guard = self.shards[self.shard_index(node_id)].read();
+        guard.outgoing_degree(node_id) + guard.incoming_degree(node_id) > 0
+    }
+
     /// Returns the in-degree of a node without materializing edge vectors.
     #[must_use]
     #[inline]

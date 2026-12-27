@@ -234,20 +234,23 @@ impl Database {
     /// those were. Nodes are deliberately left in place when an edge removal
     /// fails — deleting them anyway is what turns a surviving edge into a
     /// dangling one pointing at ids that no longer exist. A caller who may not
-    /// read the graph (`readable` false) learns that it failed, not how far.
+    /// read the graph (`readable` false) learns that it failed, not how far;
+    /// a graph deleted meanwhile is [`Error::CollectionDropped`] to both.
     fn truncate_graph(
         gc: &crate::collection::GraphCollection,
         readable: bool,
     ) -> Result<Vec<SearchResult>> {
         let (edge_count, node_count) = gc.truncate().map_err(|error| {
-            if readable {
+            // One that the delete of the collection overtook counts nothing.
+            if readable || matches!(error, Error::CollectionDropped(_)) {
                 return error;
             }
             // The failure counts the edges and names one: the same read the
-            // row withholds.
+            // row withholds. Whether rows remain is one too, and some
+            // failures come once every row is gone.
             Error::Storage(
-                "TRUNCATE failed part-way: the collection is NOT empty (the counts are \
-                 withheld: reads of it are denied or scoped)"
+                "TRUNCATE failed part-way: rows may remain (the counts are withheld: \
+                 reads of the collection are denied or scoped)"
                     .to_string(),
             )
         })?;

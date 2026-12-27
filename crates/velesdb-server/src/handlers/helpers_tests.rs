@@ -77,6 +77,7 @@ fn status_cases() -> Vec<(velesdb_core::Error, StatusCode)> {
     vec![
         (Error::CollectionNotFound("c".into()), StatusCode::NOT_FOUND),
         (Error::EdgeExists(1), StatusCode::CONFLICT),
+        (Error::CollectionDropped("c".into()), StatusCode::CONFLICT),
         (Error::AccessDenied("policy".into()), StatusCode::FORBIDDEN),
         (Error::Query("[V015]".into()), StatusCode::BAD_REQUEST),
         (
@@ -155,4 +156,27 @@ fn test_query_status_follows_the_caller_error_classification() {
             assert_eq!(status, http_status_for_error(err), "{err}");
         }
     }
+}
+
+#[test]
+fn an_edge_removal_answers_404_only_for_an_absent_edge() {
+    use velesdb_core::Error;
+    let status = |removed| match edge_removal_answer(removed, 7, "kg") {
+        Ok(status) => (status, None),
+        Err((status, Json(body))) => (status, body.code),
+    };
+    let code = |code: &str| Some(code.to_string());
+    assert_eq!(status(Ok(true)), (StatusCode::NO_CONTENT, None));
+    assert_eq!(
+        status(Ok(false)),
+        (StatusCode::NOT_FOUND, code("VELES-020"))
+    );
+    assert_eq!(
+        status(Err(Error::CollectionDropped("kg".into()))),
+        (StatusCode::CONFLICT, code("VELES-040"))
+    );
+    assert_eq!(
+        status(Err(Error::Storage("refused".into()))),
+        (StatusCode::INTERNAL_SERVER_ERROR, code("VELES-006"))
+    );
 }

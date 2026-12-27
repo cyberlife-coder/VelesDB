@@ -1,15 +1,16 @@
-//! Collection lifecycle methods (create, open, flush).
+//! Collection lifecycle methods (create, open, flush); the loaders an open
+//! reads the collection's files with are in `lifecycle_load.rs`.
 
 use crate::collection::graph::{ConcurrentEdgeStore, LabelIndex, PropertyIndex, RangeIndex};
-use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
 use crate::index::sparse::SparseInvertedIndex;
+use crate::index::wal_appender::{appender_for, WalKind};
 use crate::index::{Bm25Index, HnswIndex};
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
+use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
 
-use super::graph_property_index_wiring::{index_payload_ranges, GraphRangeIndexes};
+use super::graph_property_index_wiring::GraphRangeIndexes;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -68,16 +69,16 @@ impl CollectionParts {
 }
 
 /// The vector and payload stores, shared by every handle on a collection.
-type Storages = (Arc<RwLock<MmapStorage>>, Arc<RwLock<LogPayloadStorage>>);
+pub(super) type Storages = (Arc<RwLock<MmapStorage>>, Arc<RwLock<LogPayloadStorage>>);
 
 /// The graph-dimension state a `Collection` is assembled from:
 /// [`Collection::open`] loads it from disk, a new collection starts empty.
-struct GraphParts {
-    property_index: PropertyIndex,
-    label_index: LabelIndex,
-    graph_range_indexes: GraphRangeIndexes,
-    range_index: RangeIndex,
-    edge_store: ConcurrentEdgeStore,
+pub(super) struct GraphParts {
+    pub(super) property_index: PropertyIndex,
+    pub(super) label_index: LabelIndex,
+    pub(super) graph_range_indexes: GraphRangeIndexes,
+    pub(super) range_index: RangeIndex,
+    pub(super) edge_store: ConcurrentEdgeStore,
 }
 
 impl Collection {
@@ -91,6 +92,8 @@ impl Collection {
         let deferred_indexer = Self::build_deferred_indexer(&parts.config);
 
         let async_index_builder = Self::build_async_index_builder(&parts.config);
+        let sparse_wal = appender_for(&parts.path, WalKind::Sparse);
+        let edge_wal_lock = appender_for(&parts.path, WalKind::Edge);
 
         Self {
             storage: Self::build_storage_state(
@@ -101,24 +104,17 @@ impl Collection {
                 parts.index,
                 parts.text_index,
             ),
-            graph: Self::build_graph_store(GraphParts {
-                property_index: parts.property_index,
-                label_index: parts.label_index,
-                graph_range_indexes: parts.graph_range_indexes,
-                range_index: parts.range_index,
-                edge_store: parts.edge_store,
-            }),
-            query: crate::collection::types::QueryState {
-                sparse_indexes: Arc::new(RwLock::new(parts.sparse_indexes)),
-                secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
-                order_by_advisor: Arc::new(RwLock::new(
-                    crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
-                )),
-                query_planner: Arc::new(QueryPlanner::new()),
-                query_cache: Arc::new(QueryCache::new(256)),
-                cached_stats: Arc::new(Mutex::new(None)),
-                stats_io_mutex: Arc::new(Mutex::new(())),
-            },
+            graph: Self::build_graph_store(
+                GraphParts {
+                    property_index: parts.property_index,
+                    label_index: parts.label_index,
+                    graph_range_indexes: parts.graph_range_indexes,
+                    range_index: parts.range_index,
+                    edge_store: parts.edge_store,
+                },
+                edge_wal_lock,
+            ),
+            query: Self::build_query_state(parts.sparse_indexes, sparse_wal),
             generations: crate::collection::types::GenerationCounters::default(),
             streaming: crate::collection::types::StreamingState {
                 #[cfg(feature = "persistence")]
@@ -132,6 +128,46 @@ impl Collection {
         }
     }
 
+    /// Builds the query half of a `Collection`: its sparse indexes and the
+    /// append lock of their WALs; every planner, cache and secondary index
+    /// starts empty.
+    fn build_query_state(
+        sparse_indexes: BTreeMap<String, crate::index::sparse::SparseInvertedIndex>,
+        sparse_wal: Arc<crate::index::wal_appender::WalAppender>,
+    ) -> crate::collection::types::QueryState {
+        crate::collection::types::QueryState {
+            sparse_indexes: Arc::new(RwLock::new(sparse_indexes)),
+            sparse_wal,
+            sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
+            order_by_advisor: Arc::new(RwLock::new(
+                crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
+            )),
+            query_planner: Arc::new(QueryPlanner::new()),
+            query_cache: Arc::new(QueryCache::new(256)),
+            cached_stats: Arc::new(Mutex::new(None)),
+            stats_io_mutex: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Enters the collection's directory for a write (`index::dir_life`):
+    /// the write holds what this returns from before it touches anything
+    /// until it ends, so no delete removes the directory in between, and
+    /// it is refused once the collection was dropped — deleted, or another
+    /// created in its directory — since this handle was opened: the
+    /// directory's files are not its own any more. Every write entry point
+    /// of the collection types enters it first, before any other lock of
+    /// the collection (`collection/write_gate_tests.rs` checks that each
+    /// one does, or is declared read-only).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CollectionDropped`](crate::Error::CollectionDropped)
+    /// naming the collection, once dropped.
+    pub(crate) fn alive(&self) -> Result<crate::index::dir_life::Alive<'_>> {
+        self.storage.life.enter()
+    }
+
     /// Builds the storage/cache half of a `Collection` from its persisted
     /// components; caches always start empty.
     fn build_storage_state(
@@ -142,9 +178,12 @@ impl Collection {
         index: Arc<HnswIndex>,
         text_index: Arc<Bm25Index>,
     ) -> crate::collection::types::StorageState {
+        let text_wal = appender_for(&path, WalKind::Bm25);
         let held_vector_ids = vector_storage.read().held_ids();
         let held_payload_ids = payload_storage.read().held_ids();
         crate::collection::types::StorageState {
+            life: crate::index::dir_life::life_for(&path),
+            config_file: Arc::new(super::config_file::ConfigFile::new(&path)),
             path,
             held_vector_ids,
             held_payload_ids,
@@ -154,7 +193,7 @@ impl Collection {
             payload_storage,
             index,
             text_index,
-            text_wal: Arc::new(RwLock::new(())),
+            text_wal: Arc::new(RwLock::new(text_wal)),
             node_locks: Arc::new(super::size::NodeLocks::new()),
             pq_cache: Arc::new(RwLock::new(HashMap::new())),
             pq_quantizer: Arc::new(RwLock::new(None)),
@@ -165,8 +204,12 @@ impl Collection {
 
     /// Builds the graph half of a `Collection` from its persisted indexes and
     /// the ones rebuilt from the payloads; the query-tracking indexes start
-    /// empty.
-    fn build_graph_store(parts: GraphParts) -> Arc<crate::collection::types::GraphStore> {
+    /// empty. `edge_wal_lock` is the append lock of its `edges.wal`
+    /// (`appender_for`).
+    fn build_graph_store(
+        parts: GraphParts,
+        edge_wal_lock: Arc<crate::index::wal_appender::WalAppender>,
+    ) -> Arc<crate::collection::types::GraphStore> {
         let GraphParts {
             property_index,
             label_index,
@@ -184,7 +227,8 @@ impl Collection {
             range_index_dirty: std::sync::atomic::AtomicBool::new(true),
             graph_range_indexes: Arc::new(RwLock::new(graph_range_indexes)),
             edge_store: Arc::new(edge_store),
-            edge_wal_lock: Arc::new(Mutex::new(())),
+            edge_wal_lock,
+            edge_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -230,6 +274,7 @@ impl Collection {
         config: CollectionConfig,
         hnsw_params: Option<crate::index::hnsw::HnswParams>,
     ) -> Result<CollectionParts> {
+        crate::index::wal_appender::forget_dir(&path);
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
         // Arena files from a run that never got to drop them are pure waste
         // and unreadable to anyone — sweep before handing the directory out.
@@ -260,7 +305,7 @@ impl Collection {
     /// it overrides whatever `hnsw_params.storage_mode` carries so a
     /// `RaBitQ` collection always gets the binary-traversal backend, even
     /// when the params predate a `TRAIN QUANTIZER 'rabitq'` mode flip.
-    fn build_hnsw_index(
+    pub(super) fn build_hnsw_index(
         config: &CollectionConfig,
         hnsw_params: Option<crate::index::hnsw::HnswParams>,
         arena_dir: Option<std::path::PathBuf>,
@@ -271,23 +316,6 @@ impl Collection {
         HnswIndex::with_params_in_dir(config.dimension, config.metric, params, true, arena_dir)
     }
 
-    /// Rebuilds the BM25 full-text index from persisted payloads.
-    pub(super) fn rebuild_bm25_index(
-        payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-        text_index: &Arc<Bm25Index>,
-    ) {
-        let storage = payload_storage.read();
-        let ids = storage.ids();
-        for id in ids {
-            if let Ok(Some(payload)) = storage.retrieve(id) {
-                let text = Self::extract_text_from_payload(&payload);
-                if !text.is_empty() {
-                    text_index.add_document(id, &text);
-                }
-            }
-        }
-    }
-
     /// Loads the BM25 index from its snapshot + WAL if present, falling
     /// back to the payload-scan rebuild otherwise.
     ///
@@ -296,9 +324,9 @@ impl Collection {
     ///
     /// # Contract
     ///
-    /// - Snapshot present → load + replay WAL on top; a graph's only where
-    ///   its coverage marker vouches for it, else rebuilt from the payloads
-    ///   ([`Self::load_graph_bm25`], `bm25_coverage.rs`).
+    /// - Snapshot present → load + replay WAL on top where its coverage
+    ///   marker vouches for it, else rebuilt from the payloads
+    ///   ([`Self::load_covered_bm25`], `bm25_coverage.rs`).
     /// - Snapshot absent → fall back to the legacy payload rebuild
     ///   (backward-compat for DBs written before this feature).
     /// - Snapshot corrupt → propagate the error (fail-fast, per #618
@@ -306,35 +334,14 @@ impl Collection {
     fn load_bm25_index(
         path: &std::path::Path,
         payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-        rows: RowUniverse,
     ) -> Result<Arc<Bm25Index>> {
-        match crate::index::bm25_persistence::load_snapshot(path)? {
-            Some(stored) if rows == RowUniverse::StoredNodes => {
-                Self::load_graph_bm25(path, payload_storage, stored)
-            }
-            Some(stored) => Self::replay_bm25_wal(path, Arc::new(stored.index)),
-            None => {
-                let index = Arc::new(Bm25Index::new());
-                Self::rebuild_bm25_index(payload_storage, &index);
-                tracing::debug!(
-                    "BM25 snapshot absent; rebuilt from payload storage ({} docs)",
-                    index.len()
-                );
-                Ok(index)
-            }
+        if let Some(stored) = crate::index::bm25_persistence::load_snapshot(path)? {
+            return Self::load_covered_bm25(path, payload_storage, stored);
         }
-    }
-
-    /// Replays the BM25 WAL — the delta since the snapshot `index` was
-    /// loaded from — on top of it.
-    pub(super) fn replay_bm25_wal(
-        path: &std::path::Path,
-        index: Arc<Bm25Index>,
-    ) -> Result<Arc<Bm25Index>> {
-        let wal_path = crate::index::bm25_persistence_wal::wal_path_for_bm25(path);
-        let replayed = crate::index::bm25_persistence_wal::wal_replay(&wal_path, &index)?;
+        let index = Arc::new(Bm25Index::new());
+        Self::rebuild_bm25_index(payload_storage, &index)?;
         tracing::debug!(
-            "BM25 restored from snapshot + {replayed} WAL entries ({} docs)",
+            "BM25 snapshot absent; rebuilt from payload storage ({} docs)",
             index.len()
         );
         Ok(index)
@@ -372,13 +379,21 @@ impl Collection {
     ///    incremented (never reset), so a cache key built with generation N
     ///    will never be reused once the generation advances past N.
     pub fn open(path: PathBuf) -> Result<Self> {
+        // The collection writes in the directory `path` leads to now,
+        // whatever a link on the way leads to later.
+        let path = crate::index::dir_life::resolved(path)?;
+        Self::assemble(Self::load_parts(path)?).restored_from_config()
+    }
+
+    /// The parts of the collection in the directory `path`, read from it.
+    fn load_parts(path: PathBuf) -> Result<CollectionParts> {
         let mut config = super::recovery::load_config(&path)?;
 
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
         let index = Self::load_or_create_hnsw(&path, &config)?;
         // Issue #389: try snapshot + WAL first, fall back to payload
         // rebuild if no snapshot exists (backward-compat).
-        let text_index = Self::load_bm25_index(&path, &payload_storage, RowUniverse::of(&config))?;
+        let text_index = Self::load_bm25_index(&path, &payload_storage)?;
 
         let GraphParts {
             property_index,
@@ -387,14 +402,14 @@ impl Collection {
             range_index,
             edge_store,
         } = Self::load_graph_parts(&path, &payload_storage)?;
-        let sparse_indexes = Self::load_named_sparse_indexes(&path);
+        let sparse_indexes = Self::load_named_sparse_indexes(&path)?;
 
         config.point_count =
             super::recovery::reconcile_point_count(&config, &vector_storage, &payload_storage);
 
         let index = Self::recover_index_state(&path, &config, &vector_storage, index)?;
 
-        let collection = Self::assemble(CollectionParts {
+        Ok(CollectionParts {
             path,
             config,
             vector_storage,
@@ -407,15 +422,18 @@ impl Collection {
             range_index,
             edge_store,
             sparse_indexes,
-        });
+        })
+    }
 
-        collection.restore_auto_reindex_from_config();
-        collection.restore_secondary_indexes_from_config();
+    /// What an open does once the collection is assembled: restores what
+    /// its configuration records, then runs the post-open hooks.
+    fn restored_from_config(self) -> Result<Self> {
+        self.restore_auto_reindex_from_config();
+        self.restore_secondary_indexes_from_config()?;
 
         #[cfg(feature = "persistence")]
-        collection.run_post_open_hooks()?;
-
-        Ok(collection)
+        self.run_post_open_hooks()?;
+        Ok(self)
     }
 
     /// Restores secondary metadata indexes from the persisted authority
@@ -430,15 +448,14 @@ impl Collection {
     /// `EXPLAIN` `IndexLookup`, and the index advisor would all silently change
     /// behaviour (results stay correct via the exhaustive fallback).
     ///
-    /// No-op when the set is empty (collections created before this field, or
-    /// with no index). Does not rewrite `config.json` (the set is already the
-    /// authority), so the restore cannot churn the file. Runs after payload WAL
-    /// replay (in [`LogPayloadStorage::new`]) and `reconcile_point_count`, so
-    /// the coverage denominator (`config.point_count`) matches what the live
-    /// `ordered_ids_if_covered` fast path uses.
+    /// A payload that cannot be read refuses the open, as for the label index.
+    /// Does not rewrite `config.json` (the set is already the authority). Runs
+    /// after payload WAL replay (in [`LogPayloadStorage::new`]) and
+    /// `reconcile_point_count`, so the coverage denominator
+    /// (`config.point_count`) matches the live `ordered_ids_if_covered`'s.
     ///
     /// [`CollectionConfig::indexed_fields`]: crate::collection::types::CollectionConfig::indexed_fields
-    fn restore_secondary_indexes_from_config(&self) {
+    fn restore_secondary_indexes_from_config(&self) -> Result<()> {
         let fields: Vec<String> = self
             .storage
             .config
@@ -448,8 +465,9 @@ impl Collection {
             .cloned()
             .collect();
         for field in fields {
-            self.build_and_backfill_secondary_index(&field);
+            self.build_and_backfill_secondary_index(&field)?;
         }
+        Ok(())
     }
 
     /// Restores the [`AutoReindexManager`](crate::collection::auto_reindex::AutoReindexManager)
@@ -551,248 +569,6 @@ impl Collection {
 
     // create_graph_collection is in lifecycle_create.rs
 
-    /// Loads the persisted HNSW index or creates an empty one.
-    ///
-    /// The presence gate is `native_meta.bin` — the commit point written
-    /// LAST by `HnswIndex::save` (generation-stamped, issue #617). When the
-    /// load fails or the persisted meta does not match the collection config,
-    /// an empty index is built instead and gap recovery rebuilds it from
-    /// vector storage (see [`Self::try_load_hnsw`]). When no persisted index
-    /// exists and `config.hnsw_params` is set, the persisted custom params
-    /// are honoured so they survive collection reopen.
-    ///
-    /// Both branches honour `config.storage_mode`: the load path upgrades the
-    /// backend to `RaBitQ` when the collection mode requires it (and installs
-    /// `rabitq.idx` when present — see `HnswIndex::load_with_storage_mode`),
-    /// and the create path builds the backend from the collection mode.
-    fn load_or_create_hnsw(
-        path: &std::path::Path,
-        config: &CollectionConfig,
-    ) -> Result<Arc<HnswIndex>> {
-        // Before anything claims an arena in this directory, and only here:
-        // the sweep removes every arena file it finds, so running it once a
-        // graph holds one would delete a live arena. This is the open-path
-        // twin of the sweep in `init_collection_parts` — without it, a
-        // collection that crashed would carry its orphan forever, and gain a
-        // new one on every subsequent crash.
-        crate::index::hnsw::sweep_stale_arenas(path);
-        if let Some(idx) = Self::try_load_hnsw(path, config) {
-            return Ok(Arc::new(idx));
-        }
-        Ok(Arc::new(Self::build_hnsw_index(
-            config,
-            config.hnsw_params,
-            Some(path.to_path_buf()),
-        )?))
-    }
-
-    /// Attempts to load the persisted HNSW index, validating it against the
-    /// collection config.
-    ///
-    /// Returns `None` — with a `warn` log — when `native_meta.bin` is absent,
-    /// the load fails (corruption, generation mismatch, …), or the persisted
-    /// dimension/metric disagree with the collection config. The caller then
-    /// falls back to an empty index rebuilt by gap recovery, which is the
-    /// pre-existing slow-but-safe behaviour.
-    fn try_load_hnsw(path: &std::path::Path, config: &CollectionConfig) -> Option<HnswIndex> {
-        if !path.join("native_meta.bin").exists() {
-            return None;
-        }
-        let idx = match HnswIndex::load_with_storage_mode(path, config.storage_mode) {
-            Ok(idx) => idx,
-            Err(e) => {
-                tracing::warn!(
-                    "failed to load persisted HNSW index from {path:?}: {e}; \
-                     falling back to full rebuild from vector storage"
-                );
-                return None;
-            }
-        };
-        if idx.dimension() != config.dimension || idx.metric() != config.metric {
-            tracing::warn!(
-                loaded_dimension = idx.dimension(),
-                loaded_metric = ?idx.metric(),
-                config_dimension = config.dimension,
-                config_metric = ?config.metric,
-                "persisted HNSW index does not match the collection config; \
-                 falling back to full rebuild from vector storage"
-            );
-            return None;
-        }
-        Some(idx)
-    }
-
-    /// Loads default, legacy named, and manifested named sparse indexes.
-    fn load_named_sparse_indexes(
-        path: &std::path::Path,
-    ) -> BTreeMap<String, crate::index::sparse::SparseInvertedIndex> {
-        super::sparse_lifecycle::load_named_sparse_indexes(path)
-    }
-
-    /// Loads a persisted index from disk, falling back to a default on missing
-    /// file or deserialization error.
-    ///
-    /// This is the single implementation for the load-or-default pattern shared
-    /// by the indexes a collection can rebuild as empty (`PropertyIndex`,
-    /// `RangeIndex`); the edge snapshot has its own loader, `load_edge_store`,
-    /// which refuses an unreadable file.
-    fn load_or_default<T>(
-        path: &std::path::Path,
-        file_name: &str,
-        load_fn: impl FnOnce(&std::path::Path) -> std::io::Result<T>,
-        default: impl FnOnce() -> T,
-    ) -> T {
-        let full_path = path.join(file_name);
-        if full_path.exists() {
-            match load_fn(&full_path) {
-                Ok(val) => return val,
-                Err(e) => tracing::warn!(
-                    "Failed to load {} from {:?}: {}. Starting with empty default.",
-                    file_name,
-                    full_path,
-                    e
-                ),
-            }
-        }
-        default()
-    }
-
-    /// Opens the vector and payload stores of the collection at `path`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of either store's open.
-    fn open_storages(path: &std::path::Path, dimension: usize) -> Result<Storages> {
-        let vector_storage = Arc::new(RwLock::new(MmapStorage::new(path, dimension)?));
-        let payload_storage = Arc::new(RwLock::new(LogPayloadStorage::new(path)?));
-        Ok((vector_storage, payload_storage))
-    }
-
-    /// Loads the graph dimension: the property and range indexes, the label
-    /// and graph range indexes rebuilt from the payloads, and the edge store.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of [`Self::load_edge_store`].
-    fn load_graph_parts(
-        path: &std::path::Path,
-        payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-    ) -> Result<GraphParts> {
-        let (label_index, graph_range_indexes) = Self::rebuild_payload_indexes(payload_storage);
-        Ok(GraphParts {
-            property_index: Self::load_property_index(path),
-            label_index,
-            graph_range_indexes,
-            range_index: Self::load_range_index(path),
-            edge_store: Self::load_edge_store(path)?,
-        })
-    }
-
-    /// Loads the `edge_store.bin` snapshot, or an empty store when the
-    /// collection has none (one created before edges were persisted).
-    ///
-    /// Unlike the property and range indexes, which `load_or_default`
-    /// rebuilds as empty, the edges are primary data, and the edge WAL is
-    /// truncated once a snapshot is written: an undecodable snapshot left in
-    /// place would be overwritten at the next flush. It is therefore moved
-    /// aside (see `quarantine_edge_snapshot`), and the collection opens with
-    /// the edges the WAL still holds; the moved file keeps every byte for a
-    /// manual recovery.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Io`](crate::Error::Io) when the snapshot cannot be
-    /// read for another reason than its content (permissions, I/O), or
-    /// cannot be moved aside (a read-only directory): the collection is not
-    /// opened without its edges while their file is still in the way of the
-    /// next flush.
-    fn load_edge_store(path: &std::path::Path) -> Result<ConcurrentEdgeStore> {
-        let snapshot = path.join("edge_store.bin");
-        match ConcurrentEdgeStore::load_from_file(&snapshot) {
-            Ok(store) => Ok(store),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ConcurrentEdgeStore::new()),
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                tracing::error!(
-                    snapshot = %snapshot.display(),
-                    error = %e,
-                    "the edge snapshot cannot be decoded; moving it aside"
-                );
-                let quarantined = quarantine_edge_snapshot(&snapshot).inspect_err(|rename| {
-                    tracing::error!(
-                        snapshot = %snapshot.display(),
-                        error = %rename,
-                        "the undecodable edge snapshot cannot be moved aside; \
-                         the collection is not opened"
-                    );
-                })?;
-                tracing::error!(
-                    quarantined = %quarantined.display(),
-                    "the undecodable edge snapshot was moved aside, bytes intact: \
-                     the collection opens with only the edges its WAL holds"
-                );
-                Ok(ConcurrentEdgeStore::new())
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    fn load_property_index(path: &std::path::Path) -> PropertyIndex {
-        Self::load_or_default(
-            path,
-            "property_index.bin",
-            PropertyIndex::load_from_file,
-            PropertyIndex::new,
-        )
-    }
-
-    /// Rebuilds the two indexes derived from node payloads — the label index
-    /// and the graph range indexes — from payload storage on collection open.
-    ///
-    /// One scan of the stored payloads (the WAL already replayed by
-    /// `LogPayloadStorage::new`) feeds both, through the same insertion steps
-    /// the write paths use, so a reopened collection holds the entries its
-    /// writes had made. Neither index has a persistence file. The range
-    /// indexes used to start empty here instead: a MATCH range predicate then
-    /// fell back to a full scan until the first node-payload write created the
-    /// index, from which point it served that write's nodes as the whole
-    /// candidate set and hid every node written before the reopen.
-    fn rebuild_payload_indexes(
-        payload_storage: &Arc<RwLock<LogPayloadStorage>>,
-    ) -> (LabelIndex, GraphRangeIndexes) {
-        let storage = payload_storage.read();
-        let mut index = LabelIndex::new();
-        let mut range_indexes = GraphRangeIndexes::new();
-        for id in storage.ids() {
-            if let Ok(Some(payload)) = storage.retrieve(id) {
-                index.index_from_payload(id, &payload);
-                index_payload_ranges(&mut range_indexes, id, &payload);
-            }
-        }
-        // ONE aggregated line for the whole rebuild, not one per node: on a
-        // memory store every hashed u64 id exceeds u32::MAX, so the per-node
-        // form described the NOMINAL state 788 times per startup and buried
-        // the incident log #1780 exists to keep readable (#1834). Per-node
-        // detail stays available at DEBUG.
-        let skipped = index.unindexable_labeled();
-        if skipped > 0 {
-            tracing::warn!(
-                skipped,
-                "LabelIndex: {skipped} labeled node(s) exceed u32::MAX and are not \
-                 indexed — label lookups fall back to a full scan"
-            );
-        }
-        (index, range_indexes)
-    }
-
-    fn load_range_index(path: &std::path::Path) -> RangeIndex {
-        Self::load_or_default(
-            path,
-            "range_index.bin",
-            RangeIndex::load_from_file,
-            RangeIndex::new,
-        )
-    }
-
     /// Returns a reference to the collection's guard rails.
     #[must_use]
     pub fn guard_rails(&self) -> &std::sync::Arc<crate::guardrails::GuardRails> {
@@ -836,71 +612,3 @@ impl Collection {
         self.storage.pq_quantizer.read()
     }
 }
-
-/// Moves an undecodable `edge_store.bin` aside, to
-/// `edge_store.bin.unreadable-<unix milliseconds>` in the same directory, so
-/// the next flush cannot overwrite it, and returns the new path.
-///
-/// # Errors
-///
-/// Returns the I/O error of the name reservation, the rename, or the
-/// directory sync.
-fn quarantine_edge_snapshot(snapshot: &std::path::Path) -> std::io::Result<PathBuf> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    quarantine_edge_snapshot_at(snapshot, millis)
-}
-
-/// [`quarantine_edge_snapshot`] at a given time, for tests.
-///
-/// The name is reserved by creating it exclusively (`create_new`), with a
-/// `-<n>` suffix while it is taken, then the snapshot is renamed over the
-/// reserved, empty file: an earlier quarantine is never replaced, even by a
-/// concurrent open. The rename is made durable (written through on Windows,
-/// the directory synced on Unix); a failed directory sync is logged and the
-/// quarantine kept, never undone. A crash between the reservation and the
-/// rename leaves an empty `.unreadable-*` file: an unused reservation.
-fn quarantine_edge_snapshot_at(
-    snapshot: &std::path::Path,
-    millis: u128,
-) -> std::io::Result<PathBuf> {
-    let base = format!("edge_store.bin.unreadable-{millis}");
-    let mut target = snapshot.with_file_name(&base);
-    let mut taken: u64 = 0;
-    loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                taken += 1;
-                target = snapshot.with_file_name(format!("{base}-{taken}"));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    if let Err(e) = crate::storage::atomic_write::replace_file(snapshot, &target) {
-        // The snapshot was not moved: the reservation is empty and would
-        // only mislead. Best effort.
-        let _ = std::fs::remove_file(&target);
-        return Err(e);
-    }
-    // From here `target` holds the snapshot's bytes, whatever happens.
-    if let Err(e) = crate::storage::atomic_write::sync_parent_directory(&target) {
-        // The rename may not survive a crash; the next open would then find
-        // `edge_store.bin` again and move it aside again. Nothing is lost.
-        tracing::warn!(
-            quarantined = %target.display(),
-            error = %e,
-            "the edge snapshot quarantine is not synced to disk yet"
-        );
-    }
-    Ok(target)
-}
-
-#[cfg(test)]
-#[path = "lifecycle_quarantine_tests.rs"]
-mod quarantine_tests;

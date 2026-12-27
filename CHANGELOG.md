@@ -9,6 +9,324 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri, TypeScript
+  SDK): a write through a handle kept across its collection's delete is
+  refused with `Error::CollectionDropped` (`VELES-040`)** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, TypeScript SDK, 2026-12-18).
+  Before: a collection handle — a `Collection`, `VectorCollection`,
+  `GraphCollection` or `MetadataCollection`, and every binding's collection
+  object, which holds one — kept while its collection was deleted, and the
+  name maybe created again, went on writing into the directory, which was
+  the new collection's: an edge appended to the new collection's
+  `edges.wal` came back after a restart. After: every write through it —
+  each write method of each collection type and of `AnyCollection`, its WAL
+  appends, `flush` and `flush_full` — is refused with a new variant of the
+  `#[non_exhaustive]` enum, `Error::CollectionDropped(name)` (`VELES-040`),
+  a caller error that never counts toward a circuit breaker, with nothing
+  written; the message says to get the collection again. `stream_insert`
+  and `stream_insert_batch` fail with the new
+  `BackpressureError::CollectionDropped` (REST answers 409, `VELES-040`),
+  and `remove_edge` and `drop_secondary_index` return `false`. A delete
+  waits for the writes in progress on the collection to end; an observer
+  hears of a write after that, so it may delete the collection, as before.
+  `flush_all` and `FLUSH` skip a collection deleted meanwhile, and no
+  longer hold up creates and lookups while they write. Per
+  surface: REST answers 409; Python raises the new `CollectionDroppedError`,
+  a `VelesDBError` subclass; the TypeScript SDK maps the code to the new
+  `CollectionDroppedError`; mobile throws `VelesError.Database` with `code`
+  `VELES-040`; Tauri's `CommandError.code` is `VELES-040`; the CLI prints
+  the message. Migration: a caller that keeps a collection handle across a
+  delete gets it again from the database before writing.
+
+- **BREAKING (core, Rust API, feature `update-check`): the update check uses
+  the rustls crypto provider of the program** (2026-12-27). Before: the
+  feature linked `aws-lc-rs` and used it. Now: `velesdb-core` links no
+  provider. A program that enables the feature calls
+  `rustls::crypto::CryptoProvider::install_default` before
+  `spawn_update_check_with`, `spawn_update_heartbeat` or
+  `check_for_updates_with`; where none is installed, the check is skipped.
+  `velesdb-server` and `velesdb` install `ring`. The feature is off by
+  default, and now enables `persistence`, without which it did not compile.
+- **BREAKING (velesdb-migrate, Rust API): a connector that cannot build its
+  HTTP client says so** (2026-12-27). `create_http_client` and `new` of the
+  Qdrant, Pinecone, Weaviate, Milvus, ChromaDB, Supabase and Elasticsearch
+  connectors return a `Result`. Before: a client with no time limit was used,
+  or the program panicked. Migration: add `?`.
+- **BREAKING (core, Rust API): a write through a handle kept from a
+  database that was closed is refused once the directory is opened again**
+  (core, 2026-12-24). Before: a collection handle outlives its `Database`,
+  and went on writing into the files after another `Database` was opened on
+  the directory in the same process: two writers, each unaware of the other,
+  whose rows were lost or changed at the next open. After: `Database::open`
+  ends the life of every collection it opens, and a create that of one that
+  was in the same place, removed or moved since; every write through a handle
+  kept from before is refused with `Error::CollectionDropped`
+  (`VELES-040`), and its drop leaves the files as they are. Its reads go on,
+  over files the new database changes: what it answers for a row written
+  since may be part old, part new, as before. And a collection writes in the
+  directory it was opened in: `edges.wal`, and every file a flush replaces,
+  were written by the path as given, so once a link on the way to it led
+  elsewhere, they went into another collection, and the memory snapshots of
+  the Tauri plugin out of the open database; `Database::data_dir` answers
+  the canonical path, or an absolute one where the system resolves none, and
+  a relative path below a directory the process may not search is refused:
+  8.2.0 opened it, and failed every flush. So is an empty path given to
+  `VectorCollection::open` or `create` and those of the other kinds, which
+  8.2.0 read as the current directory: give `.`. Migration: get the collection
+  again from the new database. A handle whose database was dropped still
+  writes while no other one is open on the directory, and a database opened
+  by another process then is not known to it: drop the handles with their
+  database. A Python or mobile collection object keeps its database open, so
+  the second open is refused with `VELES-031`, as before.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  create is whole, and a directory that is no collection is left alone
+  and its name refused** (core, REST server, CLI, Python, Node, mobile,
+  Tauri, 2026-12-18). Before: a create built its
+  collection under its name; one stopped before it wrote `config.json` —
+  its last file — left a directory that no open loaded and that held the
+  name for good: a create of the name was refused `CollectionExists`
+  (`VELES-001`) and a delete of it `CollectionNotFound` (`VELES-002`); a
+  create that failed removed its directory only if it had written nothing
+  in it. After: a create builds its collection in a staging directory of
+  its own, `.creating-<unix ms>-<n>/<name>` in the data directory, and
+  renames it onto the name, in one step, once its `config.json` is
+  durable: a crash at any point leaves the whole collection under the
+  name, or nothing, and the database's open removes the staging
+  directory before it loads any collection. A create that fails removes
+  the staging directory and what it wrote. A create that finds something
+  under the name when it renames is refused (`VELES-001`) and replaces
+  nothing. Any directory of the data directory without `config.json` —
+  another program's state kept there, or what a create of an earlier
+  build left when it stopped part way — is no collection and not the
+  database's: no open lists, moves or changes it,
+  and a create or a delete of its name is refused with
+  `Error::CollectionUnopenable` (`VELES-039`), the message naming the
+  directory, where they answered `VELES-001` and `VELES-002`. Migration:
+  nothing to do for state kept in the data directory; to use the name of
+  such a directory, move it out of the data directory first. Per surface:
+  REST `POST /collections` answers 409 `VELES-039` where it answered 409
+  `VELES-001` for a directory that is no collection, and `DELETE
+  /collections/{name}` answers 409 `VELES-039` where it answered 404 for
+  it.
+  Python raises `VelesDBError` with `VELES-039` in its message where it
+  raised `CollectionExistsError` or `CollectionNotFoundError`; mobile
+  throws `VelesError.Database` with `code` `VELES-039` where it threw
+  `VelesError.Collection`; Tauri's `CommandError.code` is `VELES-039`; the
+  CLI prints the new error and exits 1 (a `DROP COLLECTION` exited 3);
+  Node, through `velesdb-memory`, rejects with it. A caller that took
+  `VELES-001` for "the collection exists, open it" now gets `VELES-039`
+  for a directory that holds none.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): every
+  frame of a graph, BM25 or sparse WAL carries a CRC32, and a torn entry
+  is never read as another entry** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-18). Before: `edges.wal`, `bm25.wal` and a sparse
+  index's `.wal` framed each entry with its length alone. An append torn
+  by a crash after its length, its opcode and the first bytes of its id
+  reached the disk, the rest of it zeros, read as a whole entry of another
+  id: a torn `remove_edge(261)` replayed as `remove_edge(5)`, removing an
+  edge nobody removed; the same held for a node's edges, a document's BM25
+  add and remove, and a sparse upsert and delete. After: each frame is its
+  length with the high bit set, its body, and the CRC32 of both, as the
+  vector WAL's records carry one. A last frame that fails its CRC is a
+  torn tail, cut off as any; a frame that fails it with a frame behind it
+  is corruption, as any whole frame that is no entry (next entry). A WAL an earlier version wrote, frames without a CRC, opens, and
+  takes frames with one behind its own. Migration: copy the data directory
+  before the upgrade, and go back to 8.2.0 on that copy. 8.2.0 opens a
+  directory this version wrote to, without an error: it does not see the
+  edges, texts and sparse vectors still in those logs, nor a sparse index
+  this version flushed, and its own flush then replaces the logs: edges and
+  sparse vectors it did not see are lost for good. A log 8.2.0 left torn is
+  one of those once this version opened it. See STORAGE_FORMAT.md,
+  "Going back to 8.2.0".
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
+  open cuts the torn tail of a graph, BM25 or sparse WAL, reads the entries
+  8.2.0 left behind a torn one, fails when it can neither keep nor cut what
+  it cannot read, and refuses a corrupt entry**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14).
+  `edges.wal`, `bm25.wal` and a sparse index's `.wal` are length-prefixed:
+  a replay stops at the first entry it cannot read whole — the tail a
+  crash tore. The open left those bytes in the file, every later
+  append went behind them, and every following open stopped at the same
+  place: `add_edge`, an upsert's BM25 terms or its sparse vector returned
+  `Ok` and were gone after a restart. After: the open cuts the WAL where
+  its replay stopped, so the next append is read back. The bytes it cuts
+  are first written, and synced, to `<wal file>.unreadable-<unix
+  milliseconds>` beside the WAL (a `-<n>` suffix while the name is taken);
+  nothing in that file is read again by the database, and it can be
+  removed. An open that cannot write that file, or cannot cut the WAL,
+  fails — with `Error::Index` for `edges.wal` and `bm25.wal`,
+  `Error::SparseIndexError` for a sparse WAL — where 8.2.0 opened the
+  collection: the WAL is left as it was. What the caller changes: make the
+  collection directory writable (or free disk space) and open again.
+  8.2.0 never cut such a tail, so its files can hold a torn entry with
+  others behind it. A WAL of 8.2.0 always opens: the entries behind the tear
+  are read, those 8.2.0 no longer showed included, the torn bytes are kept
+  beside the file, and the file is written again with its entries, each with
+  a CRC; one that was not torn stays as it is, unless an entry in it holds by
+  chance the bytes another begins with (a sparse vector, or a removal of an id
+  such as `(2 << 32) + 9`). A `bm25.wal` is not
+  resumed — a text may hold any bytes — but its index is rebuilt from the
+  payloads. The one thing 8.2.0 showed and this version does not is an entry
+  torn halfway that 8.2.0 completed with the bytes of the one behind it; an
+  entry of 8.2.0 has no CRC, and a few such still read as whole
+  (STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption").
+  An entry this version wrote carries a CRC. One of those that is whole and
+  is no entry — its CRC fails, or it declares more bytes than the file holds,
+  with another behind it, or it is empty, of an unknown opcode or the wrong
+  length, or does not decode — is corruption, which an append of one entry
+  cut short by a crash never leaves: an open of `edges.wal` that finds one fails with
+  `Error::Index` naming the file and the entry's offset, with no file
+  changed, a sparse index whose WAL holds one is moved aside whole, as any
+  of its files that does not decode, and a `bm25.wal` is kept beside and
+  its index rebuilt from the payloads. What the caller changes: restore the WAL
+  from a backup, or move it aside by hand, accepting the loss of what it
+  holds. `Collection::open` returns the error. Every other surface — the
+  REST server, the CLI, Python, Node (through `velesdb-memory`), mobile
+  and Tauri — opens collections through `Database`, where such a
+  collection is one that cannot be opened (see "a collection on disk that
+  cannot be opened" below): the failure is logged with its reason, a
+  getter answers none (REST 404), a create of the name is refused with
+  `VELES-039` naming the reason (REST 409), and a delete moves the
+  directory aside.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  collection on disk that cannot be opened is reported and can be dropped,
+  and a create of its name says why it is refused** (core, REST server,
+  CLI, Python, Node, mobile, Tauri, 2026-12-14). Through 8.2.0 a
+  collection directory whose collection failed to open — a WAL that cannot
+  be replayed or cut, a file of another format version, a `config.json`
+  that cannot be read or parsed — was skipped at start-up behind a
+  warning, and a first use of its name returned `None` and logged
+  nothing. The name was then neither usable nor free:
+  `delete_collection` and `DROP COLLECTION` answered `CollectionNotFound`
+  (REST `DELETE /collections/{name}`: 404), every create
+  `CollectionExists` (REST `POST /collections`: 409), and the only way out
+  was to move files by hand. Now the failed open is logged at error
+  level, once per directory and reason, at start-up and at first use
+  alike, and the reason is kept for the directory. On such a name:
+  - **a delete drops the collection.** `Database::delete_collection`,
+    `DROP COLLECTION` with or without `IF EXISTS`, and REST `DELETE` (200,
+    where it was 404) move the directory aside whole, to
+    `<name>.unreadable-<unix ms>` in the data directory, remove nothing in
+    it, and free the name. The observer is told of the delete. A
+    directory under such a name is no collection: start-up skips it.
+  - **a create is refused with `Error::CollectionUnopenable`**
+    (`VELES-039`, a new variant of the `#[non_exhaustive]` enum, where it
+    was `CollectionExists`, `VELES-001`; REST 409 as before). The message
+    gives the reason the open failed, says what the open retried for the
+    create may have done — cut a torn WAL tail, kept beside the WAL, or
+    moved a sparse index that does not decode aside — and nothing else,
+    and the two ways out: repair the directory, or drop the collection.
+  - **a delete is refused with `Error::CollectionUnopenable`**
+    (`VELES-039`; REST 409, where it was 404) when the name's directory is
+    a link: what a link leads to is not the database's to rename. Nothing
+    is moved or removed but what the open retried for the delete may have
+    done.
+  - a getter still returns `None` (REST 404) and tries the open again on
+    every call, so a directory repaired in place is usable without a
+    restart.
+
+  Per surface, what the caller changes on such a name: REST as above.
+  Python: `delete_collection` returns where it raised
+  `CollectionNotFoundError`, and a create raises `VelesDBError` with
+  `VELES-039` in its message where it raised `CollectionExistsError`.
+  Mobile: the delete returns where it threw `VelesError.Collection`
+  (`VELES-002`), and a create throws `VelesError.Database` with `code`
+  `VELES-039` where it threw `VelesError.Collection` (`VELES-001`). Tauri:
+  the delete succeeds, and a create's `CommandError.code` is `VELES-039`
+  where it was `VELES-001`. CLI: `DROP COLLECTION` drops it (exit 0 where
+  it was 3), and a create prints the new error (exit 1, as before). Node:
+  a call of a `velesdb-memory` store that reaches such a collection
+  rejects with the new error. A caller that took the create's refusal for
+  "the name is in use, open it" drops or repairs the collection first.
+
+  A create or a delete does not answer from what was remembered: it opens
+  the directory again first. A collection repaired in between is opened
+  and registered — the create then answers `CollectionExists`, the delete
+  removes it — and a directory removed in between is forgotten: the
+  delete answers `CollectionNotFound`, the create creates. A directory
+  holding `config.json` that no open was ever tried on — copied in while
+  the database runs and never asked for — is not touched by a delete,
+  which answers `CollectionNotFound` (one without `config.json` is not
+  the database's, and the delete is refused naming it: see the entry
+  above).
+  Migration: a client that took 404 on the delete of such a name for the
+  final answer now gets 200 (409, `VELES-039`, for a link), and the
+  create's 409 carries `VELES-039` where it carried `VELES-001`; to use
+  the name again, drop the collection, then recover by hand what is
+  wanted from the `.unreadable-<unix ms>` directory.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
+  sparse index that cannot be loaded is moved aside or fails the
+  collection's open; it is no longer left out and written over** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-14). Through
+  8.2.0 an open logged "Skipping" for
+  any sparse index it could not load and opened the collection without
+  it. The collection then held no index of that name: the next sparse
+  upsert under it created an empty one that appended to the old WAL, and
+  the flushes that followed wrote new snapshots into both slots — the
+  index's vectors were destroyed two flushes after an open that had only
+  failed to read them. A named index written to and never flushed was
+  left out the same way, because an index was discovered by its snapshot
+  files alone (`sparse-<name>.snapshot`, `.meta`): every sparse vector
+  acknowledged under that name since its creation was missing after a
+  restart. Now a named index is discovered by its WAL too, and:
+  - an index **whose files were read and cannot be decoded** — a damaged
+    snapshot, a manifest that names a slot no version writes, a WAL header
+    cut short — has every one of its files renamed to
+    `<file name>.unreadable-<unix ms>` before the collection opens without
+    it, and an error is logged with the paths. The move is marked:
+    `<prefix>.moving-aside`, holding the time of the move, is written
+    durably before the first rename and removed after the last. An open
+    that finds the marker finishes that move, under the marker's time,
+    before it loads the index. Nothing else makes an open move files it
+    did not itself find undecodable — a quarantine file lying beside an
+    index says nothing of the files that are there now.
+  - **these on-disk states fail the collection's open with
+    `Error::SparseIndexError`, where 8.2.0 opened it without the index**,
+    and every file is left as it is: a file the manifest or the directory
+    names that is not there; a manifest, a `meta` file or a WAL header of
+    a format version this build does not read (the error names the
+    version found, and damage that reaches a version field reads the
+    same); a WAL that names a snapshot generation where the snapshot
+    manifest is not there; a file that cannot be read; a WAL whose
+    unreadable tail cannot be kept or cut; a compaction at load that
+    fails. A collection directory that cannot be listed fails the open
+    too (`Error::Io`).
+
+  What the caller changes: an open that fails on a sparse index names the
+  file in its error. Restore the missing file, or open the collection with
+  the build that wrote the newer format; to give the index up instead,
+  move its files (`sparse[-<name>].*`, `.sparse[-<name>].next.*`) out of
+  the collection directory and open again. Through `Database`, such a
+  collection is one that cannot be opened: dropping it moves its whole
+  directory aside. That is what every other surface sees, as they open
+  collections through `Database` — the REST server, the CLI, Python, Node
+  (through `velesdb-memory`), mobile and Tauri: where 8.2.0 served the
+  collection without the index, a read of it answers none (REST 404), a
+  create of its name is refused with `VELES-039` (REST 409), and a delete
+  moves it aside. A collection whose index was moved aside opens and is
+  served without that index, its files kept beside it.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri):
+  deleting a collection whose directory is a link removes the
+  collection's files** (core, REST server, CLI, Python, Node, mobile,
+  Tauri, 2026-12-14).
+  `delete_collection` and `DROP COLLECTION` on a collection whose
+  directory in the data directory is a link to a directory elsewhere — a
+  collection kept on another disk — removed the link and left every file
+  where it was, while reporting the collection deleted. Now the directory
+  the link leads to is removed with everything in it, then the link. What
+  the caller changes: a caller that relied on the data surviving the
+  delete copies it before deleting. The same holds of every surface that
+  deletes a collection: REST `DELETE /collections/{name}`, Python's
+  `delete_collection`, mobile's and Tauri's delete commands, the CLI's
+  and every VelesQL surface's `DROP COLLECTION`, and a `velesdb-memory`
+  store's (Node) removal of its collections.
+
 - **BREAKING (WASM): every read of a collection handle asks the read gate,
   `dimension` included** (WASM, 2026-12-18). `WasmCollectionHandle.dimension`
   read the collection's metadata without asking the registered observer
@@ -2513,8 +2831,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before this change), another snapshot's (an older binary rewrote it) or a
   position past the log's end rebuilds the index from the payload store: the
   WAL emptied, the snapshot rewritten, then its marker, each durable before
-  the next, so a crash in between rebuilds again. Every other collection's
-  snapshot loads as it is. Migration: a full-text query on a graph or a
+  the next, so a crash in between rebuilds again. Migration: a full-text query on a graph or a
   metadata collection now returns the rows it matches; the first open of an
   upgraded graph pays one payload scan.
 
@@ -3247,6 +3564,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Database::create_vector_collection_with_settings`** (core, 2026-12-26)
+  creates a vector collection with its `VectorSettings` — the HNSW parameters
+  pinned, the PQ rescore factor, the deferred indexer and the async index
+  builder — in one step.
+
 - **`LET` runs beside every SELECT search** (core, REST, Python, CLI,
   2026-12-23). A `LET` beside a `SPARSE_NEAR`, a `NEAR_FUSED`, or a
   `similarity()` threshold under `OR` or `NOT` was refused with `VELES-010`,
@@ -3760,6 +4082,507 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **`velesdb-server` starts with a certificate** (HTTPS, 2026-12-27). Before:
+  with `--tls-cert` and `--tls-key` the 8.2.0 server stopped at start-up,
+  "Could not automatically determine the process-level CryptoProvider": two
+  cryptography libraries were linked, `ring` and `aws-lc-rs`, and none was
+  named. Now: the server names `ring`. No certificate or option changes.
+- **An HTTPS client that waits does not hold the server's stop** (HTTPS,
+  2026-12-27). Before: a connection kept open, or one that had not completed
+  its TLS handshake, was waited for until the shutdown timeout, 30 seconds by
+  default, and the write-ahead logs are flushed after that: `docker stop`
+  kills the process after 10. Now: such a connection is closed at once, as it
+  is over HTTP, and a request in progress is still answered. A TLS handshake
+  has 10 seconds.
+- **The released binaries need no OpenSSL** (2026-12-27). Before:
+  `velesdb-migrate` used the system's TLS library, and the release, which
+  builds the three programs together, linked `libssl.so.3` in
+  `velesdb-server` and `velesdb` as well: on a Linux without it none started.
+  Now: every HTTPS client of the three uses rustls with `ring`, and the gRPC
+  stack that the rate limiter brought is gone. What `velesdb-migrate`
+  accepted from a source over HTTPS and now refuses: TLS older than 1.2, a
+  certificate without a `subjectAltName`, one that is its own CA (what
+  `openssl req -x509` makes by default), an X.509 v1 one, a P-521 key.
+  Reissue it with a `subjectAltName` and `basicConstraints=CA:FALSE`, or
+  have a CA sign it.
+- **A `POST /collections` with advanced settings touches no other collection**
+  (REST, 2026-12-26). Before: `pq_rescore_oversampling`, `deferred_indexing`
+  and `async_index_builder` were stored in a second step, which looked the
+  collection up by its name. When another caller deleted it in between and
+  created one of its own, that one took the settings, or was deleted with its
+  points when they could not be stored; a crash in between left the
+  collection without its settings. After: they are stored with the creation.
+
+- **A consumer of the payload log keeps its place over a write that is
+  refused** (core, 2026-12-24). A write that a later log refuses leaves the
+  payload log again. Before: its records were cut off the end of the log,
+  while a `LogWalCursor` may have read them: the consumer's place then
+  named the middle of a later record, and every read from it answered no
+  record, with no error. After: the consumers of every cursor over a log,
+  in the process, are registered with the log itself, and while there is
+  one, what undoes a refused write is written behind its records, never cut
+  off. A cursor reads up to the records the store accepted, not into those
+  of a write it may still refuse, and its `min_watermark` counts the
+  consumers of every cursor over the same log. Consumers are registered in
+  memory, as in 8.2.0, and leave with their cursor; one of another process
+  is not known. In 8.2.0 a refused write stayed in the log and came back at
+  the next open.
+
+- **The text of a row follows its payload when its payload alone is written**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before,
+  as in 8.2.0: `upsert_metadata` on a vector collection stored the payloads,
+  let go of the row, and changed the text index afterwards. Two such writes
+  of one row could change the text in the other order, and a text search
+  then found the row by a payload it no longer had, across restarts; a
+  whole flush could fall in between, after which a refusal of the text log,
+  or a stop, lost the text of an acknowledged write. After: the payloads and
+  their text are changed under one hold of the row, as every other write of
+  a row does. A payload write waits for a flush that is writing the
+  snapshot of the text index before it stores, not after.
+
+- **A payload the disk fails to read is not taken for an absent one** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-24). Before, as in
+  8.2.0: `CREATE INDEX` answered success with the rows it could not read
+  left out of the index, so an equality search or a sort on the field missed
+  them until the next open, and an open that built a recorded index did the
+  same. A write over a row whose payload could not be read, and a delete of
+  it, left its labels, its indexed properties and its text in the indexes:
+  `MATCH` went on answering it under a label it no longer had. The
+  statistics of `ANALYZE` and the columns a filter is answered from were
+  built without such rows. The agent memories' `set_ttl_durable`,
+  `update_metadata` and `reinforce`, and the REST route that sets a point's
+  TTL, wrote the point back without its content. After: each of them fails
+  with the I/O error and leaves everything as it was: no index is created,
+  an index that exists keeps what it holds, the row is as it was. A
+  `CREATE INDEX` whose `config.json` cannot be written leaves no index
+  either. A payload whose bytes are damaged, which no retry reads, can still
+  be written over and deleted. `Collection::try_get` and
+  `AnyCollection::try_get` are new, for a caller that writes back what it
+  read: `get`, which returns no error, still returns such a row without a
+  payload.
+
+- **A closed database can be opened again at once** (core, REST server, CLI,
+  Python, Node, mobile, Tauri, memory, 2026-12-27). Before, as in 8.2.0: the
+  lock of the data directory was left to the closing of its file. A program
+  that started another process while it closed the database could be refused
+  the next open with `VELES-031`, by a database nobody held: the new process
+  has a copy of the file until it runs its own program. After: an open waits up
+  to a quarter of a second for that copy to go. An open of a database that is
+  really in use is refused that much later. A process forked while the database
+  is open still holds the lock with its parent. In Python, the other threads run
+  while a `MemoryService` is opened, as they do for a `Database`.
+
+- **A `flush` beside another one no longer loses points of a bulk load**
+  (core, REST server, Python, Node, mobile, Tauri, 2026-12-24). Before, as
+  in 8.2.0, on a collection with the async index builder: a flush that
+  found another one running gave up, and by doing so declared the running
+  one over. The next flush then ran beside it, both took the same points
+  off the queue, and the second also took as many that nothing had
+  indexed: a vector search missed them until the collection was opened
+  again, or one of the two flushes panicked. After: a flush that gives up
+  leaves the running one alone.
+
+- **A collection is deleted on Windows too, whatever keeps it open, and a
+  delete that is refused changes nothing** (core, REST server, CLI, Python,
+  Node, mobile, Tauri, 2026-12-24). Before: a delete removed the files with
+  the database's own handle open on them, which Windows refuses for a
+  mapped file: the delete failed, with part of the files gone. After: where
+  the collection's directory cannot be renamed, the delete is committed by
+  renaming its `config.json` to `.velesdb-deleted` in it, and the files are
+  removed once the database has closed them. A file Windows keeps because
+  another handle has it open or mapped — a variable that holds the
+  collection, a query in progress, a stream's batch being written, another
+  program — stays, under a directory that is no collection, 8.2.0
+  included: the next create of the name removes it, or is refused with
+  `VELES-039` (REST 409), which gives the I/O error of the removal and what
+  makes one fail, and the next open of the database removes it. When neither rename is possible the delete fails, and
+  the collection, its caches, indexes and limits are as they were.
+
+- **A stream does not keep its collection open** (core, REST server,
+  Python, mobile, Tauri, 2026-12-24). Before: `enable_streaming` gave the
+  background task a handle on the collection, which held the task: neither
+  was ever let go. A deleted collection's files stayed open and mapped, and
+  their disk space used, until the process ended, and so did those of a
+  collection whose database was closed. After: a delete stops the stream
+  and closes the files; the points still queued are refused, and logged with
+  their number. When the last handle is dropped without a delete, the drop
+  itself writes the points still queued before it returns: the files are
+  closed then, a database opened at once finds every point, and a runtime
+  that was shut down meanwhile, which lost them, no longer does. The thread
+  that drops the last handle, or the database, does that work, for as long as
+  the writes take, and a `DatabaseObserver` hears of them on it (`on_upsert`):
+  a drop under a lock the observer takes waits for itself. `velesdb.lock` is
+  released once all is written. `enable_streaming` on a
+  collection that streams already keeps the points still queued, which it
+  dropped, and `buffer_size` counts every point that waits, the
+  micro-batch being gathered included, not the one being written: a full queue is written whatever
+  `batch_size` is.
+
+- **`TRAIN QUANTIZER` from a rayon job no longer waits for a delete it runs
+  itself** (core, 2026-12-24). A training, or a bulk load with the async
+  index builder, shared its work with the rayon pool of its caller while a
+  delete of the collection had to wait for it. An application doing both
+  from jobs of one pool could hang: the waiting worker picked the delete
+  up. Such a write now runs on its worker alone; from any other thread it
+  runs in parallel as before, on a pool of the engine's own.
+
+- **An open whose disk fails a read keeps the logs it was reading** (core,
+  2026-12-24). Before, as in 8.2.0: a read of `payloads.log` or
+  `vectors.wal` that failed was taken for the end of a log torn by a crash.
+  The open went on without the entries behind it, cut them off
+  `payloads.log`, and moved those of `vectors.wal` aside; a payload that
+  could not be read was left out of the text index, and the next flush
+  saved it so. After: the collection is not opened, the reason is logged,
+  and the next open finds every entry. A change consumer
+  (`LogWalCursor::read_from`) gets the error, where it was told the log
+  ended. The getter of a collection whose directory cannot be looked at
+  still answers `None`, and says why in the log. A payload whose bytes do
+  not decode is, as before, in no index.
+
+- **A file the engine replaces keeps its mode, and a crash leaves no
+  temporary file for good** (core, 2026-12-24). Before: a snapshot of the
+  HNSW graph, the text or a sparse index, of the edges or the property
+  indexes was `0600` after every flush, whatever its mode was, and
+  `config.json`, `vectors.idx` and `payloads.snapshot` went back to `0666`
+  less the umask: a collection opened to a group, or closed to it, did not
+  stay so. After: the replacement has the mode and the group of the file it
+  replaces, and a new file, of any kind, `0666` less the umask. Where the
+  process may not give the file to that group, being no member of it, the
+  group the file has instead and others keep the rights both had. An access
+  control list (ACL) set on a file is not kept, as in 8.2.0: set a default
+  one on the directory, which every new file takes. The snapshots of an
+  existing collection therefore stay `0600` until their mode is changed. A
+  process stopped while it wrote one left `<file>.tmp.<6 characters>`
+  beside it for ever, as 8.2.0 did; the next `Database::open` removes those
+  of a collection's own files, and no other. `Collection::open` by path,
+  which does not hold the database's lock, removes none: another process may
+  be writing one.
+
+- **An edge removal that failed is no longer answered as "no such edge"**
+  (core, REST server, CLI, agent memory, 2026-12-24). Before: when the edge
+  log refused the removal, which leaves the edge in place, both REST edge
+  deletes answered `404` (`VELES-020`), `DELETE EDGE` returned
+  `deleted: false`, the CLI printed "not found", its `graph doctor --purge`
+  skipped the edge, and the agent memories' `unrelate` returned `false`.
+  After: each reports the error: `500` (`VELES-006`) over REST, and `409`
+  (`VELES-040`) for a collection deleted meanwhile. An edge that is not
+  there is answered as before. `VectorCollection` and `AnyCollection` have
+  the `try_remove_edge` that `GraphCollection` has. The OpenAPI document
+  declares the `409` on every operation that writes to a collection.
+
+- **A file that cannot be looked at fails the open instead of passing for
+  one that is not there** (core, 2026-12-24). Before: an I/O error or a
+  missing permission on `vectors.wal`, `vectors.idx`, the HNSW, property or
+  range index, or a compaction's leftovers was read as "no such file". The
+  collection opened without its rows or its index, and the next flush wrote
+  that down; a backup left by a compaction could be put over the live data.
+  After: only a file that is not there is absent. Any other error of the
+  system fails that collection's open, or the flush that met it, with the
+  file as it was, and the next open that can read it has every row. An
+  index whose bytes do not decode is still built again.
+
+- **Two writes of a collection at once no longer fail on its `config.json`
+  or `vectors.idx`, or leave one empty** (core, 2026-12-24). Before: an
+  index created beside a flush, or two flushes at once, staged the file
+  under one shared name (`config.json.tmp`, `vectors.idx.new`): one could
+  fail with "No such file or directory", put the other's half-written file
+  in place — an empty `config.json` after a crash, a collection that does
+  not open — or leave the older configuration on disk. After: each write
+  stages its own file, and the saves of one collection's configuration
+  follow each other, each writing the state as it is then: the last file is
+  the newest state.
+
+- **A text a crash kept out of the BM25 index is found again after the next
+  open, in every kind of collection** (core, 2026-12-23). Before: a payload
+  stored right before a crash, its text not yet in `bm25.wal`, was in the
+  collection and in no text search for good once a BM25 snapshot existed;
+  only a graph caught up. After: every BM25 snapshot has the coverage marker
+  a graph's had (`bm25.coverage`), so an open indexes again each payload
+  stored since the snapshot and drops a text whose payload is gone. From
+  `bm25.wal` it takes the ids alone, their texts from the payloads: a log
+  that a crash left behind a newer snapshot brings no older text back. A
+  snapshot without the marker, which is any that 8.2.0 wrote, is rebuilt
+  from the payloads: the first open of an upgraded collection with a text
+  index reads its payloads once.
+
+- **A sparse index 8.2.0 wrote an unpaired vector into opens with every
+  other row** (core, 2026-12-23). Before: 8.2.0 took a sparse vector with
+  more `indices` than `values`, wrote the pairs the two had in common and
+  declared one per index, so the next open read the entries behind it as
+  its pairs: 8.2.0 lost the rows behind it, and an open by this version
+  could take the misread entry for corruption and move the whole index
+  aside. After: a replay finds where such an entry ends, between two of its
+  pairs and where another entry starts, and reads it with the pairs it has
+  and every entry behind it, those appended since included.
+  Unpaired as the last entry of the file, it cannot be told from one a crash
+  cut short, and goes as a torn tail does. A row a crash tore exactly
+  between two pairs cannot be told from one either: with an entry behind it,
+  it is read with the pairs it holds, and replaces an older, whole vector of
+  the same point. The file is written again with the pairs each entry has,
+  every entry with a CRC, and none of those is read this way. See
+  STORAGE_FORMAT.md, "Torn tail vs mid-stream corruption".
+
+- **A vector or payload write the log refuses leaves nothing in it, and
+  loses no later write** (core, 2026-12-23). Before: a `store` or
+  `store_batch` of the vector store whose `vectors.wal` append failed
+  part-way (`ENOSPC`, an I/O error) left a fragment of its record in the
+  file, and the writes acknowledged after it landed behind the fragment,
+  where the next open's replay never read: a crash before the next
+  `flush_full` or compaction lost them. The payload store cut such a
+  fragment back, but when that cut failed too it logged the fact and went
+  on appending behind it, and a payload write refused at its flush or sync
+  stayed in the log, readable at the next flush and after a restart. After:
+  every write path of both stores — `store`, `store_batch` and its deferred
+  form, `delete`, `delete_batch` — appends through one owner that takes the
+  whole batch or none of it: on any failure the batch leaves the writer and
+  the file, the cut synced, before the error is returned. A log that cannot
+  be cut back refuses every write, flush and snapshot, with an error that
+  says so, until it can. `LogPayloadStorage::store_batch` refused part-way
+  therefore stores nothing, where it kept the records before the failed one
+  (#2850). The file formats are unchanged.
+
+- **An `fsync` that fails leaves no hole in the vector or payload log**
+  (core, 2026-12-24). Before: a row's vector was written to the log and made
+  live, then synced: a sync that failed returned the error with the new
+  vector live. And a system whose `fsync` fails may drop the bytes it could
+  not write and answer `Ok` to the next one: the records accepted since the
+  last sync that succeeded, a deferred batch's included, could be missing
+  from the disk behind a flush that answered `Ok`, and a power cut then lost
+  them and every record after them. After: a row write is one append per
+  log at the configured durability, its payloads stored and removed
+  together, and is live only once the log accepted it; after a failed sync
+  the log writes what it held since the last good one again, and syncs it,
+  before it accepts or confirms anything more. Under
+  `DurabilityMode::FlushOnly` a single `store` of the vector store now
+  reaches the file before it returns, as documented.
+
+- **No open destroys bytes of the vector or payload log it could not read**
+  (core, 2026-12-24). Before: an open cut the part of `payloads.log` behind
+  the first record it could not read off the file, and emptied a
+  `vectors.wal` once it had replayed it, the records it had skipped or not
+  reached included. After: those bytes are first written, and synced, to
+  `<log>.unreadable-<unix ms>` beside the log, as an open already did for
+  the edge, text and sparse logs; an open that cannot write them fails, and
+  leaves the log as it was.
+
+- **A delete of a collection is whole: a failure or a crash leaves the
+  whole collection, or nothing** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-18). Before: a delete removed the collection's
+  directory where it was. A removal stopped part way — a crash, a file
+  that could not be removed — left a directory under the name that was
+  neither: the delete failed, the collection stayed registered with half
+  its files gone, and what the next open found depended on which files
+  went first. After: the directory is renamed aside in one step, to
+  `.deleting-<unix ms>-<n>-<name>` in the data directory, while the
+  writes through a handle on it are held off; then the name is
+  unregistered and the moved directory removed. A delete that cannot be
+  committed fails (`Error::Io`, REST 500) and leaves the collection
+  registered, whole and writable. A removal that fails is logged, and the delete
+  succeeds: the name is free, and the database's next open removes what
+  is left, before it loads any collection. See STORAGE_FORMAT.md, "File
+  Layout".
+
+- **Every writer of a sparse WAL sees what a failed append left in it**
+  (core, 2026-12-17). A sparse WAL that a failed append could not be cut
+  back on refuses appends until it is settled, but only through the lock
+  the failure happened under: a collection appended under one of its own,
+  and its open and the public functions that take only a path
+  (`index::sparse::persistence`) under one for the process, so an append
+  through the other went behind the bytes the failure left. Every writer
+  of a WAL file — a collection at runtime and at its open, and those
+  functions — now appends under one lock per directory and kind of WAL,
+  and the file refuses all of them until it is settled.
+
+- **A graph, BM25 or sparse WAL append that fails leaves nothing in the
+  file** (core, 2026-12-14). An `add_edge`, `remove_edge`, a node delete's
+  edge cascade, an upsert's BM25 terms or sparse vectors is appended to its
+  WAL before it is applied. An append that failed part-way left a fragment
+  in the file in front of every later entry, which the next open's replay
+  never read past; one whose fsync failed left whole entries of a write
+  the caller had been told was refused, replayed after a restart. After:
+  every append to `edges.wal`, `bm25.wal` and a sparse index's `.wal` is
+  made under the WAL's append lock, and on any failure the file is cut
+  back to the length the append started from, and the cut synced, before
+  the error is returned. When that cut fails too, the WAL refuses appends
+  (the write fails with an `Error::Index` that says so) until the file could
+  be cut back, or a flush emptied or replaced it; a process that stops
+  before then can replay the unacknowledged entry. The file an append
+  creates has its directory synced before the append is acknowledged; an
+  append is never acknowledged on a WAL whose directory entry is not known
+  to be durable. A write that stores sparse vectors in several indexes
+  takes its entries back off the other WALs when one refuses, so a
+  restart cannot load the point into some of the indexes only. BM25 and
+  sparse appends of one collection made from several threads no longer
+  interleave their frames.
+
+- **An edge refused for its id is not replayed after a restart** (core,
+  2026-12-14). `add_edge` and `add_edges_batch` logged an edge to
+  `edges.wal` before the store refused it for an id it already holds
+  (`EdgeExists`). The refused edge stayed in the WAL, and a restart that
+  replayed the WAL onto a snapshot no longer holding the first edge — its
+  node deleted, a flush, a crash before the WAL was emptied — created the
+  refused one. After: the id is checked under the WAL's append lock and a
+  refused edge is never logged; a batch logs only the edges the store
+  takes.
+
+- **A flush no longer loses an edge added while it writes the edge
+  snapshot** (core, 2026-12-14). A flush wrote `edge_store.bin` and then
+  emptied `edges.wal` without holding a lock across the two: an edge added
+  in between was acknowledged, cut out of the WAL, and in no snapshot —
+  gone after a restart. After: the flush copies the edge store under the
+  edge WAL's append lock, writes the snapshot with the lock released, and
+  takes the lock again only to drop the WAL entries the snapshot holds. An
+  edge changed meanwhile is acknowledged at once and kept in the WAL, and
+  no `add_edge`, `remove_edge` or delete of a node with edges waits for the
+  snapshot's write and fsync.
+
+- **A delete removes a node's edges before the node, and runs to its end**
+  (core, 2026-12-14). `Collection::delete` removed the rows, released its
+  storage guards, and only then removed the edges of the deleted ids. A
+  cascade the edge WAL refused failed the delete with the nodes already
+  gone and their edges still in the store; a write that stored one of the
+  ids again in between, and added an edge to it, had that acknowledged edge
+  removed by the delete; and a failure of the sparse WAL, which came before
+  the cascade, returned at once — edges left on a removed node, the plan
+  cache still serving plans over the deleted rows. After: under the
+  delete's storage write guards, the removal of the ids' edges is appended
+  to the edge WAL, then the first store — the vector store, or the payload
+  store where no id has a vector — removes the rows, and only then are the
+  edges removed from the store; no edge can be added to the ids until the
+  delete is over. A refused cascade, or a first store that refuses, fails
+  the delete with nothing removed, in memory and after a reopen: the
+  cascade's append is taken back off the edge WAL, and a store whose append
+  or sync failed takes its own entries back off its WAL (they stayed in its
+  writer and reached the file on its next flush, so a refused delete of a
+  graph node had removed its edges and, after a reopen, the node). Once the
+  rows are removed every later step runs, and the first error is returned
+  at the end. That held for the
+  steps after the storage guards only: a BM25 WAL refusing the removal
+  returned with the row still in the vector index and its sparse vectors
+  still posted, a payload store failing once the vectors were removed left
+  the vector index and BM25 holding the row, and neither moved the write
+  generation. Now, once a store removed rows, every step runs whatever an
+  earlier one answered — the vector index, the quantizer cache, BM25 and the
+  secondary indexes (which follow a payload removal the store made), the
+  sparse indexes, the caches, the statistics and the generation — on a
+  vector, metadata or graph collection alike, and the first error is
+  returned at the end; a failure of the first store removes nothing and is
+  returned at once. The cascade of a delete of several nodes appended one
+  entry per node, each synced, and removed that node's edges before the
+  next append: an edge WAL refusing the second left the first node's edges
+  removed and every row stored. The cascade is now one append of every
+  removal, one barrier for the batch, before any edge is removed: refused,
+  it removes nothing.
+
+- **A delete no longer removes the sparse vectors of a point stored
+  again** (core, 2026-12-14). `Collection::delete` removed a point's
+  sparse vectors after it had released its storage guards. A write that
+  stored one of the deleted ids again in between, with sparse vectors,
+  was acknowledged and then lost them to the delete: the point was stored
+  and no `SPARSE_NEAR` found it. After: the sparse vectors are removed
+  under the delete's storage write guards, after the rows, so a write of
+  one of its ids waits for the delete to be over.
+
+- **A row write's sparse vectors belong to the row it stored** (core,
+  2026-12-14). Every row write — `upsert`, `write_back`, `upsert_bulk`,
+  `upsert_bulk_from_raw` and the streaming drain and DML writes that run
+  through them, on a vector collection, a metadata collection or a graph —
+  wrote a point's sparse vectors after it had released the locks it stored
+  the row under. A delete of the id in between removed the row and then got
+  the sparse vectors back: no row, but a posting in the sparse index, which
+  a later `write_back` of the id turned into a hit and which survived a
+  reopen. Two writes of one id in between could leave the row with the
+  payload of one and the sparse vectors of the other, also after a reopen.
+  After: a row write stores its sparse vectors under the node locks it
+  stores the row under, and a delete — on every kind of collection — holds
+  the same locks, so a delete or another write of one of its ids lands
+  wholly before or after it.
+
+- **A flush no longer holds sparse changes across a sparse snapshot write**
+  (core, 2026-12-14). A flush held `sparse_indexes` exclusively while it
+  wrote each changed sparse index's snapshot files and fsynced them: every
+  delete, and every write of a point with sparse vectors — under its
+  storage guards, so with the reads queued behind them — waited for the
+  disk. After: the index is copied under the lock, the snapshot written
+  with it released, and the lock taken again only to rewrite the sparse
+  WAL behind the snapshot, keeping the entries appended meanwhile. Format:
+  the snapshot manifest (`sparse[-name].snapshot`) is now version 2, which
+  records the point of the WAL the snapshot holds the entries up to; this
+  build reads version 1, and 8.2.0 opens a collection whose manifest is
+  version 2 without that sparse index (STORAGE_FORMAT.md, "Going back to
+  8.2.0").
+
+- **A bulk write that fails after it stored its points indexes them as
+  stored** (core, 2026-12-14). On a collection with the asynchronous index
+  builder, an `upsert_bulk` whose vectors could not be placed in the
+  graph's arena returned the error at once: the points were stored and
+  durable, but no search found them until the collection was opened again,
+  their sparse vectors were in no index, and the plan cache kept serving
+  plans made before the write. After: the ids of the stored points are
+  queued for the builder, which places them itself, the sparse batch is
+  applied, the write generation moves, and the write returns its count.
+
+- **An insert on a full disk returns an error instead of stopping the
+  process** (core, Linux, 2026-12-24). Before: the data file of the vectors
+  grew without asking the disk for the space, and is written through a
+  mapping: the insert that met a page the disk had no block for ended the
+  process with `SIGBUS`, 8.2.0 included, and so did a compaction. After: the
+  space of the new vectors is taken first, and a disk that has none refuses
+  the write, or the compaction, with the I/O error, nothing changed.
+
+- **An upsert is stored whole, or not at all** (core, every surface,
+  2026-12-24). Before: a write that one log refused after another had
+  accepted it returned the error with its rows stored, readable and
+  searchable: the new payload without the new vector, both without the
+  sparse vectors, or everything but the text. A graph batch mixing nodes
+  with and without an embedding could store one half of them. After: an
+  `upsert`, an `upsert_bulk`, an `upsert_bulk_from_raw` or a
+  `store_node_payloads` that returns an error has changed nothing, for any
+  read or at the next open: the rows it had stored are taken back, the ones
+  it had replaced are there again, on a disk that is full and stays full
+  too. A replaced payload is put back as its bytes were stored, without
+  reading what they say: one that is damaged still cannot be read, and the
+  other rows are put back all the same. One the disk cannot read at that
+  moment reads as damaged from the next open on, and the log names it. One
+  case is left, where the disk refuses the undoing as well: it neither cuts nor syncs a log, or another write is
+  behind the failed one in it and what undoes the failed one cannot be
+  appended. No read shows the failed
+  write; the log refuses writes and flushes until it could be put right,
+  which it tries first at each of them and when it is closed. A process
+  stopped, or a power cut, before that can leave rows of the failed write
+  in part at the next open: a new payload, a new vector, or both without the
+  sparse vectors. A refusal of the text index's own log no
+  longer fails a write or a delete: the text is in the payload, the index
+  follows it at once, and an open reads it from there.
+  `docs/CONCURRENCY_MODEL.md` says what a crash can leave of a write that
+  was not acknowledged.
+
+- **A create, a delete and a first use of one collection name no longer
+  run into each other** (core, 2026-12-14). What a name stands for was
+  decided from the registries and the directory with no lock across the
+  look and the act. Two creates of one name could both find it free and
+  write one directory; a first use of a name could open the directory a
+  create was still writing or a delete was removing; two first uses could
+  open one directory twice — two handles over one set of files, each
+  appending to the same WALs from its own offsets. Creates that ran
+  together all took the last place under `limits.max_collections`. A
+  collection directory reached under two names (a link beside it, another
+  spelling on a file system that folds case) was opened once for each.
+  After: each name has its own lock, held across the whole decision by a
+  create, a delete, a first use that opens from disk, and
+  `Database::load_collections`; creates count themselves under the cap
+  before they make anything; a directory is opened under one name only —
+  a getter of another name that leads to it returns `None` and says so in
+  the log once. The observer is still told of each create and delete, after
+  the name is released.
+
+- **A flush rewrites a sparse index's snapshot only when the index
+  changed** (core, 2026-12-14). Since a sparse WAL carries the generation
+  of the snapshot it follows, it is never empty after the first flush, and
+  every flush rewrote the whole postings snapshot and published a new
+  generation whether or not a sparse vector had been written. After: a
+  flush compacts a sparse index only when its WAL holds an entry.
 
 - **An `ORDER BY` on an indexed column applies the whole WHERE** (core, every
   surface, 2026-12-24). The page read in the order of the index tested the

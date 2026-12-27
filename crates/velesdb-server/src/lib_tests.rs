@@ -122,6 +122,66 @@ fn test_openapi_ef_search_bounds_are_the_validators() {
     }
 }
 
+/// The object `node` stands for: what its `$ref` names in `spec`, or itself.
+fn resolved<'a>(spec: &'a Value, node: &'a Value) -> &'a Value {
+    let target = node["$ref"].as_str().and_then(|r| r.strip_prefix('#'));
+    target.map_or(node, |pointer| {
+        spec.pointer(pointer)
+            .unwrap_or_else(|| panic!("{pointer} is not in the document"))
+    })
+}
+
+/// The operations that are no `GET` and never answer `VELES-040`: they write
+/// no collection, or the one they create, or tell the refusal otherwise — in the body of a `200`, or
+/// with the `422` `/query` answers every client error with.
+const NO_COLLECTION_WRITE: &[&str] = &[
+    "put /guardrails",
+    "post /collections",
+    "delete /collections/{name}",
+    "post /collections/{name}/points/stream",
+    "post /collections/{name}/graph/traverse",
+    "post /collections/{name}/graph/traverse/parallel",
+    "post /collections/{name}/graph/search",
+    "post /collections/{name}/match",
+    "post /collections/{name}/points/scroll",
+    "post /collections/{name}/search",
+    "post /collections/{name}/search/batch",
+    "post /collections/{name}/search/hybrid",
+    "post /collections/{name}/search/ids",
+    "post /collections/{name}/search/multi",
+    "post /collections/{name}/search/multi/ids",
+    "post /collections/{name}/search/text",
+    "post /aggregate",
+    "post /query",
+    "post /query/explain",
+];
+
+/// Every other operation writes to a collection it looked up, which can be
+/// deleted before the write: it documents the `409` it then answers. A new
+/// operation does, or is named above.
+#[test]
+fn test_openapi_writes_document_the_dropped_collection_409() {
+    let spec = openapi_json();
+    let mut undocumented = Vec::new();
+    for (path, operations) in spec["paths"].as_object().expect("paths") {
+        for (method, operation) in operations.as_object().expect("operations") {
+            let name = format!("{method} {path}");
+            if method == "get" || NO_COLLECTION_WRITE.contains(&name.as_str()) {
+                continue;
+            }
+            let conflict = resolved(&spec, &operation["responses"]["409"]);
+            let text = conflict["description"].as_str();
+            if !text.is_some_and(|text| text.contains("VELES-040")) {
+                undocumented.push(name);
+            }
+        }
+    }
+    assert!(
+        undocumented.is_empty(),
+        "no 409 VELES-040: {undocumented:?}"
+    );
+}
+
 /// Every `$ref` of `value`, wherever it is.
 fn references(value: &Value, found: &mut Vec<String>) {
     match value {

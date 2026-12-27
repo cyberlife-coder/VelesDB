@@ -95,6 +95,21 @@ fn a_current_snapshot_is_not_built_again() {
     assert_eq!(store.get_neighbors(1), [1_001]);
 }
 
+/// A build that panics publishes nothing and gives its lock back: the
+/// snapshot stays outdated, and the next caller builds it.
+#[test]
+fn a_build_that_panics_leaves_the_next_caller_to_build() {
+    let store = fan(1);
+    let panicking = std::panic::AssertUnwindSafe(|| {
+        store.build_read_snapshot_observed(|_| panic!("test: the build panics"));
+    });
+    assert!(std::panic::catch_unwind(panicking).is_err(), "control");
+    assert!(!store.csr_is_authoritative(), "outdated, and known to be");
+    assert!(!store.has_read_snapshot());
+    assert_eq!(store.get_csr_snapshot().degree(1), 1, "built again");
+    assert!(store.csr_is_authoritative());
+}
+
 #[test]
 fn the_neighbor_index_lists_a_target_once_per_source() {
     let store = fan(3);

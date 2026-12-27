@@ -167,22 +167,22 @@ pub trait SourceConnector: Send + Sync {
 pub fn create_connector(config: &crate::config::SourceConfig) -> Result<Box<dyn SourceConnector>> {
     match config {
         crate::config::SourceConfig::Qdrant(cfg) => {
-            Ok(Box::new(qdrant::QdrantConnector::new(cfg.clone())))
+            Ok(Box::new(qdrant::QdrantConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::Pinecone(cfg) => {
-            Ok(Box::new(pinecone::PineconeConnector::new(cfg.clone())))
+            Ok(Box::new(pinecone::PineconeConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::Weaviate(cfg) => {
-            Ok(Box::new(weaviate::WeaviateConnector::new(cfg.clone())))
+            Ok(Box::new(weaviate::WeaviateConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::Milvus(cfg) => {
-            Ok(Box::new(milvus::MilvusConnector::new(cfg.clone())))
+            Ok(Box::new(milvus::MilvusConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::ChromaDB(cfg) => {
-            Ok(Box::new(chromadb::ChromaDBConnector::new(cfg.clone())))
+            Ok(Box::new(chromadb::ChromaDBConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::Supabase(cfg) => {
-            Ok(Box::new(supabase::SupabaseConnector::new(cfg.clone())))
+            Ok(Box::new(supabase::SupabaseConnector::new(cfg.clone())?))
         }
         crate::config::SourceConfig::JsonFile(cfg) => {
             Ok(Box::new(json_file::JsonFileConnector::new(cfg.clone())))
@@ -191,7 +191,7 @@ pub fn create_connector(config: &crate::config::SourceConfig) -> Result<Box<dyn 
             Ok(Box::new(csv_file::CsvFileConnector::new(cfg.clone())))
         }
         crate::config::SourceConfig::Elasticsearch(cfg) => Ok(Box::new(
-            elasticsearch::ElasticsearchConnector::new(cfg.clone()),
+            elasticsearch::ElasticsearchConnector::new(cfg.clone())?,
         )),
         #[cfg(feature = "redis-source")]
         crate::config::SourceConfig::Redis(cfg) => {

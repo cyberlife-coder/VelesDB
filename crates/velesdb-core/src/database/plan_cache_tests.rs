@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::collection::write_hooks::pause_after_index_visible;
+use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 use crate::velesql::Parser;
 use crate::DistanceMetric;
 
@@ -73,4 +75,32 @@ fn a_plan_whose_key_moved_while_it_was_built_is_not_cached() {
     let plan = db.explain_query(&read).expect("test: plan");
     assert_eq!(plan.cache_hit, Some(true));
     assert!(plan.to_tree().contains("IndexLookup"), "{}", plan.to_tree());
+}
+
+/// A `CREATE INDEX` whose configuration cannot be saved takes its index back:
+/// the plan cached while readers could see the index is not answered after.
+#[test]
+fn a_plan_cached_with_an_index_that_was_taken_back_is_not_served() {
+    let (_dir, db) = two_fresh_collections();
+    let db = std::sync::Arc::new(db);
+    let read = Parser::parse("SELECT * FROM left WHERE x = 3 LIMIT 3").expect("test: parse");
+    let left = db.get_vector_collection("left").expect("test: left");
+    {
+        let (db, read) = (std::sync::Arc::clone(&db), read.clone());
+        let _hook = pause_after_index_visible(move || {
+            db.populate_plan_cache(&read, &HashMap::new());
+            assert!(db.plan_is_cached(&read, &HashMap::new()), "test: cached");
+        });
+        let _fault = FaultGuard::inject(AtomicWriteBoundary::Replacement);
+        left.create_index("x").expect_err("test: the save fails");
+    }
+
+    assert!(!left.has_secondary_index("x"), "test: taken back");
+    assert!(!db.plan_is_cached(&read, &HashMap::new()));
+    let plan = db.explain_query(&read).expect("test: plan");
+    assert!(
+        !plan.to_tree().contains("IndexLookup"),
+        "{}",
+        plan.to_tree()
+    );
 }

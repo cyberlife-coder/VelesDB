@@ -156,6 +156,7 @@ fn cli_main() -> anyhow::Result<()> {
     #[cfg(feature = "update-check")]
     {
         let (check_config, check_context) = update_check_plan(cli.config.as_deref());
+        helpers::install_crypto_provider();
         velesdb_core::spawn_update_check_with(check_config, check_context);
     }
 

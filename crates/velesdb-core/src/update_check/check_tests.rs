@@ -247,3 +247,12 @@ fn test_heartbeat_repeats_with_one_payload_and_sleeps_between_pings() {
 fn test_heartbeat_interval_is_24_hours() {
     assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(86_400));
 }
+
+/// In a program that installed no cryptography the check is skipped: no
+/// panic, and none is installed for it.
+#[test]
+fn test_without_a_crypto_provider_the_check_is_skipped() {
+    let refused = super::http_client().expect_err("no provider");
+    assert!(refused.to_string().contains("crypto provider"), "{refused}");
+    assert!(rustls::crypto::CryptoProvider::get_default().is_none());
+}

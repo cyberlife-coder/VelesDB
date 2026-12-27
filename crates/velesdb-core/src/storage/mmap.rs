@@ -21,6 +21,7 @@
 mod vector_io;
 mod wal_replay;
 
+use super::append_log::{AppendLog, Barrier, VECTOR_LOG};
 use super::compaction;
 use super::guard::VectorSliceGuard;
 use super::log_payload::DurabilityMode;
@@ -33,7 +34,7 @@ use memmap2::MmapMut;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -53,7 +54,7 @@ pub struct MmapStorage {
     /// EPIC-033/US-004: Sharded for reduced lock contention on read-heavy workloads
     index: Arc<ShardedIndex>,
     /// Write-Ahead Log writer
-    wal: RwLock<io::BufWriter<File>>,
+    wal: RwLock<AppendLog>,
     /// File handle for the data file (kept open for resizing).
     ///
     /// Stays `pub(super)` because [`ensure_capacity`](Self::ensure_capacity)'s
@@ -87,14 +88,11 @@ pub struct MmapStorage {
     /// HNSW index may not reflect; `Collection::open` drains them via
     /// [`MmapStorage::take_wal_replayed_ids`] for stale-entry reconciliation.
     wal_replayed_ids: Vec<u64>,
-    /// In-memory replication-consumer low-watermark registration state.
-    ///
-    /// Holds retention over the vector WAL: compaction consults its minimum
-    /// watermark before reclaiming the WAL so a registered consumer never
-    /// loses a position it still needs (Requirement 6.3). Empty by default,
-    /// so with no registered consumer truncation is unchanged from before this
-    /// seam existed.
-    watermarks: super::wal_cursor::WalWatermarkRegistry,
+    /// Who reads the vector log (`storage::log_readers`): compaction consults
+    /// the minimum watermark before reclaiming the log, so a registered
+    /// consumer never loses a position it still needs (Requirement 6.3). With
+    /// none, truncation is unchanged from before this seam existed.
+    readers: Arc<super::log_readers::LogReaders>,
     /// The ids its writes changed, by revision ([`MmapStorage::changes`]).
     changes: super::ChangeLog,
 }
@@ -180,8 +178,6 @@ impl MmapStorage {
         let mmap = Self::create_initial_mmap(&data_file)?;
 
         let wal_path = path.join("vectors.wal");
-        let wal = Self::open_wal(&wal_path)?;
-
         let index_path = path.join("vectors.idx");
         let data_len = data_file.metadata()?.len();
         let (index, next_offset) = Self::load_index(&index_path, dimension, data_len)?;
@@ -195,11 +191,14 @@ impl MmapStorage {
             dimension,
             &data_file,
         )?;
+        // After the replay, which empties the log of what it read.
+        let wal = AppendLog::open(&wal_path, VECTOR_LOG)?;
 
         Ok(Self {
             path,
             dimension,
             index: Arc::new(index),
+            readers: wal.readers(),
             wal: RwLock::new(wal),
             data_file,
             mmap: RwLock::new(mmap),
@@ -208,13 +207,12 @@ impl MmapStorage {
             remap_epoch: AtomicU64::new(0),
             durability,
             wal_replayed_ids,
-            watermarks: super::wal_cursor::WalWatermarkRegistry::new(),
             changes: super::ChangeLog::default(),
         })
     }
 
     /// Which ids its writes changed, by revision: every store and delete
-    /// records the ids it wrote, a failed one included, under the store's
+    /// records the ids it wrote — a refused one wrote none — under the store's
     /// write guard, so two holds of the read guard reading the same revision
     /// read the same vectors, and a later one can ask which ids changed in
     /// between. What a ranked walk reads between its holds
@@ -238,12 +236,12 @@ impl MmapStorage {
     /// watermarks (Requirement 6.3). A freshly registered consumer starts at
     /// [`WalPosition::START`](super::wal_cursor::WalPosition::START).
     pub fn register_consumer(&self) -> super::wal_cursor::WalConsumerId {
-        self.watermarks.register()
+        self.watermarks().register()
     }
 
     /// Drops a previously registered consumer, releasing any retention it held.
     pub fn deregister_consumer(&self, consumer: super::wal_cursor::WalConsumerId) {
-        self.watermarks.deregister(consumer);
+        self.watermarks().deregister(consumer);
     }
 
     /// Advances a consumer's low-watermark to `up_to` — the oldest position it
@@ -254,7 +252,7 @@ impl MmapStorage {
         consumer: super::wal_cursor::WalConsumerId,
         up_to: super::wal_cursor::WalPosition,
     ) {
-        self.watermarks.advance(consumer, up_to);
+        self.watermarks().advance(consumer, up_to);
     }
 
     /// Returns the current durability mode.
@@ -309,7 +307,7 @@ impl MmapStorage {
 
     /// Write-Ahead Log writer lock.
     #[inline]
-    pub(super) fn wal(&self) -> &RwLock<io::BufWriter<File>> {
+    pub(super) fn wal(&self) -> &RwLock<AppendLog> {
         &self.wal
     }
 
@@ -334,7 +332,7 @@ impl MmapStorage {
     /// Replication-consumer low-watermark registry.
     #[inline]
     pub(super) fn watermarks(&self) -> &super::wal_cursor::WalWatermarkRegistry {
-        &self.watermarks
+        self.readers.consumers()
     }
 
     /// Opens or creates the data file, ensuring it has at least `INITIAL_SIZE` bytes.
@@ -379,15 +377,6 @@ impl MmapStorage {
         let _ = mmap;
     }
 
-    /// Opens or creates the WAL file wrapped in a buffered writer.
-    fn open_wal(wal_path: &Path) -> io::Result<io::BufWriter<File>> {
-        let wal_file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(wal_path)?;
-        Ok(io::BufWriter::new(wal_file))
-    }
-
     /// Loads the sharded index from disk, returning the index and the next write offset.
     ///
     /// Validates every persisted offset against the backing file size (#898):
@@ -401,7 +390,7 @@ impl MmapStorage {
         dimension: usize,
         data_len: u64,
     ) -> io::Result<(ShardedIndex, usize)> {
-        if !index_path.exists() {
+        if !super::presence::is_there(index_path)? {
             return Ok((ShardedIndex::new(), 0));
         }
 
@@ -420,31 +409,32 @@ impl MmapStorage {
         let flat_index: FxHashMap<u64, usize> = postcard::from_bytes(&bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
+        let max_end = Self::end_of_vectors(&flat_index, dimension, data_len)?;
+        Ok((ShardedIndex::from_hashmap(flat_index), max_end))
+    }
+
+    /// Where the last vector `flat_index` places ends, each one inside the
+    /// data file.
+    fn end_of_vectors(
+        flat_index: &FxHashMap<u64, usize>,
+        dimension: usize,
+        data_len: u64,
+    ) -> io::Result<usize> {
+        let refused = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
         let vector_size = dimension * std::mem::size_of::<f32>();
         let mut max_end = 0usize;
         for &offset in flat_index.values() {
-            let end = offset.checked_add(vector_size).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset arithmetic overflow",
-                )
-            })?;
-            let end_u64 = u64::try_from(end).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset exceeds addressable range",
-                )
-            })?;
+            let end = offset
+                .checked_add(vector_size)
+                .ok_or_else(|| refused("index offset arithmetic overflow"))?;
+            let end_u64 = u64::try_from(end)
+                .map_err(|_| refused("index offset exceeds addressable range"))?;
             if end_u64 > data_len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "index offset exceeds data file size",
-                ));
+                return Err(refused("index offset exceeds data file size"));
             }
             max_end = max_end.max(end);
         }
-
-        Ok((ShardedIndex::from_hashmap(flat_index), max_end))
+        Ok(max_end)
     }
 
     /// Replays the WAL to recover writes since the last flush.
@@ -482,7 +472,7 @@ impl MmapStorage {
             &mut next_offset,
             &mut touched_ids,
         )?;
-        if replayed > 0 {
+        if replayed.entries > 0 {
             // 1. Make the recovered vector bytes durable (msync of dirty pages).
             mmap.flush()?;
             // 1b. fsync the data file so any file GROWTH performed during replay
@@ -500,7 +490,10 @@ impl MmapStorage {
             // 2. Persist the rebuilt index so the recovered state survives even
             //    after the WAL is cleared.
             Self::persist_index_file(index_path, index)?;
-            // 3. Safe to clear the WAL now that mmap + index are durable.
+            // 3. What replay could not read is kept beside the WAL: the clear
+            //    below would remove the only copy.
+            wal_replay::keep_unreadable(wal_path, &replayed.unreadable)?;
+            // 4. Safe to clear the WAL now that mmap + index are durable.
             wal_replay::truncate_wal(wal_path)?;
         }
         touched_ids.sort_unstable();
@@ -510,11 +503,11 @@ impl MmapStorage {
 
     /// Serializes the sharded index to `index_path`, atomically.
     ///
-    /// Shared by [`Self::flush_index`] and WAL replay recovery. Goes through
-    /// a staged `vectors.idx.new` + rename so an interrupted persist can
-    /// never leave a torn `vectors.idx` behind (audit 2026-06, finding 3).
+    /// Shared by [`Self::flush_index`] and WAL replay recovery: neither an
+    /// interrupted persist nor a second one beside it leaves a torn
+    /// `vectors.idx` behind.
     fn persist_index_file(index_path: &Path, index: &ShardedIndex) -> io::Result<()> {
-        compaction::persist_flat_index_atomic(index_path, &index.to_hashmap())
+        compaction::replace_flat_index(index_path, &index.to_hashmap())
     }
 
     // ensure_capacity, reserve_capacity, compact, fragmentation_ratio are in mmap_capacity.rs
@@ -613,6 +606,7 @@ impl MmapStorage {
         // EPIC-033/US-004: Convert ShardedIndex to flat HashMap for serialization
         // EPIC-069/US-001: fsync index file for crash recovery on Windows
         let index_path = self.path.join("vectors.idx");
+        self.wal.write().keep();
         Self::persist_index_file(&index_path, &self.index)
     }
 
@@ -658,14 +652,16 @@ impl MmapStorage {
         self.try_flush_mmap();
     }
 
-    /// Best-effort WAL flush: skips if lock is contended.
+    /// Best-effort WAL flush: skips if lock is contended, and once the file is
+    /// another store's (`AppendLog`).
     fn try_flush_wal(&self) {
         if let Some(mut wal) = self.wal.try_write() {
-            if let Err(e) = wal.flush() {
-                error!(?e, "Failed to flush WAL in MmapStorage shutdown path");
-            }
-            if let Err(e) = wal.get_ref().sync_all() {
-                error!(?e, "Failed to fsync WAL in MmapStorage shutdown path");
+            let life = wal.life();
+            let Some(_alive) = life.enter_to_close() else {
+                return;
+            };
+            if let Err(e) = wal.barrier(Barrier::Synced) {
+                error!(?e, "Failed to sync WAL in MmapStorage shutdown path");
             }
         }
     }

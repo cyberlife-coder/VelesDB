@@ -1,100 +1,24 @@
 //! Read and delete operations for Collection.
 //!
 //! Extracted from `crud.rs` to keep each file under 500 NLOC.
-//! - `get()` — point retrieval by ID
 //! - `delete()` — point deletion (vector + metadata paths)
 //! - `len()`, `is_empty()`, `all_ids()` — collection-level accessors
 
 use super::crud_indexing::TextWalShared;
-use super::size::StoreEffect;
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
+use super::row_reads::held_payloads;
+use super::run_to_end::RunToEnd;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
-use crate::error::Result;
-use crate::point::Point;
+use crate::collection::write_telemetry::Report;
+use crate::error::{Error, Result};
 use crate::storage::{PayloadStorage, VectorStorage};
 
+/// What a delete's guarded part did: how many of its ids were rows, and
+/// the first error of the steps that ran once rows were removed — the rows
+/// are removed either way ([`Collection::unindex_removed_rows`]).
+type Deleted = (usize, Result<()>);
+
 impl Collection {
-    /// Retrieves points by their IDs: the rows of `ids`, read as every SELECT
-    /// reads them. A graph's are its stored nodes — an embedding, a payload or
-    /// both, a node without an embedding read with an empty `vector`
-    /// ([`get_stored_nodes`](Self::get_stored_nodes)); a vector collection's
-    /// are its vectors; a metadata collection's its payloads. An id that is no
-    /// row reads `None`.
-    ///
-    /// TTL-expired points (payload `_veles_expires_at <= now`) are returned
-    /// as `None`, like deleted points: expired-but-not-yet-swept entries are
-    /// invisible on every read surface. Internal maintenance paths that must
-    /// see them (TTL rebuild, snapshots, PQ training) use
-    /// [`get_raw`](Self::get_raw).
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        if self.row_universe() == RowUniverse::StoredNodes {
-            return self.get_stored_nodes(ids);
-        }
-        let now_secs = now_unix_secs();
-        self.get_raw(ids)
-            .into_iter()
-            .map(|point| point.filter(|p| !is_payload_expired(p.payload.as_ref(), now_secs)))
-            .collect()
-    }
-
-    /// Retrieves points by their IDs **without** the TTL-expiry filter.
-    ///
-    /// Expired-but-not-yet-swept points are returned as-is. This must stay
-    /// the backing read for `rebuild_ttl_from_payloads` (agent TTL cache) and
-    /// memory snapshots: filtering them out would hide unswept expired points
-    /// after a restart, so `auto_expire` could never reclaim their storage.
-    ///
-    /// # Lock order (Issue: ABBA deadlock, repro `tests/tokio_blocking_lock_contention_repro.rs`)
-    ///
-    /// Acquires `vector_storage` (rank 2) before `payload_storage` (rank 3),
-    /// matching [`Collection::search`]. This
-    /// used to be reversed (payload then vector), which formed a classic
-    /// ABBA deadlock with `search`'s vector-then-payload order: under
-    /// `parking_lot`'s writer-preferring `RwLock`, two readers acquiring the
-    /// same pair of locks in opposite order — with a writer from
-    /// `batch_store_all` queued on either lock — can cycle forever. Confirmed
-    /// live via a sustained hung run (186s, flat CPU, identical stuck frames
-    /// 33s apart). Any future read/write path touching both locks must
-    /// acquire vector before payload.
-    #[must_use]
-    pub(crate) fn get_raw(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        if self.row_universe() == RowUniverse::Payloads {
-            // Metadata-only collections never touch vector_storage, so the
-            // canonical order is trivially satisfied here.
-            let payload_storage = self.storage.payload_storage.read();
-            ids.iter()
-                .map(|&id| {
-                    let payload = payload_storage.retrieve(id).ok().flatten()?;
-                    Some(Point {
-                        id,
-                        vector: Vec::new(),
-                        payload: Some(payload),
-                        sparse_vectors: None,
-                    })
-                })
-                .collect()
-        } else {
-            // For vector collections, retrieve both vector and payload —
-            // vector_storage acquired first, see the lock-order note above.
-            let vector_storage = self.storage.vector_storage.read();
-            let payload_storage = self.storage.payload_storage.read();
-            ids.iter()
-                .map(|&id| {
-                    let vector = vector_storage.retrieve(id).ok().flatten()?;
-                    let payload = payload_storage.retrieve(id).ok().flatten();
-                    Some(Point {
-                        id,
-                        vector,
-                        payload,
-                        sparse_vectors: None,
-                    })
-                })
-                .collect()
-        }
-    }
-
     /// Deletes points by their IDs.
     ///
     /// # Errors
@@ -122,97 +46,136 @@ impl Collection {
     ///
     /// Returns an error if storage operations fail.
     pub fn delete_counted(&self, ids: &[u64]) -> Result<usize> {
+        self.run_write(|| self.delete_rows(ids))?
+    }
+
+    /// The delete of [`Self::delete_counted`]: what to report of it, with
+    /// how many of `ids` were rows, or the error of an index that did not
+    /// follow the rows removed.
+    pub(crate) fn delete_rows(&self, ids: &[u64]) -> Result<(Report, Result<usize>)> {
         // Collect old payloads for incremental histogram maintenance.
-        let old_payloads = self.collect_payloads_for_histogram(ids);
+        let old_payloads = held_payloads(ids, &self.storage.payload_storage.read())?;
 
         let rows = self.row_universe();
         // Taken before any node lock or storage guard: a delete waiting for
         // a BM25 snapshot holds up no read (`text_wal_shared`).
         let text_wal = self.text_wal_shared();
-        let removed = if rows == RowUniverse::Payloads {
+        let (removed, unindexed) = if rows == RowUniverse::Payloads {
             self.delete_metadata_only(ids, &text_wal)?
         } else {
             self.delete_vector_core_stores(ids, rows, &text_wal)?
         };
         drop(text_wal);
-        // Sparse postings go with every row, a metadata row's included: a
-        // SPARSE_NEAR must never reach a deleted id.
-        self.delete_from_sparse_indexes(ids)?;
+        #[cfg(test)]
+        super::write_hooks::after_delete_stores();
+        // The rows are gone, and every index followed them, whatever one of
+        // them answered (`unindexed`). Everything that follows runs too: a
+        // delete that stopped here would leave the rows removed behind
+        // caches, a deferred indexer and statistics that still hold them.
+        // The first error is returned once it has all run.
         self.delete_from_deferred_stores(ids);
 
         // Decrement histogram buckets BEFORE cache invalidation.
         self.update_histograms_on_delete(&old_payloads);
 
-        // Issue #900: deleting a node must cascade to its edges. Otherwise the
-        // edge store retains dangling edges pointing at (or from) a node that
-        // no longer exists, silently corrupting the graph. First-class on
-        // every collection type (agent-memory relations live on vector
-        // collections); collections without edges return immediately.
-        self.cascade_delete_node_edges(ids)?;
-
         self.bump_generation_with_mirror_deletes(ids);
-        self.report_delete(ids.len());
-        Ok(removed)
+        Ok((Report::Deleted(ids.len()), unindexed.map(|()| removed)))
     }
 
-    /// Removes every edge connected to each deleted node id (issue #900).
+    /// Runs `remove_rows` — the removal by the delete's first store — with
+    /// the removal of every edge of `ids` around it (issue #900): a node
+    /// that is gone has no edge left pointing at it or from it, and a node
+    /// that is kept keeps its edges.
     ///
     /// First-class on every collection type: any collection whose edge store
-    /// holds edges cascades; empty stores (the common case) return after one
-    /// cheap emptiness check.
+    /// holds edges cascades; empty stores (the common case) run
+    /// `remove_rows` after one cheap emptiness check.
+    ///
+    /// # Whole, in memory and after a reopen
+    ///
+    /// The removals of the edges of every node of `ids` that has one are
+    /// appended to the edge WAL first, as one append — all of it in the WAL
+    /// or none of it — and applied to the edge store only once
+    /// `remove_rows` succeeded. When the append is refused, `remove_rows`
+    /// does not run; when `remove_rows` fails, the append is taken back
+    /// off the WAL before the error is returned
+    /// (`edge_wal::wal_take_back`). Either way no edge is removed, now or
+    /// by the next open's replay. A stop between the append and the rows'
+    /// removal leaves the nodes without their edges after the next open,
+    /// never an edge without its node; a take-back that cannot cut the WAL
+    /// leaves it refusing appends until it is cut
+    /// (`docs/CONCURRENCY_MODEL.md`, Accepted limit of a delete's cascade).
+    ///
+    /// # Under the delete's guards
+    ///
+    /// The delete calls this with its storage write guards held. An edge
+    /// is added under the read guards of both stores (`add_edge`), so none
+    /// is added to these ids from here to the end of the delete. Run after
+    /// the guards were released, the cascade would also remove the edges
+    /// of a node stored again in between — edges added to a node that
+    /// exists, and acknowledged.
     ///
     /// # Lock ordering
     ///
-    /// Runs **after** the storage / cache / label-index write locks acquired
-    /// in [`delete_vector_core_stores`](Self::delete_vector_core_stores) and
-    /// [`delete_metadata_only`](Self::delete_metadata_only) have been released
-    /// (those helpers drop their guards before returning). The edge store uses
-    /// its own internal lock chain (`edge_ids` registry → `shards[*]` in
-    /// ascending order, per `docs/CONCURRENCY_MODEL.md`), acquired here with no
-    /// other collection lock held — so taking them respects the documented
-    /// ascending lock order and cannot deadlock.
-    fn cascade_delete_node_edges(&self, ids: &[u64]) -> Result<()> {
+    /// vector_storage(2) and payload_storage(3), write-held by the caller
+    /// (a metadata collection's delete holds the payload store's alone) →
+    /// edge_wal_lock(3b), held from the append through `remove_rows` —
+    /// which works on the stores the caller holds and takes no lock of the
+    /// collection — to the apply → the edge store's own chain (`edge_ids`
+    /// registry → `shards[*]` in ascending order, per
+    /// `docs/CONCURRENCY_MODEL.md`). The same order as `add_edge`, which
+    /// holds the read guards. Nothing takes a storage guard while it holds
+    /// `edge_wal_lock` or a lock of the edge store.
+    fn remove_rows_with_edges<T>(
+        &self,
+        ids: &[u64],
+        remove_rows: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        use crate::collection::graph::edge_wal;
         // Cascade whenever edges exist — the graph dimension is first-class
         // on every collection type (agent-memory relations live on vector
-        // collections). Empty stores (the common case) return immediately.
+        // collections). Empty stores (the common case) skip it.
         if self.graph.edge_store.is_empty() {
-            return Ok(());
+            return remove_rows();
         }
-        let mut removed_any = false;
-        for &id in ids {
-            // Both directions: `remove_node_edges` clears outgoing AND incoming
-            // edges so no dangling edge references the deleted node.
-            let before = self.graph.edge_store.outgoing_degree(id)
-                + self.graph.edge_store.incoming_degree(id);
-            if before > 0 {
-                // WAL-before-apply (crash durability): log the cascade remove
-                // before mutating the store so a crash replays the tombstone.
-                // The WAL lock spans append + apply (see `add_edge`).
-                let _wal_guard = self.graph.edge_wal_lock.lock();
-                #[cfg(feature = "persistence")]
-                crate::collection::graph::edge_wal::wal_append_remove_node(
-                    &crate::collection::graph::edge_wal::wal_path_for_edges(&self.storage.path),
-                    id,
-                )?;
-                self.graph.edge_store.remove_node_edges(id);
-                removed_any = true;
-            }
+        // Which nodes have edges is read under the edge lock, from the
+        // shards: no edge change lands between the read and the append.
+        let mut wal = self.graph.edge_wal_lock.lock();
+        let linked = self.linked_nodes(ids);
+        if linked.is_empty() {
+            drop(wal);
+            return remove_rows();
         }
-        if removed_any {
-            // Bump write generation so cached query plans referencing the now
-            // removed edges are invalidated on the next query (CACHE-01).
-            self.generations
-                .write_generation
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wal_path = edge_wal::wal_path_for_edges(&self.storage.path);
+        let start = edge_wal::wal_append_remove_nodes(&mut wal, &wal_path, &linked)?;
+        let removed = remove_rows().inspect_err(|_| {
+            edge_wal::wal_take_back(&mut wal, &wal_path, start);
+        })?;
+        for &id in &linked {
+            // Both directions: `remove_node_edges` clears outgoing AND
+            // incoming edges so no dangling edge references the node.
+            self.graph.edge_store.remove_node_edges(id);
         }
-        Ok(())
+        drop(wal);
+        // Bump write generation so cached query plans referencing the now
+        // removed edges are invalidated on the next query (CACHE-01).
+        self.generations
+            .write_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(removed)
     }
 
-    /// Collects current payloads for the given IDs (for histogram decrements on delete).
-    fn collect_payloads_for_histogram(&self, ids: &[u64]) -> Vec<Option<serde_json::Value>> {
-        let storage = self.storage.payload_storage.read();
+    /// The ids of `ids` with an edge, in either direction — each once, in
+    /// the order given. Read from the edge store's shards, never from a
+    /// read snapshot, which can lag a write; under the delete's storage
+    /// write guards, so no edge is added to one of them until the delete
+    /// ends, and under `edge_wal_lock`, so no edge change lands before the
+    /// cascade's append (`remove_rows_with_edges`).
+    fn linked_nodes(&self, ids: &[u64]) -> Vec<u64> {
+        let mut seen = rustc_hash::FxHashSet::default();
         ids.iter()
-            .map(|&id| storage.retrieve(id).ok().flatten())
+            .copied()
+            .filter(|&id| seen.insert(id) && self.graph.edge_store.has_stored_edges(id))
             .collect()
     }
 
@@ -224,25 +187,35 @@ impl Collection {
     /// the BM25 removes — O(1) fsyncs per batch under the write locks, not
     /// O(N) (finding C3).
     ///
+    /// The payload store's removal failing fails the delete with nothing
+    /// removed; once it removed the rows, the rest runs to its end
+    /// ([`Self::unindex_removed_rows`]).
+    ///
+    /// The node locks of `ids` are held throughout, as every delete holds
+    /// them ([`Self::write_both_stores`]): a row write of one of them, which
+    /// holds them from its payload store through its sparse vectors
+    /// ([`Self::write_rows`]), lands wholly before or after the delete.
+    ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
-    /// payload_storage(3) → as [`Self::index_payload_writes`].
-    fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<usize> {
+    /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
+    /// edge_wal_lock(3b), released → as [`Self::index_payload_writes`],
+    /// released → sparse_indexes(9) → sparse_wal(9a).
+    fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<Deleted> {
         let rows = RowUniverse::Payloads;
-        self.write_payload_store(rows, ids, StoreEffect::StoresOrRemoves, |payload_storage| {
+        self.write_both_stores(rows, ids, |_, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads: Vec<Option<serde_json::Value>> = ids
-                .iter()
-                .map(|&id| payload_storage.retrieve(id).ok().flatten())
-                .collect();
+            let old_payloads = held_payloads(ids, payload_storage)?;
             let removed = count_rows(RowUniverse::Payloads, ids, &old_payloads, |_| false);
 
-            payload_storage.delete_batch(ids)?;
-            // Issue #389: WAL-before-apply for BM25 removes so crash recovery
-            // replays the remove — batched, one barrier for the whole batch.
-            self.change_text_index_ordered(text_wal, &[], ids)?;
-            self.unindex_deleted(ids, &old_payloads);
-            Ok(removed)
+            // The first store, with the edges around it
+            // (`remove_rows_with_edges`): a failure removed nothing, and is
+            // returned.
+            self.remove_rows_with_edges(ids, || {
+                payload_storage.delete_batch(ids).map_err(Error::from)
+            })?;
+            let unindexed = self.unindex_removed_rows(ids, &old_payloads, Ok(()), text_wal);
+            Ok((removed, unindexed))
         })
     }
 
@@ -259,8 +232,11 @@ impl Collection {
     /// durability barrier ([`crate::storage::MmapStorage::delete_batch`],
     /// [`crate::storage::LogPayloadStorage::delete_batch`], BM25
     /// `wal_append_batch`), mirroring the bulk-upsert discipline
-    /// (`store_batch` + one sync, #1797): exactly 3 fsyncs per batch, with
-    /// the rest of the lock hold being in-memory/mmap work.
+    /// (`store_batch` + one sync, #1797): one barrier per touched store per
+    /// batch, whatever its size — the edge WAL when an id has edges
+    /// ([`Self::remove_rows_with_edges`]), the vector, payload and BM25
+    /// WALs, and the WAL of each sparse index — with the rest of the lock
+    /// hold being in-memory/mmap work.
     ///
     /// The barriers stay under the locks because the mmap store's hole-punch
     /// is destructive and MUST follow a durable delete frame (#898) — but
@@ -281,6 +257,11 @@ impl Collection {
     /// * `MmapStorage::delete_batch` syncs every delete frame BEFORE any
     ///   hole-punch, so a punched region is always shadowed by a durable
     ///   delete record — no zero-vector resurrection (#898 invariant).
+    /// * The removal of the deleted nodes' edges is appended first, behind
+    ///   its own barrier in the edge WAL, and applied once the first store
+    ///   removed the rows: a crash between the two leaves the nodes without
+    ///   edges, and a re-issued delete removes the nodes. The first store's
+    ///   refusal takes the append back (`remove_rows_with_edges`).
     /// * A crash BETWEEN the barriers (vector → payload → BM25) can leave a
     ///   point deleted in one store but not the next. That window is not
     ///   new — pre-fix it existed per point, between its three fsyncs — and
@@ -290,42 +271,91 @@ impl Collection {
     ///   entries are exactly what a re-issued delete of the same ids cleans
     ///   up.
     ///
+    /// # A step that fails
+    ///
+    /// The edge cascade and the vector store's removal fail the delete with
+    /// nothing removed, in memory or on disk; so does the payload store's
+    /// when no id had a vector.
+    /// Once a store removed rows, every later step runs whatever an earlier
+    /// one answered — the vector index, the quantizer cache, then
+    /// [`Self::unindex_removed_rows`] — and the first error is returned at
+    /// the end, as the rest of the delete runs (`delete_counted`).
+    ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
-    /// node_locks(1c) → vector_storage(2) → payload_storage(3) → caches(4),
-    /// released → as [`Self::index_payload_writes`]. The size moves by what
-    /// the batch removed ([`Self::write_both_stores`]).
+    /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
+    /// edge_wal_lock(3b), released → caches(4), released → as
+    /// [`Self::index_payload_writes`], released → sparse_indexes(9) →
+    /// sparse_wal(9a). The size moves by what the batch removed
+    /// ([`Self::write_both_stores`]).
     fn delete_vector_core_stores(
         &self,
         ids: &[u64],
         rows: RowUniverse,
         text_wal: &TextWalShared<'_>,
-    ) -> Result<usize> {
+    ) -> Result<Deleted> {
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
-            let mut pq_cache = self.storage.pq_cache.write();
-
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads: Vec<Option<serde_json::Value>> = ids
-                .iter()
-                .map(|&id| payload_storage.retrieve(id).ok().flatten())
-                .collect();
+            let old_payloads = held_payloads(ids, payload_storage)?;
             let removed = count_rows(rows, ids, &old_payloads, |id| vector_storage.contains(id));
+            let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 
-            // ONE durability barrier per store for the whole batch (see rustdoc).
-            vector_storage.delete_batch(ids)?;
-            payload_storage.delete_batch(ids)?;
-            // Issue #389: WAL-before-apply for BM25 removes so crash recovery
-            // replays the remove — batched, one barrier for the whole batch.
-            self.change_text_index_ordered(text_wal, &[], ids)?;
-
+            // ONE durability barrier per store for the whole batch (see
+            // rustdoc). The first store — the vector store, or the payload
+            // store when no id has a vector — removes the rows with the
+            // edges around it (`remove_rows_with_edges`): its failure removed
+            // nothing, and is returned. Once it removed rows, the delete runs
+            // on whatever a later store answers.
+            self.remove_rows_with_edges(ids, || {
+                vector_storage.delete_batch(ids)?;
+                if !had_vectors {
+                    payload_storage.delete_batch(ids)?;
+                }
+                Ok(())
+            })?;
+            let payloads = if had_vectors {
+                payload_storage.delete_batch(ids).map_err(Error::from)
+            } else {
+                Ok(())
+            };
+            // edge_wal_lock(3b) released, before pq_cache(4).
+            let mut pq_cache = self.storage.pq_cache.write();
             for &id in ids {
                 self.storage.index.remove(id);
                 pq_cache.remove(&id);
             }
             drop(pq_cache);
-            self.unindex_deleted(ids, &old_payloads);
-            Ok(removed)
+            let unindexed = self.unindex_removed_rows(ids, &old_payloads, payloads, text_wal);
+            Ok((removed, unindexed))
         })
+    }
+
+    /// The steps of a delete once its stores removed rows, run to the end
+    /// ([`RunToEnd`]): each runs whatever an earlier one answered, and the
+    /// first error is returned once all have run — a delete that stopped
+    /// at a refusal left rows removed from storage in indexes that still
+    /// held them. `payloads` is what the payload store's removal answered:
+    /// BM25 (WAL-before-apply, one barrier for the batch, issue #389) and
+    /// the secondary, label and range indexes follow the payloads, so they
+    /// follow a removal the store made; the sparse indexes follow the rows.
+    ///
+    /// LOCK ORDER: as the caller's, which holds the storage write guards:
+    /// the BM25 index; as [`Self::index_payload_writes`], released;
+    /// sparse_indexes(9) → sparse_wal(9a).
+    fn unindex_removed_rows(
+        &self,
+        ids: &[u64],
+        old_payloads: &[Option<serde_json::Value>],
+        payloads: Result<()>,
+        text_wal: &TextWalShared<'_>,
+    ) -> Result<()> {
+        let mut steps = RunToEnd::new("delete");
+        if steps.run("payload storage", payloads) {
+            self.change_text_index(text_wal, &[], ids);
+            self.unindex_deleted(ids, old_payloads);
+        }
+        steps.run("sparse indexes", self.delete_from_sparse_indexes(ids));
+        steps.finish()
     }
 
     /// Removes deleted rows from the secondary, label and range indexes:
@@ -353,6 +383,12 @@ impl Collection {
     }
 
     /// Deletes IDs from sparse indexes with WAL-before-apply.
+    ///
+    /// Sparse postings go with every row, a metadata row's included: a
+    /// SPARSE_NEAR must never reach a deleted id. A delete calls this last,
+    /// once its rows are removed, still under its storage write guards: a
+    /// write that stores one of the ids again waits for them, so its sparse
+    /// vectors are never the ones removed here.
     // The comment below is the contract: one exclusive guard from WAL append
     // through apply, or compaction can snapshot between the phases and drop
     // the delete record.
@@ -361,17 +397,16 @@ impl Collection {
         // Hold one exclusive guard from WAL append through apply so compaction
         // cannot snapshot between the two phases and then discard the record.
         let indexes = self.query.sparse_indexes.write();
-        #[cfg(feature = "persistence")]
-        {
-            // One barrier per index name instead of one per (name, id): the
-            // nested single-append loop cost N_NAMES x N_IDS fsyncs, all held
-            // under the exclusive `sparse_indexes` guard above.
-            for name in indexes.keys() {
-                let wal_path =
-                    crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name);
-                crate::index::sparse::persistence::wal_append_delete_batch(&wal_path, ids)?;
-            }
-        }
+        // One barrier per index name instead of one per (name, id): the
+        // nested single-append loop cost N_NAMES x N_IDS fsyncs, all held
+        // under the exclusive `sparse_indexes` guard above. A delete one
+        // index's WAL refuses is taken back off the others: it is reported
+        // failed, and must not be replayed into some of them.
+        self.sparse_wal_batch().all_or_none(|batch| {
+            indexes
+                .keys()
+                .try_for_each(|name| batch.deletes(&self.sparse_wal_path(name), ids))
+        })?;
         for idx in indexes.values() {
             for &id in ids {
                 idx.delete(id);

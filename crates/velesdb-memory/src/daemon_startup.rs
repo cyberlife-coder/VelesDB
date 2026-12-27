@@ -97,8 +97,8 @@ pub(crate) fn open_store_with_actionable_lock_error(
     }
 }
 
-/// The lock-retry loop alone: open the store, sitting out up to
-/// [`LOCK_RETRY_ATTEMPTS`] × [`LOCK_RETRY_DELAY`] of `DatabaseLocked`.
+/// The lock-retry loop alone: open the store, trying [`LOCK_RETRY_ATTEMPTS`]
+/// times, [`LOCK_RETRY_DELAY`] apart, while it answers `DatabaseLocked`.
 ///
 /// A lock that outlives every retry prints the actionable message and exits
 /// the process rather than returning — that message, not a generic `Result`

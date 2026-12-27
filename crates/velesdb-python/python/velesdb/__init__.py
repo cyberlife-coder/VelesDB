@@ -18,6 +18,7 @@ from velesdb.velesdb import (  # type: ignore[attr-defined]
     AgentMemory,
     AutoReindexOptions,
     Collection as _RawCollection,
+    CollectionDroppedError,
     CollectionExistsError,
     CollectionNotFoundError,
     Database as _RawDatabase,
@@ -1033,6 +1034,7 @@ __all__ = [
     "DimensionMismatchError",
     "EdgeExistsError",
     "DatabaseLockedError",
+    "CollectionDroppedError",
     # Typed options dataclasses (Wave 3 Commit 10). `HnswOptions` and
     # `AutoReindexOptions` are passed to `Database.create_collection`;
     # `LimitsOptions` wraps tenant-wide guard-rails; `VelesConfigOptions`

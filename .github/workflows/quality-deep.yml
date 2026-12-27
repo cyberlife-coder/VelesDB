@@ -270,6 +270,16 @@ jobs:
           RUSTFLAGS: "--cfg loom"
           LOOM_MAX_PREEMPTIONS: 3
 
+      # The directory gate itself (index/dir_life/gate.rs), not a model of it
+      - name: Run Loom directory gate tests
+        run: |
+          cargo test --features loom,persistence \
+            -p velesdb-core dir_life::gate_loom \
+            -- --test-threads=1
+        env:
+          RUSTFLAGS: "--cfg loom"
+          LOOM_MAX_PREEMPTIONS: 3
+
   # ===========================================================================
   # Fuzzing - Robustesse des parsers et APIs exposées
   # ===========================================================================

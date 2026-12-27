@@ -49,7 +49,7 @@ fn test_milvus_connector_new() {
         password: None,
     };
 
-    let connector = MilvusConnector::new(config);
+    let connector = MilvusConnector::new(config).expect("a connector");
     assert_eq!(connector.source_type(), "milvus");
 }
 

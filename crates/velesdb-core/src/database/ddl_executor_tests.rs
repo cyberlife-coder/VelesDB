@@ -489,6 +489,31 @@ fn test_delete_edge() {
     assert_eq!(remaining[0].id(), 2);
 }
 
+/// `deleted: false` says the edge is not there, never that its removal
+/// failed.
+#[test]
+fn test_delete_edge_the_log_refuses_is_an_error() {
+    let dir = tempdir().expect("tempdir");
+    let db = Database::open(dir.path()).expect("open");
+    db.create_graph_collection("kg", crate::GraphSchema::schemaless())
+        .expect("create graph");
+    let gc = db.get_graph_collection("kg").expect("get");
+    for id in [10, 20] {
+        gc.upsert_node_payload(id, &serde_json::json!({}))
+            .expect("store node");
+    }
+    gc.add_edge(crate::GraphEdge::new(1, 10, 20, "A").expect("edge"))
+        .expect("add");
+    gc.break_edge_wal_for_test().expect("break the edge WAL");
+
+    let statement = crate::velesql::Parser::parse("DELETE EDGE 1 FROM kg").expect("parse");
+    let err = db
+        .execute_query(&statement, &std::collections::HashMap::new())
+        .expect_err("the edge is still there");
+    assert!(matches!(err, crate::Error::Storage(_)), "{err}");
+    assert_eq!(gc.edge_count(), 1);
+}
+
 #[test]
 fn test_delete_edge_nonexistent_reports_false() {
     let dir = tempdir().expect("tempdir");

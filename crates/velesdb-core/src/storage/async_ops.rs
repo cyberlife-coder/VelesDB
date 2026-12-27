@@ -110,15 +110,9 @@ pub async fn flush_async(storage: Arc<RwLock<MmapStorage>>) -> io::Result<()> {
 /// [`DurabilityMode::Fsync`](super::DurabilityMode::Fsync) issues its own
 /// `flush` + `sync_all` per vector — so a 10 000-vector batch paid 10 000
 /// fsyncs, every one of them while holding the storage write lock, which is
-/// the opposite of what the name promises. [`VectorStorage::store_batch`]
-/// coalesces the WAL entries into a single grouped write and deliberately
-/// leaves the barrier to the caller; the explicit `flush` afterwards is that
-/// barrier.
-///
-/// The durability guarantee on return is unchanged — every entry is on disk
-/// when this resolves under `Fsync` — because `flush` dispatches on the same
-/// mode the per-vector path consulted. It is in fact marginally stronger: the
-/// mmap is flushed too, which the per-vector loop never did.
+/// the opposite of what the name promises. The batch is now one append of the
+/// log under one barrier: every entry is on disk when this resolves under
+/// `Fsync`, and none is stored or in the log when it fails.
 ///
 /// # Arguments
 ///
@@ -141,17 +135,8 @@ pub async fn store_batch_async(
             .map(|(id, vector)| (*id, vector.as_slice()))
             .collect();
 
-        // Scoped so the write lock is released before this closure returns,
-        // rather than at the end of it: the barrier is the last thing the lock
-        // is needed for, and every concurrent writer waits on it.
-        let count = {
-            let mut guard = storage.write();
-            let count = guard.store_batch(&borrowed)?;
-            guard.flush()?;
-            count
-        };
-
-        Ok(count)
+        storage.write().store_rows(&borrowed)?;
+        Ok(borrowed.len())
     })
     .await
     .map_err(|e| io::Error::other(format!("Task join error: {e}")))?

@@ -65,7 +65,8 @@ pub struct HybridSearchRequestWithRrf {
 pub struct MalformedBody(#[allow(dead_code)] String);
 
 /// The `409` every graph operation answers for a collection that exists
-/// under the name but is not a graph collection.
+/// under the name but is not a graph collection, and a write of one for a
+/// collection deleted meanwhile.
 ///
 /// Declared once in `components/responses` and referenced by each graph
 /// operation, so the body stays the one `ErrorResponse` schema instead of an
@@ -75,7 +76,8 @@ pub struct MalformedBody(#[allow(dead_code)] String);
 pub struct NotAGraphCollection;
 
 /// The `409` of the two operations that add edges: the collection is not a
-/// graph collection, or an edge of that id is already stored.
+/// graph collection, an edge of that id is already stored, or the collection
+/// was deleted meanwhile.
 pub struct GraphEdgeConflict;
 
 /// A `components/responses` entry whose body is the `ErrorResponse` schema,
@@ -101,7 +103,8 @@ impl<'r> utoipa::ToResponse<'r> for NotAGraphCollection {
             "NotAGraphCollection",
             error_response_component(
                 "A collection of this name exists but is not a graph collection: graph \
-                 operations run on a collection created with `collection_type = \"graph\"`.",
+                 operations run on a collection created with `collection_type = \"graph\"`. Or, \
+                 for a write, it was deleted since it was looked up (VELES-040).",
             ),
         )
     }
@@ -112,8 +115,9 @@ impl<'r> utoipa::ToResponse<'r> for GraphEdgeConflict {
         (
             "GraphEdgeConflict",
             error_response_component(
-                "A collection of this name exists but is not a graph collection, or an edge \
-                 of this id is already stored (VELES-019 EdgeExists).",
+                "A collection of this name exists but is not a graph collection, an edge of \
+                 this id is already stored (VELES-019 EdgeExists), or the collection was \
+                 deleted since it was looked up (VELES-040).",
             ),
         )
     }

@@ -80,7 +80,7 @@ analysis that put it there still holds, and is kept as it was written:
 **Why this is a reasonable Community limit**:
 Every open-source vector database enforces single-writer per collection:
 Qdrant OSS, Weaviate Community, Chroma (via SQLite), Milvus OSS. The
-`store_batch_inner` path already amortizes fsync across an entire batch
+`store_batch` path already amortizes fsync across an entire batch
 for single-writer workloads, so bulk imports run at the hardware limit.
 Multi-writer contention only manifests when multiple clients write to
 the **same** collection concurrently — a workload pattern typically
@@ -128,15 +128,12 @@ design — see entry 2 history and `notify_auto_reindex_after_bulk`).
 - The V2 bulk path in `crud_bulk.rs::upsert_bulk_v2_path` uses
   `async_index_builder` when configured.
 
-**What is missing** (re-verified 2026-06-12):
-- No way to **configure** either subsystem via `VelesConfig` (TOML). The
-  REST `POST /collections` request now accepts `deferred_indexing` and
-  `async_index_builder` objects (applied via `apply_advanced_config`), so
-  the gap is the embedded/TOML surface, not the server API.
-- Python configures both per-collection at runtime via
-  `collection.apply_advanced_config({"deferred_indexing": {...}, "async_index_builder": {...}})`
-  (see Section 6 PR-3); the remaining gap is the embedded/TOML `VelesConfig`
-  surface and a create-time dataclass, not post-creation configuration.
+**What is missing** (re-verified 2026-12-27):
+- `VelesConfig` (TOML) configures neither. A creation takes both, through REST
+  `POST /collections` or, in Rust,
+  `Database::create_vector_collection_with_settings`.
+- Python and mobile configure both on an existing collection
+  (`apply_advanced_config`, see Section 6 PR-3), not at its creation.
 
 **Why wiring is non-trivial**:
 - Both subsystems have subtle interactions with crash recovery: if
@@ -209,7 +206,7 @@ helper. Community-scope cleanup, not a feature.
     (`upsert_node_payload`). The size is measured with a bounded counting
     writer that aborts past the cap, so it allocates no throwaway buffer and
     serializes at most `cap + 1` bytes — **not** in the innermost WAL
-    `write_store_record` loop. The same helper first refuses a payload nested
+    `push_store_record` loop. The same helper first refuses a payload nested
     deeper than `MAX_VALUE_DEPTH` (124) arrays and objects, which
     `serde_json` could not read back from every document core writes it
     into (the agent-memory snapshot is the deepest).
@@ -406,9 +403,10 @@ correctness itself holds today via review + regression tests).
 - `crates/velesdb-core/src/index/hnsw/native/graph/locking.rs` defines a
   *separate*, private `record_lock_acquire`/`record_lock_release` pair (its own
   `LockRank` enum) that tracks a per-thread rank stack in debug builds.
-- `crates/velesdb-core/src/collection/types.rs` carries a plain-comment
-  `=== LOCK ORDERING ===` block enumerating the collection-tier order
-  (positions 1, 1b, 2, 3, 3b, 4–12).
+- `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section sets
+  the collection-tier order (positions 1, 1a–1c, 2, 3, 3b, 4–12, 9a); the
+  `=== LOCK ORDERING ===` comment in `crates/velesdb-core/src/collection/types.rs`
+  points to it.
 
 **What is missing**:
 - The public `assert_lock_order` has **zero production call sites** — it is
@@ -454,7 +452,7 @@ avoid implying a guarantee that does not exist. Community-scope.
 |---|---|---|---|---|
 | `WalBatchConfig` | Removed | Removed from the schema in 7.0.0 (#2174) | done | — |
 | `AutoReindexConfig` | Yes | Wired — persisted in schema v2 (W2) + restored on open | done | Community |
-| `deferred_indexing` / `async_index_builder` | REST + Python (apply_advanced_config); no TOML/create-time | RFC pending | Unscoped | Community (future sprint) |
+| `deferred_indexing` / `async_index_builder` | REST and Rust at creation (`VectorSettings`), Python and mobile after it (`apply_advanced_config`); no TOML | RFC pending | Unscoped | Community (future sprint) |
 | `SearchConfig` global defaults | Partial | Consolidation cleanup | 1-2 commits | Community (future sprint) |
 | `LimitsConfig` (5/5 fields) | Yes | Wired — all 5 fields enforced (creation + runtime ingest/search caps) 2026-06-14 | done | Community |
 | Binding API-parity gaps (6.1–6.11) | DONE | Closed via 4 PRs #1096/#1098/#1099 + consistency (6.11 = verified no-gap); see §6 | 4 PRs (embedded-ops / ops-observability / recall-gated / consistency) | Community |

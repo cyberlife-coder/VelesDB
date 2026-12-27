@@ -113,6 +113,7 @@ const MAX_UPSERT_BATCH_SIZE: usize = 100_000;
     responses(
         (status = 200, description = "Points upserted", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 400, description = "Invalid request or batch too large", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
@@ -258,7 +259,8 @@ pub async fn get_point(
     ),
     responses(
         (status = 200, description = "Point deleted", body = Object),
-        (status = 404, description = "Point (VELES-003) or collection (VELES-002) not found", body = ErrorResponse)
+        (status = 404, description = "Point (VELES-003) or collection (VELES-002) not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse)
     )
 )]
 pub async fn delete_point(
@@ -445,6 +447,7 @@ pub struct BulkDeleteRequest {
         (status = 200, description = "Points deleted", body = Object),
         (status = 400, description = "Batch too large", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Delete failed", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )

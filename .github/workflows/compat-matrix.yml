@@ -67,6 +67,14 @@ jobs:
         shell: bash
         run: ${{ matrix.command }}
 
+      # The one step that runs core on Windows rather than checking it: a
+      # create and a delete rename a directory, which Windows refuses while a
+      # file in it is open or mapped. One test binary, so as to stay short.
+      - name: Run the collection lifecycle tests
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cargo test -p velesdb-core --test collection_lifecycle
+
   wasm-no-default:
     name: WASM no default features
     runs-on: ubuntu-latest

@@ -675,8 +675,10 @@ impl VectorCollection {
     /// the given `config` and stores it internally. Points can then be submitted via
     /// [`stream_insert`](Self::stream_insert) or [`stream_insert_batch`](Self::stream_insert_batch).
     ///
-    /// Calling this when streaming is already active replaces the existing
-    /// ingester (the old drain task is aborted via `Drop`).
+    /// Calling this when streaming is already active goes on under the new
+    /// `config`: the points that wait stay. A stream does not keep its
+    /// collection: a delete stops it, and reports the points that wait
+    /// refused in the log; dropping the last handle writes them.
     ///
     /// # Errors
     ///

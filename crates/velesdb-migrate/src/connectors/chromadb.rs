@@ -20,13 +20,16 @@ pub struct ChromaDBConnector {
 
 impl ChromaDBConnector {
     /// Create a new `ChromaDB` connector.
-    #[must_use]
-    pub fn new(config: ChromaDBConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Its HTTP client cannot be built.
+    pub fn new(config: ChromaDBConfig) -> Result<Self> {
+        Ok(Self {
             config,
-            client: create_http_client(),
+            client: create_http_client()?,
             collection_id: None,
-        }
+        })
     }
 
     fn base_url(&self) -> String {

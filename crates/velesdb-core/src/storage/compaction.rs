@@ -16,11 +16,18 @@
 // Reason: Numeric casts in this file are intentional and bounded.
 // Each cast site carries an inline #[allow] with a per-site justification.
 
+use super::append_log::{AppendLog, Barrier};
+use super::presence::is_there;
 use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
-use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
+use rustix::{
+    fs::FallocateFlags,
+    io::{retry_on_intr, Errno},
+};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,45 +85,56 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// Linux implementation using fallocate with FALLOC_FL_PUNCH_HOLE.
 #[cfg(target_os = "linux")]
 fn punch_hole_linux(file: &File, offset: u64, len: u64) -> io::Result<bool> {
-    use std::os::unix::io::AsRawFd;
-
-    // FALLOC_FL_PUNCH_HOLE = 0x02, FALLOC_FL_KEEP_SIZE = 0x01
-    const FALLOC_FL_KEEP_SIZE: i32 = 0x01;
-    const FALLOC_FL_PUNCH_HOLE: i32 = 0x02;
-
-    let fd = file.as_raw_fd();
-    let mode = FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE;
-    let offset_off_t = libc::off_t::try_from(offset).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "offset does not fit in libc::off_t",
-        )
-    })?;
-    let len_off_t = libc::off_t::try_from(len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "len does not fit in libc::off_t",
-        )
-    })?;
-
-    // SAFETY: `libc::fallocate` requires a valid fd and offsets.
-    // - Condition 1: `fd` comes from `file.as_raw_fd()` on an open file handle.
-    // - Condition 2: `offset`/`len` are caller-provided ranges for the same file.
-    // SAFETY: Hole punching is only exposed through this syscall on Linux.
-    let ret = unsafe { libc::fallocate(fd, mode, offset_off_t, len_off_t) };
-
-    if ret == 0 {
-        Ok(true) // Disk space reclaimed
-    } else {
-        let err = io::Error::last_os_error();
-        // EOPNOTSUPP means filesystem doesn't support hole punching
-        if err.raw_os_error() == Some(libc::EOPNOTSUPP) {
-            // Fall back to zeroing
-            punch_hole_fallback(file, offset, len)
-        } else {
-            Err(err)
-        }
+    let mode = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+    match allocate(file, mode, offset, len) {
+        Ok(()) => Ok(true), // Disk space reclaimed
+        // The file system does not punch holes: fall back to zeroing.
+        Err(Errno::OPNOTSUPP) => punch_hole_fallback(file, offset, len),
+        Err(e) => Err(e.into()),
     }
+}
+
+/// `fallocate(2)` on the `len` bytes of `file` from `offset`, made again when
+/// a signal interrupts it: it has then not done its work.
+#[cfg(target_os = "linux")]
+fn allocate(file: &File, mode: FallocateFlags, offset: u64, len: u64) -> Result<(), Errno> {
+    retry_on_intr(|| rustix::fs::fallocate(file, mode, offset, len))
+}
+
+/// Has the disk give `file` the blocks of the `len` bytes from `offset`, which
+/// the caller is about to write through a mapping: a page that gets no block
+/// there cannot refuse the write, it kills the process (`SIGBUS`).
+///
+/// Linux only: Windows gives a file its blocks with its length. A file
+/// system that cannot be asked answers `Ok`.
+///
+/// # Errors
+///
+/// The refusal of a disk, or a quota, that is full.
+#[cfg(target_os = "linux")]
+pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    match allocate(file, FallocateFlags::KEEP_SIZE, offset, len) {
+        Err(full @ (Errno::NOSPC | Errno::DQUOT)) => Err(full.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Makes the new `file` `len` bytes long, with blocks from the disk for the
+/// first `written` bytes.
+///
+/// # Errors
+///
+/// The refusal of a full disk: the file is then empty.
+fn make_room(file: &File, len: u64, written: u64) -> io::Result<()> {
+    file.set_len(len)?;
+    #[cfg(target_os = "linux")]
+    if let Err(full) = reserve_blocks(file, 0, written) {
+        file.set_len(0)?;
+        return Err(full);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = written;
+    Ok(())
 }
 
 /// Windows implementation using FSCTL_SET_ZERO_DATA.
@@ -205,48 +223,29 @@ fn punch_hole_fallback(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     Ok(false) // No disk space reclaimed, only zeroed
 }
 
-/// Serializes a flat `id -> offset` index to `path` with fsync.
-///
-/// The write is in-place (`File::create` truncates first), so this must only
-/// target staging paths that are never load-bearing on their own: the
-/// `vectors.idx.tmp` sidecar staged BEFORE the data-file swap (covered by
-/// [`recover_compaction_artifacts`]) and the `vectors.idx.new` staging file
-/// of [`persist_flat_index_atomic`]. Live `vectors.idx` writes must go
-/// through [`persist_flat_index_atomic`] — a torn in-place rewrite of
-/// `vectors.idx` right after compaction truncated the WAL is unrecoverable.
-pub(super) fn persist_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
+/// Replaces the live `vectors.idx` at `path` with a freshly serialized flat
+/// index, whole and durably (`storage::atomic_write`): a crash at any point,
+/// or a second writer, leaves a complete index there. A torn one right after
+/// a compaction emptied the WAL would be unrecoverable. The staged file has
+/// another name than the `vectors.idx.tmp` sidecar of a compaction, so
+/// startup recovery never promotes it.
+pub(super) fn replace_flat_index(path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
     let bytes = postcard::to_allocvec(index).map_err(io::Error::other)?;
-    let mut writer = io::BufWriter::new(File::create(path)?);
-    writer.write_all(&bytes)?;
-    writer.flush()?;
-    writer
-        .into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?
-        .sync_all()
+    super::atomic_write::atomic_write(path, &bytes)
 }
 
-/// Atomically replaces `path` with a freshly serialized flat index.
+/// Stages the flat index of a compaction, to replace `idx_path`, in its
+/// sidecar, the `vectors.idx.tmp` at `path`, with an fsync.
 ///
-/// Writes to a dedicated `<path>.new` staging file (distinct from the
-/// `vectors.idx.tmp` compaction sidecar, so startup recovery never promotes
-/// it), fsyncs it, renames it over `path`, then fsyncs the directory so the
-/// rename is durable (POSIX). A crash at any point leaves the previous
-/// `path` content intact and readable — unlike the former in-place
-/// `File::create` rewrite, whose truncate-then-write left a 0-byte/torn
-/// `vectors.idx` that bricked `open()` (fatal right after compaction
-/// emptied the WAL).
-pub(super) fn persist_flat_index_atomic(
-    path: &Path,
-    index: &FxHashMap<u64, usize>,
-) -> io::Result<()> {
-    let mut staging = path.as_os_str().to_owned();
-    staging.push(".new");
-    let staging = std::path::PathBuf::from(staging);
-
-    persist_flat_index(&staging, index)?;
-    promote_index_sidecar(&staging, path)?;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
-    durable_rename_barrier(dir, &[path])
+/// Written in place, under the fixed name startup recovery knows
+/// ([`recover_compaction_artifacts`]): the caller holds the storage
+/// exclusively, and the sidecar counts only once the data file is swapped,
+/// which comes after this returned.
+fn stage_flat_index(path: &Path, idx_path: &Path, index: &FxHashMap<u64, usize>) -> io::Result<()> {
+    let bytes = postcard::to_allocvec(index).map_err(io::Error::other)?;
+    let mut file = super::temporary_files::create_named(path, idx_path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
 }
 
 /// Renames a fully written index file over `idx_path`.
@@ -258,7 +257,7 @@ pub(super) fn persist_flat_index_atomic(
 /// treats the absent `vectors.idx` as empty and rebuilds it from WAL replay.
 fn promote_index_sidecar(sidecar: &Path, idx_path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
-    if idx_path.exists() {
+    if is_there(idx_path)? {
         std::fs::remove_file(idx_path)?;
     }
     std::fs::rename(sidecar, idx_path)
@@ -297,7 +296,10 @@ fn durable_rename_barrier(dir: Option<&Path>, renamed: &[&Path]) -> io::Result<(
     {
         let _ = dir;
         for path in renamed {
-            OpenOptions::new().write(true).open(path)?.sync_all()?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)?
+                .sync_all()?;
         }
         Ok(())
     }
@@ -322,8 +324,8 @@ pub fn recover_compaction_artifacts(data_path: &Path) -> io::Result<()> {
     let bak_path = data_path.with_extension("dat.bak");
 
     // Handle .bak file
-    if bak_path.exists() {
-        if data_path.exists() {
+    if is_there(&bak_path)? {
+        if is_there(data_path)? {
             // Both exist: previous compaction completed, clean up backup
             std::fs::remove_file(&bak_path)?;
         } else {
@@ -339,45 +341,54 @@ pub fn recover_compaction_artifacts(data_path: &Path) -> io::Result<()> {
 fn recover_staged_compaction(data_path: &Path) -> io::Result<()> {
     let new_path = data_path.with_extension("dat.tmp");
     let idx_tmp_path = data_path.with_file_name("vectors.idx.tmp");
+    settle_stage(
+        &new_path,
+        &idx_tmp_path,
+        &data_path.with_file_name("vectors.idx"),
+    )
+}
 
-    if new_path.try_exists()? {
-        return discard_uncommitted_stage(&new_path, &idx_tmp_path);
+/// Leaves nothing of the compaction before: what it staged goes, or, its data
+/// swapped, its index takes the place of `index`. The one reading of what a
+/// compaction left, for the next open and for the next compaction.
+fn settle_stage(data_stage: &Path, index_stage: &Path, index: &Path) -> io::Result<()> {
+    if is_there(data_stage)? {
+        return discard_uncommitted_stage(data_stage, index_stage);
     }
-    if idx_tmp_path.try_exists()? {
+    if is_there(index_stage)? {
         // The data swap consumed its stage but the index was not promoted.
         // Leave the WAL for normal replay: stores carry their full values and
         // deletes replay in order.
-        return promote_index_sidecar(&idx_tmp_path, &data_path.with_file_name("vectors.idx"));
+        return promote_index_sidecar(index_stage, index);
     }
     Ok(())
 }
 
 /// Keep the uncommitted marker until the staged offsets are durably gone.
 fn discard_uncommitted_stage(data_stage: &Path, index_stage: &Path) -> io::Result<()> {
-    if index_stage.try_exists()? {
+    if is_there(index_stage)? {
         std::fs::remove_file(index_stage)?;
     }
     // Repeat the barrier even if the previous recovery removed the index and
-    // failed to sync. This storage has not mapped the data stage during open.
+    // failed to sync. Nothing maps the data stage, at an open or before a
+    // compaction makes its own.
     durable_rename_barrier(data_stage.parent(), &[data_stage])?;
     std::fs::remove_file(data_stage)
 }
 
 /// Preserve the last committed layout before a new data stage can make
 /// recovery interpret an index sidecar as belonging to an uncommitted swap.
-fn settle_index_before_staging(
+pub(super) fn settle_index_before_staging(
     dir: &Path,
     data_stage: &Path,
     index_stage: &Path,
 ) -> io::Result<()> {
     let index = dir.join("vectors.idx");
-    if !data_stage.try_exists()? && index_stage.try_exists()? {
-        promote_index_sidecar(index_stage, &index)?;
-    }
+    settle_stage(data_stage, index_stage, &index)?;
     // A previous promotion may have renamed the sidecar and then failed its
     // durability barrier. This is indistinguishable after reopening from an
     // ordinary index. Keep the WAL: writes since that swap still need it.
-    if index.try_exists()? {
+    if is_there(&index)? {
         return durable_rename_barrier(Some(dir), &[&index]);
     }
     Ok(())
@@ -401,7 +412,7 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
 
         // A failed rollback can leave the backup as the only old copy. On
         // retry it remains recoverable until the new data is in place.
-        if dst.exists() {
+        if is_there(dst)? {
             let _ = std::fs::remove_file(&backup);
             std::fs::rename(dst, &backup)?;
         }
@@ -415,7 +426,7 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
             }
             Err(e) => {
                 // Failed: try to restore backup
-                if backup.exists() {
+                if is_there(&backup).unwrap_or(true) {
                     if let Err(restore_err) = std::fs::rename(&backup, dst) {
                         // `dst` is now missing; the backup is the only copy, so
                         // name where it is rather than dropping the failure.
@@ -448,7 +459,7 @@ pub(super) struct CompactionContext<'a> {
     pub index: &'a ShardedIndex,
     pub mmap: &'a RwLock<MmapMut>,
     pub next_offset: &'a AtomicUsize,
-    pub wal: &'a RwLock<io::BufWriter<File>>,
+    pub wal: &'a RwLock<AppendLog>,
     pub initial_size: u64,
     /// Replication-consumer retention state consulted before the WAL is
     /// reclaimed, so compaction never discards a position a consumer still
@@ -505,19 +516,15 @@ impl CompactionContext<'_> {
         let temp_path = self.path.join("vectors.dat.tmp");
         let idx_tmp_path = self.path.join("vectors.idx.tmp");
         settle_index_before_staging(self.path, &temp_path, &idx_tmp_path)?;
-        let temp_file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temp_path)?;
+        let data_path = self.path.join("vectors.dat");
+        let temp_file = super::temporary_files::create_named(&temp_path, &data_path)?;
 
         // Size the temp file for active vectors
         // Reason: active_size = active_count * vector_size; both are bounded by
         // available memory (usize), so usize -> u64 widens and never truncates.
         #[allow(clippy::cast_possible_truncation)]
         let new_size = (active_size as u64).max(self.initial_size);
-        temp_file.set_len(new_size)?;
+        make_room(&temp_file, new_size, active_size as u64)?;
 
         // SAFETY: `MmapMut::map_mut` requires a writable file sized for mapping.
         // - Condition 1: `temp_file` was opened read/write and resized via `set_len`.
@@ -565,7 +572,7 @@ impl CompactionContext<'_> {
         // 5. Stage the new index sidecar (vectors.idx.tmp, fsynced) BEFORE the
         // swap, so a crash between the swap and the promotion in step 6 is
         // repaired by `recover_compaction_artifacts` at the next startup.
-        persist_flat_index(&idx_tmp_path, &new_index)?;
+        stage_flat_index(&idx_tmp_path, &self.path.join("vectors.idx"), &new_index)?;
 
         // A failed swap keeps the original file, mapping and offsets together.
         // On Windows atomic_replace moves each source to a vacant name. Both
@@ -633,11 +640,10 @@ impl CompactionContext<'_> {
 
         // Compaction renders the prior WAL obsolete: reclaim it unless a
         // registered replication consumer's low-watermark still needs a durable
-        // position (Requirement 6.3). flush() first so the BufWriter cannot
-        // re-emit buffered stale entries; the append fd then writes fresh
-        // entries from the new EOF (offset 0).
-        wal.flush()?;
-        self.reclaim_wal_if_unheld(&wal)
+        // position (Requirement 6.3). Flushed first: a consumer that holds it
+        // reads the file.
+        wal.barrier(Barrier::Flushed)?;
+        self.reclaim_wal_if_unheld(&mut wal)
     }
 
     /// Truncates the WAL to empty unless a registered consumer's low-watermark
@@ -645,21 +651,12 @@ impl CompactionContext<'_> {
     /// replication consumer holds the WAL until its low-watermark passes the
     /// tail, so no needed record is discarded; with no registered consumer this
     /// is the unchanged full truncation.
-    fn reclaim_wal_if_unheld(&self, wal: &io::BufWriter<File>) -> io::Result<()> {
-        let tail = wal.get_ref().metadata()?.len();
+    fn reclaim_wal_if_unheld(&self, wal: &mut AppendLog) -> io::Result<()> {
         if super::wal_cursor::watermark_allows_full_truncation(
             self.watermarks.min_watermark(),
-            tail,
+            wal.end(),
         ) {
-            // The WAL is opened append-only, so its handle lacks FILE_WRITE_DATA
-            // and set_len() on it is ACCESS_DENIED on Windows — truncate via a
-            // dedicated write handle instead (mirrors wal_replay::truncate_wal),
-            // then make the reclaim durable.
-            let wal_file = OpenOptions::new()
-                .write(true)
-                .open(self.path.join("vectors.wal"))?;
-            wal_file.set_len(0)?;
-            wal_file.sync_all()?;
+            wal.cut_to(0)?;
         }
         Ok(())
     }

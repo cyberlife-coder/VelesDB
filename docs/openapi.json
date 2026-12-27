@@ -140,7 +140,7 @@
         },
         "responses": {
           "201": {
-            "description": "Collection created",
+            "description": "Collection created, whole — built in a staging directory of the data directory, then renamed onto its name",
             "content": {
               "application/json": {
                 "schema": {
@@ -160,7 +160,7 @@
             }
           },
           "409": {
-            "description": "A collection of this name already exists (VELES-001 CollectionExists)",
+            "description": "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory). Also while Windows keeps a file of a deleted collection of that name, because a handle or another program has it open (`VELES-039`): create again once it is closed",
             "content": {
               "application/json": {
                 "schema": {
@@ -235,7 +235,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Collection deleted",
+            "description": "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free",
             "content": {
               "application/json": {
                 "schema": {
@@ -246,6 +246,26 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The collection's directory could not be moved aside; the collection is as it was, and writable",
             "content": {
               "application/json": {
                 "schema": {
@@ -306,6 +326,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Analysis failed, or a read the access gate denied with an engine error (its own code)",
             "content": {
@@ -351,6 +381,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -529,6 +569,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1655,6 +1705,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Rebuild failed",
             "content": {
@@ -1769,6 +1829,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           }
@@ -1832,6 +1902,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1868,6 +1948,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2044,6 +2134,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           }
@@ -2102,6 +2202,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2179,6 +2289,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2458,6 +2578,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2597,6 +2727,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -2673,6 +2813,16 @@
               }
             }
           },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
           },
@@ -2723,6 +2873,16 @@
           },
           "404": {
             "description": "Collection or edge not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3553,7 +3713,7 @@
           "points"
         ],
         "summary": "Enable streaming ingestion on a collection.",
-        "description": "Spawns the background drain task so subsequent calls to\n`/collections/{name}/stream/insert` accept points instead of returning a\n`409 Conflict` \"streaming not configured\" error. Omitted body fields fall\nback to the engine defaults. Calling this again replaces the existing\ningester (the old drain task is aborted).\n\nReturns `200 OK` on success, `400 Bad Request` (`VELES-009`) for a config\nthe pipeline cannot run with, and `404 Not Found` when the collection does\nnot exist.",
+        "description": "Spawns the background drain task so subsequent calls to\n`/collections/{name}/stream/insert` accept points instead of returning a\n`409 Conflict` \"streaming not configured\" error. Omitted body fields fall\nback to the engine defaults. Calling this again goes on under the new\nsettings, and keeps the points that wait to be written.\n\nReturns `200 OK` on success, `400 Bad Request` (`VELES-009`) for a config\nthe pipeline cannot run with, and `404 Not Found` when the collection does\nnot exist.",
         "operationId": "enable_streaming",
         "parameters": [
           {
@@ -3599,6 +3759,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3667,7 +3837,7 @@
             }
           },
           "409": {
-            "description": "Streaming not configured",
+            "description": "Streaming not configured, or the collection was deleted since it was looked up (VELES-040)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3734,6 +3904,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The collection was deleted since it was looked up (`VELES-040`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7003,7 +7183,7 @@
     },
     "responses": {
       "GraphEdgeConflict": {
-        "description": "A collection of this name exists but is not a graph collection, or an edge of this id is already stored (VELES-019 EdgeExists).",
+        "description": "A collection of this name exists but is not a graph collection, an edge of this id is already stored (VELES-019 EdgeExists), or the collection was deleted since it was looked up (VELES-040).",
         "content": {
           "application/json": {
             "schema": {
@@ -7023,7 +7203,7 @@
         }
       },
       "NotAGraphCollection": {
-        "description": "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`.",
+        "description": "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`. Or, for a write, it was deleted since it was looked up (VELES-040).",
         "content": {
           "application/json": {
             "schema": {

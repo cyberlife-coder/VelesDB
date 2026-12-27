@@ -24,12 +24,15 @@
 //! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence --test loom_tests -- --test-threads=1
 //! # Storage models (src/storage/loom_tests.rs, a unit-test target):
 //! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence storage::loom -- --test-threads=1
+//! # The directory gate (src/index/dir_life/gate_loom_tests.rs):
+//! LOOM_MAX_PREEMPTIONS=3 RUSTFLAGS="--cfg loom" cargo test -p velesdb-core --features loom,persistence dir_life::gate_loom -- --test-threads=1
 //! ```
 //!
 //! These are the commands CI runs on a schedule (`quality-deep.yml`); their
 //! `RUSTFLAGS="--cfg loom"` is redundant with the build.rs bridge, and
-//! harmless. Note: these validate hand-written loom *models* of the lock ordering,
-//! not the production `parking_lot`/`dashmap` types directly.
+//! harmless. Note: the first two validate hand-written loom *models* of the lock
+//! ordering, not the production `parking_lot`/`dashmap` types directly; the third
+//! runs the production source of the gate over loom's primitives.
 //!
 //! # EPIC-023: Loom Concurrency Testing
 

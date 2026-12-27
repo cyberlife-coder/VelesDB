@@ -6174,73 +6174,23 @@ async fn test_create_with_invalid_hnsw_alpha_returns_422() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-/// Regression: when Phase 2 (`apply_advanced_config`) fails after
-/// Phase 1 created the base collection, the handler must roll back
-/// the collection via `Database::delete_collection` so the client
-/// can retry without hitting `CollectionExists`.
-///
-/// The `POST /collections` request every step of
-/// `test_advanced_config_failure_rolls_back_collection` sends. Writing it
-/// once is what keeps that test under the line budget, and what makes the
-/// fault-injected create and the retry demonstrably the same call.
+/// The `POST /collections` request `test_a_create_that_fails_leaves_nothing`
+/// sends each time.
 #[cfg(feature = "test-fault-injection")]
-fn create_collection_request(body: &Value) -> Request<Body> {
+fn create_with_settings_request() -> Request<Body> {
+    let body = json!({
+        "name": "refused_then_made",
+        "dimension": 16,
+        "metric": "cosine",
+        "pq_rescore_oversampling": 8,
+        "async_index_builder": { "merge_threshold": 500 }
+    });
     Request::builder()
         .method("POST")
         .uri("/collections")
         .header("Content-Type", "application/json")
         .body(Body::from(body.to_string()))
         .expect("test: build create request")
-}
-
-/// The body the rollback test creates twice: once against the injected fault,
-/// once as the retry that must succeed. One literal, so "the same POST" in
-/// that test's own comment is a fact about the code, not a claim about it.
-#[cfg(feature = "test-fault-injection")]
-fn rollback_cfg_body() -> Value {
-    json!({
-        "name": "rollback_cfg",
-        "dimension": 16,
-        "metric": "cosine",
-        "pq_rescore_oversampling": 8
-    })
-}
-
-/// How many `save_config()` calls a plain create makes.
-///
-/// Probed on a throw-away collection so the counter state is realistic, then
-/// deleted so the retry assertion starts clean without relying on collection
-/// name uniqueness. The count is the zero-based index of the first Phase 2
-/// call, which is where the fault has to fire.
-#[cfg(feature = "test-fault-injection")]
-async fn probe_phase1_save_config_calls(app: &axum::Router) -> usize {
-    use std::sync::atomic::Ordering;
-    use velesdb_core::fault_injection::SAVE_CONFIG_CALL_COUNT;
-
-    SAVE_CONFIG_CALL_COUNT.store(0, Ordering::SeqCst);
-    let probe_response = app
-        .clone()
-        .oneshot(create_collection_request(&json!({
-            "name": "rollback_probe",
-            "dimension": 16,
-            "metric": "cosine"
-        })))
-        .await
-        .expect("test: probe request failed");
-    assert_eq!(probe_response.status(), StatusCode::CREATED);
-    let phase1_save_calls = SAVE_CONFIG_CALL_COUNT.load(Ordering::SeqCst);
-
-    let _ = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri("/collections/rollback_probe")
-                .body(Body::empty())
-                .expect("test: build delete request"),
-        )
-        .await;
-    phase1_save_calls
 }
 
 /// The collection names `GET /collections` reports.
@@ -6270,76 +6220,49 @@ async fn listed_collection_names(app: &axum::Router) -> Vec<String> {
         .collect()
 }
 
-/// The only realistic failure mode of `apply_advanced_config` is a
-/// disk I/O error in `save_config()`. Sprint 1.5 item S1.5-05
-/// introduced the `SaveConfigFaultGuard` seam in
-/// `velesdb_core::fault_injection` which lets this test force the
-/// failure without touching the real file system. The test is gated
-/// behind the `test-fault-injection` cargo feature:
+/// A create whose `config.json` cannot be saved, whichever save it is, is
+/// refused and leaves no collection: the same request then creates it.
+///
+/// Behind the `test-fault-injection` cargo feature:
 ///
 /// ```sh
 /// cargo test -p velesdb-server --features test-fault-injection \
-///     test_advanced_config_failure_rolls_back_collection -- --test-threads=1
+///     test_a_create_that_fails_leaves_nothing -- --test-threads=1
 /// ```
 ///
-/// The `--test-threads=1` flag is important because the fault
-/// injection flag is process-wide (atomic, not thread-local) so
-/// parallel tests could observe each other's state.
+/// `--test-threads=1` because the fault is process-wide.
 #[cfg(feature = "test-fault-injection")]
 #[tokio::test]
-async fn test_advanced_config_failure_rolls_back_collection() {
-    use velesdb_core::fault_injection::SaveConfigFaultGuard;
+async fn test_a_create_that_fails_leaves_nothing() {
+    use std::sync::atomic::Ordering;
+    use velesdb_core::fault_injection::{SaveConfigFaultGuard, SAVE_CONFIG_CALL_COUNT};
 
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
     let app = create_test_app(&temp_dir);
-
-    let phase1_save_calls = probe_phase1_save_config_calls(&app).await;
-
-    // GIVEN Phase 2 `save_config()` is scheduled to fail on the call
-    // immediately after Phase 1 completes.
-    {
-        let _guard = SaveConfigFaultGuard::activate(phase1_save_calls);
-
-        // WHEN: POST with advanced config -> Phase 1 completes normally (probe
-        // calls reproduced), then Phase 2's apply_advanced_config hits the
-        // injected save_config error.
+    let mut saves_before_the_fault = 0;
+    loop {
+        let guard = SaveConfigFaultGuard::activate(saves_before_the_fault);
         let response = app
             .clone()
-            .oneshot(create_collection_request(&rollback_cfg_body()))
+            .oneshot(create_with_settings_request())
             .await
             .expect("test: create request failed");
-
-        // THEN: the handler surfaces a 400/500 depending on how the
-        // core::Error::Io variant maps through core_error_response. What
-        // matters is the downstream invariant verified below: the collection
-        // must be absent from the registry so retry succeeds.
+        let saves = SAVE_CONFIG_CALL_COUNT.load(Ordering::SeqCst);
+        drop(guard);
+        if saves <= saves_before_the_fault {
+            // No save was left to fail.
+            assert_eq!(response.status(), StatusCode::CREATED);
+            break;
+        }
         assert!(
-            response.status() == StatusCode::BAD_REQUEST
-                || response.status() == StatusCode::INTERNAL_SERVER_ERROR,
-            "expected 400 or 500 after Phase 2 fault injection, got {}",
-            response.status()
+            !response.status().is_success(),
+            "save {saves_before_the_fault} failed"
         );
+        let names = listed_collection_names(&app).await;
+        assert_eq!(names, Vec::<String>::new(), "save {saves_before_the_fault}");
+        saves_before_the_fault += 1;
     }
-    // Guard dropped here -- save_config() returns to normal operation.
-
-    // Invariant 1: the collection must be absent from the list.
-    let names = listed_collection_names(&app).await;
-    assert!(
-        !names.iter().any(|name| name == "rollback_cfg"),
-        "rollback_cfg must be absent after Phase 2 failure rollback, got: {names:?}"
-    );
-
-    // Invariant 2: retrying the same POST without fault injection must
-    // succeed -- no CollectionExists error from orphaned state.
-    let retry_response = app
-        .oneshot(create_collection_request(&rollback_cfg_body()))
-        .await
-        .expect("test: retry request failed");
-    assert_eq!(
-        retry_response.status(),
-        StatusCode::CREATED,
-        "retry after rollback must succeed"
-    );
+    assert!(saves_before_the_fault > 0, "a create saves its config");
 }
 
 // ────────────────────────────────────────────────────────────────────────────

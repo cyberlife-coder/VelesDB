@@ -111,6 +111,7 @@ impl PyMemoryService {
     #[new]
     #[pyo3(signature = (path, embedder = None, ollama_url = None, ollama_model = None, search_quality = None))]
     fn new(
+        py: Python<'_>,
         path: String,
         embedder: Option<&str>,
         ollama_url: Option<String>,
@@ -119,11 +120,14 @@ impl PyMemoryService {
     ) -> PyResult<Self> {
         let quality =
             velesdb_memory::resolve_search_quality(search_quality).map_err(setting_error)?;
+        // A remote embedder is asked for its dimension over HTTP.
         let (emb, embedder_model, embedder_semantic) =
-            build_embedder(embedder, ollama_url, ollama_model)?;
+            py.detach(|| build_embedder(embedder, ollama_url, ollama_model))?;
         let embedder_dimension = emb.dimension();
-        let svc =
-            MemoryService::open_with_model_name(&path, emb, &embedder_model).map_err(to_py_err)?;
+        // The open reads the store, and waits for its lock when another holds it.
+        let svc = py
+            .detach(|| MemoryService::open_with_model_name(&path, emb, &embedder_model))
+            .map_err(to_py_err)?;
         let svc = match quality {
             Some(quality) => svc.with_search_quality(quality),
             None => svc,

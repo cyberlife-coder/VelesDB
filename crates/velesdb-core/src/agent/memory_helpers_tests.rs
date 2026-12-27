@@ -293,4 +293,51 @@ mod persistence_tests {
             "reinforcement"
         );
     }
+
+    /// A memory operation that writes back a point it read, or writes the
+    /// points down, fails when a payload cannot be read: it would write the
+    /// memory without its content.
+    #[test]
+    fn a_memory_whose_payload_cannot_be_read_is_not_written_without_it() {
+        use crate::storage::presence::fault::at_the_next_look;
+        let tmp = TempDir::new().unwrap();
+        let db = Arc::new(Database::open(tmp.path()).unwrap());
+        let ttl = Arc::new(MemoryTtl::new());
+        let embedding = [1.0_f32, 0.0, 0.0, 0.0];
+        let semantic = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        semantic.store(1, "a fact", &embedding).unwrap();
+        let confidence = serde_json::Map::from_iter([("_veles_c".to_string(), 1.into())]);
+        semantic.update_metadata(1, &confidence).unwrap();
+
+        let refused = [
+            {
+                let _unread = at_the_next_look("a payload");
+                semantic.set_ttl_durable(1, 3600).is_err()
+            },
+            {
+                let _unread = at_the_next_look("a payload");
+                semantic.update_metadata(1, &confidence).is_err()
+            },
+            {
+                let _unread = at_the_next_look("a payload");
+                semantic.store(1, "again", &embedding).is_err()
+            },
+            {
+                let _unread = at_the_next_look("a payload");
+                semantic.serialize().is_err()
+            },
+            {
+                let _unread = at_the_next_look("a payload");
+                SemanticMemory::new(Arc::clone(&db), 4, ttl).is_err()
+            },
+        ];
+
+        assert_eq!(refused, [true; 5]);
+        assert_eq!(semantic.get(1).unwrap().unwrap().0, "a fact");
+        assert!(semantic
+            .get_metadata(1)
+            .unwrap()
+            .unwrap()
+            .contains_key("_veles_c"));
+    }
 }

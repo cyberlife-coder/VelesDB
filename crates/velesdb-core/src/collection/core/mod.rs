@@ -18,8 +18,15 @@ mod bm25_durability_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod bm25_flush_race_tests;
 mod bulk_import;
+mod config_file;
+#[cfg(all(test, feature = "persistence"))]
+mod config_file_tests;
 mod crud;
 mod crud_bulk;
+#[cfg(all(test, feature = "persistence"))]
+mod crud_bulk_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod crud_bulk_flush_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod crud_bulk_tests;
 mod crud_helpers;
@@ -30,6 +37,12 @@ mod crud_read_delete;
 mod crud_read_delete_tests;
 #[cfg(test)]
 mod crud_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod delete_cascade_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod delete_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod delete_whole_tests;
 mod flush;
 #[cfg(all(test, feature = "persistence"))]
 mod flush_defer_tests;
@@ -41,15 +54,17 @@ mod graph_api_tests;
 mod graph_edge_endpoint_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_edge_wal_recovery_tests;
-mod graph_nodes;
 mod graph_property_index_wiring;
 #[cfg(test)]
 mod graph_traversal_source_tests;
 mod index_management;
 #[cfg(test)]
 mod index_management_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod legacy_tear_tests;
 mod lifecycle;
 mod lifecycle_create;
+mod lifecycle_load;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -65,27 +80,60 @@ mod rayon_caller_tests;
 mod recovery;
 #[cfg(all(test, feature = "persistence"))]
 mod recovery_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod refused_write_tests;
+pub(crate) mod replaced_files;
+#[cfg(all(test, feature = "persistence"))]
+mod replaced_files_tests;
+pub(crate) mod row_reads;
+#[cfg(all(test, feature = "persistence"))]
+mod row_sparse_span_tests;
+mod row_undo;
+#[cfg(all(test, feature = "persistence"))]
+mod row_undo_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod row_undo_unread_tests;
 mod rows;
 #[cfg(all(test, feature = "persistence"))]
 mod rows_tests;
+mod run_to_end;
 mod scroll;
 #[cfg(all(test, feature = "persistence"))]
 mod scroll_tests;
 mod size;
 #[cfg(all(test, feature = "persistence"))]
 mod size_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod snapshot_race_tests;
 mod sparse_lifecycle;
+#[cfg(all(test, feature = "persistence"))]
+mod sparse_open_tests;
 mod statistics;
 #[cfg(feature = "persistence")]
 mod streaming_ops;
 #[cfg(all(test, feature = "persistence"))]
+mod torn_id_frame_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod ttl_read_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod unread_payload_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod vector_rows_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_appender_registry_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_corruption_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_fault_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_tail_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod wal_zero_tail_tests;
 #[cfg(test)]
 pub(crate) mod write_hooks;
 
 pub use crate::validation::{MAX_DIMENSION, MIN_DIMENSION};
+pub(crate) use config_file::ConfigFile;
 pub use index_management::IndexInfo;
 pub use scroll::ScrollBatch;
 pub(crate) use size::NodeLocks;

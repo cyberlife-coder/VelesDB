@@ -844,3 +844,29 @@ fn given_text_after_the_payload_that_is_not_the_flag_then_it_errors_and_stores_n
 
     assert!(graph_col(&db).get_node_payload(13).unwrap().is_none());
 }
+
+/// A removal the edge log refused is an error, for the command and for the
+/// doctor's purge: the edge is still there.
+#[test]
+fn test_repl_remove_edge_the_log_refuses_is_an_error() {
+    let (dir, db) = setup_db();
+    populate(&db);
+    // A directory in the log's place: no append opens it, as root either.
+    let wal = dir.path().join("kg").join("edges.wal");
+    std::fs::remove_file(&wal).expect("test: remove the log");
+    std::fs::create_dir(&wal).expect("test: block the log");
+
+    assert_error(&cmd_graph(&db, &[".graph", "remove-edge", "kg", "100"]));
+
+    let phantom = crate::graph_doctor::PhantomEdge {
+        edge_id: 100,
+        source: 1,
+        target: 2,
+        label: "KNOWS".to_string(),
+        missing_source: false,
+        missing_target: true,
+    };
+    crate::graph_doctor::purge_phantom_edges(&graph_col(&db), &[phantom])
+        .expect_err("a purge that removed nothing says why");
+    assert_eq!(graph_col(&db).edge_count(), 4);
+}

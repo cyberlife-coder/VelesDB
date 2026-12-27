@@ -390,6 +390,25 @@ version incompatibility, or internal bugs:
 - **Surfaces**: REST `400 Bad Request` with `code = "VELES-038"` (e.g. `/collections/{name}/match`); the VelesQL endpoints (`/query`, `/aggregate`, `/query/explain`) answer `422` with `error.code = "VELESQL_PARAMETER_ERROR"` and `error.details.parameter` naming it, in place of the endpoint's own `VELESQL_*` code; Python `VelesQLParameterError`, a `ValueError` subclass; TypeScript SDK `QueryParameterError`, a `QueryError` subclass (from `VELES-038` or `VELESQL_PARAMETER_ERROR`); mobile `VelesError.Database` with `code = "VELES-038"`; Tauri `CommandError.code = "VELES-038"`.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
 
+### VELES-039: CollectionUnopenable
+
+- **Variant**: `CollectionUnopenable { name: String, reason: String, refused: String }`
+- **Message**: `Collection '{name}' could not be opened ({reason}); {refused}`. For a create, `refused` reads "the create is refused", says that the open retried for it may have cut a torn WAL tail (kept beside the WAL as `<wal>.unreadable-<ms>`) or moved a sparse index that does not decode aside and changed nothing else, and asks to repair the directory or drop the collection; for a delete, it reads "the delete is refused: its directory is a link, which the database does not rename", with the same account of the open, and asks to repair the directory the link leads to or remove the link. For a name whose directory is no collection, `reason` reads "`<directory>` exists and is no collection: it holds no config.json", and `refused` says that the create or the delete is refused, that nothing was changed, and asks to move the directory out of the data directory. For a create over a deleted collection whose directory is still there, `reason` reads "it was deleted, and what is left of it in `<directory>` cannot be removed: <error>", with the I/O error of the removal, and `refused` names what makes one fail: a mount point, a data directory that cannot be written, a file open on Windows.
+- **Cause**: The name's directory holds a collection whose open failed, and that failed again when the request opened it once more: a create of the name (`Database::create_*`, `CREATE COLLECTION`) is refused, and so is a delete of it (`Database::delete_collection`, `DROP COLLECTION`) when its directory is a link — the database renames only a directory of its own data directory. Or the name's directory holds no `config.json`: it is no collection and not the database's — another program's state kept in the data directory — and a create or a delete of the name is refused, naming it, with nothing changed. That open may have done what any open does: cut a torn WAL tail, kept beside the WAL, or moved a sparse index that does not decode aside (STORAGE_FORMAT, "Quarantine Files"). Or the name's collection was deleted and its directory could not be renamed or removed, and still cannot: it is a mount point, the data directory cannot be written, or, on Windows, a file in it is open.
+- **Resolution**: For a deleted collection, remove what the I/O error names — unmount the directory, give the data directory its permissions back, or, on Windows, close the file that is open, by dropping the handle kept on the collection or in the program that has it — and create again. Else repair the collection's directory (the reason names what failed), or drop the collection, which moves a directory of the data directory aside and frees the name; for a link, repair the directory it leads to, or remove the link; for a directory that is no collection, move it out of the data directory, or use another name.
+- **Surfaces**: REST `409 Conflict` on `POST /collections` and `DELETE /collections/{name}`; Python `VelesDBError`; TypeScript SDK `CollectionUnopenableError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-039`; the CLI prints the message.
+- **Recoverable**: Yes -- a conflict with what is on disk; it never counts toward a circuit breaker.
+
+### VELES-040: CollectionDropped
+
+- **Variant**: `CollectionDropped(String)` -- the collection's name
+- **Message**: `Collection '{name}' was dropped since this handle was opened: it was deleted, or deleted and created again, or its database was opened again, and the handle takes no write; get the collection again from the database`
+- **Cause**: A write through a collection handle — a `Collection`, `VectorCollection`, `GraphCollection` or `MetadataCollection`, or a binding's collection object, which holds one — kept across a `Database::delete_collection` (`DROP COLLECTION`) of its collection, and maybe a create of the same name since; or kept after its `Database` was dropped, once a `Database` is opened on the same directory in the process, moved or not, or a collection of the name is created where it was (Rust only: a Python or mobile collection object keeps its database open, and that open is refused with `VELES-031`). The directory is not that handle's any more: the handle writes nothing to it, and the write is refused whole, before anything is written.
+- **Resolution**: Get the collection from the database again (`Database::get_*_collection`, or the binding's getter) and write through the new handle.
+- **Surfaces**: REST `409 Conflict` (a request that raced the delete of its collection); Python `CollectionDroppedError`, a `VelesDBError` subclass; TypeScript SDK `CollectionDroppedError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-040`; the CLI prints the message.
+- **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
+- **Not covered**: a handle kept after its `Database` was dropped still writes while no other database is open on the directory, and one in another process that opens it then is not known to the handle. Drop the handles with their database.
+
 ---
 
 ## Programmatic Usage
@@ -481,6 +500,8 @@ try {
 | VELES-036 | `IncompatibleSchemaVersion` | **No** | Schema |
 | VELES-037 | `AccessDenied` | Yes | Access |
 | VELES-038 | `QueryParameter` | Yes | VelesQL |
+| VELES-039 | `CollectionUnopenable` | Yes | Database |
+| VELES-040 | `CollectionDropped` | Yes | Database |
 
 ## Python SDK Exception Hierarchy
 
@@ -491,6 +512,7 @@ VelesDB Python SDK maps core error codes to typed Python exceptions:
 | `VelesDBError` | `Exception` | — | Base for all VelesDB exceptions |
 | `DimensionMismatchError` | `VelesDBError` | VELES-004 | Vector dimension != collection dimension |
 | `CollectionNotFoundError` | `VelesDBError` | VELES-002 | Collection name not found |
+| `CollectionDroppedError` | `VelesDBError` | VELES-040 | A write through a collection object whose collection was deleted since it was got |
 | `PermissionError` (built-in) | `Exception` | VELES-037 | The observer denied a read or vetoed a DDL/DML statement |
 | `VelesQLSyntaxError` | `Exception` | — | VelesQL parse error |
 | `VelesQLParameterError` | `ValueError` | VELES-038 | A `$name` parameter unbound, or bound to a value its position cannot take |

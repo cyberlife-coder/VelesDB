@@ -468,6 +468,13 @@ impl Bm25Index {
             .sum()
     }
 
+    /// The ids of the documents `keep` accepts.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn ids_where(&self, keep: impl Fn(u64) -> bool) -> Vec<u64> {
+        let documents = self.documents.read();
+        documents.keys().copied().filter(|&id| keep(id)).collect()
+    }
+
     /// Returns the number of documents in the index.
     #[must_use]
     pub fn len(&self) -> usize {

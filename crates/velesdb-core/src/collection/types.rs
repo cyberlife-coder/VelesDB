@@ -15,6 +15,7 @@ use crate::collection::streaming::{DeferredIndexer, StreamIngester};
 use crate::distance::DistanceMetric;
 use crate::guardrails::GuardRails;
 use crate::index::sparse::SparseInvertedIndex;
+use crate::index::wal_appender::WalAppender;
 use crate::index::{Bm25Index, HnswIndex, SecondaryIndex};
 use crate::lock_audit::{Mutex, RwLock};
 #[cfg(feature = "persistence")]
@@ -124,132 +125,14 @@ impl CollectionType {
     }
 }
 
-/// Runtime guard-rail limits threaded into a `Collection` from the live
-/// [`VelesConfig::limits`](crate::config::LimitsConfig).
-///
-/// These three fields are the subset of `LimitsConfig` enforced at the
-/// `Collection` ingest/search boundary (the other two — `max_dimensions`
-/// and `max_collections` — are enforced at `Database` collection-creation
-/// time). They are **not** persisted to `config.json`: each `Database`
-/// re-pushes the live values after every open, so the source of truth stays
-/// the runtime `VelesConfig`.
-///
-/// `Copy` so the field adds no allocation and `Collection: Clone` stays cheap.
-/// The default mirrors [`LimitsConfig::default`](crate::config::LimitsConfig)
-/// so direct `Collection::create`/`open` callers (and tests) that never set
-/// it are permissive by construction.
-#[derive(Debug, Clone, Copy)]
-// Field names intentionally mirror `LimitsConfig` so the mapping in
-// `from_config` is a 1:1 transcription; the shared `max_` prefix is the
-// established convention there.
-#[allow(clippy::struct_field_names)]
-pub(crate) struct RuntimeLimits {
-    /// Maximum vectors a single collection may hold.
-    pub(crate) max_vectors_per_collection: usize,
-    /// Maximum serialized payload size (bytes) for a single point.
-    pub(crate) max_payload_size: usize,
-    /// Maximum collection size for which Perfect (brute-force) search is allowed.
-    pub(crate) max_perfect_mode_vectors: usize,
-}
-
-impl RuntimeLimits {
-    /// Extracts the three enforced fields from a [`LimitsConfig`](crate::config::LimitsConfig).
-    ///
-    /// Single mapping point reused by both [`Default`] and the `Database`
-    /// registration push, so the field correspondence never drifts.
-    #[must_use]
-    pub(crate) fn from_config(limits: &crate::config::LimitsConfig) -> Self {
-        Self {
-            max_vectors_per_collection: limits.max_vectors_per_collection,
-            max_payload_size: limits.max_payload_size,
-            max_perfect_mode_vectors: limits.max_perfect_mode_vectors,
-        }
-    }
-}
-
-impl Default for RuntimeLimits {
-    fn default() -> Self {
-        Self::from_config(&crate::config::LimitsConfig::default())
-    }
-}
+pub(crate) use super::runtime_limits::RuntimeLimits;
 
 // === LOCK ORDERING ===
-// All code acquiring multiple locks on Collection MUST follow this order.
-// Acquiring in any other order risks deadlock under concurrent access.
-//
-// Canonical order (acquire lower numbers first):
-//   1. config            (taken with no other collection lock held; every
-//                          unit test checks it — `lock_audit::ConfigLock`)
-//   1a. text_wal         (BM25 WAL append + apply vs the BM25 snapshot;
-//                          see below)
-//   1b. payload_mirror   (held while acquiring 2 and 3 during the lazy build)
-//   1c. node_locks       (a graph's writes that may change its nodes, and a
-//                          vector collection's row writes, payload write to
-//                          its rows and deletes; held while acquiring 2 or 3
-//                          — collection/core/size.rs)
-//   2. vector_storage
-//   3. payload_storage
-//   3b. edge_wal_lock    (see below — sometimes nested inside 2 and 3,
-//                          sometimes acquired alone)
-//   4. pq_cache
-//   5. pq_quantizer → pq_training_buffer
-//   6. secondary_indexes
-//   7. property_index / range_index         (any order among themselves)
-//   7. label_index / graph_range_indexes    (never both held; see
-//                                            docs/CONCURRENCY_MODEL.md)
-//   8. (reserved — edge_store now uses internal sharded locking)
-//   9. sparse_indexes
-//  10. (reserved — the collection-level delta buffer is removed)
-//  11. deferred_indexer / async_index_builder (internal locks)
-//  12. stats_io_mutex                         (disk I/O only, no other lock held)
-//
-// The HNSW index's own locks (`HnswIndex::publishing`, then `inner`, then
-// the graph's) come after `vector_storage` (2): a delete removes from the
-// index while holding the storage write guard, and a merge into the index
-// (`Collection::index_current`) inserts each chunk while holding the storage
-// read guard. No path takes `vector_storage` while holding an index lock.
-// That merge holds the read guard for one chunk's read and insert, and a
-// writer waits that long: on average 529 ms (95% CI 511-548 ms) for 256
-// distinct 768-d vectors into a 10K-point Cosine collection, timed inside
-// `index_current` from taking the guard to releasing it
-// (`merge_chunk_hold_benchmark`, needs `internal-bench`; 2026-10-31, 10
-// samples on a shared 4-vCPU cloud sandbox, not the reference machine). A
-// mean, not a bound: it grows with the dimension and with the graph.
-//
-// Rayon: no job on a rayon pool takes any of these locks, and no thread
-// holding one waits on the global pool; parallel work over guarded data runs
-// on `pools::on_guarded_pool`. `crate::lock_audit` (these fields' lock
-// types) checks both in every unit test. See `docs/CONCURRENCY_MODEL.md`,
-// "Collection locks and rayon".
-//
-// `edge_wal_lock` (3b) has two call patterns, both consistent with
-// 2 → 3 → 3b:
-//   - `add_edge`/`add_edges_batch` (collection/core/graph_api.rs) acquire it
-//     WHILE STILL HOLDING the read guards of `vector_storage` and
-//     `payload_storage`, taken in that order (see those functions' rustdoc
-//     for the concurrency guarantee this gives —
-//     `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section
-//     has the full narrative).
-//   - `remove_edge` and the delete-cascade path
-//     (collection/core/crud_read_delete.rs) acquire it ALONE, with no other
-//     collection lock held (the delete path has already dropped its
-//     storage write guards by the time it reaches the cascade).
-// Neither path ever acquires `vector_storage` or `payload_storage` while
-// already holding `edge_wal_lock` — the order stays acyclic.
-//
-// `text_wal` (1a) is taken shared by every BM25 change, across its WAL
-// append and its in-memory apply, always with no collection lock held
-// (`Collection::text_wal_shared` checks it in every unit test): by a write's
-// payload effects once its storage guards are released; by a vector
-// collection's row write and by a delete before their node locks and storage
-// guards (1c, 2, 3, 4, 7), which they then take under it and release before
-// they release `text_wal` (`Collection::write_rows`). `flush_full` takes it
-// exclusively, holding no other collection lock, across the BM25 snapshot
-// and the WAL truncate; a graph's flush reads the payload log position it
-// records beforehand, under `payload_storage` (3) alone. So a write waiting
-// for that snapshot holds no guard a reader or another writer waits on.
-// Nothing else is taken while it is held but what a row write or a delete
-// takes after it and the BM25 index's own locks.
+// Code that takes more than one lock of a Collection takes them in the
+// order `docs/CONCURRENCY_MODEL.md`'s "Collection-level lock order" section
+// sets: the one owner of that order, each field's position and each
+// path's acquisition pattern. A field's rustdoc below names its position;
+// a function's `LOCK ORDER:` line names the path it takes.
 
 /// Vector + payload storage, quantization caches and the columnar mirror.
 ///
@@ -266,12 +149,26 @@ pub(crate) struct StorageState {
     /// Path to the collection data.
     pub(super) path: PathBuf,
 
+    /// The life of the collection's directory (`index::dir_life`), as it
+    /// was when this handle was opened: every write enters it first
+    /// (`Collection::alive`), and is refused once the collection was
+    /// dropped.
+    ///
+    /// Lock order position: **0** — entered before every other lock of
+    /// the collection.
+    pub(super) life: Arc<crate::index::dir_life::DirLife>,
+
     /// Collection configuration.
     ///
     /// Lock order position: **1** — taken with no other collection lock
     /// held, which [`ConfigLock`](crate::lock_audit::ConfigLock) checks in
     /// every unit test.
     pub(super) config: Arc<crate::lock_audit::ConfigLock<CollectionConfig>>,
+
+    /// `config.json`, where `config` is saved.
+    ///
+    /// Lock order position: **0a** — its save reads `config` and the size.
+    pub(super) config_file: Arc<crate::collection::core::ConfigFile>,
 
     /// Vector storage (on-disk, memory-mapped).
     ///
@@ -319,7 +216,7 @@ pub(crate) struct StorageState {
     /// holding them.
     ///
     /// Lock order position: **1a**.
-    pub(super) text_wal: Arc<RwLock<()>>,
+    pub(super) text_wal: Arc<RwLock<Arc<WalAppender>>>,
 
     /// PQ quantized vectors cache (for ProductQuantization storage mode).
     ///
@@ -415,7 +312,19 @@ pub(crate) struct GraphStore {
     /// and the delete-cascade path acquire it alone, with no other
     /// collection lock held. The edge store's internal `edge_ids → shards`
     /// chain is acquired while holding it in both cases.
-    pub(super) edge_wal_lock: Arc<Mutex<()>>,
+    ///
+    /// It is the append lock of `edges.wal` (`index/wal_appender.rs`): an
+    /// append that fails is cut back off the file under it. A flush holds
+    /// it while it copies the edge store and reads the length of the WAL's
+    /// acknowledged entries, releases it to write the snapshot, and takes
+    /// it again to drop those entries (`Collection::flush_edge_store`).
+    pub(super) edge_wal_lock: Arc<WalAppender>,
+    /// Claimed by a flush from its copy of the edge store to the drop of
+    /// the WAL entries the snapshot holds, so two flushes never interleave
+    /// their snapshots and their drops: one that finds it claimed leaves
+    /// the snapshot to the other — the WAL holds every acknowledged change
+    /// durably. A flag, not a lock: nothing waits on it.
+    pub(super) edge_snapshot: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// One TTL-stamped, `Arc`-shared snapshot of the collection's CBO
@@ -435,6 +344,22 @@ pub(crate) struct QueryState {
     ///
     /// Lock order position: **9**.
     pub(super) sparse_indexes: Arc<RwLock<BTreeMap<String, SparseInvertedIndex>>>,
+
+    /// Claimed by a flush while it compacts the sparse indexes, so two
+    /// flushes never interleave their snapshots and their WAL rewrites: one
+    /// that finds it claimed leaves the compaction to the other — the WALs
+    /// hold every acknowledged change durably. A flag, not a lock: nothing
+    /// waits on it.
+    pub(super) sparse_snapshot: Arc<std::sync::atomic::AtomicBool>,
+
+    /// The append lock of the WALs of this collection's sparse indexes
+    /// (`index/wal_appender.rs`): an append that fails is cut back off its
+    /// file under it, and a batch that one index's WAL refuses is taken
+    /// back off the others.
+    ///
+    /// Lock order position: **9a**, only ever taken under `sparse_indexes`
+    /// held exclusively.
+    pub(super) sparse_wal: Arc<WalAppender>,
 
     /// Secondary indexes for metadata payload fields.
     ///
@@ -690,163 +615,6 @@ impl Collection {
     #[cfg(test)]
     pub(crate) fn sparse_indexes(&self) -> &Arc<RwLock<BTreeMap<String, SparseInvertedIndex>>> {
         &self.query.sparse_indexes
-    }
-
-    /// Overwrites the runtime ingest/search limits (parity item E).
-    ///
-    /// Called by the `Database` registration paths to push the live
-    /// [`VelesConfig::limits`](crate::config::LimitsConfig) into the
-    /// collection. The value is **not** persisted — each open re-pushes it.
-    pub(crate) fn set_runtime_limits(&self, limits: RuntimeLimits) {
-        *self.runtime.runtime_limits.write() = limits;
-    }
-
-    /// Returns the current runtime limits snapshot (`Copy`, no lock retained).
-    pub(crate) fn runtime_limits(&self) -> RuntimeLimits {
-        *self.runtime.runtime_limits.read()
-    }
-
-    /// Overwrites the quality an unqualified `search()` resolves to (#2087).
-    ///
-    /// Same contract as [`Self::set_runtime_limits`]: pushed by the `Database`
-    /// registration paths from the live config, never persisted.
-    pub(crate) fn set_runtime_search_quality(&self, quality: crate::SearchQuality) {
-        *self.runtime.runtime_search_quality.write() = quality;
-    }
-
-    /// Returns the configured default quality (`Copy`, no lock retained).
-    pub(crate) fn runtime_search_quality(&self) -> crate::SearchQuality {
-        *self.runtime.runtime_search_quality.read()
-    }
-
-    /// Overwrites the per-query result ceiling (#2591).
-    ///
-    /// Same contract as [`Self::set_runtime_limits`]: pushed by the `Database`
-    /// registration paths from the live config, never persisted.
-    pub(crate) fn set_runtime_max_results(&self, cap: usize) {
-        *self.runtime.runtime_max_results.write() = Some(cap);
-    }
-
-    /// The configured per-query result ceiling; `usize::MAX` when nothing was
-    /// pushed (a direct `Collection::create`/`open`), making the clamp a no-op.
-    pub(crate) fn runtime_max_results(&self) -> usize {
-        self.runtime
-            .runtime_max_results
-            .read()
-            .unwrap_or(usize::MAX)
-    }
-
-    /// Enforces the runtime ingest limits at the cold upsert boundary
-    /// (parity item E): the O(1) `max_vectors_per_collection` cap once for
-    /// the whole batch, then `max_payload_size` per point.
-    ///
-    /// Shared by [`Self::upsert`](crate::collection::Collection) and
-    /// `upsert_bulk` so both ingest paths apply identical limits with
-    /// no duplicated logic. Runs before any storage lock or WAL write, so a
-    /// violation rejects the batch without leaving partial state.
-    ///
-    /// # Cap is a conservative pre-count
-    ///
-    /// `max_vectors_per_collection` is checked as the stored count
-    /// ([`Self::enforce_vector_count`]) `+ points.len()`,
-    /// treating every incoming point as net-new. Because upsert dedups by id,
-    /// re-supplying ids already present (a pure in-place update) does **not**
-    /// grow the stored count, yet still counts toward the projection here.
-    /// A collection exactly at the cap may therefore reject an update batch
-    /// that would have left the count unchanged. This O(1) approximation is
-    /// intentional: counting true net-new ids would require a storage read
-    /// pass on the hot ingest boundary. Raise the cap to update at the limit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::GuardRail`](crate::error::Error::GuardRail) when the
-    /// batch would push the collection past `max_vectors_per_collection`, or
-    /// when any point's serialized payload exceeds `max_payload_size`, and
-    /// [`Error::SchemaValidation`](crate::error::Error::SchemaValidation) when
-    /// a payload nests deeper than
-    /// [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH).
-    pub(crate) fn enforce_upsert_limits(
-        &self,
-        points: &[crate::point::Point],
-    ) -> crate::error::Result<()> {
-        let limits = self.runtime_limits();
-        self.enforce_vector_count(points.len(), limits.max_vectors_per_collection)?;
-        for point in points {
-            if let Some(payload) = point.payload.as_ref() {
-                Self::enforce_payload_limits(point.id, payload, limits.max_payload_size)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Projects the post-batch collection size against the vector cap: the
-    /// vectors it stores — a metadata collection's rows, which store none —
-    /// so a graph's nodes without an embedding do not count against it.
-    ///
-    /// Shared by the `Point`-based [`Self::enforce_upsert_limits`] and the
-    /// slice-based raw bulk path so both apply the identical conservative
-    /// pre-count (see the doc note on `enforce_upsert_limits`).
-    pub(crate) fn enforce_vector_count(
-        &self,
-        incoming: usize,
-        cap: usize,
-    ) -> crate::error::Result<()> {
-        let rows = self.row_universe();
-        let current =
-            if rows == crate::collection::search::query::row_universe::RowUniverse::Payloads {
-                self.len()
-            } else {
-                self.vector_count()
-            };
-        let projected = current.saturating_add(incoming);
-        if projected > cap {
-            return Err(crate::error::Error::GuardRail {
-                kind: crate::error::GuardRailKind::Capacity,
-                message: format!(
-                    "upsert would raise collection size to {projected}, exceeding \
-                 max_vectors_per_collection cap of {cap}; raise \
-                 `limits.max_vectors_per_collection` in VelesConfig"
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    /// Rejects a JSON payload that nests deeper than
-    /// [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH), which
-    /// could not be read back from storage, or whose serialized size exceeds
-    /// the cap.
-    ///
-    /// The single shared payload gate, reused by every ingest path
-    /// (`Point` upsert, raw bulk, and graph node writes). Measures the
-    /// serialized length with a bounded counting writer that stops as soon
-    /// as the running total passes `cap`, so it never materializes a throwaway
-    /// `Vec` and never serializes more than `cap + 1` bytes. Payloads that
-    /// fail to serialize (the JSON value is in-memory and infallible in
-    /// practice) are accepted.
-    pub(crate) fn enforce_payload_limits(
-        id: u64,
-        payload: &serde_json::Value,
-        cap: usize,
-    ) -> crate::error::Result<()> {
-        crate::validation::validate_payload_depth(id, payload)?;
-        let mut counter = crate::collection::payload_size::BoundedCounter::new(cap);
-        if serde_json::to_writer(&mut counter, payload).is_err() && !counter.exceeded() {
-            // A real I/O error from the counter only ever signals "over cap"
-            // (see `BoundedCounter`); any other serde error is treated as
-            // unserializable and accepted, matching prior behavior.
-            return Ok(());
-        }
-        if counter.exceeded() {
-            return Err(crate::error::Error::GuardRail {
-                kind: crate::error::GuardRailKind::Capacity,
-                message: format!(
-                    "point {id} payload exceeds max_payload_size cap of {cap} bytes; \
-                 raise `limits.max_payload_size` in VelesConfig"
-                ),
-            });
-        }
-        Ok(())
     }
 
     /// Returns the current write generation counter.

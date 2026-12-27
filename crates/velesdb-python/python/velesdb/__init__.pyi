@@ -598,7 +598,9 @@ class Collection:
         """Enable streaming ingestion on this collection.
 
         Must be called before :meth:`stream_insert`; calling it again
-        replaces the existing ingester.
+        goes on under the new settings, and keeps the points that wait.
+        Closing the database, by letting go of it and of every collection
+        object, writes them.
 
         Args:
             config: Optional :class:`StreamingIngestConfig`. Defaults to the
@@ -1814,6 +1816,13 @@ class EdgeExistsError(VelesDBError):
 
 class DatabaseLockedError(VelesDBError):
     """Raised when the database is already locked by another handle or process."""
+    ...
+
+
+class CollectionDroppedError(VelesDBError):
+    """Raised on a write through a collection handle whose collection was
+    deleted (or deleted and created again) since the handle was got
+    (``[VELES-040]``): nothing was written; get the collection again."""
     ...
 
 

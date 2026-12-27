@@ -409,18 +409,10 @@ mod linux {
     /// and a kernel that declines leaves the `major` row equal to `minor`,
     /// which is visible in the output rather than hidden.
     fn drop_page_cache(path: &std::path::Path) {
-        use std::os::unix::io::AsRawFd;
-        let Ok(file) = std::fs::File::open(path) else {
-            return;
-        };
-        // SAFETY: `posix_fadvise` over a file descriptor this function owns
-        // and keeps alive for the call.
-        // - Condition 1: `file` is open and its fd valid until it drops below.
-        // - Condition 2: offset 0 / len 0 means "the whole file"; `DONTNEED`
-        //   only drops clean page-cache pages, so no data can be lost.
-        // SAFETY: Take the page cache too, so the next touch is a real read.
-        unsafe {
-            libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+        use rustix::fs::{fadvise, Advice};
+        if let Ok(file) = std::fs::File::open(path) {
+            // No length: the whole file. Only clean pages are dropped.
+            let _ = fadvise(&file, 0, None, Advice::DontNeed);
         }
     }
 }

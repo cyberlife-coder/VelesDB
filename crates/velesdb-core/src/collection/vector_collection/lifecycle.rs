@@ -69,13 +69,9 @@ impl VectorCollection {
     /// [`HnswParams`](crate::index::hnsw::HnswParams), keeping the
     /// `pq_rescore_oversampling` engine default of `Some(4)`.
     ///
-    /// This is the constructor a params object resolved from the `[hnsw]`
-    /// config section goes through (see `Database::resolve_hnsw_params`). It
-    /// differs from [`VectorCollection::create`] in the HNSW parameters and
+    /// It differs from [`VectorCollection::create`] in the HNSW parameters and
     /// in nothing else — notably not in `pq_rescore_oversampling`, which
-    /// [`VectorCollection::create_with_hnsw`] does change. Configuring
-    /// `[hnsw]` therefore alters the index topology and no other persisted
-    /// field.
+    /// [`VectorCollection::create_with_hnsw`] does change.
     ///
     /// # Errors
     ///
@@ -111,14 +107,9 @@ impl VectorCollection {
         dimension: usize,
         metric: DistanceMetric,
         storage_mode: StorageMode,
-        mut hnsw_params: crate::index::hnsw::HnswParams,
+        hnsw_params: crate::index::hnsw::HnswParams,
         pq_rescore_oversampling: Option<u32>,
     ) -> Result<Self> {
-        // Make sure the storage mode baked into the params matches the
-        // per-collection storage mode argument. If a caller passed
-        // mismatching values we deliberately let the function argument
-        // win — it is the more direct, less ambiguous source.
-        hnsw_params.storage_mode = storage_mode;
         Ok(Self {
             inner: Collection::create_with_full_config(
                 path,

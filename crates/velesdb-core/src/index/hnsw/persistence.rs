@@ -31,6 +31,7 @@ use super::native_inner::NativeHnswInner;
 use super::sharded_mappings::ShardedMappings;
 use crate::distance::DistanceMetric;
 use crate::storage::atomic_write::atomic_write;
+use crate::storage::presence::present;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -279,10 +280,7 @@ fn check_legacy_vectors_file(path: &Path, meta: &HnswMeta) -> std::io::Result<()
 /// generation check on the next load).
 fn cleanup_legacy_vectors_file(path: &Path) -> std::io::Result<()> {
     let vectors_path = path.join("native_vectors.bin");
-    if vectors_path.exists() {
-        std::fs::remove_file(vectors_path)?;
-    }
-    Ok(())
+    present(std::fs::remove_file(vectors_path)).map(drop)
 }
 
 /// Reads the current on-disk generation from `native_meta.bin` with

@@ -11,15 +11,16 @@
 //! that row to print what was read: the table cannot name a path twice.
 //!
 //! The REST paths of the table are the server's: it creates through
-//! `create_vector_collection_with_overrides` with `None` for the factor, so
-//! their rows follow the core rows held here.
+//! `create_vector_collection_with_settings`, so their rows follow the core
+//! rows held here and in `vector_settings.rs`.
 
 use std::path::Path;
 
 use serde_json::Value;
 use tempfile::TempDir;
 use velesdb_core::{
-    Database, DistanceMetric, HnswOverrides, HnswParams, StorageMode, VectorCollection, VelesConfig,
+    Database, DistanceMetric, HnswOverrides, HnswParams, StorageMode, VectorCollection,
+    VectorSettings, VelesConfig,
 };
 
 const PAGE: &str = include_str!("../../../docs/STORAGE_FORMAT.md");
@@ -85,6 +86,12 @@ fn pinned_m() -> HnswOverrides {
 
 fn params() -> HnswParams {
     HnswParams::auto(DIMENSION)
+}
+
+fn settings(hnsw: HnswOverrides) -> VectorSettings {
+    let mut settings = VectorSettings::default();
+    settings.hnsw = hnsw;
+    settings
 }
 
 const COSINE: DistanceMetric = DistanceMetric::Cosine;
@@ -301,6 +308,30 @@ const CASES: &[Case] = &[
         section: Section::MaxLayers,
         create: |db, _, name| {
             db.create_vector_collection_with_overrides(name, DIMENSION, COSINE, FULL, HnswOverrides::default(), None)
+        },
+    },
+    Case {
+        phrase: "`create_vector_collection_with_settings` given neither an override nor the factor",
+        section: Section::None,
+        create: |db, _, name| {
+            let settings = settings(HnswOverrides::default());
+            db.create_vector_collection_with_settings(name, DIMENSION, COSINE, FULL, settings)
+        },
+    },
+    Case {
+        phrase: SECTION,
+        section: Section::M,
+        create: |db, _, name| {
+            let settings = settings(HnswOverrides::default());
+            db.create_vector_collection_with_settings(name, DIMENSION, COSINE, FULL, settings)
+        },
+    },
+    Case {
+        phrase: "`create_vector_collection_with_settings` given at least one override and no factor",
+        section: Section::None,
+        create: |db, _, name| {
+            let settings = settings(pinned_m());
+            db.create_vector_collection_with_settings(name, DIMENSION, COSINE, FULL, settings)
         },
     },
     Case {

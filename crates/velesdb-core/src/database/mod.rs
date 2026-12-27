@@ -26,6 +26,8 @@ pub(crate) type StrategyProbeSlot = std::sync::Arc<crate::guardrails::ExecutedSt
 mod admin_executor;
 mod collection_ops;
 mod ddl_executor;
+mod dir_lock;
+mod dir_moves;
 mod dml_executor;
 mod gated_search;
 mod graph_ops;
@@ -34,6 +36,8 @@ mod introspection_executor;
 mod join_pushdown;
 mod match_query;
 mod metadata_ops;
+mod name_locks;
+mod open_dirs;
 mod persistence;
 mod plan_cache;
 mod query_engine;
@@ -42,10 +46,12 @@ mod query_engine_dml;
 mod query_engine_join;
 mod query_join;
 mod read_authorization;
+mod registration;
 mod stats;
 mod subquery_resolver;
 mod training;
 mod vector_ops;
+mod vector_options;
 
 #[cfg(feature = "persistence")]
 mod database_helpers;
@@ -61,6 +67,10 @@ mod database_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod ddl_executor_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod failed_open_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod foreign_code_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod gated_search_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod graph_ops_tests;
@@ -69,7 +79,13 @@ mod guardrails_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod kept_life_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod name_lock_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod one_directory_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod plan_cache_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -81,13 +97,26 @@ mod query_join_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_qualifier_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod recreated_collection_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod refused_delete_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod stats_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod stream_release_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod tombstone_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod training_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod whole_create_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod whole_delete_tests;
 
 pub use gated_search::GatedRead;
 pub use handle_read::HandleRead;
 pub use match_query::MatchScoring;
+pub use vector_options::VectorSettings;
 
 /// Database instance managing collections and storage.
 ///
@@ -105,11 +134,6 @@ pub use match_query::MatchScoring;
 pub struct Database {
     /// Path to the data directory
     data_dir: std::path::PathBuf,
-    /// Exclusive file lock preventing multi-process corruption.
-    ///
-    /// The lock is held for the lifetime of the `Database` and released on `Drop`.
-    /// The `_` prefix signals this field is kept for its RAII side effect.
-    _lock_file: std::fs::File,
     /// Root configuration applied to every subsystem.
     ///
     /// Stored as an `Arc` so `Database::config()` can hand out cheap,
@@ -167,6 +191,33 @@ pub struct Database {
     /// registration either ran first (the registration pushes its value) or
     /// waits until the collection is in a registry (the update reaches it).
     guardrail_limits: parking_lot::RwLock<crate::guardrails::QueryLimits>,
+    /// One lock per collection name, held by whatever decides what the
+    /// name is: a create, a delete, the open of a collection found on disk
+    /// by a getter or by the load ([`Database::load_collections`]).
+    ///
+    /// Taken before every other lock of the database. Under it, a create
+    /// takes `creating` and under that the registries, to count;
+    /// `open_dirs`, alone; then `guardrail_limits`, under it `creating`,
+    /// and under that its registry. An open takes `open_dirs`, alone, then
+    /// `guardrail_limits` and under it its registry. A delete takes
+    /// `open_dirs`, each registry, `collection_stats` and
+    /// `join_store_cache`, one at a time.
+    names: name_locks::NameLocks,
+    /// The creates that found their name free and have not registered
+    /// their collection yet. Counted with the registries against
+    /// `limits.max_collections`, under this lock, so creates that run
+    /// together cannot all see the last free place.
+    creating: parking_lot::Mutex<usize>,
+    /// The collection directories that are open, each under the name that
+    /// claimed it, and the ones whose open failed (`open_dirs`).
+    open_dirs: open_dirs::OpenDirs,
+    /// Exclusive file lock preventing multi-process corruption, held for its
+    /// drop alone.
+    ///
+    /// The last field, so the last dropped: the drop of the registries writes
+    /// what the streams still hold, and a database opened by then would write
+    /// the same files.
+    _lock_file: std::fs::File,
 }
 
 #[cfg(feature = "persistence")]
@@ -260,14 +311,23 @@ impl Database {
             .validate()
             .map_err(|e| Error::Config(e.to_string()))?;
 
-        let data_dir = path.as_ref().to_path_buf();
-        std::fs::create_dir_all(&data_dir)?;
+        // Resolved once: a link on the way that comes to lead elsewhere, or a
+        // process that changes directory, moves no file of this database.
+        let data_dir = crate::index::dir_life::made(&path)?;
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
-        let lock_file = std::fs::File::create(&lock_path)?;
-        fs2::FileExt::try_lock_exclusive(&lock_file)
-            .map_err(|_| Error::DatabaseLocked(data_dir.display().to_string()))?;
+        let lock_file = std::fs::File::create(&lock_path)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", lock_path.display())))?;
+        dir_lock::acquire(&lock_file)
+            .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
+
+        // Before a link led its path here, a handle kept was elsewhere.
+        crate::index::wal_appender::forget_led_elsewhere();
+
+        // What a delete moved aside and a crash, or a failed removal, left
+        // in the data directory goes before any collection is loaded.
+        dir_moves::sweep(&data_dir);
 
         // Log SIMD features detected at startup
         let features = simd_dispatch::simd_features_info();
@@ -277,12 +337,28 @@ impl Database {
             "SIMD features detected - direct dispatch enabled"
         );
 
+        let db = Self::with_no_collection(data_dir, lock_file, config, observer);
+
+        // Auto-load all existing collections from disk (replaces manual load_collections()).
+        db.load_collections()?;
+
+        Ok(db)
+    }
+
+    /// A database over `data_dir`, locked by `lock_file`, that holds no
+    /// collection yet.
+    fn with_no_collection(
+        data_dir: std::path::PathBuf,
+        lock_file: std::fs::File,
+        config: crate::config::VelesConfig,
+        observer: Option<std::sync::Arc<dyn DatabaseObserver>>,
+    ) -> Self {
         // The global guard-rails seed their timeout from `[search]` — the
         // entry was parsed, validated and never read until now (#2087).
         // `update_guardrails` still overrides it at runtime. Read before
         // `config` moves into its `Arc`.
         let seeded_timeout_ms = config.search.query_timeout_ms;
-        let db = Self {
+        Self {
             data_dir,
             _lock_file: lock_file,
             config: std::sync::Arc::new(config),
@@ -298,12 +374,10 @@ impl Database {
                 timeout_ms: seeded_timeout_ms,
                 ..crate::guardrails::QueryLimits::default()
             }),
-        };
-
-        // Auto-load all existing collections from disk (replaces manual load_collections()).
-        db.load_collections()?;
-
-        Ok(db)
+            names: name_locks::NameLocks::default(),
+            creating: parking_lot::Mutex::new(0),
+            open_dirs: open_dirs::OpenDirs::default(),
+        }
     }
 
     /// Returns a reference to the root [`VelesConfig`](crate::config::VelesConfig)
@@ -328,24 +402,33 @@ impl Database {
         std::sync::Arc::clone(&self.config)
     }
 
-    /// Returns the path to the data directory.
+    /// Returns the path of the data directory, as it was when the database
+    /// was opened: the canonical one, or, where the system resolves none, an
+    /// absolute one.
     #[must_use]
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
     }
 
-    /// Returns the on-disk directory for a validated collection `name`.
+    /// Returns the on-disk directory for a validated collection `name`
+    /// ([`dir_in`](Self::dir_in) the data directory).
+    pub(super) fn collection_dir(&self, name: &str) -> Result<std::path::PathBuf> {
+        Self::dir_in(&self.data_dir, name)
+    }
+
+    /// The directory of the collection `name` in `parent`: the data
+    /// directory, or a create's staging directory.
     ///
-    /// Every `data_dir.join(name)` in this module goes through here, so
+    /// Every join of a collection's name in this module is made here, so
     /// [`crate::validation::validate_collection_name`] sits at the join
     /// itself — no path reaches the filesystem on a caller's word that
     /// validation already ran upstream. The post-join parent comparison
     /// is the containment barrier the validation alone does not
     /// spell out.
-    pub(super) fn collection_dir(&self, name: &str) -> Result<std::path::PathBuf> {
+    pub(super) fn dir_in(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf> {
         crate::validation::validate_collection_name(name)?;
-        let candidate = self.data_dir.join(name);
-        if candidate.parent() != Some(self.data_dir.as_path()) {
+        let candidate = parent.join(name);
+        if candidate.parent() != Some(parent) {
             return Err(crate::error::Error::InvalidCollectionName {
                 name: name.to_string(),
                 reason: "resolves outside the database directory".to_string(),
@@ -413,3 +496,8 @@ impl Database {
         }
     }
 }
+
+// Declared last: `scripts/check-durability-barrier.py` reads a file up to
+// its first test-only module, and this one creates the lock file above.
+#[cfg(test)]
+mod open_hooks;

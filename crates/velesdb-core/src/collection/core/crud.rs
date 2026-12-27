@@ -6,14 +6,17 @@
 //! `DedupMap`, and the PQ cache guard are in `crud_helpers.rs`.
 
 use super::crud_helpers::DedupMap;
-use super::rows::{split_graph_rows, AbsentFields};
+use super::graph_api_node_payload::NodePayloads;
+use super::row_reads::old_payloads;
+use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::collection::write_telemetry::{Report, Untold};
 use crate::error::Result;
 use crate::point::Point;
 use crate::quantization::StorageMode;
-use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
+use crate::storage::LogPayloadStorage;
 use crate::velesql::QueryVectorTarget;
 
 use std::collections::HashMap;
@@ -37,9 +40,17 @@ impl Collection {
     /// Returns an error if any point has a mismatched dimension, carries no
     /// vector on a vector collection
     /// ([`Error::VectorRequired`](crate::Error::VectorRequired)), or carries
-    /// one into a metadata-only collection.
+    /// one into a metadata-only collection, or if a log refuses the batch.
+    /// Nothing of it is stored then.
     pub fn upsert(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
-        self.upsert_rows(points.into_iter().collect(), AbsentFields::Replace)
+        let points = points.into_iter().collect();
+        self.run_write(|| self.upsert_rows(points, AbsentFields::Replace))
+    }
+
+    /// [`Self::upsert`], the observer left for the caller to tell.
+    pub(crate) fn upsert_untold(&self, points: Vec<Point>) -> Result<Untold> {
+        self.run_untold(|| self.upsert_rows(points, AbsentFields::Replace))
+            .map(|(untold, ())| untold)
     }
 
     /// Writes back rows read from this collection ([`Self::get`], a query)
@@ -56,13 +67,14 @@ impl Collection {
     ///
     /// The errors of [`Self::upsert`].
     pub fn write_back(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
-        self.upsert_rows(points.into_iter().collect(), AbsentFields::KeepSparse)
+        let points = points.into_iter().collect();
+        self.run_write(|| self.upsert_rows(points, AbsentFields::KeepSparse))
     }
 
     /// [`Self::upsert`] and [`Self::write_back`]: the checks of the
     /// collection's kind, then its rows written by its rule, what they do
     /// not carry treated as `absent` says.
-    fn upsert_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<()> {
+    fn upsert_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<(Report, ())> {
         // Parity item E + dimension validation at the cold boundary, before any
         // storage lock or WAL write — a violation rejects the whole batch.
         self.validate_points_for_upsert(&points)?;
@@ -76,24 +88,28 @@ impl Collection {
             RowUniverse::Payloads => self.upsert_payload_rows(points, absent),
             RowUniverse::StoredNodes => self.upsert_graph_rows(points, storage_mode, absent),
             RowUniverse::Vectors => {
-                self.write_vector_rows(&points, storage_mode, absent)?;
-                self.report_upsert(points.len());
-                Ok(())
+                self.write_vector_rows(&points, &[], storage_mode, absent)?;
+                Ok((Report::Upserted(points.len()), ()))
             }
         }
     }
 
     /// The vector pipeline of [`Self::upsert_rows`] for a checked batch whose
-    /// points all store a vector; the caller reports the write.
+    /// points all store a vector, with the graph rows without one written
+    /// `beside` them ([`Self::upsert_graph_rows`]); the caller reports the
+    /// write.
     pub(super) fn write_vector_rows(
         &self,
         points: &[Point],
+        beside: &[Point],
         storage_mode: StorageMode,
         absent: AbsentFields,
     ) -> Result<()> {
-        self.upsert_storage_and_index(points, storage_mode)?;
-        self.write_row_sparse(points, absent)?;
-        self.bump_generation_with_mirror_upserts(points);
+        self.upsert_storage_and_index(points, beside, storage_mode, absent)?;
+        self.note_written_rows(points, true);
+        if !beside.is_empty() {
+            self.note_written_rows(beside, NodeRows::of(beside).carry_payloads());
+        }
         Ok(())
     }
 
@@ -247,11 +263,12 @@ impl Collection {
     /// Stores vectors, payloads, and indexes for a batch of points.
     ///
     /// Three-phase pipeline to minimize lock contention and I/O:
-    /// 1. Batch storage, by the rule every row write follows
-    ///    ([`Self::write_rows`]): the payloads, then the vectors (one fsync
-    ///    each), then the BM25 change — on a vector collection all three
-    ///    under the node locks of the batch's ids, so a delete of one of them
-    ///    lands wholly before or after
+    /// 1. Batch storage, whole or not at all ([`Self::write_rows_whole`]):
+    ///    the payloads — `beside`'s, rows without a vector, too — then the
+    ///    vectors (one fsync each), then the sparse vectors as `absent` says
+    ///    ([`Self::write_row_sparse`]), then the BM25 change — all under the
+    ///    node locks of the batch's ids, so a delete or another write of one
+    ///    of them lands wholly before or after
     /// 2. The histograms ([`Self::apply_payload_histograms`]), then the
     ///    per-point quantization (the secondary, label and range indexes
     ///    follow the payloads under their write guard, in phase 1)
@@ -264,32 +281,40 @@ impl Collection {
     /// detection compares storage IDs against HNSW mappings and re-indexes
     /// any missing vectors. The recovery window is bounded by one batch.
     ///
-    /// Sparse vectors are not phase work: the caller writes them afterwards
-    /// ([`Self::write_row_sparse`]).
-    fn upsert_storage_and_index(&self, points: &[Point], storage_mode: StorageMode) -> Result<()> {
-        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
+    /// # Errors
+    ///
+    /// The refusal of a store or of a sparse WAL: nothing is stored then.
+    fn upsert_storage_and_index(
+        &self,
+        points: &[Point],
+        beside: &[Point],
+        storage_mode: StorageMode,
+        absent: AbsentFields,
+    ) -> Result<()> {
+        let rows = || points.iter().chain(beside);
+        let ids: Vec<u64> = rows().map(|p| p.id).collect();
         let writes = payload_writes(points);
-        // Phase 1: the stores and the BM25 change, under the row write's
-        // locks. The payloads are stored and flushed before the BM25 change,
-        // so the BM25 WAL never leads their durability.
-        let (old_payloads, text_changed) =
-            self.write_rows(self.row_universe(), &ids, |stores| -> Result<_> {
-                let old_payloads = self.batch_store_all(stores, points)?;
-                let text_changed = self.apply_payload_text(&writes, &old_payloads, |a, r| {
-                    stores.change_text_index(a, r)
-                });
-                Ok((old_payloads, text_changed))
-            })?;
+        let nodes = NodeRows::of(beside);
+        let sparse = self.changes_sparse(rows(), absent);
+        // Phase 1.
+        let (old_payloads, written) = self.write_rows_whole(&ids, sparse, |stores| {
+            let (old_payloads, written) = self.batch_store_all(stores, points, &nodes)?;
+            self.write_row_sparse(rows(), absent)?;
+            self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
+                stores.change_text_index(adds, removes);
+            });
+            self.change_node_text(stores, &written);
+            Ok((old_payloads, written))
+        })?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
 
-        // Phase 2 (no lock held): the histograms describe the stored
-        // payloads, whatever BM25 did.
+        // Phase 2 (no lock held).
         self.apply_payload_histograms(&writes, &old_payloads);
-        text_changed?;
+        self.finish_node_payloads(&written);
         self.per_point_updates(points, storage_mode);
 
-        // Phase 3: Batch HNSW insert
+        // Phase 3: Batch HNSW insert.
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
         self.bulk_index_or_defer(&vector_refs);
@@ -353,29 +378,33 @@ impl Collection {
     ///   payloads to updating the label and range indexes, and releases it
     ///   before the vector write.
     ///
-    /// Returns the old payloads for Phase 2.
-    fn batch_store_all(
+    /// The rows without a vector store their payloads with the others',
+    /// before any vector.
+    ///
+    /// Returns the old payloads for Phase 2, and what `nodes` wrote.
+    fn batch_store_all<'n>(
         &self,
         stores: &RowStores<'_>,
         points: &[Point],
-    ) -> Result<Vec<Option<serde_json::Value>>> {
+        nodes: &'n NodeRows<'_>,
+    ) -> Result<(Vec<Option<serde_json::Value>>, NodePayloads<'n>)> {
         // Issue #425: Build the dedup map once and share it across both
         // write paths, avoiding redundant HashMap construction.
         let dedup_map = Self::build_dedup_map(points);
 
         // Sequential: see the "Sequential I/O" doc section above for why this
         // is no longer `rayon::join` (deadlock under concurrent load).
-        let old_payloads = self.write_and_flush_payloads(stores, points, &dedup_map)?;
+        let old_payloads = self.write_payloads(stores, points, &dedup_map)?;
+        let written = nodes.store(self, stores)?;
         #[cfg(test)]
         super::write_hooks::between_row_stores();
         Self::write_deduped_vectors(stores, points, &dedup_map)?;
 
-        Ok(old_payloads)
+        Ok((old_payloads, written))
     }
 
-    /// Writes deduped payloads, flushes the storage, and brings the secondary,
-    /// label and range indexes in line with what it stored; returns the old
-    /// payloads.
+    /// Writes deduped payloads and brings the secondary, label and range
+    /// indexes in line with what it stored; returns the old payloads.
     ///
     /// Called sequentially from [`Self::batch_store_all`] (previously via
     /// `rayon::join`, reverted — see that method's doc comment). One
@@ -383,9 +412,8 @@ impl Collection {
     /// the index update, so a concurrent writer cannot store a payload for
     /// these ids in between: the indexes end up describing what storage holds.
     /// A payload-less point deletes the stored payload here, and the indexes
-    /// follow — on an error too: a failed write or flush can leave part or all
-    /// of the batch readable, and the indexes are then rebuilt for these ids
-    /// from what storage holds before the error is returned.
+    /// follow. A refused write stored nothing (`LogPayloadStorage::write_rows`),
+    /// and leaves them as they are.
     ///
     /// Issue #425: Accepts a pre-computed `dedup_map` to avoid rebuilding
     /// the last-writer-wins map redundantly.
@@ -393,9 +421,9 @@ impl Collection {
     /// The write moves the collection's size by what it changed
     /// ([`RowStores::payloads`]).
     ///
-    /// LOCK ORDER: as [`Self::write_payload_store`]: payload_storage(3)
+    /// LOCK ORDER: as [`RowStores::payloads`]: payload_storage(3)
     /// → as [`Self::index_payload_writes`].
-    fn write_and_flush_payloads(
+    fn write_payloads(
         &self,
         stores: &RowStores<'_>,
         points: &[Point],
@@ -409,47 +437,14 @@ impl Collection {
             StoreEffect::StoresOrRemoves
         };
         stores.payloads(&ids, effect, |payload_storage| {
-            let old_payloads = Self::collect_old_payloads(points, payload_storage);
-            let written = Self::write_deduped_payloads(points, payload_storage, dedup_map)
-                .and_then(|()| payload_storage.flush().map_err(Into::into));
-            if let Err(error) = written {
-                self.index_payloads_after_failed_write(payload_storage, &ids, &old_payloads);
-                return Err(error);
-            }
+            let old_payloads = old_payloads(points.iter().map(|p| p.id), payload_storage)?;
+            Self::write_deduped_payloads(points, payload_storage, dedup_map)?;
             self.index_payload_writes(
                 points.iter().map(|p| (p.id, p.payload.as_ref())),
                 &old_payloads,
             );
             Ok(old_payloads)
         })
-    }
-
-    /// Retrieves pre-batch payloads, querying storage only once per unique ID.
-    ///
-    /// For intra-batch duplicates, only the first occurrence needs the pre-batch
-    /// value; subsequent occurrences are handled by `seen_payloads` in Phase 2.
-    pub(crate) fn collect_old_payloads(
-        points: &[Point],
-        storage: &LogPayloadStorage,
-    ) -> Vec<Option<serde_json::Value>> {
-        Self::collect_old_payloads_by_id(points.iter().map(|p| p.id), storage)
-    }
-
-    /// [`Self::collect_old_payloads`] over the ids of a batch, in order.
-    pub(super) fn collect_old_payloads_by_id(
-        ids: impl ExactSizeIterator<Item = u64>,
-        storage: &LogPayloadStorage,
-    ) -> Vec<Option<serde_json::Value>> {
-        let mut seen = std::collections::HashSet::with_capacity(ids.len());
-        ids.map(|id| {
-            if seen.insert(id) {
-                // First occurrence — retrieve pre-batch payload from storage
-                storage.retrieve(id).ok().flatten()
-            } else {
-                None // Duplicate — Phase 2 uses seen_payloads instead
-            }
-        })
-        .collect()
     }
 
     /// Builds a last-writer-wins dedup map: `point_id -> index_of_last_occurrence`.
@@ -482,22 +477,15 @@ impl Collection {
             .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_some())
             .filter_map(|(_, p)| p.payload.as_ref().map(|pl| (p.id, pl)))
             .collect();
-        // Deferred: the caller (`write_and_flush_payloads`) ends with
-        // `flush()`, which applies the configured durability barrier once for
-        // stores and tombstones together — `store_batch` + per-id `delete`
-        // here would fsync 1 + N_DELETED times for the same guarantee.
-        storage.store_batch_deferred(&deduped)?;
-
-        // Delete IDs whose final occurrence has payload=None — one batched
-        // tombstone append instead of one barrier per id.
+        // Delete IDs whose final occurrence has payload=None.
         let final_deletes: Vec<u64> = points
             .iter()
             .enumerate()
             .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_none())
             .map(|(_, p)| p.id)
             .collect();
-        storage.delete_batch(&final_deletes)?;
-        Ok(())
+        // One append under one barrier: refused, none of it is stored.
+        Ok(storage.write_rows(&deduped, &final_deletes)?)
     }
 
     /// Writes only the last vector per ID to vector storage, through
@@ -519,9 +507,7 @@ impl Collection {
 
         let ids: Vec<u64> = deduped.iter().map(|&(id, _)| id).collect();
         stores.vectors(&ids, |vector_storage| {
-            vector_storage.store_batch(&deduped)?;
-            vector_storage.flush()?;
-            Ok(())
+            Ok(vector_storage.store_rows(&deduped)?)
         })
     }
 
@@ -530,9 +516,9 @@ impl Collection {
     /// with per-upsert quantization work. Its quantizer carries shared
     /// lazy-training state, so points run sequentially under one cache
     /// guard. The secondary, label and range indexes are not phase-2 work:
-    /// `write_and_flush_payloads` updates them under the payload lock; nor
-    /// are BM25 and the histograms, which [`Self::apply_payload_effects`]
-    /// updates for the batch.
+    /// `write_payloads` updates them under the payload lock; nor
+    /// is BM25, changed under the row write's locks, or the histograms
+    /// ([`Self::apply_payload_histograms`]).
     fn per_point_updates(&self, points: &[Point], storage_mode: StorageMode) {
         if !matches!(storage_mode, StorageMode::ProductQuantization) {
             return;
@@ -572,11 +558,11 @@ impl Collection {
     /// a graph.
     pub fn upsert_metadata(&self, points: impl IntoIterator<Item = Point>) -> Result<()> {
         let points: Vec<Point> = points.into_iter().collect();
-        match self.row_universe() {
-            RowUniverse::StoredNodes => self.upsert(points),
+        self.run_write(|| match self.row_universe() {
+            RowUniverse::StoredNodes => self.upsert_rows(points, AbsentFields::Replace),
             RowUniverse::Payloads => self.upsert_payload_rows(points, AbsentFields::Replace),
             RowUniverse::Vectors => self.upsert_vector_row_payloads(&points),
-        }
+        })
     }
 
     /// [`Self::upsert_metadata`] on a metadata collection — the storage entry
@@ -584,16 +570,19 @@ impl Collection {
     /// vector refused, [`Self::validate_payload_rows`]; their sparse vectors
     /// and the runtime limits), then the rows written by the graph rule
     /// under `absent` — `upsert`'s contract ([`AbsentFields::Replace`]) or
-    /// a write-back's — the observer told once.
-    fn upsert_payload_rows(&self, points: Vec<Point>, absent: AbsentFields) -> Result<()> {
+    /// a write-back's.
+    fn upsert_payload_rows(
+        &self,
+        points: Vec<Point>,
+        absent: AbsentFields,
+    ) -> Result<(Report, ())> {
         self.validate_payload_rows(&points)?;
         self.validate_payload_row_contents(&points)?;
         let count = points.len();
         let (embedded, rows) = split_graph_rows(points, absent);
         debug_assert!(embedded.is_empty(), "a metadata row stores no vector");
         self.write_payload_rows(&rows, absent)?;
-        self.report_upsert(count);
-        Ok(())
+        Ok((Report::Upserted(count), ()))
     }
 
     /// What a metadata collection's rows pass beyond refusing a vector, on
@@ -608,59 +597,66 @@ impl Collection {
     /// [`Self::upsert_metadata`] on a vector collection: replaces the
     /// payloads of points that store a vector, after refusing a batch that
     /// carries one (it writes none) and the runtime limits.
-    /// The payload effects (histograms, BM25) follow the stored payloads
-    /// once the guards are released, as on the vector upsert path.
-    fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<()> {
+    ///
+    /// A row write ([`Self::write_rows`]) of one store: the batch's payloads
+    /// and its BM25 change are made under one hold of `text_wal` and of the
+    /// node locks, and the whole batch is refused, before anything is
+    /// written, when one id stores no vector — a payload there would be no
+    /// row. Every write that may remove a vector takes those locks first, so
+    /// that stays true while the payloads are stored. A refused write stored
+    /// nothing. No vector guard is taken: a vector write or a search never
+    /// waits for this write's store and sync. The histograms follow once the
+    /// locks are released.
+    fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<(Report, ())> {
         let name = self.storage.config.read().name.clone();
         if points.iter().any(|point| !point.vector.is_empty()) {
             return Err(crate::Error::VectorNotAllowed(name));
         }
         self.enforce_upsert_limits(points)?;
-        let old_payloads = self.store_metadata_rows(&name, points)?;
-        self.apply_payload_effects(&payload_writes(points), &old_payloads)?;
+        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
+        let writes = payload_writes(points);
+        let old_payloads = self.write_rows(RowUniverse::Vectors, &ids, |stores| {
+            #[cfg(test)]
+            super::write_hooks::after_node_membership();
+            let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
+            if !ids.iter().all(stores_vector) {
+                return Err(crate::Error::VectorRequired(name));
+            }
+            let old_payloads = stores.payloads(&ids, StoreEffect::StoresOrRemoves, |storage| {
+                self.store_row_payloads(points, storage)
+            })?;
+            self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
+                stores.change_text_index(adds, removes);
+            });
+            Ok(old_payloads)
+        })?;
+        self.apply_payload_histograms(&writes, &old_payloads);
         self.bump_generation_with_mirror_upserts(points);
-        self.report_upsert(points.len());
-        Ok(())
+        Ok((Report::Upserted(points.len()), ()))
     }
 
-    /// Stores the payloads of a batch of the rows of the vector collection
-    /// `name` and brings the secondary, label and range indexes in line with
-    /// them; returns each point's pre-batch payload (`collect_old_payloads`),
-    /// for the histograms. A point without a payload deletes the stored one.
-    /// The whole batch is refused, before anything is written, when one id
-    /// stores no vector ([`Self::write_payloads_of_vector_rows`]). A failed
-    /// write leaves the indexes describing what storage then holds
-    /// ([`Self::index_payloads_after_failed_write`]).
-    ///
-    /// LOCK ORDER: node_locks(1c) → payload_storage(3) → as
-    /// [`Self::index_payload_writes`]; the payload flush runs under
-    /// `payload_storage`.
-    fn store_metadata_rows(
+    /// Stores the payloads of `points` in `storage` and brings the secondary,
+    /// label and range indexes in line with them; returns each point's
+    /// pre-batch payload ([`old_payloads`]). A point without a payload
+    /// deletes the stored one. A refused write leaves the indexes as they
+    /// are.
+    fn store_row_payloads(
         &self,
-        name: &str,
         points: &[Point],
+        storage: &mut LogPayloadStorage,
     ) -> Result<Vec<Option<serde_json::Value>>> {
-        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
-        self.write_payloads_of_vector_rows(name, &ids, |payload_storage| {
-            // Bug #46: only the first occurrence of an id reads its pre-batch
-            // payload; a repeat gets `None`, so the histograms decrement it
-            // once and the indexes resolve it to the batch's own previous
-            // occurrence (`payload_changes`).
-            let old_payloads = Self::collect_old_payloads(points, payload_storage);
-            // Last-writer-wins deduped, under the single `flush()` barrier.
-            let dedup_map = Self::build_dedup_map(points);
-            let written = Self::write_deduped_payloads(points, payload_storage, &dedup_map)
-                .and_then(|()| payload_storage.flush().map_err(Into::into));
-            if let Err(error) = written {
-                self.index_payloads_after_failed_write(payload_storage, &ids, &old_payloads);
-                return Err(error);
-            }
-            self.index_payload_writes(
-                points.iter().map(|p| (p.id, p.payload.as_ref())),
-                &old_payloads,
-            );
-            Ok(old_payloads)
-        })
+        // Bug #46: only the first occurrence of an id reads its pre-batch
+        // payload; a repeat gets `None`, so the histograms decrement it
+        // once and the indexes resolve it to the batch's own previous
+        // occurrence (`payload_changes`).
+        let old_payloads = old_payloads(points.iter().map(|p| p.id), storage)?;
+        // Last-writer-wins deduped, under one barrier.
+        Self::write_deduped_payloads(points, storage, &Self::build_dedup_map(points))?;
+        self.index_payload_writes(
+            points.iter().map(|p| (p.id, p.payload.as_ref())),
+            &old_payloads,
+        );
+        Ok(old_payloads)
     }
 }
 

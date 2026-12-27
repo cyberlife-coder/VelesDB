@@ -79,7 +79,7 @@ impl AnyCollection {
     /// accessor instead of a per-variant match — removing the ad-hoc mix of
     /// `c.method()` / `c.inner.method()` forwarding that the audit flagged (P2.6).
     #[inline]
-    fn inner(&self) -> &crate::collection::types::Collection {
+    pub(super) fn inner(&self) -> &crate::collection::types::Collection {
         match self {
             Self::Vector(c) => &c.inner,
             Self::Graph(c) => &c.inner,
@@ -200,10 +200,24 @@ impl AnyCollection {
         self.inner().add_edge(edge)
     }
 
-    /// Removes a graph edge by ID. Returns `true` if the edge existed.
+    /// Removes a graph edge by ID. Returns `true` if the edge existed, and
+    /// `false` also when the removal failed: [`Self::try_remove_edge`] tells
+    /// the two apart.
     #[must_use]
     pub fn remove_edge(&self, edge_id: u64) -> bool {
         self.inner().remove_edge(edge_id)
+    }
+
+    /// Removes a graph edge by ID; `Ok(false)` only when there was no such
+    /// edge.
+    ///
+    /// # Errors
+    ///
+    /// `Error::CollectionDropped` when the collection was deleted since the
+    /// handle was opened, `Error::Storage` when the edge log refuses the
+    /// removal, which leaves the edge in place.
+    pub fn try_remove_edge(&self, edge_id: u64) -> Result<bool> {
+        self.inner().try_remove_edge(edge_id)
     }
 
     /// Returns outgoing edges from a node.

@@ -115,15 +115,14 @@ impl StateInner {
             return Ok(existing);
         }
         let db = self.db_handle()?;
-        let snapshot_dir = self.path.join(MEMORY_SNAPSHOT_DIR);
+        let snapshot_dir = db.data_dir().join(MEMORY_SNAPSHOT_DIR);
         let mut guard = self.memory.write();
         if let Some(existing) = guard.clone() {
             return Ok(existing);
         }
-        let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
         let memory = Arc::new(
             AgentMemory::with_dimension(db, dimension)?
-                .with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX),
+                .with_snapshots_in(&snapshot_dir, MEMORY_SNAPSHOT_MAX),
         );
         *guard = Some(Arc::clone(&memory));
         Ok(memory)
@@ -141,7 +140,7 @@ impl StateInner {
             return Ok(cached);
         }
         let db = self.db_handle()?;
-        let snapshot_dir = self.path.join(MEMORY_SNAPSHOT_DIR);
+        let snapshot_dir = db.data_dir().join(MEMORY_SNAPSHOT_DIR);
         let mut guard = self.memory.write();
         if guard.is_some() {
             return Ok(guard.clone());
@@ -149,8 +148,7 @@ impl StateInner {
         let Some(memory) = AgentMemory::open_existing(db, dimension)? else {
             return Ok(None);
         };
-        let snapshot_dir = snapshot_dir.to_string_lossy().into_owned();
-        let memory = Arc::new(memory.with_snapshots(&snapshot_dir, MEMORY_SNAPSHOT_MAX));
+        let memory = Arc::new(memory.with_snapshots_in(&snapshot_dir, MEMORY_SNAPSHOT_MAX));
         *guard = Some(Arc::clone(&memory));
         Ok(Some(memory))
     }

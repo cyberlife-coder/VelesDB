@@ -165,7 +165,7 @@ coll.stream_insert([
 
 - **Single-node only**: VelesDB runs on a single machine. There is no distributed mode, no sharding across nodes, and no replication.
 - **No high availability (HA)**: A single VelesDB instance is a single point of failure. Use application-level redundancy if needed.
-- **No ACID transactions**: Operations are durable (WAL-backed) but there is no multi-operation transaction support. Each upsert/delete is atomic individually.
+- **No ACID transactions**: Operations are durable (WAL-backed) but there is no multi-operation transaction support. An upsert that returns an error has stored nothing, one that returns success has stored its whole batch, and an acknowledged batch survives a crash whole. A batch that a crash interrupts before it is acknowledged can be found in part afterwards: some of its rows, or a row without its new vector or sparse vectors. Write it again. See [What a row write is after a crash](CONCURRENCY_MODEL.md#collection-level-lock-order).
 - **No distributed transactions**: Cross-collection operations are not transactional.
 
 ### Data size limits

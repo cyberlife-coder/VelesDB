@@ -277,3 +277,32 @@ def test_analyze_concurrent_threads_do_not_deadlock(temp_db) -> None:
     assert not errors, f"thread errors: {errors}"
     assert "a" in results and "b" in results
     assert elapsed < 10.0, f"concurrent analyze took {elapsed:.2f}s (> 10s budget)"
+
+
+@pytest.mark.parametrize("opened", ["Database", "MemoryService"])
+def test_other_threads_run_while_a_held_store_is_refused(tmp_path, opened) -> None:
+    """An open waits for the lock of a held store without the interpreter's."""
+    holder = velesdb.Database(str(tmp_path))
+    ticks = 0
+    done = threading.Event()
+
+    def tick() -> None:
+        nonlocal ticks
+        while not done.wait(0.001):
+            ticks += 1
+
+    ticker = threading.Thread(target=tick, daemon=True)
+    ticker.start()
+    try:
+        before = ticks
+        with pytest.raises(Exception, match="VELES-031"):
+            if opened == "Database":
+                velesdb.Database(str(tmp_path))
+            else:
+                velesdb.MemoryService(str(tmp_path), embedder="hash")
+        during = ticks - before
+    finally:
+        done.set()
+        ticker.join()
+    assert during > 5
+    assert holder.list_collections() == []

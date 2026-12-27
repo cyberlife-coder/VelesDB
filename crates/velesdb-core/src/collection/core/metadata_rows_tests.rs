@@ -132,7 +132,7 @@ fn a_delete_removes_the_sparse_postings_of_a_row() {
 fn a_sparse_search_ranks_rows_only() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let rows = metadata(dir.path());
-    let batch = Collection::collect_sparse_batch(&[row(7, None, Some(10.0))]);
+    let batch = Collection::collect_sparse_batch([row(7, None, Some(10.0))].iter());
     rows.apply_sparse_batch_bulk(&batch.expect("test: a valid sparse vector"))
         .expect("test: a posting for no row");
     rows.upsert([row(1, Some(json!({"a": 1})), Some(1.0))])

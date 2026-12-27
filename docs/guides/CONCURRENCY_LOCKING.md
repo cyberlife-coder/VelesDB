@@ -75,9 +75,13 @@ let db2 = Database::open("./data");
 // Returns: Err([VELES-031] Database is already opened by another process: ./data)
 ```
 
-The lock is **non-blocking** — it fails immediately rather than waiting.
-This is intentional: VelesDB is a local-first embedded database, not a
-client-server system.
+The open does not wait for the other process to finish: it fails after a
+quarter of a second. That short wait is for a program that closes a database
+while it starts another process, which has a copy of the lock file until it
+runs its own program.
+
+A process forked while the database is open holds the lock too. The directory
+can be opened again once both have closed it.
 
 ### Lock Release
 

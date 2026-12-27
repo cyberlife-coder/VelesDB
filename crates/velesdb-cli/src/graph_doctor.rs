@@ -46,6 +46,15 @@ pub(crate) enum DoctorMode {
 }
 
 impl DoctorMode {
+    /// The mode `--purge` and `--stub` ask for; they exclude each other.
+    pub(crate) fn from_flags(purge: bool, stub: bool) -> Self {
+        match (purge, stub) {
+            (true, _) => DoctorMode::Purge,
+            (false, true) => DoctorMode::Stub,
+            (false, false) => DoctorMode::Report,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             DoctorMode::Report => "report",
@@ -92,11 +101,19 @@ pub(crate) fn scan_phantom_edges(col: &GraphCollection) -> Vec<PhantomEdge> {
 /// Removes every phantom edge from the edge store. Returns the number
 /// actually removed. Naturally idempotent: a re-scan after purging finds
 /// no phantoms, so a second call receives an empty slice.
-pub(crate) fn purge_phantom_edges(col: &GraphCollection, phantoms: &[PhantomEdge]) -> usize {
-    phantoms
-        .iter()
-        .filter(|p| col.remove_edge(p.edge_id))
-        .count()
+///
+/// # Errors
+///
+/// The first removal that failed; the ones before it stay applied.
+pub(crate) fn purge_phantom_edges(
+    col: &GraphCollection,
+    phantoms: &[PhantomEdge],
+) -> velesdb_core::Result<usize> {
+    let mut removed = 0;
+    for phantom in phantoms {
+        removed += usize::from(col.try_remove_edge(phantom.edge_id)?);
+    }
+    Ok(removed)
 }
 
 /// Seeds a minimal `{}` payload for every node referenced as a missing

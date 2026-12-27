@@ -66,6 +66,12 @@ fn every_variant() -> Vec<Error> {
             name: "v".into(),
             reason: "not bound".into(),
         },
+        Error::CollectionUnopenable {
+            name: "c".into(),
+            reason: "why".into(),
+            refused: "the create is refused".into(),
+        },
+        Error::CollectionDropped("c".into()),
     ]
 }
 
@@ -113,6 +119,8 @@ fn variant_index(err: &Error) -> usize {
         Error::IncompatibleSchemaVersion { .. } => 35,
         Error::AccessDenied(_) => 36,
         Error::QueryParameter { .. } => 37,
+        Error::CollectionUnopenable { .. } => 38,
+        Error::CollectionDropped(_) => 39,
     }
 }
 
@@ -124,7 +132,7 @@ fn test_every_variant_is_listed() {
         indices, expected,
         "every_variant lists each variant once, in order"
     );
-    assert_eq!(indices.len(), 38, "a variant is missing from every_variant");
+    assert_eq!(indices.len(), 40, "a variant is missing from every_variant");
 }
 
 #[test]
@@ -403,6 +411,25 @@ fn test_access_denied_is_its_own_caller_error() {
 }
 
 #[test]
+fn test_collection_dropped_is_its_own_caller_error() {
+    // A write through a handle kept across its collection's delete is the
+    // caller's to redo with a handle got again, not an engine failure
+    // (VELES-007, which it was): its own code, a caller error that never
+    // counts toward a circuit breaker.
+    let err = Error::CollectionDropped("docs".into());
+    assert_eq!(err.code(), "VELES-040");
+    assert!(err.is_caller_error());
+    assert!(err.is_recoverable());
+    let message = err.to_string();
+    assert!(
+        message.starts_with("[VELES-040] Collection 'docs' was dropped since this handle"),
+        "{message}"
+    );
+    let remedy = "get the collection again from the database";
+    assert!(message.ends_with(remedy), "{message}");
+}
+
+#[test]
 fn test_query_parameter_is_its_own_caller_error() {
     // A `$name` the caller did not bind, or bound to a value its position
     // cannot take, is not a malformed statement (VELES-010): it has its own
@@ -416,6 +443,58 @@ fn test_query_parameter_is_its_own_caller_error() {
     assert!(err.is_caller_error());
     assert!(err.is_recoverable());
     assert_eq!(err.to_string(), "[VELES-038] Query parameter $v: not bound");
+}
+
+#[test]
+#[cfg(feature = "persistence")]
+fn test_a_directory_that_is_no_collection_is_refused_naming_it() {
+    let dir = std::path::Path::new("/data/_state");
+    for (err, refused) in [
+        (
+            Error::create_over_foreign("c", dir),
+            "the create is refused",
+        ),
+        (Error::delete_of_foreign("c", dir), "the delete is refused"),
+    ] {
+        assert_eq!(err.code(), "VELES-039");
+        assert!(err.is_caller_error());
+        let message = err.to_string();
+        assert!(
+            message.starts_with(
+                "[VELES-039] Collection 'c' could not be opened (`/data/_state` exists and is \
+                 no collection"
+            ),
+            "{message}"
+        );
+        assert!(message.contains(refused), "{message}");
+    }
+}
+
+#[test]
+#[cfg(feature = "persistence")]
+fn test_collection_unopenable_is_its_own_conflict() {
+    // A create of a name whose collection cannot be opened, and the delete
+    // of such a collection behind a link, are refused by what is on disk,
+    // not by an engine failure (VELES-006): their own code, a caller-side
+    // conflict that never counts toward a circuit breaker.
+    for err in [
+        Error::create_over_unopenable("c", "config.json: bad"),
+        Error::delete_of_unopenable_link("c", "config.json: bad"),
+    ] {
+        assert_eq!(err.code(), "VELES-039");
+        assert!(err.is_caller_error());
+        assert!(err.is_recoverable());
+        let message = err.to_string();
+        assert!(
+            message
+                .starts_with("[VELES-039] Collection 'c' could not be opened (config.json: bad); "),
+            "{message}"
+        );
+        assert!(
+            message.contains("may have cut a torn WAL tail"),
+            "{message}"
+        );
+    }
 }
 
 // -------------------------------------------------------------------------
