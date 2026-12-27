@@ -607,8 +607,9 @@ impl Collection {
         }
 
         // Documented contract (VELESQL_SPEC "Default LIMIT"): MATCH ... RETURN
-        // has no implicit LIMIT 10 — the rows are bounded by the cardinality
-        // guard-rail, whose default is the 100 000-row ceiling.
+        // has no implicit LIMIT 10 — the walk is bounded by the cardinality
+        // guard-rail, and a `Database` refuses more rows than its
+        // `search.max_results`.
         let mut all_results: Vec<MatchResult> = Vec::new();
         let mut iteration_count: u32 = 0;
 
