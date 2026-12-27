@@ -9,7 +9,7 @@ use crate::quantization::{pq_adc_batch_rescore, PQVector, ProductQuantizer};
 use crate::scored_result::ScoredResult;
 
 use super::live::{LiveHit, Nearest};
-use super::pending::PendingRestriction;
+use super::pending::{Merged, PendingRestriction};
 
 /// The default NEAR scorer, or the original vectors required by a bounded
 /// f32 ORDER BY. A live quantizer reconfiguration cannot switch that order.
@@ -58,7 +58,7 @@ impl Collection {
         quality: crate::SearchQuality,
         restriction: PendingRestriction<'_>,
         source: VectorScoreSource,
-    ) -> Result<Vec<ScoredResult>> {
+    ) -> Result<Merged> {
         let config = self.storage.config.read();
         let metric = config.metric;
         let oversampling = config.pq_search_oversampling();

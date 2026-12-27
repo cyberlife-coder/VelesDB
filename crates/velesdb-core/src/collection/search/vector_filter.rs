@@ -11,12 +11,11 @@
 
 use crate::collection::search::index_read::IndexRead;
 use crate::collection::search::live::{LiveHit, Nearest, MAX_ASK};
-use crate::collection::search::pending::PendingRestriction;
+use crate::collection::search::pending::{Merged, PendingRestriction};
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::index::hnsw::index::{HnswIndex, IndexRowScores};
 use crate::point::SearchResult;
-use crate::scored_result::ScoredResult;
 use crate::velesql::FilterStrategy;
 
 /// An ordered query already looked for this filter's bitmap while planning.
@@ -329,7 +328,7 @@ impl Collection {
         read: IndexRead,
         metric: crate::DistanceMetric,
         opts: &crate::collection::search::query::QuerySearchOptions,
-    ) -> Result<Vec<ScoredResult>> {
+    ) -> Result<Merged> {
         let bitmap = search.members();
         let restriction = match bitmap {
             Some(bitmap) => PendingRestriction::within(bitmap).and_post_filtered(),

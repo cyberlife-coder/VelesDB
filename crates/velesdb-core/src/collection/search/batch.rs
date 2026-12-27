@@ -1,14 +1,13 @@
 //! Batch and multi-query search methods for Collection.
 
 use super::live::Nearest;
-use super::pending::PendingRestriction;
+use super::pending::{IndexAnswer, Merged, PendingRestriction};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::point::SearchResult;
 use crate::pools;
-use crate::scored_result::ScoredResult;
 
 impl Collection {
     /// Performs batch search for multiple query vectors in parallel with metadata filtering.
@@ -110,11 +109,11 @@ impl Collection {
     /// merged under `restriction`.
     fn after_batch<'q>(
         &'q self,
-        first: Vec<ScoredResult>,
+        first: Merged,
         query: &'q [f32],
         metric: crate::DistanceMetric,
         restriction: PendingRestriction<'q>,
-    ) -> impl Fn(usize) -> Result<Vec<ScoredResult>> + 'q {
+    ) -> impl Fn(usize) -> Result<Merged> + 'q {
         let first = std::cell::RefCell::new(Some(first));
         let quality = self.runtime_search_quality();
         move |n| match first.borrow_mut().take() {
@@ -275,7 +274,7 @@ impl Collection {
         k: usize,
         metric: crate::DistanceMetric,
         restrictions: impl Iterator<Item = PendingRestriction<'r>>,
-    ) -> Result<Vec<Vec<ScoredResult>>> {
+    ) -> Result<Vec<Merged>> {
         let quality = self.runtime_search_quality();
         let pending = self.snapshot_pending();
         let index_results = self
@@ -286,7 +285,7 @@ impl Collection {
         // takes no collection lock. The merge scores pending points under the
         // `vector_storage` read guard, so it runs here, on the caller: no job
         // on a rayon pool takes a collection lock.
-        let refetched: Vec<Vec<ScoredResult>> = pools::map_owned(
+        let refetched: Vec<IndexAnswer> = pools::map_owned(
             index_results.into_iter().zip(queries).collect(),
             |(first, query)| {
                 Self::index_results_past_pending(&pending, k, first, |n| {
@@ -300,8 +299,8 @@ impl Collection {
             .into_iter()
             .zip(queries)
             .zip(restrictions)
-            .map(|((results, query), restriction)| {
-                self.merge_pending(results, &pending, query, k, metric, restriction)
+            .map(|((answer, query), restriction)| {
+                self.merge_pending(answer, &pending, query, k, metric, restriction)
             })
             .collect())
     }

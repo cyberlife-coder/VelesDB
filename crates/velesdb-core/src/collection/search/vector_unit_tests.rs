@@ -71,7 +71,11 @@ fn an_index_search_error_is_returned_not_read_as_no_match() {
             super::VectorScoreSource::Configured,
         )
         .expect("CONTROL: a well-formed query succeeds");
-    assert_eq!(control.len(), 1, "CONTROL: the fixture's point is found");
+    assert_eq!(
+        control.rows.len(),
+        1,
+        "CONTROL: the fixture's point is found"
+    );
 
     let outcome = collection.search_ids_with_adc_if_pq(
         &[1.0, 0.0],

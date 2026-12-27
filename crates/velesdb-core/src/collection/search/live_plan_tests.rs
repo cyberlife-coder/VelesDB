@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use serde_json::json;
 
-use super::{exact_scans, exact_scored, Nearest, MAX_ASKS};
+use super::{exact_scans, exact_scored, Merged, Nearest, MAX_ASKS};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
@@ -67,12 +67,11 @@ fn read_where(
             |n| {
                 asks.borrow_mut().push(n);
                 let depth = u64::try_from(n).unwrap_or(u64::MAX).min(n_rows);
-                Ok((0..depth)
-                    .map(|i| {
-                        let rank = f32::from(u16::try_from(i).expect("test: small rank"));
-                        ScoredResult::new(FIRST + i, 1.0 - 1e-4 * rank)
-                    })
-                    .collect())
+                let rows = (0..depth).map(|i| {
+                    let rank = f32::from(u16::try_from(i).expect("test: small rank"));
+                    ScoredResult::new(FIRST + i, 1.0 - 1e-4 * rank)
+                });
+                Ok(Merged::indexed(rows.collect()))
             },
         )
         .expect("test: read");

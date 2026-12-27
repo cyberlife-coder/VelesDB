@@ -4382,6 +4382,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A vector search returns the nearest rows while others wait to be
+  indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
+  `deferred_indexing` or `async_index_builder`, a search scores the rows not
+  indexed yet itself. In 8.2.0, when a filter refused what the index returned
+  first, or the rows nearest the query had been deleted, those waiting rows
+  filled the page, however far: 1,500 rows indexed and 100 waiting, a filter
+  only rows 901 and up pass, `LIMIT 5` returned five waiting rows and not 901
+  to 905. After: a waiting row counts only as far as the index has answered,
+  and the index is asked again. `GraphCollection::search_by_embedding` also
+  returns `k` rows past expired or deleted ones, as every other search does.
+
 - **LlamaIndex `delete(ref_doc_id)` removes every node whatever the
   ceiling** (LlamaIndex, 2026-12-18). It read a document's nodes in pages
   of `LIMIT 1000`: on a database whose `search.max_results` was below

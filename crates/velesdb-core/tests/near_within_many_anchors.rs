@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use serde_json::json;
+use velesdb_core::collection::streaming::DeferredIndexerConfig;
 use velesdb_core::velesql::Parser;
 use velesdb_core::{Database, DistanceMetric, Point};
 
@@ -13,8 +14,15 @@ use velesdb_core::{Database, DistanceMetric, Point};
 const ROWS: u16 = 10_050;
 const PAST_U32: u64 = 1 << 32;
 
-/// Rows at the distances 1, 2, … of the origin, the `n`-th one under `id(n)`,
-/// asked for within `MATCH (d)`, which binds them all.
+/// Rows the pattern does not bind, nearer the origin than any it binds.
+const UNBOUND: u16 = 400;
+
+/// The last rows, written and not indexed yet.
+const WAITING: u16 = 1_000;
+
+/// Rows at the distances 1, 2, … of the origin after those of [`UNBOUND`], the
+/// `n`-th one under `id(n)`, asked for within `MATCH (d:A)`, which binds them
+/// and no other.
 fn assert_nearest_are_returned(id: impl Fn(u16) -> u64) {
     let dir = tempfile::tempdir().expect("test: directory");
     let db = Database::open(dir.path()).expect("test: open");
@@ -22,16 +30,32 @@ fn assert_nearest_are_returned(id: impl Fn(u16) -> u64) {
         .expect("test: collection");
     let docs = db.get_vector_collection("docs").expect("test: docs");
     let row = |n| {
-        let payload = json!({ "slice": n % 4, "n": n });
+        let payload = json!({ "slice": n % 4, "n": n, "_labels": ["A"] });
         Point::new(id(n), vec![f32::from(n), 0.0], Some(payload))
     };
-    docs.upsert((1..=ROWS).map(row)).expect("test: rows");
+    let unbound = |n| {
+        let payload = json!({ "slice": n % 4, "n": ROWS + n, "_labels": ["B"] });
+        let near = f32::from(n) / f32::from(2 * UNBOUND);
+        Point::new(id(ROWS + n), vec![near, 0.0], Some(payload))
+    };
+    let indexed = (1..=ROWS - WAITING).map(row);
+    docs.upsert(indexed.chain((1..=UNBOUND).map(unbound)))
+        .expect("test: rows");
+    let deferred = DeferredIndexerConfig {
+        enabled: true,
+        merge_threshold: 100_000,
+        ..DeferredIndexerConfig::default()
+    };
+    docs.apply_advanced_config(None, Some(Some(deferred)), None)
+        .expect("test: deferred indexer");
+    docs.upsert((ROWS - WAITING + 1..=ROWS).map(row))
+        .expect("test: waiting rows");
 
     let cases: [(&str, [u16; 3]); 4] = [
         ("", [1, 2, 3]),
         ("AND slice = 0", [4, 8, 12]),
         ("AND NOT (slice = 0)", [1, 2, 3]),
-        ("AND n > 10000", [10_001, 10_002, 10_003]),
+        ("AND n > 9000", [9_001, 9_002, 9_003]),
     ];
     for indexed in [false, true] {
         if indexed {
@@ -41,7 +65,7 @@ fn assert_nearest_are_returned(id: impl Fn(u16) -> u64) {
             for order in ["", "ORDER BY similarity() DESC, n"] {
                 let sql = format!(
                     "SELECT * FROM docs AS d \
-                     WHERE vector NEAR $v AND MATCH (d) {condition} {order} LIMIT 3"
+                     WHERE vector NEAR $v AND MATCH (d:A) {condition} {order} LIMIT 3"
                 );
                 let query = Parser::parse(&sql).unwrap_or_else(|e| panic!("parse {sql}: {e}"));
                 let params = HashMap::from([("v".to_owned(), json!([0.0, 0.0]))]);

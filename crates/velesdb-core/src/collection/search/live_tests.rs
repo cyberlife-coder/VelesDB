@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::{exact_scans, on_index_answered, Judged, Nearest, MAX_ASK};
+use super::{exact_scans, on_index_answered, Judged, Merged, Nearest, MAX_ASK};
 
 /// The ids `ids` as the bitmap a restricted read is restricted to.
 pub(super) fn members(ids: &[u64]) -> roaring::RoaringBitmap {
@@ -221,6 +221,7 @@ fn an_answer_measures_how_many_candidates_the_read_needs() {
     let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 5, 40);
     let judged = |accepted: usize, seen: usize| Judged {
         accepted: std::iter::repeat_n((0_u64, 0.0_f32), accepted).collect(),
+        counted: accepted,
         seen,
         stored: seen,
     };
@@ -272,7 +273,8 @@ fn a_short_answer_of_expired_rows_is_not_the_index_running_out() {
 
     let hits = collection
         .nearest_live_ids(&want, |_| {
-            Ok((1..=5).map(|id| ScoredResult::new(id, 1.0)).collect())
+            let expired = (1..=5).map(|id| ScoredResult::new(id, 1.0));
+            Ok(Merged::indexed(expired.collect()))
         })
         .expect("test: read");
 
@@ -317,10 +319,8 @@ fn read_answering(
     let hits = collection
         .nearest_live_ids(want, |_| {
             asks.set(asks.get() + 1);
-            Ok(answer
-                .iter()
-                .map(|&id| ScoredResult::new(id, 0.5))
-                .collect())
+            let rows = answer.iter().map(|&id| ScoredResult::new(id, 0.5));
+            Ok(Merged::indexed(rows.collect()))
         })
         .expect("test: read");
     let hits = hits.into_iter().map(|r| r.id).collect();

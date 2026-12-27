@@ -3,7 +3,7 @@
 //! of rows outside the set the read is restricted to.
 
 use super::tests::{crowded, members, nearest_live, LIVE, QUERY};
-use super::Nearest;
+use super::{Merged, Nearest};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::point::Point;
@@ -25,10 +25,8 @@ fn rows_outside_its_set_do_not_settle_a_restricted_read() {
             &want,
             |id, _| id < LIVE + 50,
             |_| {
-                Ok(outside
-                    .iter()
-                    .map(|&id| ScoredResult::new(id, 0.5))
-                    .collect())
+                let rows = outside.iter().map(|&id| ScoredResult::new(id, 0.5));
+                Ok(Merged::indexed(rows.collect()))
             },
         )
         .expect("test: read");
@@ -53,7 +51,8 @@ fn live_rows_the_filter_refuses_do_not_settle_the_read() {
             |n| {
                 asked.borrow_mut().push(n);
                 let nearest = LIVE..LIVE + u64::try_from(n).expect("test: small");
-                Ok(nearest.map(|id| ScoredResult::new(id, 0.5)).collect())
+                let rows = nearest.map(|id| ScoredResult::new(id, 0.5));
+                Ok(Merged::indexed(rows.collect()))
             },
         )
         .expect("test: read");
@@ -98,7 +97,7 @@ fn an_exact_scan_by_the_graphs_scores_reads_a_pending_row_from_storage() {
         .scored_by(crate::index::hnsw::index::IndexRowScores::Graph);
 
     let hits: Vec<ScoredResult> = collection
-        .nearest_live(&want, |_| Ok(Vec::new()))
+        .nearest_live(&want, |_| Ok(Merged::indexed(Vec::new())))
         .expect("test: read");
 
     let hits: Vec<(u64, f32)> = hits.into_iter().map(Into::into).collect();

@@ -280,7 +280,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     use crate::scored_result::ScoredResult;
 
     let k = 10;
-    let pending = PendingSnapshot::for_test((0..100).collect());
+    let pending = PendingSnapshot::new((0..100).collect(), 1_000);
     let calls = std::cell::Cell::new(0_usize);
     let search = |n: usize| -> crate::error::Result<Vec<ScoredResult>> {
         calls.set(calls.get() + 1);
@@ -293,7 +293,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     let results =
         Collection::index_results_past_pending(&pending, k, first, search).expect("test: refetch");
 
-    let unmasked = results.iter().filter(|r| r.id >= 100).count();
+    let unmasked = results.rows.iter().filter(|r| r.id >= 100).count();
     assert!(unmasked >= k, "{unmasked} results past the pending ids");
     assert!(
         calls.get() - 1 <= 4,

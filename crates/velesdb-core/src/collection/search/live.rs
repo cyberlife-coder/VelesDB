@@ -43,6 +43,7 @@
 //! ranked admission (`collection/search/ranked.rs`): the exact `k` nearest
 //! live rows the read accepts.
 
+use super::pending::Merged;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
@@ -245,17 +246,20 @@ struct ShortAnswer {
 }
 
 /// What judging one answer of the index found, under one hold of the
-/// storage read guards: the candidates accepted, how many were judged, and
-/// how many of the vectors the read can reach they were, live or expired.
+/// storage read guards: the candidates accepted, best first, how many of them
+/// count toward the page and how many that could were judged
+/// ([`Merged::counts`]), and how many of the vectors the read can reach were
+/// in the answer, live or expired.
 struct Judged {
     accepted: Vec<(u64, f32)>,
+    counted: usize,
     seen: usize,
     stored: usize,
 }
 
 impl Judged {
-    /// Whether the answer settles the read: `k` accepted, or an answer
-    /// holding every vector the read can reach of the `stored` ones
+    /// Whether the answer settles the read: `k` accepted that count, or an
+    /// answer holding every vector the read can reach of the `stored` ones
     /// ([`Nearest::reachable`]) — the index has no more to give.
     ///
     /// A short answer settles nothing. An HNSW walk returns fewer
@@ -275,7 +279,7 @@ impl Judged {
     /// of 3 000 points — so a filtered read asks again until it has `k`, the
     /// index has no more to give, or the exact scan answers.
     fn settles(&self, want: &Nearest<'_>, stored: usize) -> bool {
-        self.accepted.len() >= want.k || self.stored >= want.reachable(stored)
+        self.counted >= want.k || self.stored >= want.reachable(stored)
     }
 
     /// The depth the read needs at the rate this answer measured: the
@@ -283,10 +287,10 @@ impl Judged {
     /// missing as the answer judged per row it accepted. An answer that
     /// accepted none rates the filter below one in `seen + 1`.
     fn needed(&self, want: &Nearest<'_>) -> usize {
-        let missing = want.k.saturating_sub(self.accepted.len());
-        let more = match self.accepted.len() {
+        let missing = want.k.saturating_sub(self.counted);
+        let more = match self.counted {
             0 => missing.saturating_mul(self.seen.saturating_add(1)),
-            accepted => missing.saturating_mul(self.seen).div_ceil(accepted),
+            counted => missing.saturating_mul(self.seen).div_ceil(counted),
         };
         self.seen.saturating_add(more)
     }
@@ -295,7 +299,7 @@ impl Judged {
     /// each one's payload read once, then the rows the filter is estimated
     /// to pass at this answer's rate scored ([`Nearest::next_ask`]).
     fn scan_cost(&self, reachable: usize) -> usize {
-        let rate_num = self.accepted.len().saturating_add(1);
+        let rate_num = self.counted.saturating_add(1);
         let rate_den = self.seen.saturating_add(1);
         let matches = reachable.saturating_mul(rate_num) / rate_den;
         reachable.saturating_add(matches.min(reachable))
@@ -304,14 +308,15 @@ impl Judged {
 
 /// Judges `candidates`, best first, under the caller's storage guards: a
 /// candidate without a vector or with an expired payload is dead and
-/// skipped; a live one is kept when `accept` takes it — until `k` are kept.
+/// skipped; a live one is kept when `accept` takes it — until `k` that count
+/// are kept.
 /// Every candidate the index returned is judged, however many live ones that
 /// makes: a search merging pending points unfiltered returns more than it
 /// asked for, and the filter may refuse those nearest.
 // Keep the batch's candidate loop out of its specialized index-search callers.
 #[inline(never)]
 fn judge(
-    candidates: &[ScoredResult],
+    candidates: &Merged,
     want: &Nearest<'_>,
     accept: &impl Fn(u64, Option<&serde_json::Value>) -> bool,
     vector_storage: &MmapStorage,
@@ -320,14 +325,17 @@ fn judge(
 ) -> Judged {
     let mut judged = Judged {
         accepted: Vec::new(),
+        counted: 0,
         seen: 0,
         stored: 0,
     };
-    for candidate in candidates {
-        if judged.accepted.len() >= want.k {
+    let higher_is_better = want.metric.higher_is_better();
+    for candidate in &candidates.rows {
+        if judged.counted >= want.k {
             break;
         }
-        judged.seen += 1;
+        let counts = usize::from(candidates.counts(candidate, higher_is_better));
+        judged.seen += counts;
         if !vector_storage.contains(candidate.id) {
             continue;
         }
@@ -338,8 +346,10 @@ fn judge(
         }
         if accept(candidate.id, payload.as_ref()) {
             judged.accepted.push((candidate.id, candidate.score));
+            judged.counted += counts;
         }
     }
+    judged.accepted.truncate(want.k);
     judged
 }
 
@@ -391,7 +401,7 @@ impl Collection {
     pub(super) fn nearest_live<T: LiveHit>(
         &self,
         want: &Nearest<'_>,
-        nearest: impl Fn(usize) -> Result<Vec<ScoredResult>>,
+        nearest: impl Fn(usize) -> Result<Merged>,
     ) -> Result<Vec<T>> {
         self.nearest_live_where(want, |_, _| true, nearest)
     }
@@ -406,7 +416,7 @@ impl Collection {
         &self,
         want: &Nearest<'_>,
         accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
-        nearest: impl Fn(usize) -> Result<Vec<ScoredResult>>,
+        nearest: impl Fn(usize) -> Result<Merged>,
     ) -> Result<Vec<T>> {
         let mut results = self.nearest_live_rows(want, accept, nearest, T::finish)?;
         T::tag(&mut results);
@@ -422,7 +432,7 @@ impl Collection {
     pub(super) fn nearest_live_ids(
         &self,
         want: &Nearest<'_>,
-        nearest: impl Fn(usize) -> Result<Vec<ScoredResult>>,
+        nearest: impl Fn(usize) -> Result<Merged>,
     ) -> Result<Vec<ScoredResult>> {
         self.nearest_live(want, nearest)
     }
@@ -446,14 +456,17 @@ impl Collection {
         &self,
         want: &Nearest<'_>,
         accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
-        nearest: impl Fn(usize) -> Result<Vec<ScoredResult>>,
+        nearest: impl Fn(usize) -> Result<Merged>,
         finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
     ) -> Result<T> {
         let mut last: Option<ShortAnswer> = None;
         while let Some(asked) = want.ask_after(last.as_ref()) {
             let mut candidates = nearest(asked)?;
             index_answered();
-            super::resolve::sort_scored_by_metric(&mut candidates, want.metric.higher_is_better());
+            super::resolve::sort_scored_by_metric(
+                &mut candidates.rows,
+                want.metric.higher_is_better(),
+            );
             let vector_storage = self.storage.vector_storage.read();
             let payload_storage = self.storage.payload_storage.read();
             let now = crate::collection::expiry::now_unix_secs();
@@ -539,3 +552,7 @@ mod plan_tests;
 #[cfg(test)]
 #[path = "live_page_tests.rs"]
 mod page_tests;
+
+#[cfg(test)]
+#[path = "live_pending_tests.rs"]
+mod pending_tests;
