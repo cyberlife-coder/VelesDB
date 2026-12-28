@@ -2653,6 +2653,9 @@ SELECT * FROM a UNION SELECT * FROM b INTERSECT SELECT * FROM c
 
 Execute graph pattern matching queries with optional vector similarity filtering.
 
+A point past its TTL is no node: no path starts from it, ends on it or passes
+through it.
+
 ### Syntax
 
 ```text

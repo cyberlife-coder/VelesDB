@@ -4491,6 +4491,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of both logs. A write a sparse vector log refuses can still be read until it
   is taken back.
 
+- **A `MATCH` reads no expired point** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-28). In 8.2.0 `POST /collections/{name}/match`,
+  `match_query_ordered`, `execute_match` and `execute_match_with_similarity`
+  returned points past their TTL. A `MATCH` statement left them out of its
+  rows, but after its `LIMIT`, so it could return fewer rows than it had to
+  give, and it still followed paths through them. Now an expired point is no
+  node of the pattern.
+
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
   `deferred_indexing` or `async_index_builder`, a search scores the rows not

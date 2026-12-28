@@ -58,7 +58,8 @@ pub(crate) use sources::MatchSources;
 /// `rows` is the collection's rule of which ids are rows ([`RowUniverse`]):
 /// every node a MATCH binds, starts from or walks through is one of them,
 /// however the walk reaches it — the start-node scan, the label index, a
-/// seed, an edge ([`Self::is_row`]).
+/// seed, an edge ([`Self::is_row`]). One that has expired is not walked: no
+/// row starts from it, ends on it or passes through it ([`Self::is_live`]).
 pub(in crate::collection::search::query) struct MatchStorageGuards<'a> {
     /// Distance metric snapshot (from `config`, rank 1) taken before the guards.
     pub(in crate::collection::search::query) metric: DistanceMetric,
@@ -141,6 +142,12 @@ impl MatchStorageGuards<'_> {
             .contains(self.vector_guard, self.payload_guard, id)
     }
 
+    /// Whether the walk may bind `id` or pass through it: a row that has not
+    /// expired.
+    pub(in crate::collection::search::query) fn is_live(&self, id: u64) -> bool {
+        self.is_row(id) && !self.payload_memo.is_expired(id)
+    }
+
     /// Every node of the walk: the collection's rows ([`RowUniverse::ids`]).
     pub(in crate::collection::search::query) fn row_ids(&self) -> Vec<u64> {
         self.rows.ids(self.vector_guard, self.payload_guard)
@@ -186,6 +193,9 @@ impl WhereFilterMemo {
 /// guards bundle is `!Sync` by construction and never crosses threads).
 pub(in crate::collection::search::query) struct PayloadMemo<'a> {
     storage: &'a LogPayloadStorage,
+    /// The query's clock: what has expired by then is no node, and no point
+    /// of an annotated collection.
+    now_secs: u64,
     cache: Memo<u64>,
     /// The `@collection` annotations property reads also see (see
     /// [`sources`]); empty when the MATCH has no annotation sources.
@@ -210,6 +220,7 @@ impl<'a> PayloadMemo<'a> {
     ) -> Self {
         Self {
             storage,
+            now_secs: crate::collection::expiry::now_unix_secs(),
             cache: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             annotations,
             united: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
@@ -235,6 +246,11 @@ impl<'a> PayloadMemo<'a> {
             .map(std::sync::Arc::new);
         self.cache.borrow_mut().insert(id, loaded.clone());
         loaded
+    }
+
+    /// Whether node `id` has expired by the query's clock.
+    fn is_expired(&self, id: u64) -> bool {
+        crate::collection::expiry::is_payload_expired(self.get(id).as_deref(), self.now_secs)
     }
 
     /// The properties of node `id` as the alias `alias` binds it: its own
@@ -280,9 +296,14 @@ impl<'a> PayloadMemo<'a> {
             .map(std::sync::Arc::new);
         let properties = match collection.and_then(|c| self.annotations.by_name(c)) {
             None => own.clone(),
-            Some(index) => sources::union_payload(own.clone(), self.annotations.point(index, id)),
+            Some(index) => sources::union_payload(own.clone(), self.annotated(index, id)),
         };
         (own, properties)
+    }
+
+    /// The payload of point `id` in annotation `index`, by the query's clock.
+    fn annotated(&self, index: usize, id: u64) -> Option<serde_json::Value> {
+        self.annotations.point(index, id, self.now_secs)
     }
 
     fn get_united(
@@ -296,7 +317,7 @@ impl<'a> PayloadMemo<'a> {
         if let Some(hit) = self.united.borrow().get(&(index, id)) {
             return hit.clone();
         }
-        let united = sources::union_payload(self.get(id), self.annotations.point(index, id));
+        let united = sources::union_payload(self.get(id), self.annotated(index, id));
         self.united.borrow_mut().insert((index, id), united.clone());
         united
     }
@@ -707,26 +728,11 @@ impl Collection {
             if ctx.bound.is_full(ctx.all_results.len()) {
                 break;
             }
-            // S4-08: Fast-reject via index pre-filter.
-            if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), *node_id) {
+            if !self.single_node_matches(*node_id, bindings, ctx)?
+                || !ctx.seen_pairs.insert((*node_id, *node_id))
+            {
                 continue;
             }
-            if let Some(ref where_clause) = ctx.match_clause.where_clause {
-                if !self.evaluate_where_condition(
-                    *node_id,
-                    Some(bindings),
-                    where_eval::EdgeAliasBindings::NONE,
-                    where_clause,
-                    ctx.params,
-                    ctx.guards,
-                )? {
-                    continue;
-                }
-            }
-            if ctx.seen_pairs.contains(&(*node_id, *node_id)) {
-                continue;
-            }
-            ctx.seen_pairs.insert((*node_id, *node_id));
             ctx.bound.admit(ctx.all_results.len())?;
 
             let mut result = MatchResult::new(*node_id, 0, Vec::new());
@@ -741,6 +747,32 @@ impl Collection {
             ctx.all_results.push(result);
         }
         Ok(())
+    }
+
+    /// Whether `node_id` is a live node the WHERE accepts, the index filter
+    /// asked first: it costs no read.
+    fn single_node_matches(
+        &self,
+        node_id: u64,
+        bindings: &HashMap<String, u64>,
+        ctx: &SingleNodeCtx<'_>,
+    ) -> Result<bool> {
+        if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), node_id)
+            || !ctx.guards.is_live(node_id)
+        {
+            return Ok(false);
+        }
+        let Some(condition) = &ctx.match_clause.where_clause else {
+            return Ok(true);
+        };
+        self.evaluate_where_condition(
+            node_id,
+            Some(bindings),
+            where_eval::EdgeAliasBindings::NONE,
+            condition,
+            ctx.params,
+            ctx.guards,
+        )
     }
 
     /// Periodic timeout check every 100 iterations (EPIC-048). The row

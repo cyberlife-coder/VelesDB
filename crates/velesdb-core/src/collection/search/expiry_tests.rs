@@ -2,10 +2,11 @@
 //! a search's `k`, nor in a hybrid branch's, and a search for `k` rows
 //! returns `k` live ones while the collection holds them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -206,20 +207,35 @@ fn a_parallel_aggregate_counts_no_expired_row() {
     );
 }
 
-/// 1 and 2, expired, are the nearest: they take no place in the `LIMIT` of a
-/// MATCH ranked by a vector, run as a statement.
-#[test]
-fn an_expired_row_takes_no_place_in_a_ranked_match() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let collection = Collection::create(dir.path().join("m"), 2, DistanceMetric::Euclidean)
-        .expect("test: collection");
+/// `m`: 1 to 5 at that distance from the origin, 1 and 2 expired.
+fn two_expired(dir: &std::path::Path) -> Collection {
+    let collection =
+        Collection::create(dir.join("m"), 2, DistanceMetric::Euclidean).expect("test: collection");
     let row = |id: u8| {
-        let payload = json!({"rank": 9 - id});
+        let payload = json!({"rank": 9 - id, "_labels": ["Doc"]});
         let payload = if id < 3 { expired(payload) } else { payload };
         Point::new(id.into(), vec![f32::from(id), 0.0], Some(payload))
     };
     collection.upsert((1..6).map(row)).expect("test: upsert");
-    let params = std::collections::HashMap::from([("v".to_owned(), json!([0.0, 0.0]))]);
+    collection
+}
+
+fn origin() -> HashMap<String, Value> {
+    HashMap::from([("v".to_owned(), json!([0.0, 0.0]))])
+}
+
+fn match_clause(sql: &str) -> crate::velesql::MatchClause {
+    let query = crate::velesql::Parser::parse(sql).expect("test: parse");
+    query.match_clause.expect("test: a MATCH")
+}
+
+/// An expired row takes no place in the `LIMIT` of a MATCH, by whichever
+/// entry point.
+#[test]
+fn an_expired_row_takes_no_place_in_a_match() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = two_expired(dir.path());
+    let params = origin();
 
     for (sql, expected) in [
         ("MATCH (n) WHERE vector NEAR $v RETURN n LIMIT 2", [3, 4]),
@@ -227,11 +243,85 @@ fn an_expired_row_takes_no_place_in_a_ranked_match() {
             "MATCH (n) WHERE vector NEAR $v RETURN n ORDER BY n.rank LIMIT 2",
             [5, 4],
         ),
+        (
+            "MATCH (n) RETURN n ORDER BY similarity(n.vector, $v) DESC LIMIT 2",
+            [3, 4],
+        ),
+        ("MATCH (n) RETURN n ORDER BY n.rank DESC LIMIT 2", [3, 4]),
+        (
+            "MATCH (n:Doc) RETURN n ORDER BY n.rank DESC LIMIT 2",
+            [3, 4],
+        ),
     ] {
         let query = crate::velesql::Parser::parse(sql).expect("test: parse");
         let found = collection
             .execute_query(&query, &params)
             .expect("test: match");
         assert_eq!(ids(&found), expected, "{sql}");
+        let rows = collection
+            .match_query_ordered(&match_clause(sql), &params)
+            .expect("test: match");
+        let nodes: Vec<u64> = rows.iter().map(|row| row.node_id).collect();
+        assert_eq!(nodes, expected, "{sql}, ordered");
     }
+    for sql in [
+        "MATCH (n) RETURN n LIMIT 3",
+        "MATCH (n:Doc) RETURN n LIMIT 3",
+    ] {
+        let query = crate::velesql::Parser::parse(sql).expect("test: parse");
+        let found = collection.execute_query(&query, &params);
+        let found: HashSet<u64> = ids(&found.expect("test: match")).into_iter().collect();
+        assert_eq!(found, HashSet::from([3, 4, 5]), "{sql}");
+    }
+    let rows = collection
+        .execute_match_with_similarity(
+            &match_clause("MATCH (n) RETURN n LIMIT 2"),
+            &[0.0, 0.0],
+            None,
+            &params,
+        )
+        .expect("test: match");
+    let nodes: Vec<u64> = rows.iter().map(|row| row.node_id).collect();
+    assert_eq!(nodes, [3, 4]);
+}
+
+/// No path starts from an expired node, ends on one or passes through one.
+#[test]
+fn a_path_goes_through_no_expired_node() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let schema = GraphSchema::schemaless();
+    let metric = DistanceMetric::Euclidean;
+    let graph =
+        Collection::create_graph_collection(dir.path().join("g"), "g", schema, None, metric)
+            .expect("test: graph");
+    for id in 1..=6 {
+        graph
+            .store_node_payload(id, &json!({"id": id}))
+            .expect("test: node");
+    }
+    // 1 → 2 → 3 and 4 → 5 → 6.
+    for (edge, from, to) in [(1, 1, 2), (2, 2, 3), (3, 4, 5), (4, 5, 6)] {
+        let edge = GraphEdge::new(edge, from, to, "NEXT").expect("test: edge");
+        graph.add_edge(edge).expect("test: edge");
+    }
+    let paths = |sql: &str| {
+        let rows = graph.execute_match(&match_clause(sql), &HashMap::new());
+        let ends = rows
+            .expect("test: match")
+            .into_iter()
+            .map(|row| row.node_id);
+        ends.collect::<std::collections::BTreeSet<u64>>()
+    };
+    let (one, two) = (
+        "MATCH (a)-[:NEXT]->(b) RETURN b",
+        "MATCH (a)-[:NEXT*2..2]->(b) RETURN b",
+    );
+    assert_eq!(paths(one), [2, 3, 5, 6].into());
+    assert_eq!(paths(two), [3, 6].into());
+
+    graph
+        .store_node_payload(2, &expired(json!({"id": 2})))
+        .expect("test: expired");
+    assert_eq!(paths(one), [5, 6].into(), "2 is neither an end nor a start");
+    assert_eq!(paths(two), [6].into(), "nor on the way");
 }

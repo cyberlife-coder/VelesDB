@@ -51,6 +51,9 @@ impl Collection {
             if ctx.bound.is_full(ctx.all_results.len()) {
                 break;
             }
+            if !ctx.guards.is_live(*start_id) {
+                continue;
+            }
 
             let mut path = Vec::new();
             let mut bindings = start_bindings.clone();
@@ -136,8 +139,8 @@ impl Collection {
             return Ok(());
         }
         let next_id = Self::edge_next_node(edge, current_id);
-        // Every node a path passes through is a row (`MatchStorageGuards`).
-        if !walk.ctx.guards.is_row(next_id) {
+        // Every node a path passes through is a live row (`MatchStorageGuards`).
+        if !walk.ctx.guards.is_live(next_id) {
             return Ok(());
         }
         walk.path.push(edge.id());
