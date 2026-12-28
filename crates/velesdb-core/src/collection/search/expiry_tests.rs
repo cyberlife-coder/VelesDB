@@ -205,3 +205,33 @@ fn a_parallel_aggregate_counts_no_expired_row() {
         json!({"count": 5_000})
     );
 }
+
+/// 1 and 2, expired, are the nearest: they take no place in the `LIMIT` of a
+/// MATCH ranked by a vector, run as a statement.
+#[test]
+fn an_expired_row_takes_no_place_in_a_ranked_match() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(dir.path().join("m"), 2, DistanceMetric::Euclidean)
+        .expect("test: collection");
+    let row = |id: u8| {
+        let payload = json!({"rank": 9 - id});
+        let payload = if id < 3 { expired(payload) } else { payload };
+        Point::new(id.into(), vec![f32::from(id), 0.0], Some(payload))
+    };
+    collection.upsert((1..6).map(row)).expect("test: upsert");
+    let params = std::collections::HashMap::from([("v".to_owned(), json!([0.0, 0.0]))]);
+
+    for (sql, expected) in [
+        ("MATCH (n) WHERE vector NEAR $v RETURN n LIMIT 2", [3, 4]),
+        (
+            "MATCH (n) WHERE vector NEAR $v RETURN n ORDER BY n.rank LIMIT 2",
+            [5, 4],
+        ),
+    ] {
+        let query = crate::velesql::Parser::parse(sql).expect("test: parse");
+        let found = collection
+            .execute_query(&query, &params)
+            .expect("test: match");
+        assert_eq!(ids(&found), expected, "{sql}");
+    }
+}

@@ -3,9 +3,9 @@
 //!
 //! Every SELECT, aggregate and MATCH entry point calls one of these before
 //! it dispatches: [`Collection::execute_query_traced`] (SELECT, each operand
-//! of a compound), [`Collection::execute_aggregate`], and the three MATCH
-//! funnels — the planner's `dispatch_match_strategy` (SQL `/query` and
-//! `match_query_ordered`), `execute_match_with_context` (`execute_match`) and
+//! of a compound), [`Collection::execute_aggregate`], and for a MATCH the
+//! planner's `dispatch_match` (SQL `/query` and `match_query_ordered`),
+//! `match_near_ranked`, `execute_match`, `execute_match_with_context` and
 //! `execute_match_with_similarity_reading` (REST `/match` with a vector).
 
 use std::collections::HashMap;

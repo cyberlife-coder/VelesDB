@@ -64,14 +64,7 @@ impl Collection {
         let queries: Vec<&[f32]> = walks.iter().map(|(query, _)| *query).collect();
         let candidates_k =
             crate::fusion::candidate_depth(k, crate::fusion::FILTERED_BATCH_OVERSAMPLING);
-        let restriction =
-            |filter: &Option<Filter>| PendingRestriction::NONE.post_filtered_if(filter.is_some());
-        let first = self.batch_search_merging_pending(
-            &queries,
-            candidates_k,
-            metric,
-            walks.iter().map(|(_, filter)| restriction(filter)),
-        )?;
+        let first = self.batch_search_merging_pending(&queries, candidates_k, metric)?;
         first
             .into_iter()
             .zip(walks)
@@ -79,7 +72,7 @@ impl Collection {
                 self.nearest_live_where(
                     &Nearest::judging(query, metric, k, candidates_k),
                     |id, payload| filter.as_ref().is_none_or(|f| f.matches_point(id, payload)),
-                    self.after_batch(first, query, metric, restriction(filter)),
+                    self.after_batch(first, query, metric),
                 )
             })
             .collect()
@@ -106,19 +99,18 @@ impl Collection {
     /// it ([`Self::nearest_live_rows`]): first the candidates the batch's
     /// parallel index search already found for it, then — when they leave
     /// its page short — a search of its own for `n`, the pending points
-    /// merged under `restriction`.
+    /// merged.
     fn after_batch<'q>(
         &'q self,
         first: Merged,
         query: &'q [f32],
         metric: crate::DistanceMetric,
-        restriction: PendingRestriction<'q>,
     ) -> impl Fn(usize) -> Result<Merged> + 'q {
         let first = std::cell::RefCell::new(Some(first));
         let quality = self.runtime_search_quality();
         move |n| match first.borrow_mut().take() {
             Some(first) => Ok(first),
-            None => self.search_merging_pending(query, n, metric, restriction, |m| {
+            None => self.search_merging_pending(query, n, metric, PendingRestriction::NONE, |m| {
                 self.storage.index.search_with_quality(query, m, quality)
             }),
         }
@@ -151,15 +143,14 @@ impl Collection {
         let metric = self.validate_queries_and_read_metric(queries)?;
 
         // Perf: Use parallel HNSW search (P0 optimization)
-        let restrictions = std::iter::repeat(PendingRestriction::NONE);
-        let first = self.batch_search_merging_pending(queries, k, metric, restrictions)?;
+        let first = self.batch_search_merging_pending(queries, k, metric)?;
         first
             .into_iter()
             .zip(queries)
             .map(|(first, query)| {
                 self.nearest_live(
                     &Nearest::rows(query, metric, k),
-                    self.after_batch(first, query, metric, PendingRestriction::NONE),
+                    self.after_batch(first, query, metric),
                 )
             })
             .collect()
@@ -244,15 +235,14 @@ impl Collection {
         depth: usize,
         metric: crate::DistanceMetric,
     ) -> Result<Vec<Vec<(u64, f32)>>> {
-        let restrictions = std::iter::repeat(PendingRestriction::NONE);
-        let first = self.batch_search_merging_pending(vectors, depth, metric, restrictions)?;
+        let first = self.batch_search_merging_pending(vectors, depth, metric)?;
         first
             .into_iter()
             .zip(vectors)
             .map(|(first, vector)| {
                 let live = self.nearest_live_ids(
                     &Nearest::rows(vector, metric, depth),
-                    self.after_batch(first, vector, metric, PendingRestriction::NONE),
+                    self.after_batch(first, vector, metric),
                 )?;
                 Ok(live.into_iter().map(Into::into).collect())
             })
@@ -262,18 +252,16 @@ impl Collection {
     /// The batch form of [`search_merging_pending`](Self::search_merging_pending):
     /// one pending snapshot before the parallel index search, then, per query,
     /// a refetch while unindexed ids crowd its `k` (in parallel) and the merge
-    /// under that query's restriction (on the caller; one restriction per
-    /// query, in order).
+    /// (on the caller).
     ///
     /// # Errors
     ///
     /// Returns what the index search returns.
-    fn batch_search_merging_pending<'r>(
+    fn batch_search_merging_pending(
         &self,
         queries: &[&[f32]],
         k: usize,
         metric: crate::DistanceMetric,
-        restrictions: impl Iterator<Item = PendingRestriction<'r>>,
     ) -> Result<Vec<Merged>> {
         let quality = self.runtime_search_quality();
         let pending = self.snapshot_pending();
@@ -298,9 +286,8 @@ impl Collection {
         Ok(refetched
             .into_iter()
             .zip(queries)
-            .zip(restrictions)
-            .map(|((answer, query), restriction)| {
-                self.merge_pending(answer, &pending, query, k, metric, restriction)
+            .map(|(answer, query)| {
+                self.merge_pending(answer, &pending, query, metric, PendingRestriction::NONE)
             })
             .collect())
     }

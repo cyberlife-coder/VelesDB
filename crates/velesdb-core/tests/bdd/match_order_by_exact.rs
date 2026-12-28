@@ -149,7 +149,7 @@ fn scenario_match_order_by_arithmetic_missing_property_uses_zero_fallback() {
 
     // year-2000 DESC: id2 (20) > id3 (15) > id1 (5) > [id4, id5 both -2000].
     // The two fallback rows tie at -2000 and break by node_id ascending (the
-    // deterministic baseline in finalize_match_results), so 4 precedes 5.
+    // deterministic baseline in `apply_match_order_by`), so 4 precedes 5.
     assert_eq!(
         ids,
         vec![2u64, 3, 1, 4, 5],

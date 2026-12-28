@@ -62,16 +62,6 @@ impl HnswIndex {
         Ok(results)
     }
 
-    /// Whether the graph keeps each vector unit-norm — its distance engine's
-    /// rule ([`CachedSimdDistance::prenormalizes`]), which every graph of an
-    /// `HnswIndex` is built with. Asking takes no lock: the metric is fixed
-    /// at construction.
-    ///
-    /// [`CachedSimdDistance::prenormalizes`]: crate::index::hnsw::native::CachedSimdDistance::prenormalizes
-    pub(crate) const fn stores_unit_norm(&self) -> bool {
-        crate::index::hnsw::native::CachedSimdDistance::prenormalizes(self.metric)
-    }
-
     /// The score the index gives `vector` once it stores it, for a vector
     /// read from the collection's storage: the vector in the graph's stored
     /// form ([`DistanceMetric::with_stored_form`](crate::DistanceMetric)),

@@ -194,6 +194,22 @@ impl Collection {
     }
 }
 
+/// Installs the persisted quantizers of the collection at `path` into
+/// `index`: that of its backend, or none.
+///
+/// # Errors
+///
+/// As [`preinstall_persisted_rabitq`] and [`preinstall_persisted_sq8`].
+#[cfg(feature = "persistence")]
+pub(super) fn preinstall_persisted(
+    path: &std::path::Path,
+    dimension: usize,
+    index: &crate::index::HnswIndex,
+) -> Result<()> {
+    preinstall_persisted_rabitq(path, dimension, index)?;
+    preinstall_persisted_sq8(path, dimension, index)
+}
+
 /// Installs a persisted `rabitq.idx` into `index` when its backend is
 /// `RaBitQ` and no quantizer is active yet.
 ///
@@ -209,7 +225,7 @@ impl Collection {
 /// Returns an error when reading `rabitq.idx` or re-encoding fails;
 /// dimension mismatches degrade to f32 with a warning instead.
 #[cfg(feature = "persistence")]
-pub(super) fn preinstall_persisted_rabitq(
+fn preinstall_persisted_rabitq(
     path: &std::path::Path,
     dimension: usize,
     index: &crate::index::HnswIndex,
@@ -247,7 +263,7 @@ pub(super) fn preinstall_persisted_rabitq(
 /// Returns an error when reading `sq8.idx` or re-encoding fails; dimension
 /// mismatches degrade to f32 with a warning instead.
 #[cfg(feature = "persistence")]
-pub(super) fn preinstall_persisted_sq8(
+fn preinstall_persisted_sq8(
     path: &std::path::Path,
     dimension: usize,
     index: &crate::index::HnswIndex,

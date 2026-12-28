@@ -77,6 +77,8 @@ impl Collection {
         let vector_refs = raw_vector_refs(vectors, ids, dimension);
         let payload_entries = raw_payload_entries(ids, payloads);
         // The raw buffer carries no sparse vectors.
+        // Named until the index holds them, or a queue every search reads.
+        let storing = self.storage.storing.begin(ids.iter().copied());
         self.store_vectors_and_payloads(
             &vector_refs,
             &payload_entries,
@@ -84,7 +86,7 @@ impl Collection {
             &NodeRows::of(&[]),
         )?;
 
-        let inserted = self.bulk_index_or_defer(&vector_refs);
+        let inserted = self.bulk_index_or_defer(&vector_refs, storing);
         self.invalidate_caches_and_bump_generation();
         Ok((Report::Upserted(inserted), inserted))
     }

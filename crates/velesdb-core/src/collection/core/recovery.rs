@@ -10,8 +10,9 @@
 //!    insert gap).
 //! 2. **Orphans**: ids in HNSW but not in storage (delete reached the vector
 //!    WAL but not the next index save).
-//! 3. **Stale**: WAL-touched ids present on both sides whose indexed vector
-//!    no longer matches storage (upsert after the last index save).
+//! 3. **Stale**: ids present on both sides whose indexed vector is not the
+//!    stored one, looked for among those the vector log names, or among all
+//!    (`storage::index_recheck`).
 //! 4. **Unlinked**: ids mapped in HNSW whose node the graph never linked (a
 //!    save that raced a bulk upsert's async build).
 //!
@@ -30,18 +31,18 @@ use crate::lock_audit::RwLock;
 use crate::storage::{MmapStorage, VectorStorage};
 use std::sync::Arc;
 
+/// What a pass indexed again, and what the graph refused of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Reindexed {
+    pub(crate) done: usize,
+    pub(crate) refused: usize,
+}
+
 /// Detects vectors in storage that are missing from the HNSW index and
 /// re-indexes them.
 ///
-/// Returns the number of recovered (re-indexed) vectors.
-///
-/// # Early exit
-///
-/// Returns `0` immediately if storage is empty or its count matches HNSW.
-/// This heuristic may miss gaps in the theoretical case where a gap and an
-/// HNSW orphan cancel out (e.g., one inserted + one deleted during the same
-/// crash). This scenario requires two complementary failure modes and is
-/// extremely unlikely in practice.
+/// Looks every stored id up in the mappings, whatever the two counts: a row
+/// added and another deleted since the last save leave them equal.
 ///
 /// # Errors
 ///
@@ -50,23 +51,11 @@ pub(crate) fn recover_hnsw_gap(
     vector_storage: &Arc<RwLock<MmapStorage>>,
     index: &Arc<HnswIndex>,
     dimension: usize,
-) -> crate::error::Result<usize> {
+) -> crate::error::Result<Reindexed> {
     let storage = vector_storage.read();
-    let storage_count = storage.len();
-    let hnsw_count = index.len();
-
-    if storage_count == 0 || storage_count == hnsw_count {
-        tracing::debug!(
-            storage_count,
-            hnsw_count,
-            "gap recovery skipped — counts match, no scan needed"
-        );
-        return Ok(0);
-    }
-
     let gap_ids = find_gap_ids(&storage, index);
     if gap_ids.is_empty() {
-        return Ok(0);
+        return Ok(Reindexed::default());
     }
 
     let vectors = retrieve_valid_vectors(&storage, &gap_ids, dimension)?;
@@ -75,7 +64,7 @@ pub(crate) fn recover_hnsw_gap(
 
     let recovered = reindex_vectors(index, &vectors);
     tracing::warn!(
-        recovered,
+        recovered = recovered.done,
         gap_total,
         "Crash recovery: re-indexed gap vectors into HNSW"
     );
@@ -122,12 +111,14 @@ fn retrieve_valid_vectors(
 }
 
 /// Batch-inserts recovered vectors into the HNSW index.
-fn reindex_vectors(index: &HnswIndex, vectors: &[(u64, Vec<f32>)]) -> usize {
+fn reindex_vectors(index: &HnswIndex, vectors: &[(u64, Vec<f32>)]) -> Reindexed {
     if vectors.is_empty() {
-        return 0;
+        return Reindexed::default();
     }
     let refs: Vec<(u64, &[f32])> = vectors.iter().map(|(id, v)| (*id, v.as_slice())).collect();
-    index.insert_batch_parallel(refs)
+    let done = index.insert_batch_parallel(refs);
+    let refused = vectors.len().saturating_sub(done);
+    Reindexed { done, refused }
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +175,15 @@ pub(super) fn reconcile_point_count(
     RowUniverse::of(config).count(&vectors, &payloads)
 }
 
+/// What the reconciliation did to the index.
+#[derive(Default)]
+pub(super) struct Reconciled {
+    /// Whether a pass changed it.
+    pub(super) changed: bool,
+    /// The rows the graph refused: the index does not hold what is stored.
+    pub(super) refused: usize,
+}
+
 /// Runs the 4-pass crash reconciliation between vector storage and HNSW:
 ///
 /// 1. **Gap** ([`recover_hnsw_gap`]): vectors in storage but not in HNSW
@@ -191,40 +191,44 @@ pub(super) fn reconcile_point_count(
 /// 2. **Orphans** ([`remove_orphan_ids`]): ids in HNSW but not in storage
 ///    (crash after a delete reached the vector WAL but before the next
 ///    index save).
-/// 3. **Stale** ([`reindex_stale_wal_ids`]): WAL-touched ids present on both
-///    sides whose indexed vector no longer matches storage (upsert after the
-///    last index save).
+/// 3. **Stale** ([`reindex_stale_ids`]): of the `unverified` ids, those whose
+///    indexed vector is not the stored one. They are the ids the vector log
+///    named (an upsert after the last index save), or every one when a save
+///    or a compaction asked for it (`storage::index_recheck`).
 /// 4. **Unlinked** ([`relink_unlinked_ids`]): ids mapped in HNSW whose node
 ///    the graph never linked (a save that raced a bulk upsert's async build).
 ///
-/// Returns `Ok(true)` when any pass mutated the index — the caller must then
-/// re-save it, because the vector WAL (the only other witness of the delta)
-/// was truncated during replay.
+/// The caller saves an index a pass changed: the vector log, emptied by its
+/// replay, no longer names what changed.
 #[cfg(feature = "persistence")]
 pub(super) fn run_crash_recovery(
     config: &CollectionConfig,
     vector_storage: &Arc<RwLock<MmapStorage>>,
     index: &Arc<HnswIndex>,
-    wal_touched_ids: &[u64],
-) -> Result<bool> {
+    unverified: &[u64],
+) -> Result<Reconciled> {
     if config.metadata_only || config.dimension == 0 {
-        return Ok(false);
+        return Ok(Reconciled::default());
     }
     let recovered = recover_hnsw_gap(vector_storage, index, config.dimension)?;
     let orphans = remove_orphan_ids(vector_storage, index);
-    let stale = reindex_stale_wal_ids(vector_storage, index, wal_touched_ids, config.dimension)?;
+    let stale = reindex_stale_ids(vector_storage, index, unverified, config.dimension)?;
     let relinked = relink_unlinked_ids(vector_storage, index, config.dimension)?;
-    if recovered + orphans + stale + relinked > 0 {
+    let reconciled = Reconciled {
+        changed: recovered.done + orphans + stale.done + relinked.done > 0,
+        refused: recovered.refused + stale.refused + relinked.refused,
+    };
+    if reconciled.changed {
         tracing::info!(
             collection = %config.name,
-            recovered,
+            recovered = recovered.done,
             orphans,
-            stale,
-            relinked,
+            stale = stale.done,
+            relinked = relinked.done,
             "Collection index reconciliation completed on open"
         );
     }
-    Ok(recovered + orphans + stale + relinked > 0)
+    Ok(reconciled)
 }
 
 /// No-op stub when persistence is disabled.
@@ -233,9 +237,9 @@ pub(super) fn run_crash_recovery(
     _config: &CollectionConfig,
     _vector_storage: &Arc<RwLock<MmapStorage>>,
     _index: &Arc<HnswIndex>,
-    _wal_touched_ids: &[u64],
-) -> Result<bool> {
-    Ok(false)
+    _unverified: &[u64],
+) -> Result<Reconciled> {
+    Ok(Reconciled::default())
 }
 
 /// Pass 2: removes ids present in the HNSW mappings but absent from storage.
@@ -249,15 +253,14 @@ fn remove_orphan_ids(vector_storage: &Arc<RwLock<MmapStorage>>, index: &Arc<Hnsw
     if index.is_empty() {
         return 0;
     }
-    let storage_ids: std::collections::HashSet<u64> =
-        vector_storage.read().ids().into_iter().collect();
+    let stored = vector_storage.read().held_ids();
     // Collect before removing: mutating the sharded mappings while iterating
     // them would deadlock on the shard lock.
     let orphan_ids: Vec<u64> = index
         .mappings
         .iter()
         .map(|(id, _)| id)
-        .filter(|id| !storage_ids.contains(id))
+        .filter(|&id| !stored.contains(id))
         .collect();
     for &id in &orphan_ids {
         index.remove(id);
@@ -271,65 +274,43 @@ fn remove_orphan_ids(vector_storage: &Arc<RwLock<MmapStorage>>, index: &Arc<Hnsw
     orphan_ids.len()
 }
 
-/// Pass 3: re-upserts WAL-touched ids whose indexed vector is stale.
-///
-/// The WAL replay applied these writes to storage and then truncated the
-/// WAL, so storage is the source of truth. For every touched id present in
-/// both storage and the index, the graph-stored vector (`ContiguousVectors`)
-/// is compared to the storage bytes; on mismatch the storage value is
-/// re-upserted into the index (tombstoning the stale graph node).
-///
-/// The byte comparison is exact up to the cosine normalization invariant:
-/// for cosine the graph stores unit-norm vectors (pre-normalized engine),
-/// so the storage copy is normalized with the same SIMD kernel before
-/// comparing — same input bytes through the same function yield the same
-/// output bytes, so a vector that survived the crash still compares
-/// bit-identical. Other metrics store vectors verbatim and compare raw. An
-/// id whose graph slot is missing is treated as stale.
+/// How many vectors pass 3 holds in memory at a time.
 #[cfg(feature = "persistence")]
-fn reindex_stale_wal_ids(
+const VERIFIED_AT_ONCE: usize = 1_024;
+
+/// Pass 3: re-upserts the `unverified` ids whose indexed vector is stale.
+///
+/// Storage, once the log is replayed, is the source of truth. For every such
+/// id present in both storage and the index, the graph-stored vector
+/// (`ContiguousVectors`) is compared to the storage bytes; on mismatch the
+/// storage value is re-upserted into the index (tombstoning the stale graph
+/// node).
+///
+/// The comparison is exact: both sides hold the bytes the write gave, the
+/// graph's in its own form (`HnswIndex::maps_vector`), which the same input
+/// always gives. An id whose graph slot is missing is treated as stale.
+#[cfg(feature = "persistence")]
+fn reindex_stale_ids(
     vector_storage: &Arc<RwLock<MmapStorage>>,
     index: &Arc<HnswIndex>,
-    wal_touched_ids: &[u64],
+    unverified: &[u64],
     dimension: usize,
-) -> Result<usize> {
-    let storage = vector_storage.read();
-    let inner = index.inner.read();
-    let mut stale: Vec<(u64, Vec<f32>)> = Vec::new();
-    for &id in wal_touched_ids {
-        let Some(idx) = index.mappings.get_idx(id) else {
-            continue; // Not indexed (deleted id — already handled by pass 2).
-        };
-        match storage.retrieve(id) {
-            Ok(Some(mut v)) if v.len() == dimension => {
-                if index.metric() == crate::DistanceMetric::Cosine {
-                    crate::simd_native::normalize_inplace_native(&mut v);
-                }
-                let matches = inner.with_contiguous_vectors(|vectors| {
-                    vectors
-                        .get(idx)
-                        .is_some_and(|indexed| indexed == v.as_slice())
-                });
-                if !matches {
-                    stale.push((id, v));
-                }
-            }
-            Ok(_) => {} // Absent or corrupt-dimension: pass 1/2 territory.
-            Err(e) => {
-                return Err(Error::Storage(format!(
-                    "failed to retrieve WAL-touched vector {id}: {e}"
-                )))
-            }
-        }
+) -> Result<Reindexed> {
+    let mapped = unverified.iter().copied();
+    let mapped: Vec<u64> = mapped.filter(|&id| index.mappings.contains(id)).collect();
+    let mut stale = Vec::new();
+    for ids in mapped.chunks(VERIFIED_AT_ONCE) {
+        let stored = retrieve_valid_vectors(&vector_storage.read(), ids, dimension)?;
+        let differs = |(id, vector): &(u64, Vec<f32>)| !index.maps_vector(*id, vector);
+        stale.extend(stored.into_iter().filter(differs));
     }
-    drop(inner);
-    drop(storage);
 
     let reindexed = reindex_vectors(index, &stale);
-    if reindexed > 0 {
+    if !stale.is_empty() {
         tracing::warn!(
-            reindexed,
-            "Crash recovery: re-upserted stale WAL-touched vectors into HNSW"
+            reindexed = reindexed.done,
+            stale = stale.len(),
+            "Crash recovery: re-upserted stale vectors into HNSW"
         );
     }
     Ok(reindexed)
@@ -353,7 +334,7 @@ fn relink_unlinked_ids(
     vector_storage: &Arc<RwLock<MmapStorage>>,
     index: &Arc<HnswIndex>,
     dimension: usize,
-) -> Result<usize> {
+) -> Result<Reindexed> {
     let mapped: Vec<(u64, usize)> = index.mappings.iter().collect();
     let unlinked: std::collections::HashSet<usize> = index
         .inner
@@ -362,7 +343,7 @@ fn relink_unlinked_ids(
         .into_iter()
         .collect();
     if unlinked.is_empty() {
-        return Ok(0);
+        return Ok(Reindexed::default());
     }
     let ids: Vec<u64> = mapped
         .into_iter()
@@ -372,7 +353,7 @@ fn relink_unlinked_ids(
     let vectors = retrieve_valid_vectors(&vector_storage.read(), &ids, dimension)?;
     let relinked = reindex_vectors(index, &vectors);
     tracing::warn!(
-        relinked,
+        relinked = relinked.done,
         unlinked = ids.len(),
         "Crash recovery: re-indexed mapped vectors the graph never linked"
     );

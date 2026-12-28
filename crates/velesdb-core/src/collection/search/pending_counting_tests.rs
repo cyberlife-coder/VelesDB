@@ -1,6 +1,7 @@
 //! Which rows of a merged answer a read may count toward its page.
 
 use super::{Counting, IndexAnswer, Merged, PendingSnapshot};
+use crate::collection::search::rewritten::WritesSeen;
 use crate::distance::DistanceMetric;
 use crate::scored_result::ScoredResult;
 
@@ -8,13 +9,13 @@ use crate::scored_result::ScoredResult;
 /// gave all it holds or not; then whether a read may count the row 2, the
 /// waiting row 7 before it, and the same after it.
 fn counted(asked: usize, gave_all: bool) -> [bool; 3] {
-    let pending = PendingSnapshot::new(vec![7]);
+    let pending = PendingSnapshot::new(vec![7], WritesSeen::default());
     let rows = vec![ScoredResult::new(1, 1.0), ScoredResult::new(2, 5.0)];
     let answer = IndexAnswer { rows, asked };
     let counting = Counting::of(&answer, &pending, DistanceMetric::Euclidean, || gave_all);
     let merged = Merged {
-        rows: Vec::new(),
         counting,
+        ..Merged::indexed(Vec::new())
     };
     [(2, 5.0), (7, 3.0), (7, 6.0)]
         .map(|(id, score)| merged.counts(&ScoredResult::new(id, score), false))

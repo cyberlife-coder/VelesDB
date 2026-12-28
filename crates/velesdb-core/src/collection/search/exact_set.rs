@@ -3,6 +3,7 @@
 //! its page. The planner's own exact-scan rule says what is small
 //! ([`decide_filter_strategy`]); a secondary index says which rows they are.
 
+use super::pending::PendingSnapshot;
 use super::vector_filter::SearchBitmap;
 use crate::collection::types::Collection;
 use crate::error::Result;
@@ -48,30 +49,37 @@ impl Collection {
     }
 
     /// `rows`, each with the score the graph gives it; one written and not
-    /// indexed yet keeps its stored vector's, as a merge gives it
-    /// (`pending.rs`, whose snapshot comes before the index is read).
+    /// indexed yet, or written since `snapshot`, keeps its stored vector's, as
+    /// a merge gives it. `snapshot` was taken before `rows` were read.
     pub(super) fn scored_by_graph(
         &self,
         query: &[f32],
         rows: Vec<ScoredResult>,
+        snapshot: &PendingSnapshot,
     ) -> Vec<ScoredResult> {
-        let pending = self.snapshot_pending();
-        let (mut rows, unindexed): (Vec<_>, Vec<_>) =
-            rows.into_iter().partition(|row| !pending.holds(row.id));
         let index = &self.storage.index;
-        index.score_admitted_rows(query, &mut rows, IndexRowScores::Graph);
-        rows.extend(unindexed);
-        rows
+        let mut by_graph = rows.clone();
+        index.score_admitted_rows(query, &mut by_graph, IndexRowScores::Graph);
+        let unsettled = self.unsettled_since(snapshot);
+        rows.into_iter()
+            .zip(by_graph)
+            .map(|(stored, graph)| if unsettled(stored.id) { stored } else { graph })
+            .collect()
     }
 
     /// [`Self::scored_by_graph`] on hydrated rows, their order kept.
-    pub(super) fn score_rows_by_graph(&self, query: &[f32], rows: &mut [SearchResult]) {
+    pub(super) fn score_rows_by_graph(
+        &self,
+        query: &[f32],
+        rows: &mut [SearchResult],
+        snapshot: &PendingSnapshot,
+    ) {
         let hits = rows
             .iter()
             .map(|row| ScoredResult::new(row.point.id, row.score))
             .collect();
         let by_graph: FxHashMap<u64, f32> = self
-            .scored_by_graph(query, hits)
+            .scored_by_graph(query, hits, snapshot)
             .into_iter()
             .map(Into::into)
             .collect();

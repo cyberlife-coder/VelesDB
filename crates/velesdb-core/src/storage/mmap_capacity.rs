@@ -106,6 +106,7 @@ impl MmapStorage {
             wal: self.wal(),
             initial_size: Self::INITIAL_SIZE,
             watermarks: self.watermarks(),
+            recheck: self.recheck(),
         }
     }
 

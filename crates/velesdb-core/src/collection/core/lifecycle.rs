@@ -195,6 +195,7 @@ impl Collection {
             text_index,
             text_wal: Arc::new(RwLock::new(text_wal)),
             node_locks: Arc::new(super::size::NodeLocks::new()),
+            storing: Arc::default(),
             pq_cache: Arc::new(RwLock::new(HashMap::new())),
             pq_quantizer: Arc::new(RwLock::new(None)),
             pq_training_buffer: Arc::new(RwLock::new(VecDeque::new())),
@@ -498,52 +499,70 @@ impl Collection {
     /// sized collection.
     ///
     /// When the reconciliation mutated the index, it is re-saved before the
-    /// open completes: the vector WAL was truncated during replay, so without
-    /// a fresh save the reconciled delta would be undetectable after the next
-    /// crash. Returns the index to assemble (a fresh one when the loaded
-    /// index could not be verified — see [`Self::rebuild_if_unverifiable`]).
+    /// open completes, and only then is the comparison of every row withdrawn
+    /// (`storage::index_recheck`), which the replay asked for when it emptied
+    /// the vector log, and this asks for before the save.
+    ///
+    /// Returns the index to assemble (a fresh one when the loaded index could
+    /// not be verified — see [`Self::rebuild_if_unverifiable`]).
     fn recover_index_state(
         path: &std::path::Path,
         config: &CollectionConfig,
         vector_storage: &Arc<RwLock<MmapStorage>>,
         index: Arc<HnswIndex>,
     ) -> Result<Arc<HnswIndex>> {
-        let wal_ids = vector_storage.write().take_wal_replayed_ids();
-        let (index, rebuilt) = Self::rebuild_if_unverifiable(config, index, &wal_ids)?;
+        let unverified = vector_storage.write().take_unverified_ids();
+        let (index, rebuilt) = Self::rebuild_if_unverifiable(config, index, &unverified)?;
         #[cfg(feature = "persistence")]
-        super::quantizer_restore::preinstall_persisted_rabitq(path, config.dimension, &index)?;
-        #[cfg(feature = "persistence")]
-        super::quantizer_restore::preinstall_persisted_sq8(path, config.dimension, &index)?;
-        let changed =
-            super::recovery::run_crash_recovery(config, vector_storage, &index, &wal_ids)?;
-        if rebuilt || changed {
-            index.save(path)?;
+        super::quantizer_restore::preinstall_persisted(path, config.dimension, &index)?;
+        let reconciled =
+            super::recovery::run_crash_recovery(config, vector_storage, &index, &unverified)?;
+        let changed = rebuilt || reconciled.changed;
+        let recheck = Arc::clone(vector_storage.read().recheck());
+        Self::save_recovered(path, &index, changed, &recheck)?;
+        // A row the graph refused has the next open compare every row again.
+        if reconciled.refused == 0 {
+            vector_storage.read().index_verified();
         }
         Ok(index)
+    }
+
+    /// Saves the index an open changed; one it left as it was is on disk.
+    fn save_recovered(
+        path: &std::path::Path,
+        index: &HnswIndex,
+        changed: bool,
+        recheck: &crate::storage::index_recheck::IndexRecheck,
+    ) -> Result<()> {
+        if changed {
+            let _save = recheck.begin_save()?;
+            index.save(path)?;
+        }
+        Ok(())
     }
 
     /// Replaces a loaded index that cannot be verified against storage.
     ///
     /// Pass 3 of the open-time reconciliation compares the indexed vectors
-    /// against storage for every WAL-touched id. A fast-insert index
+    /// against storage for every unverified id. A fast-insert index
     /// (`enable_vector_storage == false`) keeps its historical contract of
     /// not supporting exact-vector features, so it is not verified in place:
-    /// when WAL-touched ids overlap its mappings, some entries may be stale.
+    /// when such ids overlap its mappings, some entries may be stale.
     /// Fall back to a fresh empty index — gap recovery then rebuilds it
     /// entirely from storage (simple and safe).
     fn rebuild_if_unverifiable(
         config: &CollectionConfig,
         index: Arc<HnswIndex>,
-        wal_ids: &[u64],
+        unverified: &[u64],
     ) -> Result<(Arc<HnswIndex>, bool)> {
-        let overlap = wal_ids.iter().any(|id| index.mappings.contains(*id));
+        let overlap = unverified.iter().any(|id| index.mappings.contains(*id));
         if index.has_vector_storage() || !overlap {
             return Ok((index, false));
         }
         tracing::warn!(
             "loaded HNSW index cannot verify its vectors (exact-distance features off) \
-             and {} WAL-touched ids overlap it; rebuilding it from storage",
-            wal_ids.len()
+             and {} unverified ids overlap it; rebuilding it from storage",
+            unverified.len()
         );
         // Inherit the home from the index being replaced: this path has no
         // directory of its own, and a rebuild must not silently demote a

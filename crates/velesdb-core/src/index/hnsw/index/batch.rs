@@ -4,6 +4,7 @@ use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::native::PARALLEL_BATCH_MIN;
 use crate::index::hnsw::native_inner::{NativeHnswInner, Placed};
 use crate::index::hnsw::params::SearchQuality;
+use crate::perf_optimizations::ContiguousVectors;
 use crate::pools;
 use crate::scored_result::ScoredResult;
 use crate::validation::validate_dimension_match;
@@ -183,30 +184,33 @@ impl HnswIndex {
         }
     }
 
+    /// Whether `id` maps to a node, linked or not, that holds `vector`.
+    pub(crate) fn maps_vector(&self, id: u64, vector: &[f32]) -> bool {
+        // Under the graph's guard, so no renumber moves the slot in between.
+        let inner = self.inner.read();
+        inner.with_contiguous_vectors(|arena| self.slot_holding(arena, id, vector).is_some())
+    }
+
+    /// The slot `id` maps to when it holds `vector`, in the form the graph
+    /// keeps it: `vector` is as the collection's storage holds it.
+    fn slot_holding(&self, arena: &ContiguousVectors, id: u64, vector: &[f32]) -> Option<usize> {
+        let slot = self.mappings.get_idx(id)?;
+        let held = arena.get(slot)?;
+        let same = self
+            .metric
+            .with_stored_form(vector, |stored| held == stored);
+        same.then_some(slot)
+    }
+
     /// For each pair, whether its id maps to a linked node holding exactly
     /// its vector. Read under one graph guard, so no renumber moves a slot
     /// between the lookups.
     fn slots_holding(&self, pairs: &[(u64, Vec<f32>)]) -> Vec<bool> {
         let inner = self.inner.read();
-        // A stored vector is compared in the form the graph keeps it
-        // ([`Self::stores_unit_norm`]), as crash recovery's stale-vector pass
-        // compares it.
-        let normalize = self.stores_unit_norm();
         let same_vector: Vec<Option<usize>> = inner.with_contiguous_vectors(|arena| {
             pairs
                 .iter()
-                .map(|(id, vector)| {
-                    let slot = self.mappings.get_idx(*id)?;
-                    let held = arena.get(slot)?;
-                    let same = if normalize {
-                        let mut normalized = vector.clone();
-                        crate::simd_native::normalize_inplace_native(&mut normalized);
-                        held == normalized.as_slice()
-                    } else {
-                        held == vector.as_slice()
-                    };
-                    same.then_some(slot)
-                })
+                .map(|(id, vector)| self.slot_holding(arena, *id, vector))
                 .collect()
         });
         if same_vector.len() != pairs.len() {

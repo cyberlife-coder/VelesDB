@@ -93,7 +93,7 @@ pub(crate) fn row_signature(
 ///   (its annotated properties included);
 /// - the `executeQuery` row carries the walk's target as its id and, as its
 ///   score, the row's score or else `1 / (hops + 1)` (core's
-///   `match_results_to_search_results`);
+///   `hydrate_match_rows`);
 /// - the ORDER BY tie-break baseline is core's `(target id, hops, edge ids)`
 ///   (`sort_match_baseline`).
 pub(crate) fn build_match_row(

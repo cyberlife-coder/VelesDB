@@ -44,6 +44,8 @@
 //! live rows the read accepts.
 
 use super::pending::Merged;
+use super::resolve::BestFirst;
+use super::rewritten::{Current, RESTARTS};
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
@@ -88,6 +90,15 @@ pub(super) enum Reach<'q> {
 }
 
 impl Reach<'_> {
+    /// Whether the index search returns `id`: a restricted one passes an id
+    /// no bitmap can hold.
+    fn admits(self, id: u64) -> bool {
+        match self {
+            Self::Stored => true,
+            Self::Within(members) => u32::try_from(id).map_or(true, |id| members.contains(id)),
+        }
+    }
+
     /// Whether the search is meant to reach `id`. A restricted index search
     /// passes an id no bitmap can hold (over `u32::MAX`) unread: it is no
     /// member, and counting it as one would settle a read early.
@@ -306,7 +317,7 @@ impl Judged {
     }
 }
 
-/// Judges `candidates`, best first, under the caller's storage guards: a
+/// Judges the `rows` of `candidates` under the caller's storage guards: a
 /// candidate without a vector or with an expired payload is dead and
 /// skipped; a live one is kept when `accept` takes it — until `k` that count
 /// are kept.
@@ -316,6 +327,7 @@ impl Judged {
 // Keep the batch's candidate loop out of its specialized index-search callers.
 #[inline(never)]
 fn judge(
+    rows: BestFirst,
     candidates: &Merged,
     want: &Nearest<'_>,
     accept: &impl Fn(u64, Option<&serde_json::Value>) -> bool,
@@ -330,11 +342,11 @@ fn judge(
         stored: 0,
     };
     let higher_is_better = want.metric.higher_is_better();
-    for candidate in &candidates.rows {
+    for candidate in rows {
         if judged.counted >= want.k {
             break;
         }
-        let counts = usize::from(candidates.counts(candidate, higher_is_better));
+        let counts = usize::from(candidates.counts(&candidate, higher_is_better));
         judged.seen += counts;
         if !vector_storage.contains(candidate.id) {
             continue;
@@ -460,17 +472,26 @@ impl Collection {
         finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
     ) -> Result<T> {
         let mut last: Option<ShortAnswer> = None;
+        let mut restarts = 0..RESTARTS;
         while let Some(asked) = want.ask_after(last.as_ref()) {
             let mut candidates = nearest(asked)?;
             index_answered();
-            super::resolve::sort_scored_by_metric(
-                &mut candidates.rows,
-                want.metric.higher_is_better(),
-            );
             let vector_storage = self.storage.vector_storage.read();
             let payload_storage = self.storage.payload_storage.read();
+            let admits = |id| want.reach.admits(id);
+            let current = self.bring_current(&mut candidates, want.query, admits, &vector_storage);
+            if current == Current::MayLack {
+                // The same ask again, of an index that holds what changed.
+                match restarts.next() {
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+            let rows = std::mem::take(&mut candidates.rows);
+            let best_first = BestFirst::new(rows, asked, want.metric.higher_is_better());
             let now = crate::collection::expiry::now_unix_secs();
             let judged = judge(
+                best_first,
                 &candidates,
                 want,
                 &accept,
@@ -570,3 +591,7 @@ mod page_tests;
 #[cfg(test)]
 #[path = "live_pending_tests.rs"]
 mod pending_tests;
+
+#[cfg(test)]
+#[path = "live_rewrite_tests.rs"]
+mod rewrite_tests;

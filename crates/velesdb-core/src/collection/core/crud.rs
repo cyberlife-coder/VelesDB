@@ -300,6 +300,8 @@ impl Collection {
         let writes = payload_writes(points);
         let nodes = NodeRows::of(beside);
         let sparse = self.changes_sparse(rows(), absent);
+        // Named until the index holds them, or a queue every search reads.
+        let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
         let (old_payloads, written) = self.write_rows_whole(&ids, sparse, |stores| {
             let (old_payloads, written) = self.batch_store_all(stores, points, &nodes)?;
@@ -321,7 +323,7 @@ impl Collection {
         // Phase 3: Batch HNSW insert.
         let vector_refs: Vec<(u64, &[f32])> =
             points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
-        self.bulk_index_or_defer(&vector_refs);
+        self.bulk_index_or_defer(&vector_refs, storing);
         Ok(())
     }
 

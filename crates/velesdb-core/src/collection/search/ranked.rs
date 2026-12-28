@@ -383,7 +383,7 @@ where
 {
     /// Whether `id` passes, read under the caller's storage guards. Whether
     /// it is a row is an index lookup, made before its payload is read.
-    fn admits(
+    pub(super) fn admits(
         &self,
         id: u64,
         vector_storage: &MmapStorage,
@@ -401,8 +401,8 @@ where
 #[cfg(test)]
 pub(crate) use super::ranked_hooks::on_guard_release;
 
-/// The walk released the storage guards: a test's hook runs here.
-fn guards_released() {
+/// A read released the storage guards: a test's hook runs here.
+pub(super) fn guards_released() {
     #[cfg(test)]
     super::ranked_hooks::guards_released();
 }
@@ -712,8 +712,9 @@ impl Collection {
     /// first hold included — and starts over when it cannot tell.
     ///
     /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read, for
-    /// the revision, released; then secondary_indexes(6), alone, released
-    /// before the walk takes any storage guard.
+    /// the revision, released; then those of
+    /// [`Collection::build_prefilter_bitmap`], released before the walk takes
+    /// any storage guard.
     pub(crate) fn ranked_within_prefilter(
         &self,
         scored: Vec<(u64, f32)>,

@@ -6,6 +6,8 @@
 //! - Delta/deferred buffer draining into HNSW
 //! - Secondary index and sparse index persistence
 
+use std::sync::Arc;
+
 use super::run_to_end::RunToEnd;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
@@ -270,10 +272,37 @@ impl Collection {
     }
 
     /// Saves the HNSW index in the collection's directory, which is not made
-    /// again if it is gone, and resets the insert counter: the one way a
-    /// collection that is open saves it.
+    /// again if it is gone, and resets the insert counter.
+    ///
+    /// LOCK ORDER: `vector_storage`(2, read), released; then the index
+    /// saves(0c), held as in [`Self::save_changed_hnsw`].
     pub(super) fn save_hnsw(&self) -> Result<()> {
+        self.save_changed_hnsw(|| Ok(()))
+    }
+
+    /// Runs `change`, which may change the index's files, then saves the
+    /// index: the one way a collection that is open does either.
+    ///
+    /// A save beside a write may hold a vector that is not the stored one,
+    /// of a row the vector log stops naming; and until the last file is
+    /// written, they do not go together. So the next open is asked to compare
+    /// every row (`storage::index_recheck`) before, and no longer once a save
+    /// is done that no write ran beside.
+    ///
+    /// LOCK ORDER: `vector_storage`(2, read), released; then the index
+    /// saves(0c) → as [`Self::all_indexed`], released → the HNSW index
+    /// (internal). Never its maintenance lock, which a vacuum holds
+    /// throughout: a `change` that needs it has it already.
+    pub(super) fn save_changed_hnsw(&self, change: impl FnOnce() -> Result<()>) -> Result<()> {
+        let recheck = Arc::clone(self.storage.vector_storage.read().recheck());
+        let save = recheck.begin_save()?;
+        change()?;
+        let idle = self.all_indexed();
         self.storage.index.save_in(&self.storage.path)?;
+        if idle.is_some_and(|idle| self.storage.storing.idle_since(idle)) {
+            save.holds_what_is_stored();
+        }
+        drop(save);
         self.generations
             .inserts_since_last_hnsw_save
             .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -591,10 +620,10 @@ impl Collection {
             .write()
             .compact()
             .map_err(|e| Error::Storage(format!("storage compaction failed: {e}")))?;
-        // Compaction truncates the vector WAL, so the WAL no longer covers
-        // the delta since the last HNSW save. Re-save the index to restore
-        // the invariant "WAL ⊇ writes since last index save" that open-time
-        // reconciliation relies on.
+        // Compaction empties the vector log, which no longer names the rows
+        // written since the last save of the index. It asked the next open to
+        // compare every row (`storage::index_recheck`), which this save
+        // withdraws unless a write runs beside it.
         //
         // Drained first, as `flush` does: the async builder may still hold
         // vectors whose mappings are already registered, and a save now would

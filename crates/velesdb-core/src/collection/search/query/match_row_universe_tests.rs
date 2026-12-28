@@ -129,19 +129,22 @@ fn an_edge_never_leads_to_a_payload_only_id() {
 /// would not.
 #[test]
 fn a_seed_that_is_no_row_starts_no_row() {
-    use super::match_exec::{MatchSources, RowOrder, StartNodes};
+    use super::match_exec::{MatchCall, MatchSources, RowOrder, StartNodes};
     let dir = tempfile::tempdir().expect("test: tempdir");
     let col = people_and_a_ghost(&dir);
     col.delete(&[2]).expect("test: delete a seed");
 
     let rows = col
-        .execute_match_from(
-            &clause("MATCH (n) RETURN n.name"),
-            &HashMap::new(),
-            None,
-            &MatchSources::default(),
+        .walk_then(
+            &MatchCall {
+                clause: &clause("MATCH (n) RETURN n.name"),
+                params: &HashMap::new(),
+                ctx: None,
+                sources: &MatchSources::default(),
+            },
             StartNodes::Seeded(&[2, GHOST, 3]),
             RowOrder::Clause,
+            |rows, _| Ok(rows),
         )
         .expect("test: seeded match");
 

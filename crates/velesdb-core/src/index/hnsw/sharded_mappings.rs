@@ -15,8 +15,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dashmap::DashMap;
+use parking_lot::Mutex;
 
 use super::native_inner::Placed;
+use crate::storage::ChangeLog;
 
 /// Lock-free sharded ID mappings for HNSW index.
 ///
@@ -49,6 +51,12 @@ pub struct ShardedMappings {
     /// last overflow id keeps the flag set until the index is reloaded, which
     /// costs the sweep again but never correctness.
     has_overflow_ids: std::sync::atomic::AtomicBool,
+    /// The ids moved from one slot to another: what a search needs to know of
+    /// the rows whose old node its walk passed. An id is moved under this
+    /// lock, so a search that reads the revision sees the move done or named
+    /// after it. Taken under the shard lock of the id; nothing is taken under
+    /// it but the reverse map's.
+    moved: Mutex<ChangeLog>,
 }
 
 impl Default for ShardedMappings {
@@ -66,6 +74,7 @@ impl ShardedMappings {
             idx_to_id: DashMap::new(),
             next_idx: AtomicUsize::new(0),
             has_overflow_ids: std::sync::atomic::AtomicBool::new(false),
+            moved: Mutex::default(),
         }
     }
 
@@ -79,6 +88,7 @@ impl ShardedMappings {
             idx_to_id: DashMap::with_capacity(capacity),
             next_idx: AtomicUsize::new(0),
             has_overflow_ids: std::sync::atomic::AtomicBool::new(false),
+            moved: Mutex::default(),
         }
     }
 
@@ -145,12 +155,18 @@ impl ShardedMappings {
             .fetch_max(slot.saturating_add(1), Ordering::Relaxed);
         match self.id_to_idx.entry(id) {
             Entry::Occupied(mut entry) => {
-                let old = entry.insert(slot);
-                if old != slot {
-                    self.remove_reverse(old, id);
+                let old = *entry.get();
+                if old == slot {
+                    self.idx_to_id.insert(slot, id);
+                    return None;
                 }
+                let mut moved = self.moved.lock();
+                moved.record([id]);
+                entry.insert(slot);
+                self.remove_reverse(old, id);
                 self.idx_to_id.insert(slot, id);
-                (old != slot).then_some(old)
+                drop(moved);
+                Some(old)
             }
             Entry::Vacant(entry) => {
                 // `insert` hands the shard lock to the reference it returns.
@@ -162,6 +178,18 @@ impl ShardedMappings {
                 None
             }
         }
+    }
+
+    /// How many times an id moved to another slot: where a search starts
+    /// among the moves ([`Self::moved_since`]).
+    pub(crate) fn moves(&self) -> u64 {
+        self.moved.lock().revision()
+    }
+
+    /// The ids moved to another slot after `since` ([`Self::moves`]), `None`
+    /// when they are more than the log keeps.
+    pub(crate) fn moved_since(&self, since: u64) -> Option<Vec<u64>> {
+        self.moved.lock().changed_since(since)
     }
 
     /// Refuses, in a debug build, a slot whose reverse entry names another id.
@@ -321,6 +349,7 @@ impl ShardedMappings {
             idx_to_id: sharded_idx_to_id,
             next_idx: AtomicUsize::new(next_idx),
             has_overflow_ids: std::sync::atomic::AtomicBool::new(has_overflow),
+            moved: Mutex::default(),
         }
     }
 

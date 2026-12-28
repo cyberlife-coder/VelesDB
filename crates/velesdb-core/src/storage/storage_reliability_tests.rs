@@ -675,7 +675,7 @@ fn test_replay_length_mismatch_entry_is_observable_and_touches_id() {
         "length-mismatched entry must increment the corrupt-entry metric, not vanish silently"
     );
 
-    let touched = storage.take_wal_replayed_ids();
+    let touched = storage.take_unverified_ids();
     assert!(
         touched.contains(&2),
         "id of a length-mismatched entry must appear in touched_ids for HNSW reconciliation, got {touched:?}"

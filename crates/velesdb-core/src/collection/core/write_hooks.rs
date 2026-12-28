@@ -27,6 +27,10 @@
 //! - [`refuse_next_placement`]: fails the placement of a bulk write's
 //!   vectors in the graph's arena, once its stores hold the points
 //!   (`Collection::upsert_bulk`).
+//! - [`pause_after_placement`]: a bulk write once its vectors are placed in
+//!   the graph's arena and mapped there, before its ids are queued to be
+//!   linked: a search of that moment must find them
+//!   (`Collection::place_and_queue`).
 //! - [`pause_after_index_visible`]: a secondary index a `CREATE INDEX` builds,
 //!   once readers can see it — what they read there must be every row's.
 //!
@@ -46,6 +50,7 @@ thread_local! {
     static AFTER_ROW_WRITE: Pause = const { Slot::new() };
     static AFTER_INDEX_VISIBLE: Pause = const { Slot::new() };
     static AFTER_DELETE_STORES: Pause = const { Slot::new() };
+    static AFTER_PLACEMENT: Pause = const { Slot::new() };
     static REFUSED_PLACEMENT: Slot<()> = const { Slot::new() };
 }
 
@@ -154,6 +159,21 @@ pub(crate) fn pause_after_delete_stores(pause: impl FnOnce() + 'static) -> Armed
 /// Runs the closure [`pause_after_delete_stores`] set on this thread, once.
 pub(crate) fn after_delete_stores() {
     fire(&AFTER_DELETE_STORES);
+}
+
+/// Runs `pause` in the next bulk write on this thread that places its
+/// vectors in the graph's arena, before it queues them.
+pub(crate) fn pause_after_placement(pause: impl FnOnce() + 'static) -> Armed {
+    arm(
+        &AFTER_PLACEMENT,
+        "a bulk write that placed its vectors",
+        pause,
+    )
+}
+
+/// Runs the closure [`pause_after_placement`] set on this thread, once.
+pub(crate) fn after_placement() {
+    fire(&AFTER_PLACEMENT);
 }
 
 /// Fails the next placement of a bulk write's vectors on this thread, as an

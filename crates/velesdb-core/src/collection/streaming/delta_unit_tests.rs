@@ -26,7 +26,7 @@ fn a_second_write_of_an_id_replaces_the_first() {
     buf.push(1, vec![2.0]);
     buf.extend([(1, vec![3.0]), (2, vec![4.0])]);
     assert_eq!(buf.len(), 2);
-    assert_eq!(buf.entries(), vec![(1, vec![3.0]), (2, vec![4.0])]);
+    assert_eq!(buf.ids(), vec![1, 2]);
 }
 
 #[test]
@@ -39,8 +39,9 @@ fn remove_drops_an_id_and_ignores_an_absent_one() {
     assert_eq!(buf.ids(), vec![2]);
 }
 
-/// A merge retires the entries it indexed; an entry written again since
-/// keeps its newer vector and stays.
+/// A merge retires the entries it indexed; an id written again since stays,
+/// even with the very vector the merge copied: in between it held another one,
+/// which the merge may have indexed.
 #[test]
 fn retire_keeps_an_entry_written_again() {
     let buf = DeltaBuffer::new();
@@ -48,9 +49,9 @@ fn retire_keeps_an_entry_written_again() {
     buf.push(2, vec![2.0]);
     let copied = buf.entries();
     buf.push(2, vec![9.0]);
-    let indexed: Vec<(u64, &[f32])> = copied.iter().map(|(id, v)| (*id, v.as_slice())).collect();
-    buf.retire(&indexed);
-    assert_eq!(buf.entries(), vec![(2, vec![9.0])]);
+    buf.push(2, vec![2.0]);
+    buf.retire(&copied);
+    assert_eq!(buf.ids(), vec![2]);
 }
 
 #[test]

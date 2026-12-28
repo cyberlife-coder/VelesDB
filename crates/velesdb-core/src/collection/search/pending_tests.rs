@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use crate::collection::search::rewritten::WritesSeen;
 use crate::collection::streaming::DeferredIndexerConfig;
 use crate::collection::Collection;
 use crate::distance::DistanceMetric;
@@ -280,7 +281,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     use crate::scored_result::ScoredResult;
 
     let k = 10;
-    let pending = PendingSnapshot::new((0..100).collect());
+    let pending = PendingSnapshot::new((0..100).collect(), WritesSeen::default());
     let calls = std::cell::Cell::new(0_usize);
     let search = |n: usize| -> crate::error::Result<Vec<ScoredResult>> {
         calls.set(calls.get() + 1);

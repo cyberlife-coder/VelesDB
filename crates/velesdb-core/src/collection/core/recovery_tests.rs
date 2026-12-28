@@ -30,7 +30,8 @@ fn test_no_gap_returns_zero() {
 
     let recovered =
         recovery::recover_hnsw_gap(&coll.storage.vector_storage, &coll.storage.index, 4)
-            .expect("recovery");
+            .expect("recovery")
+            .done;
     assert_eq!(recovered, 0);
 }
 
@@ -42,7 +43,8 @@ fn test_empty_collection_no_recovery() {
 
     let recovered =
         recovery::recover_hnsw_gap(&coll.storage.vector_storage, &coll.storage.index, 4)
-            .expect("recovery");
+            .expect("recovery")
+            .done;
     assert_eq!(recovered, 0);
 }
 
@@ -71,7 +73,8 @@ fn test_crash_gap_detected_and_recovered() {
 
     let recovered =
         recovery::recover_hnsw_gap(&coll.storage.vector_storage, &coll.storage.index, 4)
-            .expect("recovery");
+            .expect("recovery")
+            .done;
 
     assert_eq!(recovered, 2);
     assert_eq!(coll.storage.index.len(), 5);
@@ -166,7 +169,8 @@ fn test_no_gap_after_flush_and_reopen() {
     // After a full flush + clean reopen there must be no gap.
     let recovered =
         recovery::recover_hnsw_gap(&reopened.storage.vector_storage, &reopened.storage.index, 4)
-            .expect("recover");
+            .expect("recover")
+            .done;
     assert_eq!(recovered, 0, "no gap after clean flush+reopen");
     assert_eq!(
         reopened.storage.index.len(),

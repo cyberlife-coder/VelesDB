@@ -92,7 +92,8 @@ struct ScanPlan {
 }
 
 /// Primary scores that use an index representation of the row, after WHERE
-/// has judged the original. Pending rows take their current stored vector.
+/// has judged the original. A row not indexed yet, or written since the scan
+/// started, takes the score of the vector it is returned with.
 struct NativeScanScores<'a> {
     query: &'a [f32],
     pending: super::super::pending::PendingSnapshot,
@@ -289,13 +290,17 @@ impl Collection {
                 .index
                 .score_admitted_rows(scoring.query, &mut candidates, source);
         }
+        let unsettled = self.unsettled_since(&scoring.pending);
         for (row, score) in rows.iter_mut().zip(candidates) {
             #[cfg(any(feature = "gpu", test))]
-            if let Some(emitted) = scoring.emitted_score(row.point.id) {
+            if let Some(emitted) = scoring
+                .emitted_score(row.point.id)
+                .filter(|_| !unsettled(row.point.id))
+            {
                 row.score = emitted;
                 continue;
             }
-            row.score = if scoring.pending.holds(row.point.id) {
+            row.score = if unsettled(row.point.id) {
                 self.storage
                     .index
                     .score_as_stored(scoring.query, &row.point.vector)
