@@ -247,11 +247,16 @@ reads a row half written. The secondary, label and range indexes are changed in
 that same wait. Building the vector index entries is not in it: it blocks no
 query.
 
-A write waits for the reads too. A `SELECT` holds the rows of its collection
-until it has read its page, so that the page is of one moment. The longest
-waits come from a page that reads many rows to find its own: a filter no index
-answers, a large `OFFSET`, or an `ORDER BY` on an indexed field whose `WHERE`
-rejects most of the first rows.
+A write waits for the reads too. An `ORDER BY` on an indexed field holds the
+rows of its collection until its page is read, so the page is of one moment. The
+longest waits come from a page that reads many rows to find its own: a large
+`OFFSET`, a `WHERE` that rejects most of the first rows, or, without `ORDER BY`,
+a filter no index answers.
+
+Other `SELECT`s read a large collection in several steps: an `ORDER BY` on a
+field without an index, or a filter an index answers. A write can come between
+two steps, so two rows of one page may show the collection before and after it.
+Each row is still whole.
 
 ### Why not just use more collections?
 

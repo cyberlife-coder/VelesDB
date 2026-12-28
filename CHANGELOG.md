@@ -4495,9 +4495,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-28). The index
   gave the order and the rows were read after it, so a row whose field a write
   changed in between came back in its old place. Seen in 8.2.0. The index and
-  the rows are now read in one step. A write waits until the page is read, as
-  it does beside a `SELECT` no index serves; under a `WHERE`, 8.2.0 let writes
-  in every 1,024 rows.
+  the rows are now read in one step. A write waits until the page is read;
+  under a `WHERE`, 8.2.0 let writes in every 1,024 rows.
 
 - **A row written twice in one batch is found by its last text** (core, REST
   server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a batch that

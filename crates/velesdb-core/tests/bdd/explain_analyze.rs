@@ -288,7 +288,7 @@ fn test_explain_analyze_match_graph_returns_nonzero_traversal_counts() {
     assert!(stats.actual_rows > 0, "MATCH should return results");
     // Real traversal counts (no longer a proxy for actual_rows). The graph is
     // 1->2 and 2->3 (KNOWS), all three nodes :Person:
-    //   - start nodes {1,2,3} examined        => 3
+    //   - start nodes {1,2,3} read            => 3
     //   - edges followed (1->2, 2->3)         => 2
     //   - nodes_visited = 3 start + 2 reached => 5
     //   - actual_rows = 2 matched (a)-[:KNOWS]->(b) pairs
@@ -299,7 +299,7 @@ fn test_explain_analyze_match_graph_returns_nonzero_traversal_counts() {
     );
     assert_eq!(
         stats.nodes_visited, 5,
-        "3 start nodes examined + 2 nodes reached = 5"
+        "3 start nodes read + 2 nodes reached = 5"
     );
     assert!(stats.actual_time_ms > 0.0, "execution takes time");
 }
@@ -393,9 +393,7 @@ fn test_explain_analyze_select_reports_zero_traversal_counters() {
 ///       node), which the planner executes via the VectorFirst strategy
 /// WHEN `explain_analyze_query`
 /// THEN it executes (rows > 0) AND reports real graph counters (> 0) —
-///      VectorFirst counts the candidate nodes it evaluates plus the
-///      per-candidate existence-BFS hits. Confirms the query is
-///      VectorFirst-planned and that the strategy is instrumented.
+///      its seeds are the start nodes of the walk, and count as they do.
 #[test]
 fn test_explain_analyze_vector_first_match_reports_real_traversal_counters() {
     let (_dir, db) = create_test_db();
@@ -442,24 +440,6 @@ fn test_explain_analyze_vector_first_match_reports_real_traversal_counters() {
         stats.actual_rows, 1,
         "exactly node 1 matches (Document with a CITES edge)"
     );
-    // VectorFirst counters are a documented APPROXIMATE LOWER BOUND, not an exact
-    // figure: the per-candidate existence-BFS uses limit(1) and so undercounts the
-    // frontier (see explain/types.rs ActualStats doc). Here the bound is tight and
-    // deterministic: vector_first.rs counts `examined` candidates (>= 1 — node 1 is
-    // evaluated) via add_traversal(examined, 0), then the limit(1) BFS over node 1's
-    // single CITES edge adds add_traversal(1, 1) (vector_first.rs:263). So
-    // nodes_visited >= 2 (>= 1 candidate + 1 BFS-reached node) and edges_traversed
-    // >= 1 (the one CITES edge). Asserting exact equality would be fragile against
-    // how many candidates the planner's top_k surfaces, so a precise lower bound is
-    // the strongest deterministic guard.
-    assert!(
-        stats.nodes_visited >= 2,
-        "nodes_visited >= 2 (>=1 candidate examined + 1 BFS-reached), got {}",
-        stats.nodes_visited
-    );
-    assert!(
-        stats.edges_traversed >= 1,
-        "edges_traversed >= 1 (the CITES edge followed by the existence BFS), got {}",
-        stats.edges_traversed
-    );
+    assert_eq!(stats.edges_traversed, 1, "the CITES edge");
+    assert_eq!(stats.nodes_visited, 2, "node 1, and node 2 it leads to");
 }
