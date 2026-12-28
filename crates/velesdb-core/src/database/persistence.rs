@@ -6,18 +6,6 @@ use crate::Result;
 use super::registration::OnDisk;
 use super::Database;
 
-/// What the database does of the collection directory `dir` before it opens
-/// the collection there: it holds `velesdb.lock`, and no handle on it.
-///
-/// The directory's life ends (`index::dir_life`): a handle kept from a
-/// database closed since writes nothing more: every write through it is
-/// refused from here on, and its drop leaves the files as they are. Nothing is writing there then, and what a crash
-/// left of a file being replaced is removed.
-pub(super) fn take_over(dir: &std::path::Path) {
-    crate::index::wal_appender::forget_dir(dir);
-    crate::collection::sweep_temporaries(dir);
-}
-
 impl Database {
     /// Loads existing collections from disk.
     ///
@@ -38,11 +26,15 @@ impl Database {
     pub fn load_collections(&self) -> Result<()> {
         let mut loaded_count: usize = 0;
 
-        for entry in self.data_dir_entries()? {
-            if let Some(name) = Self::loadable_collection_name(&entry) {
-                if self.load_collection(&name) {
-                    loaded_count += 1;
-                }
+        let names = self.collection_names_on_disk()?;
+        // The ones other processes have are waited for together.
+        let dirs = names
+            .iter()
+            .filter_map(|name| self.collection_dir(name).ok());
+        crate::index::dir_life::ask_for(dirs);
+        for name in names {
+            if self.load_collection(&name) {
+                loaded_count += 1;
             }
         }
 
@@ -58,6 +50,14 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// The names of the collections in the data directory, in the order they
+    /// are loaded.
+    pub(super) fn collection_names_on_disk(&self) -> Result<Vec<String>> {
+        let entries = self.data_dir_entries()?;
+        let names = entries.iter().filter_map(Self::loadable_collection_name);
+        Ok(names.collect())
     }
 
     /// The entries of the data directory in the order they are loaded:

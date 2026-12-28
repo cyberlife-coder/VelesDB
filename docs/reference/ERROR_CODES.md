@@ -407,7 +407,15 @@ version incompatibility, or internal bugs:
 - **Resolution**: Get the collection from the database again (`Database::get_*_collection`, or the binding's getter) and write through the new handle.
 - **Surfaces**: REST `409 Conflict` (a request that raced the delete of its collection); Python `CollectionDroppedError`, a `VelesDBError` subclass; TypeScript SDK `CollectionDroppedError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-040`; the CLI prints the message.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
-- **Not covered**: a handle kept after its `Database` was dropped still writes while no other database is open on the directory, and one in another process that opens it then is not known to the handle. Drop the handles with their database.
+
+### VELES-041: CollectionInUse
+
+- **Variant**: `CollectionInUse(String)` -- the collection's name, from a `Database`; its directory, from an `open` or a `create` by path
+- **Message**: `The collection '{name or directory}' is open already, through another handle or in another process; use that handle, or drop it first`
+- **Cause**: `VectorCollection::open`, `GraphCollection::open`, `MetadataCollection::open` or a `create` by path, in the directory of a collection that is open: through another handle, one of an open `Database` included, or in another process. A `Database` that finds a collection open in another process, or in another `Database` of its process that a link in the data directory leads to, opens without it, logs it, and tries again at each request for the collection: a statement, a create or a delete that names it fails with this error meanwhile, with nothing changed.
+- **Resolution**: Use the handle that is open, or a clone of it, or drop every handle on the collection first. Beside an open `Database`, get the collection from it.
+- **Surfaces**: REST `503 Service Unavailable`, on every route that needs the collection; Python `VelesDBError`; TypeScript SDK `CollectionInUseError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-041`; the CLI prints the message, and `db snapshot` and `db vacuum` refuse to work around one. A getter that answers "none" for a missing collection answers it for this one too: in Rust, `Database::missing_collection` tells them apart, and `Database::collections_in_use` lists them.
+- **Recoverable**: Yes (once the other handle is dropped)
 
 ---
 
@@ -502,6 +510,7 @@ try {
 | VELES-038 | `QueryParameter` | Yes | VelesQL |
 | VELES-039 | `CollectionUnopenable` | Yes | Database |
 | VELES-040 | `CollectionDropped` | Yes | Database |
+| VELES-041 | `CollectionInUse` | Yes | Database |
 
 ## Python SDK Exception Hierarchy
 

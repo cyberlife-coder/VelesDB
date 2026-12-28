@@ -53,6 +53,7 @@ pub mod connections;
 mod cors;
 mod handlers;
 mod host_guard;
+mod in_use_addon;
 pub mod logging;
 pub mod onboarding;
 mod origin_guard;
@@ -64,6 +65,7 @@ pub mod serve;
 pub mod tls;
 mod types;
 
+use in_use_addon::InUseAddon;
 use security_addon::SecurityAddon;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -122,7 +124,7 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
     security(
         ("bearer_auth" = [])
     ),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &InUseAddon),
     servers(
         (url = "/v1", description = "Local server, versioned API (the unversioned routes are deprecated)")
     ),

@@ -78,7 +78,7 @@ pub(crate) fn cmd_bench(
             println!();
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -147,7 +147,7 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
             );
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -268,7 +268,11 @@ pub(crate) fn cmd_upsert(db: &Database, parts: &[&str]) -> CommandResult {
             }
         }
         None => {
-            return CommandResult::Error(format!("Vector collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(
+                db,
+                name,
+                "Vector collection",
+            ));
         }
     }
     CommandResult::Continue

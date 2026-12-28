@@ -53,7 +53,10 @@ If single-writer-at-open is ever relaxed, those tests fail first, and every
 is not stopped by it), and its semantics on network filesystems (NFS, some
 FUSE mounts) are weaker than on local disks — the same caveat any
 flock-based scheme carries. Deleting `velesdb.lock` while a holder is live
-breaks the exclusion for *future* openers; nothing in-tree does this.
+breaks the exclusion for *future* openers; nothing in-tree does this. The same
+goes for the `collection.lock` of a collection that is open: whoever opens it
+next takes it, and the handle that had it is refused, or, its directory renamed
+too, writes beside the new one.
 
 ## Collection Names: Create, Delete, Lazy Open, Load
 
@@ -1104,8 +1107,8 @@ for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
 and touches no file. A database ends the life of a directory before it
 opens the collection there (`database/persistence.rs`, `take_over`), the
 same way, and gets a new one: it holds `velesdb.lock` and no handle on the
-collection, so a handle that is kept is one of a database closed since. It
-is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
+collection, so a handle that is kept was opened by the path, or is one of a
+database closed since. It is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
 stores, when they are closed or have to flush a record to read it, ask the life
 first (`DirLife::enter_to_close`): they write nothing to the files, and cut
 nothing off them, once it ended
@@ -1127,9 +1130,36 @@ so in that other one. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path
-ends no life: it holds no lock that says it is alone. And a life is known in
-its process only: a database that another process opens while a handle is
-kept after its `Database` was dropped is written through that handle.
+ends no life of a collection in use: it is refused.
+
+**One handle on a directory.** A handle writes from the offsets and the maps
+it keeps of the files, so two of them opened on one directory write over each
+other. Each handle and its clones share a claim on the directory
+(`index/dir_life/claim.rs`), taken before anything in it is read and given
+back once every store in it is closed: a flag beside the life for the handles
+of the process, which knows the directory by its device and inode, and a lock
+on the file `collection.lock` in the directory for the other processes. An
+open or a create that finds the directory claimed fails with
+`Error::CollectionInUse` (`VELES-041`), and the handle that has it goes on.
+The collection is loaded, or made, with the life entered (`Claim::load`): its
+stores all take the same life, and a database that ends it waits until the last
+one is open (`a_directory_is_taken_over_once_its_collection_is_loaded`). When
+another directory was put at the path meanwhile, some of the stores may be open
+in that one: the open is refused, and what it opened closed before anyone else
+goes on (`a_collection_moved_while_it_is_loaded_is_not_opened`).
+Only a `Database` takes a directory over, from a handle kept in its own
+process: ending the life drops the claim. The claim says from its first moment
+which database it is of, and the look at it and the choice of the lives to end
+are one step (`dir_life::registered`), so of two databases that open at once one
+has the collection. It leaves a collection to another
+process, and to another database of its process that is open, whose data
+directory a link leads to: it opens without the collection, refuses what needs
+it with the same error, a delete and a create of its name included
+(`Database::missing_collection`), and opens it at the first request that finds
+it free. The lock of another process is waited for at most 250 ms, by the first
+who ask, and once for all the collections a database finds held as it opens: a
+process being started keeps a copy of a lock just closed that long
+(`storage/dir_lock.rs`).
 
 **The end of a stream.** The points of a stream wait in a queue
 (`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the

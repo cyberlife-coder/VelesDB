@@ -134,6 +134,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     delete:
       tags:
       - collections
@@ -167,6 +173,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: The collection's directory could not be moved aside; the collection is as it was, and writable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -215,6 +227,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/compact":
     post:
       tags:
@@ -254,6 +272,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/config":
     get:
       tags:
@@ -276,6 +300,12 @@ paths:
                 $ref: "#/components/schemas/CollectionConfigResponse"
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -306,6 +336,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/empty":
     get:
       tags:
@@ -328,6 +364,12 @@ paths:
                 type: object
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -366,6 +408,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Flush failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -419,6 +467,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     post:
       tags:
       - graph
@@ -457,6 +511,12 @@ paths:
           $ref: "#/components/responses/MalformedBody"
         "500":
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -508,6 +568,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/graph/edges/count":
     get:
       tags:
@@ -544,6 +610,12 @@ paths:
           $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -585,6 +657,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/graph/nodes":
     get:
       tags:
@@ -621,6 +699,12 @@ paths:
           $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -668,6 +752,12 @@ paths:
           $ref: "#/components/responses/NotAGraphCollection"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -735,6 +825,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/graph/nodes/{node_id}/payload":
     get:
       tags:
@@ -782,6 +878,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     put:
       tags:
       - graph
@@ -822,6 +924,12 @@ paths:
           $ref: "#/components/responses/MalformedBody"
         "500":
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -873,6 +981,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/graph/traverse":
     post:
       tags:
@@ -920,6 +1034,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/graph/traverse/parallel":
     post:
       tags:
@@ -963,6 +1083,12 @@ paths:
           $ref: "#/components/responses/MalformedBody"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1039,6 +1165,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           $ref: "#/components/responses/NotAGraphCollection"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/index/rebuild":
     post:
       tags:
@@ -1078,6 +1210,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/indexes":
     get:
       tags:
@@ -1101,6 +1239,12 @@ paths:
                 $ref: "#/components/schemas/ListIndexesResponse"
         "404":
           description: Collection not found, or not a vector collection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1151,6 +1295,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/indexes/{label}/{property}":
     delete:
       tags:
@@ -1196,6 +1346,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/locality/reorder":
     post:
       tags:
@@ -1231,6 +1387,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Reorder failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1289,7 +1451,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The database is locked, the circuit breaker is open, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the query
+          description: "The database is locked, the circuit breaker is open, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the query; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1340,6 +1502,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/points/delete":
     post:
       tags:
@@ -1389,6 +1557,12 @@ paths:
           $ref: "#/components/responses/MalformedBody"
         "500":
           description: Delete failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1445,6 +1619,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/points/scroll":
     post:
       tags:
@@ -1492,6 +1672,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/points/stream":
     post:
       tags:
@@ -1528,6 +1714,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "415":
           description: Content-Type is not application/x-ndjson
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1577,6 +1769,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     delete:
       tags:
       - points
@@ -1612,6 +1810,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: The collection was deleted since it was looked up (`VELES-040`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1657,6 +1861,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: An engine fault, or a read the access gate denied with an engine error (its own code)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1717,6 +1927,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/relations":
     post:
       tags:
@@ -1770,6 +1986,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/relations/{edge_id}":
     delete:
       tags:
@@ -1811,6 +2033,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/sanity":
     get:
       tags:
@@ -1833,6 +2061,12 @@ paths:
                 type: object
         "404":
           description: Collection not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1901,7 +2135,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -1963,7 +2197,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2021,7 +2255,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2090,7 +2324,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2148,7 +2382,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2207,7 +2441,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2265,7 +2499,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: The circuit breaker is open, or a guard rail the engine could not carry stopped the search
+          description: "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2298,6 +2532,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Failed to read stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2349,6 +2589,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}/stream/insert":
     post:
       tags:
@@ -2399,7 +2645,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: Streaming drain task has exited — collection must be reconfigured
+          description: "Streaming drain task has exited — collection must be reconfigured; or another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:
@@ -2439,6 +2685,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
           description: Vacuum failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
           content:
             application/json:
               schema:

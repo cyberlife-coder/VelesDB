@@ -82,3 +82,22 @@ fn open_existing_checks_the_dimension() {
         "{err:?}"
     );
 }
+
+/// Memory another process has open is not one that was never made.
+#[test]
+fn open_existing_says_that_another_process_has_the_memory() {
+    use crate::collection::one_open_tests::held_by_another_process;
+    let (dir, db) = fresh_db();
+    drop(AgentMemory::with_dimension(Arc::clone(&db), 4).unwrap());
+    drop(db);
+    let names = ["_semantic_memory", "_episodic_memory", "_procedural_memory"];
+    let held = names.map(|name| held_by_another_process(&dir.path().join(name)));
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+
+    let opened = AgentMemory::open_existing(Arc::clone(&db), 4);
+
+    let error = opened.map(|memory| memory.is_some()).unwrap_err();
+    assert!(error.to_string().contains("VELES-041"), "{error}");
+    drop(held);
+    assert!(AgentMemory::open_existing(db, 4).unwrap().is_some());
+}

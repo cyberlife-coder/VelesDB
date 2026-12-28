@@ -21,10 +21,8 @@ pub fn handle_export(
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
     let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Vector collection '{}' not found. Export requires a vector collection.",
-            collection
-        )
+        let missing = crate::collection_helpers::missing(&db, collection, "vector collection");
+        anyhow::anyhow!("Cannot export: {missing}")
     })?;
 
     let format = format.unwrap_or_else(|| infer_export_format(output.as_deref()));
@@ -189,11 +187,9 @@ fn print_error_details(stats: &import::ImportStats, report_written: bool) {
 /// Handles the `get` subcommand: retrieves a single point by ID.
 pub fn handle_get(path: &Path, collection: &str, id: u64, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db
+        .get_vector_collection(collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
 
     let points = col.get(&[id]);
 
@@ -244,11 +240,9 @@ pub fn handle_upsert(
     payload: Option<String>,
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db
+        .get_vector_collection(collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
 
     let vec_data = parse_vector_json(vector)?;
     let payload_data = parse_payload_json(payload)?;
@@ -291,11 +285,9 @@ fn parse_payload_json(raw: Option<String>) -> Result<Option<serde_json::Value>> 
 /// Handles the `delete-points` subcommand: removes points by ID.
 pub fn handle_delete_points(path: &Path, collection: &str, ids: &[u64]) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db
+        .get_vector_collection(collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
 
     col.delete(ids)
         .map_err(|e| anyhow::anyhow!("Delete failed: {e}"))?;
@@ -318,11 +310,9 @@ pub fn handle_scroll(
     format: &str,
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db
+        .get_vector_collection(collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
 
     let batch = col
         .scroll_batch(cursor, crate::helpers::scroll_page(&db, batch_size), None)
@@ -390,11 +380,9 @@ pub fn handle_stream_insert(path: &Path, collection: &str, batch_size: usize) ->
     use std::io::BufRead;
 
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db
+        .get_vector_collection(collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
 
     let stdin = std::io::stdin();
     let reader = stdin.lock();

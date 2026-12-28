@@ -36,6 +36,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::Error;
+
 /// How many refusals are remembered as logged before the memory is
 /// emptied: a bound, not a cache — past it a refusal is logged once more.
 const REFUSALS_KEPT: usize = 64;
@@ -61,11 +63,29 @@ fn dir_id(dir: &Path) -> std::io::Result<DirId> {
     std::fs::canonicalize(dir).map(DirId)
 }
 
+/// Why the collection in a directory could not be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Unopened {
+    /// Another process has it open, or another database of this one.
+    InUse,
+    /// It cannot be read, for this reason.
+    Damaged(String),
+}
+
+impl From<&Error> for Unopened {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::CollectionInUse(_) => Self::InUse,
+            error => Self::Damaged(error.to_string()),
+        }
+    }
+}
+
 /// A directory whose open failed: where it was found, and why it failed.
 #[derive(Debug)]
 struct Failed {
     dir: PathBuf,
-    reason: String,
+    why: Unopened,
 }
 
 /// The directories open, each under the name that claimed it, the
@@ -220,21 +240,30 @@ impl OpenDirs {
     /// What it remembered of directories that are gone, or replaced, is
     /// dropped here, so the memory holds only directories on disk as of
     /// the last failure.
-    pub(super) fn open_failed(&self, dir: &Path, reason: &str) -> bool {
+    pub(super) fn open_failed(&self, dir: &Path, why: &Unopened) -> bool {
         let Ok(id) = dir_id(dir) else {
             return true;
         };
         let mut failed = self.failed.lock();
         failed.retain(|known, failure| dir_id(&failure.dir).is_ok_and(|now| now == *known));
-        let news = failed.get(&id).is_none_or(|known| known.reason != reason);
+        let news = failed.get(&id).is_none_or(|known| known.why != *why);
         failed.insert(
             id,
             Failed {
                 dir: dir.to_path_buf(),
-                reason: reason.to_string(),
+                why: why.clone(),
             },
         );
         news
+    }
+
+    /// Whether the last open of the collection in `dir` found it in use.
+    pub(super) fn is_in_use(&self, dir: &Path) -> bool {
+        let failed = self.failed.lock();
+        dir_id(dir).is_ok_and(|id| {
+            let last = failed.get(&id);
+            last.is_some_and(|last| last.why == Unopened::InUse)
+        })
     }
 
     /// The failure remembered for `dir`, if its last open failed and

@@ -611,6 +611,11 @@ pub(crate) struct Collection {
 
     /// Query-execution guard-rails and runtime ingest/search limits.
     pub(crate) runtime: RuntimeGuards,
+
+    /// The collection's directory, claimed by this handle and its clones.
+    /// The last field: the directory is given back once every store in it is
+    /// closed.
+    pub(super) _claim: Arc<crate::index::dir_life::Claim>,
 }
 
 impl Collection {

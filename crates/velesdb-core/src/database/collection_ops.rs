@@ -603,9 +603,12 @@ impl Database {
         let collection_path = self.collection_dir(name)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
-        let deleted = crate::index::wal_appender::forget_dir_after(&collection_path, || {
-            super::dir_moves::commit_delete(&collection_path)
-        })?;
+        let deleted = crate::index::wal_appender::forget_dir_after(
+            &collection_path,
+            Some(&self.open),
+            || super::dir_moves::commit_delete(&collection_path),
+        )
+        .map_err(|error| error.of_collection(name))?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Unregistering);
         let closed = self.remove_from_all_registries(name);
@@ -766,7 +769,7 @@ impl Database {
         if let Some(c) = self.get_metadata_collection(name) {
             return Ok(c.diagnostics());
         }
-        Err(Error::CollectionNotFound(name.to_string()))
+        Err(self.missing_collection(name))
     }
 }
 

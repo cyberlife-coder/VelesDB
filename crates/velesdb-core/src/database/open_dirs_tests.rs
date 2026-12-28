@@ -2,7 +2,11 @@
 //! What a create, a getter and a delete make of them is in
 //! `one_directory_tests.rs` and `failed_open_tests.rs`.
 
-use super::{dir_id, OpenDirs, REFUSALS_KEPT};
+use super::{dir_id, OpenDirs, Unopened, REFUSALS_KEPT};
+
+fn damaged(reason: &str) -> Unopened {
+    Unopened::Damaged(reason.to_string())
+}
 
 /// A claim that is dropped gives the directory back; one that is kept
 /// holds it until the name is released.
@@ -139,16 +143,19 @@ fn a_failed_open_is_news_once_for_a_reason_and_is_forgotten_on_demand() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
 
-    assert!(dirs.open_failed(tmp.path(), "bad header"));
-    assert!(!dirs.open_failed(tmp.path(), "bad header"));
+    assert!(dirs.open_failed(tmp.path(), &damaged("bad header")));
+    assert!(!dirs.open_failed(tmp.path(), &damaged("bad header")));
     assert!(
-        dirs.open_failed(tmp.path(), "bad checksum"),
+        dirs.open_failed(tmp.path(), &damaged("bad checksum")),
         "another reason"
     );
     dirs.failure(tmp.path()).expect("remembered").forget();
 
     assert!(dirs.failure(tmp.path()).is_none());
-    assert!(dirs.open_failed(tmp.path(), "bad checksum"), "news again");
+    assert!(
+        dirs.open_failed(tmp.path(), &damaged("bad checksum")),
+        "news again"
+    );
 }
 
 /// A claim that is kept is that of a collection that opened: what was
@@ -157,7 +164,7 @@ fn a_failed_open_is_news_once_for_a_reason_and_is_forgotten_on_demand() {
 fn a_kept_claim_forgets_the_failed_open_of_its_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
-    dirs.open_failed(tmp.path(), "bad header");
+    dirs.open_failed(tmp.path(), &damaged("bad header"));
 
     dirs.claim("docs", tmp.path()).unwrap().unwrap().keep();
 
@@ -172,11 +179,11 @@ fn a_failed_open_is_not_remembered_past_its_directory() {
     let gone = tmp.path().join("gone");
     std::fs::create_dir(&gone).unwrap();
     let dirs = OpenDirs::default();
-    dirs.open_failed(&gone, "bad header");
+    dirs.open_failed(&gone, &damaged("bad header"));
     std::fs::remove_dir(&gone).unwrap();
 
     assert!(dirs.failure(&gone).is_none(), "no directory, no failure");
-    dirs.open_failed(tmp.path(), "bad header");
+    dirs.open_failed(tmp.path(), &damaged("bad header"));
     assert_eq!(
         dirs.failed.lock().len(),
         1,

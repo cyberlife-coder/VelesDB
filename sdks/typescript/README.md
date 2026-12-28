@@ -1337,8 +1337,9 @@ try {
 ```
 
 An error core defines carries its `VELES-XXX` code and has a class of its own,
-exported from the package root. Two of them, both `409` over REST, say that the
-collection is not where the call expects it:
+exported from the package root. Three of them say that the collection is not
+where the call expects it, or is held, the first two with `409` over REST and
+the third with `503`:
 
 - `CollectionUnopenableError` (`VELES-039`): a create or a delete is refused,
   because what is on disk under the name cannot be opened, or is no collection.
@@ -1347,6 +1348,8 @@ collection is not where the call expects it:
 - `CollectionDroppedError` (`VELES-040`): the collection was deleted while the
   write was on its way, and nothing was written. If it was created again under
   the name, a new call writes to that one.
+- `CollectionInUseError` (`VELES-041`): the collection's directory is open in
+  another process. The call succeeds once that process closes it.
 
 ```typescript
 import { CollectionDroppedError, CollectionUnopenableError } from '@wiscale/velesdb-sdk';

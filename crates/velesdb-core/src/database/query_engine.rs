@@ -622,15 +622,20 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`Error::CollectionNotFound`] for the first one that does not exist.
+    /// [`Error::CollectionNotFound`] for the first one that does not exist, or
+    /// what [`Self::missing_collection`] says of it.
     pub(super) fn resolve_read_sources(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<()> {
         let written = |name: &str| query.read_sites().iter().any(|site| site.is_written(name));
-        query.ensure_reads_exist(params, |read| {
+        let known = query.ensure_reads_exist(params, |read| {
             self.resolve_collection(read.collection).is_ok() || written(read.collection)
+        });
+        known.map_err(|error| match error {
+            Error::CollectionNotFound(name) => self.missing_collection(&name),
+            error => error,
         })
     }
 
@@ -670,7 +675,7 @@ impl Database {
         if let Some(mc) = self.get_metadata_collection(name) {
             return Ok(mc.inner);
         }
-        Err(Error::CollectionNotFound(name.to_string()))
+        Err(self.missing_collection(name))
     }
 
     /// Resolves a collection that supports write operations (INSERT/UPDATE/TRAIN).

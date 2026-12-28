@@ -4,8 +4,9 @@
 use crate::collection::graph::{ConcurrentEdgeStore, LabelIndex, PropertyIndex, RangeIndex};
 use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
+use crate::index::dir_life::{Claim, Found};
 use crate::index::sparse::SparseInvertedIndex;
-use crate::index::wal_appender::{appender_for, WalKind};
+use crate::index::wal_appender::{appender_for, in_claimed_dir, WalKind};
 use crate::index::{Bm25Index, HnswIndex};
 use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
@@ -82,12 +83,13 @@ pub(super) struct GraphParts {
 }
 
 impl Collection {
-    /// Assembles a `Collection` from pre-built components and default caches.
+    /// Assembles a `Collection` from pre-built components and default caches,
+    /// in the directory `claim` is on.
     ///
     /// This is the single point of truth for the `Self { .. }` struct literal,
     /// eliminating duplication across the five public constructors. Focused
     /// builders keep this orchestration within the function-size budget.
-    pub(super) fn assemble(parts: CollectionParts) -> Self {
+    pub(super) fn assemble(parts: CollectionParts, claim: Claim) -> Self {
         #[cfg(feature = "persistence")]
         let deferred_indexer = Self::build_deferred_indexer(&parts.config);
 
@@ -125,6 +127,7 @@ impl Collection {
                 auto_reindex: Arc::new(RwLock::new(None)),
             },
             runtime: crate::collection::types::RuntimeGuards::default(),
+            _claim: Arc::new(claim),
         }
     }
 
@@ -273,13 +276,11 @@ impl Collection {
         config: CollectionConfig,
         hnsw_params: Option<crate::index::hnsw::HnswParams>,
     ) -> Result<CollectionParts> {
-        crate::index::wal_appender::forget_dir(&path);
         let (vector_storage, payload_storage) = Self::open_storages(&path, config.dimension)?;
         // Arena files from a run that never got to drop them are pure waste
         // and unreadable to anyone — sweep before handing the directory out.
-        // Safe here because the database holds an exclusive lock on its data
-        // directory for as long as it is open, so no other process can be
-        // mapping one of these.
+        // Safe here because the directory is claimed: no other handle, in
+        // this process or another, can be mapping one of these.
         crate::index::hnsw::sweep_stale_arenas(&path);
         let index = Arc::new(Self::build_hnsw_index(
             &config,
@@ -358,7 +359,10 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the config file cannot be read or parsed.
+    /// [`Error::CollectionInUse`](crate::Error::CollectionInUse) while another
+    /// handle has the collection open, one of a database included, in this
+    /// process or another. An error if the config file cannot be read or
+    /// parsed.
     ///
     /// # INVARIANT(CACHE-01): write_generation starts at 0 on open
     ///
@@ -378,10 +382,21 @@ impl Collection {
     ///    incremented (never reset), so a cache key built with generation N
     ///    will never be reused once the generation advances past N.
     pub fn open(path: PathBuf) -> Result<Self> {
+        Self::open_for(path, None)
+    }
+
+    /// [`Self::open`] by the database `owner` stands for, if one does it: no
+    /// other takes the collection over, from here on and while that one is open
+    /// (`index::dir_life`).
+    pub(crate) fn open_for(path: PathBuf, owner: Option<&Arc<()>>) -> Result<Self> {
         // The collection writes in the directory `path` leads to now,
         // whatever a link on the way leads to later.
         let path = crate::index::dir_life::resolved(path)?;
-        Self::assemble(Self::load_parts(path)?).restored_from_config()
+        super::recovery::expect_config(&path)?;
+        in_claimed_dir(&path, Found::Collection, owner, |claim| {
+            super::replaced_files::sweep_temporaries(&path);
+            Self::assemble(Self::load_parts(path.clone())?, claim).restored_from_config()
+        })
     }
 
     /// The parts of the collection in the directory `path`, read from it.

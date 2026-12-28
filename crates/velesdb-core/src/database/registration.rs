@@ -37,11 +37,13 @@ use std::path::{Path, PathBuf};
 use crate::collection::{
     Collection, CollectionConfig, GraphCollection, MetadataCollection, VectorCollection,
 };
+use crate::index::dir_life::Found;
+use crate::index::wal_appender::in_claimed_dir;
 use crate::storage::presence::present;
 use crate::{CollectionType, Error, Result};
 
 use super::name_locks::NameLock;
-use super::open_dirs::DirClaim;
+use super::open_dirs::{DirClaim, Unopened};
 use super::Database;
 
 /// One of the three kinds of collection, each with its own registry.
@@ -51,7 +53,7 @@ pub(super) trait Kind: Clone + Sized {
     /// Whether a collection whose `config.json` is `config` is of this
     /// kind.
     fn stored_as(config: &CollectionConfig) -> bool;
-    fn open(path: PathBuf) -> Result<Self>;
+    fn over(inner: Collection) -> Self;
 }
 
 impl Kind for VectorCollection {
@@ -64,8 +66,8 @@ impl Kind for VectorCollection {
     fn stored_as(config: &CollectionConfig) -> bool {
         config.graph_schema.is_none() && !config.metadata_only
     }
-    fn open(path: PathBuf) -> Result<Self> {
-        VectorCollection::open(path)
+    fn over(inner: Collection) -> Self {
+        Self { inner }
     }
 }
 
@@ -79,8 +81,8 @@ impl Kind for GraphCollection {
     fn stored_as(config: &CollectionConfig) -> bool {
         config.graph_schema.is_some()
     }
-    fn open(path: PathBuf) -> Result<Self> {
-        GraphCollection::open(path)
+    fn over(inner: Collection) -> Self {
+        Self { inner }
     }
 }
 
@@ -94,8 +96,8 @@ impl Kind for MetadataCollection {
     fn stored_as(config: &CollectionConfig) -> bool {
         config.graph_schema.is_none() && config.metadata_only
     }
-    fn open(path: PathBuf) -> Result<Self> {
-        MetadataCollection::open(path)
+    fn over(inner: Collection) -> Self {
+        Self { inner }
     }
 }
 
@@ -207,24 +209,27 @@ impl<'a> Reservation<'a> {
         crate::index::wal_appender::forget_dir(&built_in);
         // A handle may be kept on a collection that was there, in a directory
         // removed or moved since: it writes by the same paths.
-        let published = crate::index::wal_appender::forget_dir_after(&target, || {
-            rename_onto(db, &mut claim, &built_in, &target)
-        });
+        let published =
+            crate::index::wal_appender::forget_dir_after(&target, Some(&db.open), || {
+                rename_onto(db, &mut claim, &built_in, &target)
+            });
         if let Err(error) = published {
             super::dir_moves::remove_or_log(&staging);
             return Err(if std::fs::symlink_metadata(&target).is_ok() {
                 Error::CollectionExists(name.to_string())
             } else {
-                error.into()
+                error
             });
         }
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Published);
         super::dir_moves::remove_or_log(&staging);
-        let coll = C::open(target.clone()).inspect_err(|error| {
-            db.open_failed(name, &target, &error.to_string());
+        let opened = Collection::open_for(target.clone(), Some(&db.open));
+        let coll = opened.map_err(|error| {
+            db.open_failed(name, &target, &Unopened::from(&error));
+            error.of_collection(name)
         })?;
-        Ok((coll, claim))
+        Ok((C::over(coll), claim))
     }
 
     /// Runs `insert`, which puts the collection in its registry, and
@@ -359,7 +364,10 @@ impl Database {
             Ok(Ok(claim)) => claim,
             Ok(Err(holder)) => return OnDisk::OpenAs(holder),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Nothing,
-            Err(e) => return OnDisk::Unopenable(format!("its directory cannot be looked at: {e}")),
+            Err(e) => {
+                let reason = format!("its directory cannot be looked at: {e}");
+                return OnDisk::Unopenable(Unopened::Damaged(reason));
+            }
         };
         let found = self.open_whatever_kind(name, &path);
         if matches!(found, OnDisk::Opened) {
@@ -380,11 +388,11 @@ impl Database {
                 }
                 return OnDisk::Nothing;
             }
-            Err(reason) => return OnDisk::Unopenable(reason),
+            Err(why) => return OnDisk::Unopenable(why),
         };
         match self.open_as_stored(name, path, &config) {
             Ok(()) => OnDisk::Opened,
-            Err(reason) => OnDisk::Unopenable(reason),
+            Err(why) => OnDisk::Unopenable(why),
         }
     }
 
@@ -393,7 +401,7 @@ impl Database {
         name: &str,
         path: &Path,
         config: &CollectionConfig,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), Unopened> {
         if GraphCollection::stored_as(config) {
             self.open_and_admit::<GraphCollection>(name, path).map(drop)
         } else if MetadataCollection::stored_as(config) {
@@ -406,14 +414,21 @@ impl Database {
     }
 
     /// Opens the collection of kind `C` in `path` and registers it under
-    /// `name`; a failure is logged, remembered and returned as its reason.
-    fn open_and_admit<C: Kind>(&self, name: &str, path: &Path) -> std::result::Result<C, String> {
-        super::persistence::take_over(path);
-        let coll = C::open(path.to_path_buf()).map_err(|error| {
-            let reason = error.to_string();
-            self.open_failed(name, path, &reason);
-            reason
+    /// `name`; a failure is logged, remembered and returned.
+    ///
+    /// The database holds `velesdb.lock`, and no handle on the directory, whose
+    /// life ends first (`index::dir_life`): a handle opened by the path, or
+    /// kept from a database closed since, writes nothing more.
+    fn open_and_admit<C: Kind>(&self, name: &str, path: &Path) -> std::result::Result<C, Unopened> {
+        let owner = Some(&self.open);
+        let opened = crate::index::wal_appender::forget_dir_after(path, owner, || Ok(()))
+            .and_then(|()| Collection::open_for(path.to_path_buf(), owner));
+        let coll = opened.map_err(|error| {
+            let why = Unopened::from(&error);
+            self.open_failed(name, path, &why);
+            why
         })?;
+        let coll = C::over(coll);
         // Parity item E: re-push runtime limits on disk-open (not persisted).
         self.admit_collection(name, coll.inner(), || {
             C::registry(self)
@@ -432,7 +447,7 @@ impl Database {
         &self,
         name: &str,
         path: &Path,
-    ) -> std::result::Result<Option<CollectionConfig>, String> {
+    ) -> std::result::Result<Option<CollectionConfig>, Unopened> {
         #[cfg(test)]
         super::open_hooks::count(super::open_hooks::Counted::ConfigReads);
         let config_path = path.join("config.json");
@@ -452,26 +467,92 @@ impl Database {
         path: &Path,
         how: &str,
         error: &dyn std::fmt::Display,
-    ) -> String {
-        let reason = format!("its config.json cannot be {how}: {error}");
-        self.open_failed(name, path, &reason);
-        reason
+    ) -> Unopened {
+        let why = if self.is_held_elsewhere(path) {
+            Unopened::InUse
+        } else {
+            Unopened::Damaged(format!("its config.json cannot be {how}: {error}"))
+        };
+        self.open_failed(name, path, &why);
+        why
+    }
+
+    /// Whether a collection is open in the directory `dir`, which this
+    /// database has not open, in another process or another database. A handle
+    /// this process opened by the path loses it, as in an open.
+    ///
+    /// The directory is claimed to know, and given back: Windows does not
+    /// rename one with a file open. One that takes no lock file is not held.
+    fn is_held_elsewhere(&self, dir: &Path) -> bool {
+        let owner = Some(&self.open);
+        let claimed = crate::index::wal_appender::forget_dir_after(dir, owner, || Ok(()))
+            .and_then(|()| in_claimed_dir(dir, Found::Collection, owner, |_| Ok(())));
+        matches!(claimed, Err(Error::CollectionInUse(_)))
     }
 
     /// Logs, at error level, that the collection `name` in `dir` could not
     /// be opened, and remembers why for a later delete or create of the
     /// name. A failure already known for the same reason is not logged
     /// again: a getter retried in a loop does not fill the log.
-    fn open_failed(&self, name: &str, dir: &Path, reason: &str) {
-        if self.open_dirs.open_failed(dir, reason) {
-            #[cfg(test)]
-            super::open_hooks::count(super::open_hooks::Counted::FailuresLogged);
-            tracing::error!(
-                collection = name,
-                path = %dir.display(),
-                "collection on disk could not be opened: {reason}"
-            );
+    fn open_failed(&self, name: &str, dir: &Path, why: &Unopened) {
+        if !self.open_dirs.open_failed(dir, why) {
+            return;
         }
+        #[cfg(test)]
+        super::open_hooks::count(super::open_hooks::Counted::FailuresLogged);
+        let path = dir.display();
+        match why {
+            Unopened::InUse => tracing::warn!(
+                collection = name, %path,
+                "not opened: another process, or another database, has it open"
+            ),
+            Unopened::Damaged(reason) => tracing::error!(
+                collection = name, %path,
+                "collection on disk could not be opened: {reason}"
+            ),
+        }
+    }
+
+    /// Why the collection `name`, which no getter gave, is missing:
+    /// [`Error::CollectionInUse`] when it is on disk and another process, or
+    /// another database of this one, has it open; else
+    /// [`Error::CollectionNotFound`]. A collection that could not be opened for
+    /// what is in its files is not found, as the log says.
+    ///
+    /// The getters answer `None` for both. One that was in use at the last look
+    /// is looked at again, and is in use for this answer even when it opens now:
+    /// the getter asked before this has not seen it, the next one will.
+    #[must_use]
+    pub fn missing_collection(&self, name: &str) -> Error {
+        let dir = self.collection_dir(name);
+        if !dir.is_ok_and(|dir| self.open_dirs.is_in_use(&dir)) {
+            return Error::CollectionNotFound(name.to_string());
+        }
+        let _looking = self.names.lock(name);
+        if !self.collection_exists_in_registry(name) {
+            self.open_any_from_disk(name);
+        }
+        Error::CollectionInUse(name.to_string())
+    }
+
+    /// The collections of the data directory, by name, that another process or
+    /// another database of this one has open now. The others are open here, or
+    /// cannot be opened at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the data directory cannot be read.
+    pub fn collections_in_use(&self) -> Result<Vec<String>> {
+        let names = self.collection_names_on_disk()?;
+        let in_use = |name: &String| {
+            let _looking = self.names.lock(name);
+            !self.collection_exists_in_registry(name)
+                && matches!(
+                    self.open_any_from_disk(name),
+                    OnDisk::Unopenable(Unopened::InUse)
+                )
+        };
+        Ok(names.into_iter().filter(in_use).collect())
     }
 
     /// What a delete does with `name`, which no registry holds, under the
@@ -497,6 +578,8 @@ impl Database {
     /// `Error::CollectionNotFound` when no open of the name's directory
     /// failed, or the directory is gone or holds no collection any more, or
     /// is what a delete left of one (`dir_moves::is_deleted`);
+    /// `Error::CollectionInUse` when the collection is open in another process
+    /// or another database: nothing is moved;
     /// `Error::CollectionUnopenable` when the collection is behind a link
     /// and cannot be opened, or the directory is not the database's; the
     /// I/O error of a move that failed.
@@ -511,8 +594,8 @@ impl Database {
         }
         match self.open_any_from_disk(name) {
             OnDisk::Opened => Ok(Dropped::OpensNow),
-            OnDisk::Unopenable(reason) => {
-                self.move_unopenable_aside(name, &dir, &reason)?;
+            OnDisk::Unopenable(why) => {
+                self.move_unopenable_aside(name, &dir, why)?;
                 Ok(Dropped::MovedAside)
             }
             OnDisk::Nothing | OnDisk::OpenAs(_) => Err(not_found()),
@@ -520,19 +603,27 @@ impl Database {
     }
 
     /// Moves the directory `dir` of the collection `name`, which cannot be
-    /// opened for `reason`, aside under a quarantine name beside it
+    /// opened for what `why` says, aside under a quarantine name beside it
     /// (`storage::quarantine::move_directory_aside`), and forgets the
     /// failure: the name is free.
     ///
     /// Only a directory of the data directory itself is moved. A link is
     /// not the database's to rename — what it leads to would stay where it
     /// is, under a name this database does not know — so the delete is
-    /// refused and says why the collection is not open.
-    fn move_unopenable_aside(&self, name: &str, dir: &Path, reason: &str) -> Result<()> {
+    /// refused and says why the collection is not open. Nor is one that a
+    /// handle has open, which goes on writing in it whatever it is called:
+    /// it was opened before the damage.
+    fn move_unopenable_aside(&self, name: &str, dir: &Path, why: Unopened) -> Result<()> {
+        let reason = match why {
+            Unopened::InUse => return Err(Error::CollectionInUse(name.to_string())),
+            Unopened::Damaged(reason) => reason,
+        };
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
-            return Err(Error::delete_of_unopenable_link(name, reason));
+            return Err(Error::delete_of_unopenable_link(name, &reason));
         }
-        crate::index::wal_appender::forget_dir(dir);
+        if self.is_held_elsewhere(dir) {
+            return Err(Error::CollectionInUse(name.to_string()));
+        }
         let remembered = self.open_dirs.failure(dir);
         let moved = crate::storage::quarantine::move_directory_aside(dir)?;
         if let Some(remembered) = remembered {
@@ -577,7 +668,10 @@ impl Database {
             return exists();
         }
         match self.open_any_from_disk(name) {
-            OnDisk::Unopenable(reason) => Error::create_over_unopenable(name, &reason),
+            OnDisk::Unopenable(Unopened::InUse) => Error::CollectionInUse(name.to_string()),
+            OnDisk::Unopenable(Unopened::Damaged(reason)) => {
+                Error::create_over_unopenable(name, &reason)
+            }
             OnDisk::Opened | OnDisk::Nothing | OnDisk::OpenAs(_) => exists(),
         }
     }
@@ -592,7 +686,7 @@ pub(super) enum OnDisk {
     /// The directory is open under this other name, which holds its claim.
     OpenAs(String),
     /// A collection that cannot be opened, and why: logged and remembered.
-    Unopenable(String),
+    Unopenable(Unopened),
     /// A collection, now open and registered.
     Opened,
 }

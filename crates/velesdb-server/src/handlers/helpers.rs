@@ -11,7 +11,7 @@ use crate::AppState;
 
 /// Build an error response with the given status code and message.
 ///
-/// Sets `code` to `None` — use [`core_error_response`] when a
+/// Sets `code` to `None` — use [`auto_core_error_response`] when a
 /// `velesdb_core::Error` is available to propagate its VELES-XXX code.
 pub(crate) fn error_response(status: StatusCode, message: String) -> axum::response::Response {
     (
@@ -118,25 +118,6 @@ pub(crate) fn and_scope(
     }
 }
 
-/// Build an error response from a [`velesdb_core::Error`], including the
-/// VELES-XXX code in the JSON body.
-///
-/// Prefer [`auto_core_error_response`] which derives the HTTP status
-/// automatically from the error variant.
-pub(crate) fn core_error_response(
-    status: StatusCode,
-    error: &velesdb_core::Error,
-) -> axum::response::Response {
-    (
-        status,
-        Json(ErrorResponse {
-            error: error.to_string(),
-            code: Some(error.code().to_string()),
-        }),
-    )
-        .into_response()
-}
-
 /// Derive the canonical HTTP status code from a [`velesdb_core::Error`].
 ///
 /// Centralizes the error→status mapping so that every handler returns
@@ -157,12 +138,15 @@ pub(crate) fn http_status_for_error(e: &velesdb_core::Error) -> StatusCode {
     if e.is_caller_error() {
         return StatusCode::BAD_REQUEST;
     }
-    // 503 Service Unavailable — a locked database, an open breaker, and load
+    // 503 Service Unavailable — a database or a collection another
+    // process holds, an open breaker, and load
     // the engine could not carry (the server's own time limit, the memory
     // budget); 500 Internal Server Error — everything else
     if matches!(
         e,
-        velesdb_core::Error::DatabaseLocked(_) | velesdb_core::Error::GuardRail { .. }
+        velesdb_core::Error::DatabaseLocked(_)
+            | velesdb_core::Error::CollectionInUse(_)
+            | velesdb_core::Error::GuardRail { .. }
     ) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
@@ -245,9 +229,10 @@ pub(crate) fn auto_core_error_response(error: &velesdb_core::Error) -> axum::res
     core_error_body(error).into_response()
 }
 
-/// Look up a type-erased collection by name, returning a 404 response on miss.
+/// Look up a type-erased collection by name, returning a 404 response on miss,
+/// or a 503 (`VELES-041`) when another process has it open.
 ///
-/// Emits `VELES-002 CollectionNotFound` via [`core_error_response`] so that
+/// Emits `VELES-002 CollectionNotFound` with its code so that
 /// SDK clients (TS, Python, …) can surface a typed
 /// `CollectionNotFoundError` via `instanceof`. Fixes PR #586 Devin
 /// finding #1: the prior `error_response` call set `code: None`, which
@@ -259,15 +244,14 @@ pub(crate) fn get_collection_or_404(
     state: &AppState,
     name: &str,
 ) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
-    state.db.get_any_collection(name).ok_or_else(|| {
-        core_error_response(
-            StatusCode::NOT_FOUND,
-            &velesdb_core::Error::CollectionNotFound(name.to_string()),
-        )
-    })
+    state
+        .db
+        .get_any_collection(name)
+        .ok_or_else(|| auto_core_error_response(&state.db.missing_collection(name)))
 }
 
-/// Look up a vector collection by name, returning a 404 response on miss.
+/// Look up a vector collection by name, returning a 404 response on miss, or a
+/// 503 (`VELES-041`) when another process has it open.
 ///
 /// Emits `VELES-002 CollectionNotFound` (same typed-error rationale as
 /// [`get_collection_or_404`]). The "or is not a vector collection"
@@ -279,12 +263,10 @@ pub(crate) fn get_vector_collection_or_404(
     state: &AppState,
     name: &str,
 ) -> Result<velesdb_core::collection::VectorCollection, axum::response::Response> {
-    state.db.get_vector_collection(name).ok_or_else(|| {
-        core_error_response(
-            StatusCode::NOT_FOUND,
-            &velesdb_core::Error::CollectionNotFound(name.to_string()),
-        )
-    })
+    state
+        .db
+        .get_vector_collection(name)
+        .ok_or_else(|| auto_core_error_response(&state.db.missing_collection(name)))
 }
 
 /// Extract client identifier from request headers.
