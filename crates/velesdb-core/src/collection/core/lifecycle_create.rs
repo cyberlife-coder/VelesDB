@@ -7,7 +7,7 @@ use crate::collection::types::{Collection, CollectionConfig, CURRENT_SCHEMA_VERS
 use crate::distance::DistanceMetric;
 use crate::error::Result;
 use crate::index::dir_life::Found;
-use crate::index::wal_appender::claim_dir;
+use crate::index::wal_appender::in_claimed_dir;
 use crate::quantization::StorageMode;
 use crate::validation::validate_dimension;
 
@@ -79,11 +79,12 @@ impl Collection {
         // link on the way leads to later.
         let path = crate::index::dir_life::made(path)?;
 
-        let claim = claim_dir(&path, Found::Nothing)?;
-        let parts = Self::init_collection_parts(path, config, hnsw_params)?;
-        let collection = Self::assemble(parts, claim);
-        collection.save_config()?;
-        Ok(collection)
+        in_claimed_dir(&path, Found::Nothing, |claim| {
+            let parts = Self::init_collection_parts(path.clone(), config, hnsw_params)?;
+            let collection = Self::assemble(parts, claim);
+            collection.save_config()?;
+            Ok(collection)
+        })
     }
 
     /// Creates a new collection with custom storage options.

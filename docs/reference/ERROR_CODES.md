@@ -412,9 +412,9 @@ version incompatibility, or internal bugs:
 
 - **Variant**: `CollectionInUse(String)` -- the collection's directory
 - **Message**: `The collection in '{directory}' is open already, through another handle or in another process; use that handle, or drop it first`
-- **Cause**: `VectorCollection::open`, `GraphCollection::open`, `MetadataCollection::open` or a `create` by path, in the directory of a collection that is open: through another handle, one of an open `Database` included, or in another process. A `Database` that finds a collection open in another process opens without it, logs this error, and tries again at the next request for the collection.
+- **Cause**: `VectorCollection::open`, `GraphCollection::open`, `MetadataCollection::open` or a `create` by path, in the directory of a collection that is open: through another handle, one of an open `Database` included, or in another process. A `Database` that finds a collection open in another process, or in another `Database` of its process that a link in the data directory leads to, opens without it, logs it, and tries again at each request for the collection: a statement, a create or a delete that names it fails with this error meanwhile, with nothing changed.
 - **Resolution**: Use the handle that is open, or a clone of it, or drop every handle on the collection first. Beside an open `Database`, get the collection from it.
-- **Surfaces**: Rust. A `Database` in the bindings, the server and the CLI gives it as the reason of a `VELES-039`; where it answers this error itself, REST gives `503 Service Unavailable`, Python `VelesDBError` and the TypeScript SDK `CollectionInUseError`.
+- **Surfaces**: REST `503 Service Unavailable`, on every route that needs the collection; Python `VelesDBError`; TypeScript SDK `CollectionInUseError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-041`; the CLI prints the message. A getter that answers "none" for a missing collection answers it for this one too: in Rust, `Database::missing_collection` tells them apart.
 - **Recoverable**: Yes (once the other handle is dropped)
 
 ---

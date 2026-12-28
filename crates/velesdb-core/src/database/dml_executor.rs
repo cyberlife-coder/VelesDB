@@ -189,7 +189,7 @@ impl Database {
             Some(crate::collection::AnyCollection::Vector(_)) => "vector",
             Some(crate::collection::AnyCollection::Metadata(_)) => "metadata",
             Some(crate::collection::AnyCollection::Graph(_)) | None => {
-                return Err(Error::CollectionNotFound(name.to_string()));
+                return Err(self.missing_collection(name));
             }
         };
         Err(Error::GraphNotSupported(format!(

@@ -392,8 +392,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one, until every clone of the first handle is dropped. Migration: beside an
   open `Database`, take the collection from it; elsewhere, clone the handle.
   An open makes the empty file `collection.lock` in the collection's directory
-  and locks it. A `Database` that finds a collection open in another process
-  opens without it, and opens it once it is free.
+  and locks it: on a file system that has no lock, or in a directory that
+  cannot be written, `open` and `create` by the path fail, as `Database::open`
+  does, and the error names the file. A `Database` takes a collection from a
+  handle its own process opened by the path: writes through that handle fail
+  with `Error::CollectionDropped`. One that finds a collection open in another
+  process, or in another `Database` that a link leads to, opens without it, and
+  opens it once it is free. Until then a statement, a create or a delete that
+  names the collection fails with `VELES-041` too (REST `503`), and the getters
+  return `None`; `Database::missing_collection` says which of the two it is.
 
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
@@ -418,8 +425,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   8.2.0 read as the current directory: give `.`. Migration: get the collection
   again from the new database. A handle whose database was dropped still
   writes while no other one is open on the directory, and a database opened
-  by another process then is not known to it: drop the handles with their
-  database. A Python or mobile collection object keeps its database open, so
+  by another process opens without the collection meanwhile (`VELES-041`):
+  drop the handles with their database. A Python or mobile collection object keeps its database open, so
   the second open is refused with `VELES-031`, as before.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a

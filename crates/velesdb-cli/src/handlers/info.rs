@@ -168,11 +168,8 @@ fn print_collection_row(db: &velesdb_core::Database, name: &str) {
 /// Handles the `show` subcommand: shows detailed info about one collection.
 pub fn handle_show(path: &Path, collection: &str, samples: usize, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let typed = collection_helpers::resolve_collection(&db, collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let typed = collection_helpers::resolve_collection(&db, collection)
+        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
     let type_label = collection_helpers::collection_type_label(&db, collection);
 
     match typed {

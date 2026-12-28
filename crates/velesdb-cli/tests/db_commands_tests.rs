@@ -112,6 +112,8 @@ fn snapshot_then_restore_yields_an_identical_database() {
     // A snapshot is complete only when the manifest is the last file written.
     assert!(snap.join("snapshot.manifest.json").is_file());
     assert!(!snap.join("velesdb.lock").exists(), "lock file copied");
+    assert!(db.join("docs").join("collection.lock").is_file());
+    assert!(!snap.join("docs").join("collection.lock").exists());
 
     let restored = dir.path().join("restored");
     velesdb()

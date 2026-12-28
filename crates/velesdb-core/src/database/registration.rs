@@ -37,11 +37,13 @@ use std::path::{Path, PathBuf};
 use crate::collection::{
     Collection, CollectionConfig, GraphCollection, MetadataCollection, VectorCollection,
 };
+use crate::index::dir_life::Found;
+use crate::index::wal_appender::in_claimed_dir;
 use crate::storage::presence::present;
 use crate::{CollectionType, Error, Result};
 
 use super::name_locks::NameLock;
-use super::open_dirs::DirClaim;
+use super::open_dirs::{DirClaim, Unopened};
 use super::Database;
 
 /// One of the three kinds of collection, each with its own registry.
@@ -222,8 +224,9 @@ impl<'a> Reservation<'a> {
         super::open_hooks::reached(super::open_hooks::At::Published);
         super::dir_moves::remove_or_log(&staging);
         let coll = C::open(target.clone()).inspect_err(|error| {
-            db.open_failed(name, &target, &error.to_string());
+            db.open_failed(name, &target, &Unopened::from(error));
         })?;
+        coll.inner().belongs_to(&db.open);
         Ok((coll, claim))
     }
 
@@ -359,7 +362,10 @@ impl Database {
             Ok(Ok(claim)) => claim,
             Ok(Err(holder)) => return OnDisk::OpenAs(holder),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Nothing,
-            Err(e) => return OnDisk::Unopenable(format!("its directory cannot be looked at: {e}")),
+            Err(e) => {
+                let reason = format!("its directory cannot be looked at: {e}");
+                return OnDisk::Unopenable(Unopened::Damaged(reason));
+            }
         };
         let found = self.open_whatever_kind(name, &path);
         if matches!(found, OnDisk::Opened) {
@@ -380,11 +386,11 @@ impl Database {
                 }
                 return OnDisk::Nothing;
             }
-            Err(reason) => return OnDisk::Unopenable(reason),
+            Err(why) => return OnDisk::Unopenable(why),
         };
         match self.open_as_stored(name, path, &config) {
             Ok(()) => OnDisk::Opened,
-            Err(reason) => OnDisk::Unopenable(reason),
+            Err(why) => OnDisk::Unopenable(why),
         }
     }
 
@@ -393,7 +399,7 @@ impl Database {
         name: &str,
         path: &Path,
         config: &CollectionConfig,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), Unopened> {
         if GraphCollection::stored_as(config) {
             self.open_and_admit::<GraphCollection>(name, path).map(drop)
         } else if MetadataCollection::stored_as(config) {
@@ -406,14 +412,16 @@ impl Database {
     }
 
     /// Opens the collection of kind `C` in `path` and registers it under
-    /// `name`; a failure is logged, remembered and returned as its reason.
-    fn open_and_admit<C: Kind>(&self, name: &str, path: &Path) -> std::result::Result<C, String> {
-        super::persistence::take_over(path);
-        let coll = C::open(path.to_path_buf()).map_err(|error| {
-            let reason = error.to_string();
-            self.open_failed(name, path, &reason);
-            reason
+    /// `name`; a failure is logged, remembered and returned.
+    fn open_and_admit<C: Kind>(&self, name: &str, path: &Path) -> std::result::Result<C, Unopened> {
+        let opened = super::persistence::take_over(path, &self.open)
+            .and_then(|()| C::open(path.to_path_buf()));
+        let coll = opened.map_err(|error| {
+            let why = Unopened::from(&error);
+            self.open_failed(name, path, &why);
+            why
         })?;
+        coll.inner().belongs_to(&self.open);
         // Parity item E: re-push runtime limits on disk-open (not persisted).
         self.admit_collection(name, coll.inner(), || {
             C::registry(self)
@@ -432,7 +440,7 @@ impl Database {
         &self,
         name: &str,
         path: &Path,
-    ) -> std::result::Result<Option<CollectionConfig>, String> {
+    ) -> std::result::Result<Option<CollectionConfig>, Unopened> {
         #[cfg(test)]
         super::open_hooks::count(super::open_hooks::Counted::ConfigReads);
         let config_path = path.join("config.json");
@@ -452,26 +460,48 @@ impl Database {
         path: &Path,
         how: &str,
         error: &dyn std::fmt::Display,
-    ) -> String {
-        let reason = format!("its config.json cannot be {how}: {error}");
-        self.open_failed(name, path, &reason);
-        reason
+    ) -> Unopened {
+        let why = Unopened::Damaged(format!("its config.json cannot be {how}: {error}"));
+        self.open_failed(name, path, &why);
+        why
     }
 
     /// Logs, at error level, that the collection `name` in `dir` could not
     /// be opened, and remembers why for a later delete or create of the
     /// name. A failure already known for the same reason is not logged
     /// again: a getter retried in a loop does not fill the log.
-    fn open_failed(&self, name: &str, dir: &Path, reason: &str) {
-        if self.open_dirs.open_failed(dir, reason) {
-            #[cfg(test)]
-            super::open_hooks::count(super::open_hooks::Counted::FailuresLogged);
-            tracing::error!(
-                collection = name,
-                path = %dir.display(),
-                "collection on disk could not be opened: {reason}"
-            );
+    fn open_failed(&self, name: &str, dir: &Path, why: &Unopened) {
+        if !self.open_dirs.open_failed(dir, why) {
+            return;
         }
+        #[cfg(test)]
+        super::open_hooks::count(super::open_hooks::Counted::FailuresLogged);
+        let path = dir.display();
+        match why {
+            Unopened::InUse(_) => tracing::warn!(
+                collection = name, %path,
+                "not opened: another process, or another database, has it open"
+            ),
+            Unopened::Damaged(reason) => tracing::error!(
+                collection = name, %path,
+                "collection on disk could not be opened: {reason}"
+            ),
+        }
+    }
+
+    /// Why the collection `name`, which no getter gave, is missing:
+    /// [`Error::CollectionInUse`] when it is on disk and another process, or
+    /// another database of this one, has it open; else
+    /// [`Error::CollectionNotFound`]. A collection that could not be opened for
+    /// what is in its files is not found, as the log says.
+    ///
+    /// The getters answer `None` for both.
+    #[must_use]
+    pub fn missing_collection(&self, name: &str) -> Error {
+        self.collection_dir(name)
+            .ok()
+            .and_then(|dir| self.open_dirs.in_use(&dir))
+            .unwrap_or_else(|| Error::CollectionNotFound(name.to_string()))
     }
 
     /// What a delete does with `name`, which no registry holds, under the
@@ -497,6 +527,8 @@ impl Database {
     /// `Error::CollectionNotFound` when no open of the name's directory
     /// failed, or the directory is gone or holds no collection any more, or
     /// is what a delete left of one (`dir_moves::is_deleted`);
+    /// `Error::CollectionInUse` when the collection is open in another process
+    /// or another database: nothing is moved;
     /// `Error::CollectionUnopenable` when the collection is behind a link
     /// and cannot be opened, or the directory is not the database's; the
     /// I/O error of a move that failed.
@@ -511,8 +543,8 @@ impl Database {
         }
         match self.open_any_from_disk(name) {
             OnDisk::Opened => Ok(Dropped::OpensNow),
-            OnDisk::Unopenable(reason) => {
-                self.move_unopenable_aside(name, &dir, &reason)?;
+            OnDisk::Unopenable(why) => {
+                self.move_unopenable_aside(name, &dir, why)?;
                 Ok(Dropped::MovedAside)
             }
             OnDisk::Nothing | OnDisk::OpenAs(_) => Err(not_found()),
@@ -520,19 +552,32 @@ impl Database {
     }
 
     /// Moves the directory `dir` of the collection `name`, which cannot be
-    /// opened for `reason`, aside under a quarantine name beside it
+    /// opened for what `why` says, aside under a quarantine name beside it
     /// (`storage::quarantine::move_directory_aside`), and forgets the
     /// failure: the name is free.
     ///
     /// Only a directory of the data directory itself is moved. A link is
     /// not the database's to rename — what it leads to would stay where it
     /// is, under a name this database does not know — so the delete is
-    /// refused and says why the collection is not open.
-    fn move_unopenable_aside(&self, name: &str, dir: &Path, reason: &str) -> Result<()> {
+    /// refused and says why the collection is not open. Nor is one that a
+    /// handle has open, which goes on writing in it whatever it is called:
+    /// it was opened before the damage.
+    fn move_unopenable_aside(&self, name: &str, dir: &Path, why: Unopened) -> Result<()> {
+        let reason = match why {
+            Unopened::InUse(dir) => return Err(Error::CollectionInUse(dir)),
+            Unopened::Damaged(reason) => reason,
+        };
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
-            return Err(Error::delete_of_unopenable_link(name, reason));
+            return Err(Error::delete_of_unopenable_link(name, &reason));
         }
+        crate::index::dir_life::check_free_of_others(dir, &self.open)?;
         crate::index::wal_appender::forget_dir(dir);
+        // Claimed to know it is free, and given back: Windows does not rename a
+        // directory with a file open. One that takes no lock file is moved.
+        let claimed = in_claimed_dir(dir, Found::Collection, |_| Ok(()));
+        if let Err(in_use @ Error::CollectionInUse(_)) = claimed {
+            return Err(in_use);
+        }
         let remembered = self.open_dirs.failure(dir);
         let moved = crate::storage::quarantine::move_directory_aside(dir)?;
         if let Some(remembered) = remembered {
@@ -577,7 +622,10 @@ impl Database {
             return exists();
         }
         match self.open_any_from_disk(name) {
-            OnDisk::Unopenable(reason) => Error::create_over_unopenable(name, &reason),
+            OnDisk::Unopenable(Unopened::InUse(dir)) => Error::CollectionInUse(dir),
+            OnDisk::Unopenable(Unopened::Damaged(reason)) => {
+                Error::create_over_unopenable(name, &reason)
+            }
             OnDisk::Opened | OnDisk::Nothing | OnDisk::OpenAs(_) => exists(),
         }
     }
@@ -592,7 +640,7 @@ pub(super) enum OnDisk {
     /// The directory is open under this other name, which holds its claim.
     OpenAs(String),
     /// A collection that cannot be opened, and why: logged and remembered.
-    Unopenable(String),
+    Unopenable(Unopened),
     /// A collection, now open and registered.
     Opened,
 }

@@ -6,15 +6,23 @@ use crate::Result;
 use super::registration::OnDisk;
 use super::Database;
 
-/// What the database does of the collection directory `dir` before it opens
-/// the collection there: it holds `velesdb.lock`, and no handle on it.
+/// What the database `owner` stands for does of the collection directory
+/// `dir` before it opens the collection there: it holds `velesdb.lock`, and no
+/// handle on it.
 ///
-/// The directory's life ends (`index::dir_life`): a handle kept from a
-/// database closed since writes nothing more: every write through it is
-/// refused from here on, its drop leaves the files as they are, and the
-/// directory is free for the open that follows.
-pub(super) fn take_over(dir: &std::path::Path) {
+/// The directory's life ends (`index::dir_life`): a handle opened by the path,
+/// or kept from a database closed since, writes nothing more: every write
+/// through it is refused from here on, its drop leaves the files as they are,
+/// and the directory is free for the open that follows.
+///
+/// # Errors
+///
+/// [`Error::CollectionInUse`](crate::Error::CollectionInUse) when the
+/// collection is another open database's, which a link leads to.
+pub(super) fn take_over(dir: &std::path::Path, owner: &std::sync::Arc<()>) -> Result<()> {
+    crate::index::dir_life::check_free_of_others(dir, owner)?;
     crate::index::wal_appender::forget_dir(dir);
+    Ok(())
 }
 
 impl Database {

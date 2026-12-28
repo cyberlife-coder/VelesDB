@@ -4,7 +4,7 @@
 //! and collection flush APIs.
 
 use crate::velesql::{AdminStatement, FlushStatement};
-use crate::{Error, Result, SearchResult};
+use crate::{Result, SearchResult};
 
 use super::Database;
 
@@ -78,7 +78,7 @@ impl Database {
         if let Some(mc) = self.get_metadata_collection(name) {
             return flush_dispatch!(mc, full);
         }
-        Err(Error::CollectionNotFound(name.to_string()))
+        Err(self.missing_collection(name))
     }
 
     /// Flushes all collections across all registries, fast or in full, every

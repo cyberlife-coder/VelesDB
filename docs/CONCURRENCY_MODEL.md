@@ -1095,8 +1095,8 @@ for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
 and touches no file. A database ends the life of a directory before it
 opens the collection there (`database/persistence.rs`, `take_over`), the
 same way, and gets a new one: it holds `velesdb.lock` and no handle on the
-collection, so a handle that is kept is one of a database closed since. It
-is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
+collection, so a handle that is kept was opened by the path, or is one of a
+database closed since. It is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
 stores, when they are closed or have to flush a record to read it, ask the life
 first (`DirLife::enter_to_close`): they write nothing to the files, and cut
 nothing off them, once it ended
@@ -1129,10 +1129,18 @@ of the process, which knows the directory by its device and inode, and a lock
 on the file `collection.lock` in the directory for the other processes. An
 open or a create that finds the directory claimed fails with
 `Error::CollectionInUse` (`VELES-041`), and the handle that has it goes on.
+The collection is loaded, or made, with the life entered (`Claim::load`): its
+stores all take the same life, and a database that ends it waits until the last
+one is open (`a_directory_is_taken_over_once_its_collection_is_loaded`).
 Only a `Database` takes a directory over, from a handle kept in its own
-process: ending the life drops the claim. One kept in another process keeps
-its collection: the database opens without it, and opens it at the first
-request that finds it free.
+process: ending the life drops the claim. It leaves a collection to another
+process, and to another database of its process that is open, whose data
+directory a link leads to: it opens without the collection, refuses what needs
+it with the same error, a delete and a create of its name included
+(`Database::missing_collection`), and opens it at the first request that finds
+it free. The lock of another process is waited for at most 250 ms, by the first
+who ask: a process being started keeps a copy of a lock just closed that long
+(`storage/dir_lock.rs`).
 
 **The end of a stream.** The points of a stream wait in a queue
 (`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the

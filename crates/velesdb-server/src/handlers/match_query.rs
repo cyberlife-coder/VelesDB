@@ -160,7 +160,7 @@ fn run_match(
     let start = std::time::Instant::now();
 
     if !is_match_target(state, collection_name) {
-        return Err(Error::CollectionNotFound(collection_name.to_string()));
+        return Err(state.db.missing_collection(collection_name));
     }
 
     let match_clause = parse_match_clause(&request.query, collection_name)?;

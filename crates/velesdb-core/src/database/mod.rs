@@ -17,6 +17,7 @@
 use crate::collection::{GraphCollection, MetadataCollection, VectorCollection};
 use crate::observer::DatabaseObserver;
 use crate::simd_dispatch;
+use crate::storage::dir_lock;
 use crate::{Error, Result};
 
 /// Shared out-cell for the executed filter strategy, threaded from the
@@ -218,6 +219,9 @@ pub struct Database {
     /// The collection directories that are open, each under the name that
     /// claimed it, and the ones whose open failed (`open_dirs`).
     open_dirs: open_dirs::OpenDirs,
+    /// Stands for this database beside the collections it has open: no other
+    /// database of the process takes one over while this is there.
+    open: std::sync::Arc<()>,
     /// Exclusive file lock preventing multi-process corruption, held for its
     /// drop alone.
     ///
@@ -324,11 +328,8 @@ impl Database {
 
         // Acquire exclusive file lock to prevent multi-process corruption
         let lock_path = data_dir.join("velesdb.lock");
-        let lock_file = std::fs::File::create(&lock_path)
-            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", lock_path.display())))?;
-        if !crate::storage::dir_lock::acquire(&lock_file)? {
-            return Err(Error::DatabaseLocked(path.as_ref().display().to_string()));
-        }
+        let lock_file = dir_lock::acquire(&lock_path, dir_lock::STARTING)?
+            .ok_or_else(|| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
 
         // Before a link led its path here, a handle kept was elsewhere.
         crate::index::wal_appender::forget_led_elsewhere();
@@ -385,6 +386,7 @@ impl Database {
             names: name_locks::NameLocks::default(),
             creating: parking_lot::Mutex::new(0),
             open_dirs: open_dirs::OpenDirs::default(),
+            open: std::sync::Arc::default(),
         }
     }
 

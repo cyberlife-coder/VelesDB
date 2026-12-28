@@ -8,6 +8,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How long the start of a process may keep a copy of a file just closed.
@@ -16,17 +17,30 @@ pub(crate) const STARTING: Duration = Duration::from_millis(250);
 /// Between two attempts.
 const POLL: Duration = Duration::from_millis(5);
 
-/// Locks `file`; `false` when, after a short wait, another holder has it.
+/// Locks the file at `path`, made where there is none; `None` when another
+/// holder still has it after `wait`.
 ///
 /// The wait is for a directory just closed: a process that starts another one
 /// hands it a copy of each descriptor, and that copy keeps the lock until the
-/// new process runs its program.
+/// new process runs its program, [`STARTING`] at most.
 ///
 /// # Errors
 ///
-/// The error of the system when the file cannot be locked at all.
-pub(crate) fn acquire(file: &File) -> io::Result<bool> {
-    acquire_within(file, STARTING)
+/// The error of the system, with the path, when the file cannot be opened, or
+/// cannot be locked at all: some file systems have no lock.
+pub(crate) fn acquire(path: &Path, wait: Duration) -> io::Result<Option<File>> {
+    let locked = || {
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        Ok(acquire_within(&file, wait)?.then_some(file))
+    };
+    locked().map_err(|error: io::Error| {
+        let why = format!("{} cannot be locked: {error}", path.display());
+        io::Error::new(error.kind(), why)
+    })
 }
 
 fn acquire_within(file: &File, wait: Duration) -> io::Result<bool> {

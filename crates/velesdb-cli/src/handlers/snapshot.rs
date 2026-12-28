@@ -17,8 +17,9 @@ use super::maintenance::dir_size;
 /// Written as the last step of a snapshot; its presence = complete copy.
 pub(crate) const MANIFEST: &str = "snapshot.manifest.json";
 const MANIFEST_FORMAT: u64 = 1;
-/// Live-lock file, recreated by the next `Database::open`; never copied.
-const LOCK_FILE: &str = "velesdb.lock";
+/// The lock files of the database and of each collection, made again by the
+/// next open; never copied. Windows refuses the read of one that is locked.
+const LOCK_FILES: [&str; 2] = ["velesdb.lock", "collection.lock"];
 
 /// Handles `db snapshot`: flush + copy `src` into a fresh `dst` directory.
 pub fn handle_db_snapshot(src: &Path, dst: &Path) -> Result<()> {
@@ -94,7 +95,7 @@ fn canonical_parent(dst: &Path) -> Result<PathBuf> {
 }
 
 /// Copies `src` into `dst` recursively, regular files only, without following
-/// symlinks (a link could point outside the tree). `velesdb.lock` and the
+/// symlinks (a link could point outside the tree). The lock files and the
 /// manifest are skipped. Returns the file count.
 fn copy_tree(src: &Path, dst: &Path) -> Result<u64> {
     std::fs::create_dir(dst)?;
@@ -124,7 +125,7 @@ fn copy_entry(src: &Path, dst: &Path) -> Result<u64> {
     if !kind.is_file()
         || src
             .file_name()
-            .is_some_and(|n| n == LOCK_FILE || n == MANIFEST)
+            .is_some_and(|n| n == MANIFEST || LOCK_FILES.iter().any(|lock| n == *lock))
     {
         return Ok(0);
     }

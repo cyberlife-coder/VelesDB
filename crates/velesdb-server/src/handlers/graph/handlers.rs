@@ -86,7 +86,10 @@ pub(super) fn get_graph_collection_or_404(
     // typed-error clients surface `CollectionNotFoundError` instead of
     // a status-derived `'NOT_FOUND'` string. The "create it first"
     // hint stays in the message for human operators.
-    let err = velesdb_core::Error::CollectionNotFound(name.to_string());
+    let err = state.db.missing_collection(name);
+    if !matches!(err, velesdb_core::Error::CollectionNotFound(_)) {
+        return Err(core_error_body(&err));
+    }
     Err((
         StatusCode::NOT_FOUND,
         Json(ErrorResponse {

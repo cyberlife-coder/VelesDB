@@ -4,7 +4,7 @@
 //! delegating to existing [`Database`] APIs.
 
 use crate::velesql::IntrospectionStatement;
-use crate::{Error, Result, SearchResult};
+use crate::{Result, SearchResult};
 
 use super::read_authorization::GateDecisions;
 use super::Database;
@@ -76,7 +76,7 @@ impl Database {
     fn execute_describe_collection(&self, name: &str) -> Result<Vec<SearchResult>> {
         let coll_type = self
             .resolve_collection_type(name)
-            .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
+            .ok_or_else(|| self.missing_collection(name))?;
 
         let payload = build_describe_payload(self, name, coll_type);
         let result = SearchResult::new(crate::Point::metadata_only(0, payload), 0.0);

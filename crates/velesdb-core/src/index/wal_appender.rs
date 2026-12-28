@@ -122,22 +122,26 @@ pub(crate) fn forget_led_elsewhere() {
     forget_ended(&lives, ending, |_| false);
 }
 
-/// Claims the directory `dir` for the collection about to be opened or made
-/// in it ([`dir_life::claim`]), against every handle and every process. What
-/// the process remembers of another directory that was at its path, or of the
-/// collection that was there before one is made, ends as in [`forget_dir`].
+/// Claims the directory `dir` for the collection `load` opens or makes in it
+/// ([`dir_life::claim`], [`Claim::load`]), against every handle and every
+/// process. What the process remembers of another directory that was at its
+/// path, or of the collection that was there before one is made, ends as in
+/// [`forget_dir`].
 ///
 /// # Errors
 ///
 /// [`Error::CollectionInUse`](crate::Error::CollectionInUse) when a collection
-/// is open in it; the I/O error of the lock file.
-pub(crate) fn claim_dir(dir: &Path, found: Found) -> Result<Claim> {
+/// is open in it; the I/O error of the lock file; the error of `load`.
+pub(crate) fn in_claimed_dir<T>(
+    dir: &Path,
+    found: Found,
+    load: impl FnOnce(Claim) -> Result<T>,
+) -> Result<T> {
     let (claim, past) = dir_life::claim(dir, found)?;
     let ending = past.lives.iter().map(|life| life.end()).collect();
     forget_ended(&past.lives, ending, |_| false);
     drop(past);
-    claim.lock()?;
-    Ok(claim)
+    claim.load(load)
 }
 
 /// Forgets `lives`, which are `ending`, and their appenders, with those of

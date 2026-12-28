@@ -766,7 +766,7 @@ impl Database {
         if let Some(c) = self.get_metadata_collection(name) {
             return Ok(c.diagnostics());
         }
-        Err(Error::CollectionNotFound(name.to_string()))
+        Err(self.missing_collection(name))
     }
 }
 

@@ -12,16 +12,26 @@
 //! directory to itself, takes one over from a handle kept: it ends the life
 //! of the directory first (`wal_appender::forget_dir`), and the claim with it.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{canonical, identity, DirLife, Known, LIVES};
 use crate::error::{Error, Result};
+use crate::storage::dir_lock::{self, STARTING};
+use crate::storage::presence::is_there;
 
 /// The file a claim locks. It stays in the directory: one removed could be
 /// locked by one process while another locks the next.
-const LOCK_FILE: &str = "collection.lock";
+pub(super) const LOCK_FILE: &str = "collection.lock";
+
+/// The directories another process has, each with when it was first asked for.
+/// A copy of the lock about to be closed is gone [`STARTING`] later: only the
+/// first who ask wait for it.
+static HELD: parking_lot::Mutex<BTreeMap<PathBuf, Instant>> =
+    parking_lot::Mutex::new(BTreeMap::new());
 
 /// What a claim is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,24 +61,45 @@ pub(crate) struct Past {
 }
 
 impl Claim {
-    /// Keeps the other processes out of the directory, for as long as this is
-    /// held.
+    /// Runs `load`, which opens or makes a collection in the directory, the
+    /// other processes kept out. The directory is entered until it returns: a
+    /// database that takes it over waits for the collection to be whole, and
+    /// for no store of it to be opened in the life that follows.
     ///
     /// # Errors
     ///
-    /// [`Error::CollectionInUse`] when one has a collection open in it; the
-    /// I/O error of the lock file.
-    pub(crate) fn lock(&self) -> Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join(LOCK_FILE))?;
-        if !crate::storage::dir_lock::acquire(&file)? {
+    /// [`Error::CollectionInUse`] when another process has a collection open in
+    /// it, or a database took it over first; the I/O error of the lock file;
+    /// the error of `load`.
+    pub(crate) fn load<T>(self, load: impl FnOnce(Self) -> Result<T>) -> Result<T> {
+        let life = Arc::clone(&self.life);
+        let _entered = life.enter().map_err(|_| in_use(&self.dir))?;
+        self.lock()?;
+        load(self)
+    }
+
+    /// Keeps the other processes out of the directory, for as long as this is
+    /// held.
+    fn lock(&self) -> Result<()> {
+        let asked = Instant::now();
+        let since = HELD.lock().get(&self.dir).copied();
+        let wait = since.map_or(STARTING, |since| STARTING.saturating_sub(since.elapsed()));
+        let Some(file) = dir_lock::acquire(&self.dir.join(LOCK_FILE), wait)? else {
+            let mut held = HELD.lock();
+            held.retain(|dir, _| is_there(dir).unwrap_or(true));
+            held.entry(self.dir.clone()).or_insert(asked);
+            drop(held);
             return Err(in_use(&self.dir));
-        }
+        };
+        HELD.lock().remove(&self.dir);
         self.known(|known| known.lock = Some(file));
         Ok(())
+    }
+
+    /// The collection is one of the database `owner` stands for: no other
+    /// takes its directory over while that one is open ([`check_free_of_others`]).
+    pub(crate) fn belongs_to(&self, owner: &Arc<()>) {
+        self.known(|known| known.owner = Arc::downgrade(owner));
     }
 
     /// Runs `on` with the directory's entry, `None` once its life ended.
@@ -93,8 +124,32 @@ impl Drop for Claim {
     }
 }
 
+/// Refuses the directory `dir` when it is that of a collection of another
+/// open database of this process than `owner`, which a link in the data
+/// directory of `owner` leads to.
+///
+/// # Errors
+///
+/// [`Error::CollectionInUse`] when it is.
+pub(crate) fn check_free_of_others(dir: &Path, owner: &Arc<()>) -> Result<()> {
+    let dir = canonical(dir);
+    let id = identity(&dir);
+    let theirs = |known: &Known| {
+        let owner_of_it = known.owner.upgrade();
+        known.claimed && owner_of_it.is_some_and(|theirs| !Arc::ptr_eq(&theirs, owner))
+    };
+    let found = LIVES
+        .lock()
+        .iter()
+        .any(|(path, known)| theirs(known) && known.is_of(path, &dir, id));
+    if found {
+        return Err(in_use(&dir));
+    }
+    Ok(())
+}
+
 /// Claims the directory `dir`, which is there, against the handles of this
-/// process; [`Claim::lock`] keeps the others out. The lives in what is
+/// process; [`Claim::load`] keeps the others out. The lives in what is
 /// returned with it are that of another directory that was at this path, and,
 /// for a collection to be made, the ones the directory had.
 ///
@@ -104,7 +159,7 @@ impl Drop for Claim {
 pub(crate) fn claim(dir: &Path, found: Found) -> Result<(Claim, Past)> {
     let dir = canonical(dir);
     let id = identity(&dir);
-    let is_dir = |path: &Path, known: &Known| known.id == id && (id.is_some() || path == dir);
+    let is_dir = |path: &Path, known: &Known| known.is_of(path, &dir, id);
     let mut lives = LIVES.lock();
     if lives
         .iter()

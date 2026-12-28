@@ -41,7 +41,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::storage::atomic_write::parent_directory;
 
@@ -50,7 +50,7 @@ mod gate;
 #[cfg(all(test, loom))]
 mod gate_loom_tests;
 
-pub(crate) use claim::{claim, Claim, Found};
+pub(crate) use claim::{check_free_of_others, claim, Claim, Found};
 pub(crate) use gate::{Alive, DirLife, Ending};
 
 /// What the gate waits with, and tells its threads apart by.
@@ -68,6 +68,8 @@ struct Known {
     claimed: bool,
     /// The lock of the one that is, against other processes.
     lock: Option<File>,
+    /// The database it is of, while that one is open.
+    owner: Weak<()>,
 }
 
 impl Known {
@@ -78,7 +80,29 @@ impl Known {
             id: identity(dir),
             claimed: false,
             lock: None,
+            owner: Weak::new(),
         }
+    }
+
+    /// Whether `dir`, whose identity is `id`, is the directory this is the
+    /// entry of, filed under `path`.
+    fn is_of(&self, path: &Path, dir: &Path, id: Option<(u64, u64)>) -> bool {
+        self.id == id && (id.is_some() || path == dir) && self.is_locked_in(dir)
+    }
+
+    /// Whether the file this has locked, if any, is the one in `dir`. The
+    /// identity of a directory that was removed is given to the next one made;
+    /// that of a file held open is not.
+    fn is_locked_in(&self, dir: &Path) -> bool {
+        #[cfg(unix)]
+        if let Some(lock) = &self.lock {
+            use std::os::unix::fs::MetadataExt;
+            let own = lock.metadata().map(|file| (file.dev(), file.ino())).ok();
+            return own.is_some() && own == identity(&dir.join(claim::LOCK_FILE));
+        }
+        #[cfg(not(unix))]
+        let _ = dir;
+        true
     }
 }
 
@@ -88,8 +112,8 @@ impl Known {
 static LIVES: parking_lot::Mutex<BTreeMap<PathBuf, Known>> =
     parking_lot::Mutex::new(BTreeMap::new());
 
-/// What tells the directory `dir` from every other whatever it is called:
-/// its device and its inode. `None` when it is not there, and on a system
+/// What tells the directory or file `dir` from every other whatever it is
+/// called: its device and its inode. `None` when it is not there, and on a system
 /// that has none to give; Windows renames no directory with a file open.
 fn identity(dir: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]

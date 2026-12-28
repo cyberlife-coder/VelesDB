@@ -6,7 +6,7 @@ use crate::collection::types::{Collection, CollectionConfig};
 use crate::error::Result;
 use crate::index::dir_life::{Claim, Found};
 use crate::index::sparse::SparseInvertedIndex;
-use crate::index::wal_appender::{appender_for, claim_dir, WalKind};
+use crate::index::wal_appender::{appender_for, in_claimed_dir, WalKind};
 use crate::index::{Bm25Index, HnswIndex};
 use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::{QueryCache, QueryPlanner};
@@ -127,7 +127,7 @@ impl Collection {
                 auto_reindex: Arc::new(RwLock::new(None)),
             },
             runtime: crate::collection::types::RuntimeGuards::default(),
-            _claim: Arc::new(claim),
+            claim: Arc::new(claim),
         }
     }
 
@@ -385,9 +385,11 @@ impl Collection {
         // The collection writes in the directory `path` leads to now,
         // whatever a link on the way leads to later.
         let path = crate::index::dir_life::resolved(path)?;
-        let claim = claim_dir(&path, Found::Collection)?;
-        super::replaced_files::sweep_temporaries(&path);
-        Self::assemble(Self::load_parts(path)?, claim).restored_from_config()
+        super::recovery::expect_config(&path)?;
+        in_claimed_dir(&path, Found::Collection, |claim| {
+            super::replaced_files::sweep_temporaries(&path);
+            Self::assemble(Self::load_parts(path.clone())?, claim).restored_from_config()
+        })
     }
 
     /// The parts of the collection in the directory `path`, read from it.
