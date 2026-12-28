@@ -4076,7 +4076,7 @@
             }
           },
           "404": {
-            "description": "No statistics available",
+            "description": "Collection not found (`VELES-002`), or never analyzed",
             "content": {
               "application/json": {
                 "schema": {

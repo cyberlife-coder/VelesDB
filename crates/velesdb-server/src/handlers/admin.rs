@@ -321,7 +321,7 @@ pub async fn analyze_collection(
     ),
     responses(
         (status = 200, description = "Collection statistics", body = CollectionStatsResponse),
-        (status = 404, description = "No statistics available", body = ErrorResponse),
+        (status = 404, description = "Collection not found (`VELES-002`), or never analyzed", body = ErrorResponse),
         (status = 500, description = "Failed to read stats", body = ErrorResponse)
     )
 )]
@@ -338,6 +338,9 @@ pub async fn get_collection_stats(
     .await
     {
         return auto_core_error_response(&refusal);
+    }
+    if let Err(missing) = get_collection_or_404(&state, &name) {
+        return missing;
     }
     match state.db.get_collection_stats(&name) {
         Ok(Some(stats)) => {

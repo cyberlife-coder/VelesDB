@@ -1,8 +1,8 @@
 //! Every read route asks the read gate before it says anything of the
 //! collection it was given. A caller denied every read gets one answer,
-//! whether the collection is there or not and whether the request fits it: a
-//! `404` or a dimension in the answer would tell the caller what the policy
-//! keeps from it.
+//! whether the collection is there, open in another process or not there, and
+//! whether the request fits it: a `404`, a `503` or a dimension in the answer
+//! would tell the caller what the policy keeps from it.
 
 mod common;
 
@@ -66,13 +66,38 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<&Value>) -> (S
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// An app over `docs`, one row of dimension 4, `notes`, a metadata
-/// collection, and `links`, a graph of dimension 4 with one node.
-async fn setup() -> (TempDir, Router, Arc<Policy>) {
+/// The data directory, and the lock another process has on `held` in it.
+struct Place {
+    _held: std::fs::File,
+    _dir: TempDir,
+}
+
+/// A directory whose collection `held`, of dimension 4, is open elsewhere.
+fn place() -> (Place, std::path::PathBuf) {
     let dir = TempDir::new().expect("test: dir");
+    let held = dir.path().join("held");
+    let metric = velesdb_core::DistanceMetric::Cosine;
+    let mode = velesdb_core::StorageMode::Full;
+    let created = velesdb_core::VectorCollection::create(held.clone(), "held", 4, metric, mode);
+    drop(created.expect("test: collection"));
+    let lock = std::fs::File::create(held.join("collection.lock")).expect("test: lock file");
+    lock.lock().expect("test: lock");
+    let path = dir.path().to_path_buf();
+    let place = Place {
+        _held: lock,
+        _dir: dir,
+    };
+    (place, path)
+}
+
+/// An app over `docs`, one row of dimension 4, `notes`, a metadata
+/// collection, `links`, a graph of dimension 4 with one node, and `held`,
+/// which another process has open.
+async fn setup() -> (Place, Router, Arc<Policy>) {
+    let (place, dir) = place();
     let policy = Arc::new(Policy::default());
-    let db = velesdb_core::Database::open_with_observer(dir.path(), policy.clone())
-        .expect("test: open db");
+    let db =
+        velesdb_core::Database::open_with_observer(&dir, policy.clone()).expect("test: open db");
     let (app, _state) = create_full_app(db);
     let graph =
         json!({"collection_type": "graph", "name": "links", "dimension": 4, "metric": "cosine"});
@@ -91,7 +116,7 @@ async fn setup() -> (TempDir, Router, Arc<Policy>) {
     let uri = "/collections/links/graph/nodes/1/payload";
     let (status, answer) = send(&app, "PUT", uri, Some(&node)).await;
     assert!(status.is_success(), "{answer}");
-    (dir, app, policy)
+    (place, app, policy)
 }
 
 /// A read route: its method, its path after the collection's, and its body.
@@ -220,7 +245,7 @@ async fn a_denied_caller_gets_one_answer_whatever_it_names() {
     policy.denies.store(true, Ordering::SeqCst);
     for dim in [4, 3] {
         for (method, path, body) in reads(dim) {
-            for collection in ["docs", "links", "notes", "gone"] {
+            for collection in ["docs", "links", "notes", "gone", "held"] {
                 let uri = uri(collection, path);
                 let (status, answer) = send(&app, method, &uri, body.as_ref()).await;
                 assert_eq!(
@@ -245,12 +270,16 @@ async fn a_read_asks_the_gate_once() {
     let (_dir, app, policy) = setup().await;
     let mut wrong = Vec::new();
     for (method, path, body) in reads(4) {
-        for collection in ["docs", "links", "gone"] {
+        for collection in ["docs", "links", "gone", "held"] {
             let uri = uri(collection, path);
             let before = policy.asked.load(Ordering::SeqCst);
             let (status, answer) = send(&app, method, &uri, body.as_ref()).await;
             let asked = policy.asked.load(Ordering::SeqCst) - before;
-            let served = collection != "gone" || status == StatusCode::NOT_FOUND;
+            let served = match collection {
+                "gone" => status == StatusCode::NOT_FOUND && answer.contains("VELES-002"),
+                "held" => status == StatusCode::SERVICE_UNAVAILABLE && answer.contains("VELES-041"),
+                _ => true,
+            };
             if asked != 1 || !served {
                 wrong.push(format!(
                     "{method} {uri} {body:?}: asked {asked}, {status} {answer}"
@@ -278,7 +307,7 @@ async fn a_scoped_caller_is_refused_a_read_that_applies_no_scope_first() {
         if narrowed.contains(&path) || filtered || (path == "search" && !both) {
             continue;
         }
-        for collection in ["docs", "links", "gone"] {
+        for collection in ["docs", "links", "gone", "held"] {
             let uri = uri(collection, path);
             let (status, answer) = send(&app, method, &uri, body.as_ref()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}: {answer}");

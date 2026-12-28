@@ -314,7 +314,8 @@ Returns a status object (`200`) or `404`.
 ### GET /collections/:name/stats
 
 Get **cached** collection statistics computed by the last `ANALYZE`. Returns `404`
-if the collection was never analyzed — run `POST /collections/:name/analyze` first.
+if the collection does not exist (`VELES-002`), or was never analyzed: run
+`POST /collections/:name/analyze` first.
 
 **Response** (`CollectionStatsResponse`):
 ```json
