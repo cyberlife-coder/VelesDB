@@ -3,7 +3,7 @@
 use super::super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::super::layer::{Layer, NodeId};
 use super::super::{NativeHnsw, DEFAULT_ALPHA};
-use super::is_kept_beside;
+use super::stands_for;
 use crate::distance::DistanceMetric;
 
 /// A `DotProduct` distance is below zero between vectors that agree: a node
@@ -123,7 +123,7 @@ fn a_new_node_links_to_a_far_group_past_nearer_nodes_of_one_direction() {
         });
 
         assert_eq!(
-            g.select_neighbors(&candidates, 4),
+            g.select_neighbors(&[0.0, 0.0], &candidates, 4),
             [group[0], far],
             "{alpha}"
         );
@@ -147,12 +147,52 @@ fn a_full_list_takes_the_link_back_from_a_far_group() {
     assert_eq!(layers[0].get_neighbors(owner), [group[0], far]);
 }
 
-/// The larger alpha, the more links the rule keeps, whatever the sign of the
-/// metric's distances.
+/// The larger alpha, the fewer candidates a node kept stands for.
 #[test]
 fn a_larger_alpha_keeps_more_links() {
-    for (to_owner, to_kept) in [(1.1, 1.0), (-1.0, -1.1)] {
-        assert!(!is_kept_beside(1.0, to_owner, to_kept), "{to_owner}");
-        assert!(is_kept_beside(1.2, to_owner, to_kept), "{to_owner}");
+    assert!(stands_for(1.0, 1.1, 1.0));
+    assert!(!stands_for(1.2, 1.1, 1.0));
+}
+
+/// The rows an owner at `rows[0]` links to among the others, `max` at most.
+fn links_among(metric: DistanceMetric, rows: &[&[f32]], max: usize) -> Vec<usize> {
+    let g = graph(metric, 2, DEFAULT_ALPHA);
+    let placed = g.allocate_batch(rows).expect("test: place");
+    let nodes: Vec<NodeId> = placed.iter().map(|p| p.0).collect();
+    let mut candidates: Vec<(NodeId, f32)> = (1..rows.len())
+        .map(|i| (nodes[i], g.distance.distance(rows[0], rows[i])))
+        .collect();
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let links = g.select_neighbors(rows[0], &candidates, max);
+    let row_of = |link: &NodeId| nodes.iter().position(|node| node == link);
+    links.iter().filter_map(row_of).collect()
+}
+
+/// The owner is one of many copies of a row: one of the others is enough, and
+/// the row far from them has a slot.
+#[test]
+fn one_copy_stands_for_the_others() {
+    let copy: &[f32] = &[0.3, 0.7];
+    for metric in [
+        DistanceMetric::Euclidean,
+        DistanceMetric::Cosine,
+        DistanceMetric::DotProduct,
+    ] {
+        let links = links_among(metric, &[copy, copy, copy, copy, &[-9.0, -8.0]], 2);
+        assert_eq!(links, [1, 4], "{metric:?}");
     }
+}
+
+/// The second row scores above every other with every row, for being long: it
+/// stands for none. The third does for the fourth, which is beside it.
+#[test]
+fn a_long_row_stands_for_no_other_under_an_inner_product() {
+    let rows: [&[f32]; 5] = [
+        &[1.0, 1.0],
+        &[9.0, 10.0],
+        &[1.5, 1.4],
+        &[1.5, 1.3],
+        &[0.2, 1.0],
+    ];
+    assert_eq!(links_among(DistanceMetric::DotProduct, &rows, 3), [1, 2, 4]);
 }

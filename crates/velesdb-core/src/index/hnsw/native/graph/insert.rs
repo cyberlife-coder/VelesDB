@@ -542,7 +542,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 if let Some(&(nearest, _)) = neighbors.first() {
                     entry_point = nearest;
                 }
-                self.select_neighbors(&neighbors, self.max_connections_at(layer_idx))
+                self.select_neighbors(query, &neighbors, self.max_connections_at(layer_idx))
             })
             .collect()
     }

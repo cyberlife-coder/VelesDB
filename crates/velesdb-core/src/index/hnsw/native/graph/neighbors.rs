@@ -2,71 +2,103 @@
 //!
 //! One rule decides it, for the links a new node takes and for those a full
 //! list keeps when a new node links back: nearest first, a candidate is kept
-//! unless a node kept before it is nearer to it than the owner is
-//! ([`is_kept_beside`]). A walk reaches the candidates left out through the
-//! node that stood for them.
+//! unless a node kept before it stands for it ([`stands_for`]). A walk reaches
+//! the candidates left out through that node.
 //!
 //! The slots the rule leaves empty stay empty. Filled with the next nearest,
-//! a list holds one direction only, and the link to a far group is the first
-//! to go when a node links back to it: a group inserted before a larger one
-//! was then out of reach of the walk, though stored and linked.
+//! a list has no room for the node of a far group that links back to it, and
+//! the group is out of reach of the walk, though stored and linked.
+//!
+//! Under `DotProduct`, whether a row stands for another is asked of their
+//! Euclidean distance ([`DistanceEngine::apart`]), and the best candidates left
+//! out fill the empty slots. The rows a query wants are the longest that point
+//! its way, and nearness to a node kept does not lead to them.
 
 use super::super::distance::DistanceEngine;
 use super::super::layer::{Layer, NodeId};
 use super::NativeHnsw;
+use crate::distance::DistanceMetric;
 use crate::perf_optimizations::ContiguousVectors;
 
-/// Whether a candidate at `to_owner` of the list's owner is kept beside a
-/// node kept before it, at `to_kept` of the candidate.
+/// Whether a node kept, at `to_kept` of a candidate, stands for it in the list
+/// of an owner at `to_owner` of it. A copy of the candidate always does.
 ///
 /// `alpha` is that of `RobustPrune` (Subramanya et al., 2019): at 1 the rule
 /// is HNSW's (Malkov and Yashunin, 2016, algorithm 4), and the larger it is,
-/// the more candidates are kept. A `DotProduct` distance is an opposite, below
-/// zero between vectors that agree: there a larger `alpha` widens the rule
-/// from the owner's side.
-fn is_kept_beside(alpha: f32, to_owner: f32, to_kept: f32) -> bool {
-    if to_owner > 0.0 {
-        to_owner <= alpha * to_kept
-    } else {
-        alpha * to_owner <= to_kept
+/// the more candidates are kept.
+fn stands_for(alpha: f32, to_owner: f32, to_kept: f32) -> bool {
+    let kept_apart = to_kept > 0.0 && to_owner <= alpha * to_kept;
+    !kept_apart
+}
+
+/// Adds to `links` the first `candidates` it does not hold, up to `max`.
+fn fill(links: &mut Vec<NodeId>, candidates: &[(NodeId, f32)], max: usize) {
+    for &(candidate, _) in candidates {
+        if links.len() >= max {
+            break;
+        }
+        if !links.contains(&candidate) {
+            links.push(candidate);
+        }
     }
 }
 
 impl<D: DistanceEngine> NativeHnsw<D> {
-    /// The nodes a new node links to among `candidates`, given with their
-    /// distance to it, nearest first: at most `max_neighbors`.
+    /// The nodes a new node holding `owner` links to among `candidates`, given
+    /// with their distance to it, nearest first: at most `max_neighbors`.
     pub(crate) fn select_neighbors(
         &self,
+        owner: &[f32],
         candidates: &[(NodeId, f32)],
         max_neighbors: usize,
     ) -> Vec<NodeId> {
-        self.with_vectors_read(|vectors| self.choose_links(candidates, max_neighbors, vectors))
+        self.with_vectors_read(|vectors| {
+            self.choose_links(owner, candidates, max_neighbors, vectors)
+        })
     }
 
-    /// The first `max` of `candidates`, nearest first, that the rule keeps
-    /// ([`is_kept_beside`]).
+    /// The first `max` of `candidates`, nearest first, that no candidate kept
+    /// before them stands for ([`stands_for`]).
     fn choose_links(
         &self,
+        owner: &[f32],
         candidates: &[(NodeId, f32)],
         max: usize,
         vectors: &ContiguousVectors,
     ) -> Vec<NodeId> {
+        let by_inner_product = self.distance.metric() == DistanceMetric::DotProduct;
         let mut kept: Vec<(NodeId, &[f32])> = Vec::with_capacity(max.min(candidates.len()));
-        for &(candidate, to_owner) in candidates {
+        for &(candidate, distance) in candidates {
             if kept.len() >= max {
                 break;
             }
             let Some(vector) = vectors.get(candidate) else {
                 continue;
             };
-            let stands_alone = kept.iter().all(|&(_, other)| {
-                is_kept_beside(self.alpha, to_owner, self.distance.distance(vector, other))
-            });
-            if stands_alone {
+            let to_owner = if by_inner_product {
+                self.distance.apart(vector, owner)
+            } else {
+                distance
+            };
+            if !self.is_stood_for(vector, to_owner, &kept) {
                 kept.push((candidate, vector));
             }
         }
-        kept.into_iter().map(|(node, _)| node).collect()
+        let mut links = kept.into_iter().map(|(node, _)| node).collect();
+        if by_inner_product {
+            fill(&mut links, candidates, max);
+        }
+        links
+    }
+
+    /// Whether one of `kept` stands for `candidate`, at `to_owner` of the
+    /// list's owner. The equality is for the copy a unit norm rounds away
+    /// from itself.
+    fn is_stood_for(&self, candidate: &[f32], to_owner: f32, kept: &[(NodeId, &[f32])]) -> bool {
+        kept.iter().any(|&(_, other)| {
+            candidate == other
+                || stands_for(self.alpha, to_owner, self.distance.apart(candidate, other))
+        })
     }
 
     /// Batch-connects a new node to all its selected neighbors in a single lock scope.
@@ -163,7 +195,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             .collect();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
         let room = max_conn.saturating_sub(chosen.len());
-        let kept = self.choose_links(&candidates, room, vectors);
+        let kept = self.choose_links(owner_vector, &candidates, room, vectors);
         kept.contains(&new_node).then(|| {
             chosen.extend(kept);
             chosen

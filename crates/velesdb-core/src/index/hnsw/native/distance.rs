@@ -24,6 +24,13 @@ pub trait DistanceEngine: Send + Sync {
         candidates.iter().map(|c| self.distance(query, c)).collect()
     }
 
+    /// How far apart two rows lie, where the graph asks whether one may stand
+    /// for the other. An inner product does not say: a long row scores above
+    /// a row's own neighbours with every row, near it or not.
+    fn apart(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.distance(a, b)
+    }
+
     /// Returns the metric type for this engine.
     fn metric(&self) -> DistanceMetric;
 
@@ -91,6 +98,15 @@ impl DistanceEngine for CpuDistance {
             DistanceMetric::Hamming => hamming_distance_scalar(a, b),
             DistanceMetric::Jaccard => jaccard_distance_scalar(a, b),
         }
+    }
+
+    fn apart(&self, a: &[f32], b: &[f32]) -> f32 {
+        if self.metric != DistanceMetric::DotProduct {
+            return self.distance(a, b);
+        }
+        #[cfg(feature = "internal-bench")]
+        crate::index::hnsw::eval_count::record_eval();
+        euclidean_distance_scalar(a, b)
     }
 
     fn metric(&self) -> DistanceMetric {
@@ -165,6 +181,15 @@ impl DistanceEngine for CachedSimdDistance {
             DistanceMetric::Hamming => self.engine.hamming(a, b),
             DistanceMetric::Jaccard => 1.0 - self.engine.jaccard(a, b),
         }
+    }
+
+    fn apart(&self, a: &[f32], b: &[f32]) -> f32 {
+        if self.metric != DistanceMetric::DotProduct {
+            return self.distance(a, b);
+        }
+        #[cfg(feature = "internal-bench")]
+        crate::index::hnsw::eval_count::record_eval();
+        self.engine.euclidean_squared(a, b)
     }
 
     fn batch_distance(&self, query: &[f32], candidates: &[&[f32]]) -> Vec<f32> {

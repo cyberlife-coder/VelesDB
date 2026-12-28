@@ -165,7 +165,7 @@ pub struct QuantizedPrecisionHnsw<D: DistanceEngine, C: TraversalCodec> {
 }
 
 impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
-    /// Creates a new quantized-precision HNSW index with default alpha (1.2).
+    /// Creates a new quantized-precision HNSW index with the default alpha.
     ///
     /// # Errors
     ///

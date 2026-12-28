@@ -10,20 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): the
-  graph keeps the links that lead to far groups, and `alpha` defaults to 1.0**
+  graph keeps the links that lead to far rows, and `alpha` defaults to 1.0**
   (2026-12-27). Before: a node linked to its nearest neighbours whatever their
   direction, and its links to a far group were the first dropped. A group of
   rows inserted before a larger one was often out of reach: a search beside
-  it answered with rows of the other group, in every mode but `perfect`. Now
-  one rule chooses the links, for a new node and for a full list that a new
-  node links back to: a candidate is left out when a link kept before it is
-  nearer to it than the node is. The slots this leaves empty stay empty.
-  `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default, is HNSW's own,
-  and a larger value keeps more links, where it used to keep fewer.
-  `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0. Migration: a
-  saved graph keeps its links until it is built again, and a collection
-  created before keeps the `alpha` it was created with, 1.2 when none was
-  named. To have both, create the collection again and insert its rows.
+  it answered with rows of the other group, in every mode but `perfect`. So
+  were rows beside many copies of others. Now one rule chooses the links, for
+  a new node and for a full list that a new node links back to: a candidate is
+  left out when a link kept before it is nearer to it than the node is, or is
+  a copy of it. The slots this leaves empty stay empty. Under `dot`, the two
+  distances compared are Euclidean, and the best candidates left out take the
+  empty slots. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default,
+  is HNSW's own, and a larger value keeps more links, where it used to keep
+  fewer. `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0. Migration:
+  a saved graph keeps its links and its `alpha` until it is built again. To
+  have the new ones, create the collection again and insert its rows.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not

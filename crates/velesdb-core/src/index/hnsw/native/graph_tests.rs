@@ -55,7 +55,7 @@ fn test_heuristic_selection_empty_candidates() {
 
     let candidates: Vec<(NodeId, f32)> = vec![];
 
-    let selected = hnsw.select_neighbors(&candidates, 10);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 10);
     assert!(selected.is_empty(), "Empty candidates should return empty");
 }
 
@@ -72,7 +72,7 @@ fn test_heuristic_selection_fewer_than_max() {
 
     let candidates: Vec<(NodeId, f32)> = vec![(0, 0.0), (1, 1.0), (2, 2.0)];
 
-    let selected = hnsw.select_neighbors(&candidates, 10);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 10);
     assert_eq!(
         selected,
         vec![0, 1, 2],
@@ -93,7 +93,7 @@ fn test_heuristic_selection_respects_max() {
 
     let candidates: Vec<(NodeId, f32)> = (0..15).map(|i| (i, i as f32)).collect();
 
-    let selected = hnsw.select_neighbors(&candidates, 5);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 5);
     assert_eq!(selected.len(), 5, "Should respect max_neighbors limit");
     // First candidate (id 0, dist 0.0) is always accepted (diversity short-circuit).
     assert!(
@@ -146,7 +146,7 @@ fn test_heuristic_selection_prefers_diverse_neighbors() {
         (4, 10.0), // Diverse (perpendicular direction)
     ];
 
-    let selected = hnsw.select_neighbors(&candidates, 2);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 2);
 
     // Heuristic should prefer diverse selection
     // Should include node 1 (first closest) and node 4 (diverse direction)

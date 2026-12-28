@@ -1115,8 +1115,8 @@ so it still walks that graph approximately.
 
 - **Set and checked under the parent's list lock.** `link_protected` makes
   sure `x` is in `a`'s list and records the anchor inside the same
-  `with_neighbors_mut` closure; `evict_most_redundant` scans a list under that
-  lock and skips every entry anchored to its owner. An evictor can never see
+  `with_neighbors_mut` closure; `choose_again` picks a full list's links under
+  that lock and keeps every entry anchored to its owner. An evictor can never see
   the anchor without the edge, nor remove the edge after the anchor.
 - **Eviction never removes an anchor edge**: both eviction sites skip every
   entry anchored to the list's owner, so an evictee's anchor, once it has
