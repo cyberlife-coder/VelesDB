@@ -610,9 +610,9 @@ impl Database {
     /// Only a directory of the data directory itself is moved. A link is
     /// not the database's to rename — what it leads to would stay where it
     /// is, under a name this database does not know — so the delete is
-    /// refused and says why the collection is not open. Nor is one that a
-    /// handle has open, which goes on writing in it whatever it is called:
-    /// it was opened before the damage.
+    /// refused and says why the collection is not open. Nor is one that is in
+    /// use, damaged or not ([`Self::is_held_elsewhere`]): whoever has it open
+    /// goes on writing in it whatever it is called.
     fn move_unopenable_aside(&self, name: &str, dir: &Path, why: Unopened) -> Result<()> {
         let reason = match why {
             Unopened::InUse => return Err(Error::CollectionInUse(name.to_string())),
@@ -620,9 +620,6 @@ impl Database {
         };
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
             return Err(Error::delete_of_unopenable_link(name, &reason));
-        }
-        if self.is_held_elsewhere(dir) {
-            return Err(Error::CollectionInUse(name.to_string()));
         }
         let remembered = self.open_dirs.failure(dir);
         let moved = crate::storage::quarantine::move_directory_aside(dir)?;

@@ -402,7 +402,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names the collection fails with `VELES-041` too (REST `503`), and the getters
   return `None`; `Database::missing_collection` says which of the two it is, and
   `Database::collections_in_use` lists them. `velesdb db snapshot` fails then
-  instead of copying files that are being written, and so does `db vacuum`.
+  instead of copying files that are being written, and so does `db vacuum`. The
+  CLI commands that list collections name those on stderr.
 
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**

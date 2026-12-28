@@ -23,7 +23,16 @@ pub(crate) fn cmd_collections(db: &Database) -> CommandResult {
         }
         println!();
     }
-    CommandResult::Continue
+    said_all(collection_helpers::name_those_in_use(db))
+}
+
+/// What a command that shows every collection answers once it has named those it
+/// left out.
+pub(crate) fn said_all(named: anyhow::Result<()>) -> CommandResult {
+    match named {
+        Ok(()) => CommandResult::Continue,
+        Err(error) => CommandResult::Error(error.to_string()),
+    }
 }
 
 pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {

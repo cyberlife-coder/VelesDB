@@ -15,7 +15,7 @@ pub fn handle_info(path: &Path) -> Result<()> {
     for name in db.list_collections() {
         print_collection_summary(&db, &name);
     }
-    Ok(())
+    collection_helpers::name_those_in_use(&db)
 }
 
 /// Prints a single line summary for a collection in the `info` command.
@@ -52,7 +52,7 @@ pub fn handle_list(path: &Path, format: &str) -> Result<()> {
     } else {
         print_list_table(&db, &collections);
     }
-    Ok(())
+    collection_helpers::name_those_in_use(&db)
 }
 
 /// Prints collection list as a machine format (json, jsonl, csv).

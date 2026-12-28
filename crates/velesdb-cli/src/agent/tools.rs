@@ -46,10 +46,15 @@ pub fn call(db: &Database, tool: &str, args: &str) -> Result<String, String> {
 
 fn list(db: &Database) -> String {
     let names = db.list_collections();
-    if names.is_empty() {
+    let open = if names.is_empty() {
         "no collections".to_string()
     } else {
         format!("{} collection(s): {}", names.len(), names.join(", "))
+    };
+    let in_use = db.collections_in_use().unwrap_or_default();
+    match crate::collection_helpers::note_of_those_in_use(&in_use) {
+        Some(note) => format!("{open}. {note}"),
+        None => open,
     }
 }
 

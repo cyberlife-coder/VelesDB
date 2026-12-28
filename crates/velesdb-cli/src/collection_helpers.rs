@@ -57,6 +57,26 @@ pub fn refuse_if_one_is_in_use(db: &Database) -> anyhow::Result<()> {
     }
 }
 
+/// Says on stderr, whatever the output format, which collections a list of the
+/// database leaves out because another process has them open.
+///
+/// # Errors
+///
+/// The error of the look at the data directory.
+pub fn name_those_in_use(db: &Database) -> anyhow::Result<()> {
+    if let Some(note) = note_of_those_in_use(&db.collections_in_use()?) {
+        eprintln!("{note}");
+    }
+    Ok(())
+}
+
+/// The sentence that names `in_use`, `None` when there is none.
+#[must_use]
+pub fn note_of_those_in_use(in_use: &[String]) -> Option<String> {
+    let names = in_use.join(", ");
+    (!in_use.is_empty()).then(|| format!("Open in another process, not shown: {names}"))
+}
+
 /// Returns a human-readable label for the collection type.
 ///
 /// Falls back to `"unknown"` if the collection is not found in any typed registry.
