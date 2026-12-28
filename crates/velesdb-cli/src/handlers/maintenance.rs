@@ -48,7 +48,7 @@ pub fn handle_db_stats(path: &Path, format: &str) -> Result<()> {
     } else {
         print_stats_table(path, &rows, total_bytes);
     }
-    Ok(())
+    collection_helpers::name_those_in_use(&db)
 }
 
 fn stats_row(db: &Database, name: &str) -> Result<CollectionStatsRow> {

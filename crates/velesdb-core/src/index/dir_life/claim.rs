@@ -235,3 +235,7 @@ pub(crate) fn claim(dir: &Path, found: Found, owner: Option<&Arc<()>>) -> Result
 fn in_use(dir: &Path) -> Error {
     Error::CollectionInUse(dir.display().to_string())
 }
+
+#[cfg(test)]
+#[path = "claim_tests.rs"]
+mod tests;

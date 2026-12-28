@@ -119,6 +119,20 @@ fn a_statement_on_a_collection_another_process_has_says_so() {
     assert!(db.collections_in_use().expect("test: list").is_empty());
 }
 
+/// An open one is not looked at on disk: opened again, it would be taken from
+/// the handles that have it.
+#[test]
+fn a_look_for_those_in_use_leaves_the_open_ones_alone() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(made(&dir.path().join("v")));
+    let db = database(dir.path());
+    let own = db.get_vector_collection("v").expect("test: v");
+
+    assert!(db.collections_in_use().expect("test: list").is_empty());
+
+    own.upsert([point(1)]).expect("the handle goes on");
+}
+
 /// One found in use may be free since, and of another kind than the one asked
 /// for: it is looked at again, or the caller would try again for ever.
 #[test]

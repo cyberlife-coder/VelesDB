@@ -202,3 +202,36 @@ fn a_collection_another_process_has_stops_the_commands_that_need_it() {
     drop(lock);
     velesdb().args(commands[0]).assert().success();
 }
+
+/// What lists the collections names the one it cannot open, on stderr: the
+/// output stays what a script reads.
+#[test]
+fn a_list_names_the_collection_another_process_has() {
+    let dir = TempDir::new().unwrap();
+    let db = make_db(dir.path());
+    let lock = fs::File::create(db.join("docs").join("collection.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let db = db.to_str().unwrap();
+    let commands: [&[&str]; 4] = [
+        &["collection", "list", db],
+        &["collection", "list", db, "--output", "json"],
+        &["info", db],
+        &["db", "stats", db],
+    ];
+    let named = "Open in another process, not shown: docs";
+    for command in commands {
+        let listed = velesdb().args(command).assert().success();
+        listed
+            .stdout(predicate::str::contains("meta").and(predicate::str::contains("docs").not()))
+            .stderr(predicate::str::contains(named));
+    }
+
+    drop(lock);
+    for command in commands {
+        let listed = velesdb().args(command).assert().success();
+        listed
+            .stdout(predicate::str::contains("docs"))
+            .stderr(predicate::str::contains(named).not());
+    }
+}

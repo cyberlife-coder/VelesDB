@@ -177,7 +177,7 @@ pub(crate) fn cmd_info(db: &Database, config: &ReplConfig) -> CommandResult {
         println!("  {} {}", "Active Collection:".cyan(), col_name.green());
     }
     println!();
-    CommandResult::Continue
+    crate::repl_collection_cmds::said_all(crate::collection_helpers::name_those_in_use(db))
 }
 
 #[cfg(test)]
