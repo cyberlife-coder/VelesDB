@@ -2,6 +2,7 @@
 
 mod admission;
 pub(crate) mod batch;
+mod budget;
 pub(crate) mod multi;
 mod outcome;
 mod pipeline;
@@ -29,7 +30,8 @@ use crate::types::{
 };
 use crate::AppState;
 
-use admission::{admit_search, SearchRead};
+use admission::{admit_search, admit_search_within, SearchRead};
+use budget::RequestBudget;
 use outcome::{
     finish_search_ids_with_cb, finish_search_with_cb, request_timeout_ms, search_timeout_response,
 };
@@ -37,7 +39,7 @@ use pipeline::{
     check_query_dimension, execute_dense_search_ids, execute_search_request,
     ids_fast_path_eligible, parse_mode_or_400, parse_optional_filter, validate_ef_search_or_400,
 };
-use workers::{run_blocking_search, run_search_with_optional_timeout};
+use workers::{run_blocking_search, run_search_with_optional_timeout, SearchOutcome};
 
 #[allow(unused_imports)]
 pub use batch::__path_batch_search;
@@ -99,53 +101,76 @@ pub async fn search(
     Json(req): Json<SearchRequest>,
 ) -> impl IntoResponse {
     let start = std::time::Instant::now();
+    let read = SearchRead::of(&req);
+    let run = run_search_body(&state, &headers, &name, &read, req, execute_search_request);
+    match run.await {
+        Ok((collection, result)) => {
+            finish_search_with_cb(&state, &name, start, &collection, result)
+        }
+        Err(refusal) => refusal,
+    }
+}
 
-    let admitted = admit_search(&state, &headers, &name, &SearchRead::of(&req)).await;
-    let (grant, collection) = match admitted {
-        Ok(admitted) => admitted,
-        Err(resp) => return resp,
-    };
-    let quality_mode = match parse_search_tuning(&state, &req) {
-        Ok(quality_mode) => quality_mode,
-        Err(resp) => return resp,
-    };
+/// How a `/search` or `/search/ids` body is searched, once admitted.
+type SearchBody = fn(
+    &AppState,
+    ReadGrant,
+    &VectorCollection,
+    &mut SearchRequest,
+    Option<velesdb_core::SearchQuality>,
+) -> SearchOutcome;
 
-    // F-03: honour the per-request `timeout_ms` budget, clamped to the
-    // server's limit (`request_timeout_ms`). The synchronous
-    // search runs on a blocking worker so the async runtime stays
-    // responsive and the timer can actually fire. See
-    // `run_search_with_optional_timeout` for the cancellation contract.
+/// Admits a `/search` or `/search/ids` body and runs `search` on it, all
+/// within the request's `timeout_ms`.
+///
+/// The search runs on a blocking worker, so the async runtime stays
+/// responsive and the timer can fire. Its budget is clamped to the server's
+/// limit (`request_timeout_ms`), less what the read gate used of it. See
+/// `run_search_with_optional_timeout` for the cancellation contract.
+///
+/// # Errors
+///
+/// The response of a request refused before any search ran, or of one that
+/// ran out of time. The handlers record neither with the circuit breaker:
+/// [`search_timeout_response`] has done so when the time was the server's.
+#[allow(clippy::result_large_err)]
+async fn run_search_body(
+    state: &Arc<AppState>,
+    headers: &axum::http::HeaderMap,
+    name: &str,
+    read: &SearchRead,
+    mut req: SearchRequest,
+    search: SearchBody,
+) -> Result<
+    (
+        VectorCollection,
+        velesdb_core::Result<Vec<velesdb_core::SearchResult>>,
+    ),
+    axum::response::Response,
+> {
+    let budget = RequestBudget::start(req.timeout_ms);
+    let (grant, collection) = admit_search_within(&budget, state, headers, name, read).await?;
+    let quality_mode = parse_search_tuning(state, &req)?;
+
     let timeout_ms = request_timeout_ms(&collection, req.timeout_ms);
-    let state_for_work = Arc::clone(&state);
-    let collection_for_work = collection.clone();
-
-    let execution = run_search_with_optional_timeout(timeout_ms, move || {
-        let mut owned_req = req;
-        execute_search_request(
-            &state_for_work,
-            grant,
-            &collection_for_work,
-            &mut owned_req,
-            quality_mode,
-        )
-    })
-    .await;
-
-    let search_result = match execution {
-        Ok(Ok(inner)) => inner,
-        // The request refused before any search ran (a bad body): not the
-        // collection's failure, so nothing is recorded.
-        Ok(Err(resp)) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
-        Err(workers::TimeoutElapsed) => {
-            state.operational_metrics.inc_errors();
-            return search_timeout_response(&collection, &name, timeout_ms.unwrap_or_default());
-        }
+    let (state_for_work, collection_for_work) = (Arc::clone(state), collection.clone());
+    let work = move || {
+        let state = &state_for_work;
+        search(state, grant, &collection_for_work, &mut req, quality_mode)
     };
-
-    finish_search_with_cb(&state, &name, start, &collection, search_result)
+    let outcome = run_search_with_optional_timeout(budget.search_timer_ms(timeout_ms), work)
+        .await
+        .unwrap_or_else(|workers::TimeoutElapsed| {
+            let ran_for = timeout_ms.unwrap_or_default();
+            Err(search_timeout_response(&collection, name, ran_for))
+        });
+    match outcome {
+        Ok(result) => Ok((collection, result)),
+        Err(refusal) => {
+            state.operational_metrics.inc_errors();
+            Err(refusal)
+        }
+    }
 }
 
 /// Owned-request variant for `/search/ids`: takes the `search_ids` fast path
@@ -165,7 +190,7 @@ fn execute_search_ids_owned(
     collection: &VectorCollection,
     req: &mut SearchRequest,
     quality_mode: Option<velesdb_core::SearchQuality>,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
+) -> SearchOutcome {
     if ids_fast_path_eligible(req) {
         return execute_dense_search_ids(state, grant, collection, req);
     }
@@ -360,48 +385,18 @@ pub async fn search_ids(
     } else {
         SearchRead::of(&req)
     };
-    let admitted = admit_search(&state, &headers, &name, &read).await;
-    let (grant, collection) = match admitted {
-        Ok(admitted) => admitted,
-        Err(resp) => return resp,
-    };
-    let quality_mode = match parse_search_tuning(&state, &req) {
-        Ok(quality_mode) => quality_mode,
-        Err(resp) => return resp,
-    };
-
-    // F-03: honour the per-request `timeout_ms` budget (clamped to the
-    // server's limit by `request_timeout_ms`) and run the
-    // CPU-bound search on a blocking worker so the async runtime stays
-    // responsive. Mirrors the pattern used by `search` so both endpoints
-    // share the same timeout semantics for the same `SearchRequest` type.
-    let timeout_ms = request_timeout_ms(&collection, req.timeout_ms);
-    let state_for_work = Arc::clone(&state);
-    let collection_for_work = collection.clone();
-
-    let execution = run_search_with_optional_timeout(timeout_ms, move || {
-        let mut owned_req = req;
-        execute_search_ids_owned(
-            &state_for_work,
-            grant,
-            &collection_for_work,
-            &mut owned_req,
-            quality_mode,
-        )
-    })
-    .await;
-
-    let search_result = match execution {
-        Ok(Ok(inner)) => inner,
-        Ok(Err(resp)) => {
-            state.operational_metrics.inc_errors();
-            return resp;
+    let run = run_search_body(
+        &state,
+        &headers,
+        &name,
+        &read,
+        req,
+        execute_search_ids_owned,
+    );
+    match run.await {
+        Ok((collection, result)) => {
+            finish_search_ids_with_cb(&state, &name, start, &collection, result)
         }
-        Err(workers::TimeoutElapsed) => {
-            state.operational_metrics.inc_errors();
-            return search_timeout_response(&collection, &name, timeout_ms.unwrap_or_default());
-        }
-    };
-
-    finish_search_ids_with_cb(&state, &name, start, &collection, search_result)
+        Err(refusal) => refusal,
+    }
 }

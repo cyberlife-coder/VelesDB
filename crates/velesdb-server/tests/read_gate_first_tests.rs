@@ -108,7 +108,7 @@ fn reads(dim: usize) -> Vec<Read> {
 fn searches(dim: usize) -> Vec<Read> {
     let vector = vec![1.0; dim];
     let sparse = json!({"indices": [0], "values": [1.0]});
-    let filter = json!({"type": "eq", "field": "cat", "value": "a"});
+    let filter = json!({"condition": {"type": "eq", "field": "cat", "value": "a"}});
     vec![
         (
             "POST",

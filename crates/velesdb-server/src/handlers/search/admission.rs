@@ -8,6 +8,7 @@ use velesdb_core::collection::VectorCollection;
 use velesdb_core::observer::QueryOperationKind;
 use velesdb_core::{OperationalMetrics, ReadGrant};
 
+use super::budget::RequestBudget;
 use super::outcome::read_refused;
 use super::pipeline::has_sparse_input;
 use crate::handlers::helpers::{
@@ -22,7 +23,7 @@ pub(super) struct SearchRead {
     operation: QueryOperationKind,
     /// The name of a read that cannot apply a scope, refused within one.
     unscoped: Option<&'static str>,
-    /// Counts the query, once its collection is found.
+    /// Counts the query. One that names no collection is not counted.
     count: fn(&OperationalMetrics),
 }
 
@@ -62,9 +63,7 @@ impl SearchRead {
     }
 }
 
-/// Admits a search on `name`: the read gate, then the collection, then its
-/// rate limit and circuit breaker. A query refused by the last is counted as
-/// a query; one that names no collection is not.
+/// [`admit_search_within`] for a route that takes no `timeout_ms`.
 ///
 /// # Errors
 ///
@@ -75,14 +74,36 @@ pub(super) async fn admit_search(
     name: &str,
     read: &SearchRead,
 ) -> Result<(ReadGrant, VectorCollection), axum::response::Response> {
+    admit_search_within(&RequestBudget::start(None), state, headers, name, read).await
+}
+
+/// Admits a search on `name`: the read gate, within the request's `budget`,
+/// then the collection, then its rate limit and circuit breaker.
+///
+/// A query the gate or the rate limit refuses is counted as a query too:
+/// `velesdb_queries_total` reports as successes the queries that are neither
+/// an error nor rate limited. One that names no collection is not counted.
+///
+/// # Errors
+///
+/// The response of the first that refuses.
+pub(super) async fn admit_search_within(
+    budget: &RequestBudget,
+    state: &Arc<AppState>,
+    headers: &axum::http::HeaderMap,
+    name: &str,
+    read: &SearchRead,
+) -> Result<(ReadGrant, VectorCollection), axum::response::Response> {
     state.onboarding_metrics.record_search_request();
-    let grant = admit_read(state, name, read.operation)
+    let grant = budget
+        .await_gate(admit_read(state, name, read.operation))
         .await
         .and_then(|grant| match read.unscoped {
             Some(what) => grant.unscoped(what),
             None => Ok(grant),
         })
         .map_err(|refusal| {
+            (read.count)(&state.operational_metrics);
             state.operational_metrics.inc_errors();
             read_refused(&refusal)
         })?;

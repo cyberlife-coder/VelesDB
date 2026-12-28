@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (REST server): `/match` no longer answers `404` for a
+  metadata-only collection** (2026-12-28). It answers as `/query` does: `200`
+  with no result, since the collection exists and holds no graph node, or `400`
+  `VELES-015` when the request carries a `vector`. A statement `/match` cannot
+  run is refused with `400` before the collection is looked up, so it no longer
+  answers `404` when the collection does not exist either.
+
+- **BREAKING (REST server): a `sparse_index` that names none of the request's
+  `sparse_vectors` is refused** (2026-12-28). `/search` and `/search/ids`
+  dropped the sparse vector and ran the dense search alone. They answer `400`
+  and name the missing vector.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not
   cut** (core, 2026-12-14). In 8.2.0 a `LIMIT`, `k` or `top_k` above
@@ -4221,8 +4233,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection's: the caller learned both. `GET /collections/{name}/indexes` did
   not ask the gate at all. After: every read route asks first, once a
   request, and a refused caller gets the same answer whatever it names. A
-  denied search no longer counts against the collection's rate limit, nor in
-  `velesdb_queries_total`. A caller allowed only within a scope is refused the
+  denied search no longer counts against the collection's rate limit. It is
+  still an `error` of `velesdb_queries_total`. `timeout_ms` covers the wait for
+  the gate. A caller allowed only within a scope is refused the
   index list with `VELES-009`, as the other metadata reads are. New in core:
   `Database::admit_read` and `ReadGrant`, `GatedRead::run_on`,
   `Database::has_observer`.

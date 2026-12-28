@@ -618,10 +618,10 @@ Search for similar vectors.
 | filter | object | No | Optional metadata filter (see shape below) |
 | mode | string | No | Search quality, in any letter case: `fast`, `balanced`, `accurate`, `perfect`, `autotune` (aliases `auto_tune`, `auto`), `custom:<ef>` or `adaptive:<min_ef>:<max_ef>` (`min_ef` ≤ `max_ef`, each ef in `[16, 4096]`). Any other value gets a `400` naming the accepted forms (#2267, #2275). Applied only to a dense search with neither `filter` nor `ef_search` |
 | ef_search | integer | No | HNSW `ef_search`, in `[16, 4096]`; outside it, a `400` naming the value (#2274). Wins over `mode` for an unfiltered dense search; a filtered search applies neither |
-| timeout_ms | integer | No | Per-request time budget in milliseconds |
+| timeout_ms | integer | No | Per-request time budget in milliseconds, from the start of the request: waiting for the access gate counts |
 | sparse_vector | object | No | Sparse query vector, `{"indices": [...], "values": [...]}` or `{"<term id>": weight}`. Alone: a sparse search; with `vector`: a hybrid search |
 | sparse_vectors | object | No | Named sparse query vectors, `{"<index name>": <sparse vector>}` |
-| sparse_index | string | No | Which named sparse index to search |
+| sparse_index | string | No | Which of `sparse_vectors` to search with, and the named sparse index to search. A name `sparse_vectors` does not hold is refused with a `400` |
 | fusion | object | No | Hybrid fusion: `{"strategy": "rrf" \| "rsf" \| ..., ...}`; schema in [`openapi.yaml`](../openapi.yaml) (`FusionRequest`) |
 
 **Example:**
@@ -1017,6 +1017,8 @@ single-column `USING`), set operations (`UNION` / `INTERSECT` / `EXCEPT`),
 ### POST /collections/:name/match
 
 Execute collection-scoped graph `MATCH` queries.
+
+As on `/query`, a metadata-only collection holds no graph node: the answer is an empty `200`, or `400` `VELES-015` with a `vector`. A statement this route cannot run is refused with `400` before the collection is looked up.
 
 **Request Body:**
 

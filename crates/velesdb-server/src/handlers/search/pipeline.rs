@@ -88,6 +88,49 @@ pub(crate) fn check_query_dimension(
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(error)).into_response())
 }
 
+/// The one of the request's `sparse_vectors` it searches with: the one
+/// `sparse_index` names, or the only one there is. `None` when it has none.
+///
+/// # Errors
+///
+/// A `400` when several are sent and none is named, or when the name is not
+/// among them: a search that dropped the sparse vector would answer another
+/// question than the one asked.
+#[allow(clippy::result_large_err)]
+fn take_named_sparse(
+    req: &mut SearchRequest,
+) -> Result<Option<velesdb_core::api_types::SparseVectorInput>, axum::response::Response> {
+    let Some(named) = req
+        .sparse_vectors
+        .as_mut()
+        .filter(|named| !named.is_empty())
+    else {
+        return Ok(None);
+    };
+    let refusal = match req.sparse_index.as_deref() {
+        Some(name) => match named.remove(name) {
+            Some(sparse) => return Ok(Some(sparse)),
+            None => format!("'sparse_index' is '{name}', which 'sparse_vectors' does not hold."),
+        },
+        None if named.len() == 1 => return Ok(named.pop_first().map(|(_, sparse)| sparse)),
+        None => format!(
+            "Ambiguous sparse query: {} named sparse vectors supplied but \
+             'sparse_index' was not specified. \
+             Provide 'sparse_index' to select which one to use, \
+             or supply a single 'sparse_vector'.",
+            named.len()
+        ),
+    };
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(ErrorResponse {
+            error: refusal,
+            code: None,
+        }),
+    )
+        .into_response())
+}
+
 /// Resolves sparse input from a `SearchRequest`, validating ambiguity rules.
 ///
 /// Returns `Ok(Some(SparseVector))` for valid sparse input, `Ok(None)` if no
@@ -96,32 +139,9 @@ pub(crate) fn check_query_dimension(
 pub(crate) fn resolve_sparse_input(
     req: &mut SearchRequest,
 ) -> Result<Option<velesdb_core::index::sparse::SparseVector>, axum::response::Response> {
-    let raw = if req.sparse_vector.is_some() {
-        req.sparse_vector.take()
-    } else if let Some(ref mut m) = req.sparse_vectors {
-        if m.len() > 1 && req.sparse_index.is_none() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
-                    error: format!(
-                        "Ambiguous sparse query: {} named sparse vectors supplied but \
-                         'sparse_index' was not specified. \
-                         Provide 'sparse_index' to select which one to use, \
-                         or supply a single 'sparse_vector'.",
-                        m.len()
-                    ),
-                    code: None,
-                }),
-            )
-                .into_response());
-        }
-        if let Some(ref idx_name) = req.sparse_index {
-            m.remove(idx_name.as_str())
-        } else {
-            m.pop_first().map(|(_, v)| v)
-        }
-    } else {
-        None
+    let raw = match req.sparse_vector.take() {
+        Some(sparse) => Some(sparse),
+        None => take_named_sparse(req)?,
     };
 
     match raw {
