@@ -299,7 +299,7 @@ impl Collection {
         let ids: Vec<u64> = rows().map(|p| p.id).collect();
         let writes = payload_writes(points);
         let nodes = NodeRows::of(beside);
-        let sparse = self.changes_sparse(rows(), absent);
+        let sparse = || self.changes_sparse(rows(), absent);
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
@@ -497,21 +497,25 @@ impl Collection {
         self.enforce_upsert_limits(points)?;
         let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
         let writes = payload_writes(points);
-        let old_payloads = self.write_rows_whole(&ids, false, |stores| {
-            #[cfg(test)]
-            super::write_hooks::after_node_membership();
-            let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
-            if !ids.iter().all(stores_vector) {
-                return Err(crate::Error::VectorRequired(name));
-            }
-            let last = Self::build_dedup_map(points);
-            let old_payloads =
-                stores.payloads(|_, storage| self.store_row_payloads(points, &last, storage))?;
-            self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
-                stores.change_text_index(adds, removes);
-            });
-            Ok(old_payloads)
-        })?;
+        let old_payloads = self.write_rows_whole(
+            &ids,
+            || false,
+            |stores| {
+                #[cfg(test)]
+                super::write_hooks::after_node_membership();
+                let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
+                if !ids.iter().all(stores_vector) {
+                    return Err(crate::Error::VectorRequired(name));
+                }
+                let last = Self::build_dedup_map(points);
+                let old_payloads = stores
+                    .payloads(|_, storage| self.store_row_payloads(points, &last, storage))?;
+                self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
+                    stores.change_text_index(adds, removes);
+                });
+                Ok(old_payloads)
+            },
+        )?;
         self.apply_payload_histograms(&writes, &old_payloads);
         self.bump_generation_with_mirror_upserts(points);
         Ok((Report::Upserted(points.len()), ()))

@@ -172,7 +172,7 @@ impl Collection {
         }
         let nodes = NodeRows::of(rows);
         let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
-        let sparse = self.changes_sparse(rows.iter(), absent);
+        let sparse = || self.changes_sparse(rows.iter(), absent);
         let written = self.write_rows_whole(&ids, sparse, |stores| {
             let written =
                 stores.payloads(|has_vector, storage| nodes.store(self, has_vector, storage))?;

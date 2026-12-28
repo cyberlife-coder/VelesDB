@@ -184,6 +184,11 @@ impl Annotations<'_> {
         self.storages.iter().position(|(n, _)| *n == name)
     }
 
+    /// How many annotations there are, each named by an index below that.
+    pub(super) fn len(&self) -> usize {
+        self.storages.len()
+    }
+
     /// Index of the annotation the node `alias` carries.
     pub(super) fn by_alias(&self, alias: &str) -> Option<usize> {
         let (_, name) = self.aliases.iter().find(|(a, _)| *a == alias)?;

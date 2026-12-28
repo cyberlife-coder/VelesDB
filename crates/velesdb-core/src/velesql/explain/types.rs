@@ -352,16 +352,12 @@ pub struct ActualStats {
     pub loops: u64,
     /// Approximate, best-effort count of nodes visited during MATCH graph
     /// traversal — a lower bound, not an exact figure. For GraphFirst this is
-    /// start nodes examined plus nodes reached by following edges; for the
-    /// similarity-anchored VectorFirst strategy it is the candidate nodes
-    /// evaluated plus per-candidate existence-BFS nodes reached, where each BFS
-    /// uses `limit(1)` and so undercounts the true frontier. 0 for non-graph
-    /// queries.
+    /// start nodes read plus nodes reached by following edges; for the
+    /// similarity-anchored VectorFirst strategy it is the same count, its
+    /// seeds being the start nodes. 0 for non-graph queries.
     pub nodes_visited: u64,
     /// Approximate, best-effort count of edges followed during MATCH graph
-    /// traversal — a lower bound, not an exact figure (GraphFirst walk edges;
-    /// VectorFirst per-candidate BFS edges, undercounted by the `limit(1)`
-    /// frontier). 0 for non-graph queries.
+    /// traversal — a lower bound, not an exact figure. 0 for non-graph queries.
     pub edges_traversed: u64,
     /// Filter strategy the executor actually ran, recorded at the dispatch
     /// site itself — so this cannot drift from execution the way a re-derived

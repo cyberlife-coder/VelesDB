@@ -251,16 +251,22 @@ pub(crate) struct RowStores<'c> {
 
 impl<'c> RowStores<'c> {
     /// Takes the locks of a write of `ids` and reads what the stores hold of
-    /// them; `sparse` says whether the write changes sparse vectors.
+    /// them; `sparse` says, asked once the node locks are held, whether the
+    /// write may change sparse vectors.
     ///
     /// # Errors
     ///
     /// That of reading what the write would replace.
     ///
     /// LOCK ORDER: config(1), released → text_wal(1a, shared) →
-    /// node_locks(1c), both kept → vector_storage(2), released →
+    /// node_locks(1c), both kept → `sparse`'s, released →
+    /// vector_storage(2), released →
     /// payload_storage(3), released.
-    pub(super) fn of(collection: &'c Collection, ids: &[u64], sparse: bool) -> Result<Self> {
+    pub(super) fn of(
+        collection: &'c Collection,
+        ids: &[u64],
+        sparse: impl FnOnce() -> bool,
+    ) -> Result<Self> {
         let rows = collection.row_universe();
         let ids = distinct(ids);
         let text_wal = collection.text_wal_shared();
@@ -268,7 +274,7 @@ impl<'c> RowStores<'c> {
         Ok(Self {
             collection,
             rows,
-            undo: RefCell::new(RowsUndo::of(collection, &ids, sparse)?),
+            undo: RefCell::new(RowsUndo::of(collection, &ids, sparse())?),
             ids,
             text_wal,
             _nodes: nodes,
@@ -280,7 +286,9 @@ impl<'c> RowStores<'c> {
     ///
     /// # Errors
     ///
-    /// `write`'s, once what it stored is taken back.
+    /// `write`'s. What it stored, if anything, is taken back with the rest
+    /// of the row write ([`Self::take_back`]): the payload log refuses the one
+    /// append of `write` whole.
     pub(crate) fn payloads<T>(
         &self,
         write: impl FnOnce(HasVector<'_>, &mut LogPayloadStorage) -> Result<T>,
@@ -289,9 +297,9 @@ impl<'c> RowStores<'c> {
             .write_payloads_locked(self.rows, &self.ids, |has_vector, payloads| {
                 let start = payloads.log_place();
                 let written = write(has_vector, payloads);
-                let mut undo = self.undo.borrow_mut();
-                undo.payloads_appended(start..payloads.log_place());
-                written.inspect_err(|_| undo.take_payloads_back(self.collection, payloads))
+                let appended = start..payloads.log_place();
+                self.undo.borrow_mut().payloads_appended(appended);
+                written
             })
     }
 

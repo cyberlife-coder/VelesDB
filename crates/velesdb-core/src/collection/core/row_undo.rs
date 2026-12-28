@@ -105,11 +105,7 @@ impl RowsUndo {
     /// payloads updates them. The store is put back even where a payload
     /// cannot be read: that id's entries stay as the write made them until
     /// the next open, which builds these indexes again, and the log says so.
-    pub(super) fn take_payloads_back(
-        &mut self,
-        collection: &Collection,
-        store: &mut LogPayloadStorage,
-    ) {
+    fn take_payloads_back(&mut self, collection: &Collection, store: &mut LogPayloadStorage) {
         let appended = std::mem::take(&mut self.payloads_appended);
         if appended.is_empty() {
             return;
@@ -174,7 +170,7 @@ impl Collection {
     pub(super) fn write_rows_whole<T>(
         &self,
         ids: &[u64],
-        sparse: bool,
+        sparse: impl FnOnce() -> bool,
         write: impl FnOnce(&RowStores<'_>) -> Result<T>,
     ) -> Result<T> {
         let stores = RowStores::of(self, ids, sparse)?;
@@ -197,7 +193,11 @@ impl Collection {
     }
 
     /// Whether writing `rows` as `absent` says may change a sparse index:
-    /// one of them carries a sparse vector, or may lose one it has.
+    /// one of them carries a sparse vector, or may lose one it has. Asked
+    /// under the node locks of the rows ([`RowStores::of`]): before them,
+    /// another write could still give one of the rows its sparse vector.
+    ///
+    /// LOCK ORDER: sparse_indexes(9), read, released.
     pub(super) fn changes_sparse<'p>(
         &self,
         mut rows: impl Iterator<Item = &'p Point>,

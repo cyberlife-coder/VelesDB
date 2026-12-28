@@ -12,6 +12,7 @@
 //! falls through to the exact pre-existing behaviour for every shape it does not
 //! cover — see [`ordered_index_scan_applies`].
 
+use crate::collection::core::held_rows::HeldRows;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::filter::inexpressible_scope_construct;
@@ -45,9 +46,9 @@ impl Collection {
     /// exhaustive path because the route restricts itself to fully-covered
     /// fields and applies that WHERE verbatim.
     ///
-    /// The ordered IDs are snapshotted under the secondary-index read lock, which
-    /// is released before `get` re-reads payloads — so hydration tolerates
-    /// concurrent writes and respects the lock order.
+    /// The index and the rows are read in one hold of the stores
+    /// ([`HeldRows`]): a row moved to another key in between would be
+    /// returned out of order.
     pub(super) fn try_ordered_index_scan(
         &self,
         query: &crate::velesql::Query,
@@ -97,7 +98,9 @@ impl Collection {
         let offset = order_offset(stmt);
         // MAX_LIMIT caps the result count. The prefix also includes the skipped rows.
         let page = offset..offset.saturating_add(limit);
-        let Some(ids) = self.ordered_ids_if_covered(field, order_descending(stmt), page) else {
+        let rows = self.hold_rows();
+        let Some(ids) = rows.ordered_ids(field, order_descending(stmt), page) else {
+            drop(rows);
             self.query.order_by_advisor.write().observe(field);
             return None;
         };
@@ -107,11 +110,11 @@ impl Collection {
         let (skipped, page) = ids.split_at(offset);
         if skipped
             .chunks(HYDRATION_CHUNK)
-            .any(|chunk| self.get(chunk).iter().any(Option::is_none))
+            .any(|chunk| rows.get(chunk).iter().any(Option::is_none))
         {
             return None;
         }
-        self.get(page)
+        rows.get(page)
             .into_iter()
             .map(|point| point.map(|p| SearchResult::new(p, crate::velesql::METADATA_MATCH_SCORE)))
             .collect()
@@ -133,8 +136,7 @@ impl Collection {
         field: &str,
         metadata_cond: &Condition,
     ) -> Option<Vec<SearchResult>> {
-        let point_count = self.len();
-        if point_count > MAX_LIMIT {
+        if self.len() > MAX_LIMIT {
             return None;
         }
         let selectivity = crate::velesql::CostEstimator::new(&self.get_stats())
@@ -143,18 +145,19 @@ impl Collection {
         if selectivity < MIN_FILTERED_ROUTE_SELECTIVITY {
             return None;
         }
-        // Snapshot every covered ordered id under one lock + coverage check, then
-        // release before hydrating.
-        let Some(ids) =
-            self.covered_index_prefix(field, order_descending(stmt), point_count, point_count)
-        else {
+        let rows = self.hold_rows();
+        let Some(ids) = rows.ordered_ids(field, order_descending(stmt), 0..usize::MAX) else {
+            drop(rows);
             self.query.order_by_advisor.write().observe(field);
             return None;
         };
         let predicate =
             crate::filter::Filter::new(crate::filter::Condition::from(metadata_cond.clone()));
         let (limit, _) = Self::compute_fetch_limit(stmt);
-        Some(self.collect_filtered_page(&ids, &predicate, order_offset(stmt), limit))
+        let offset = order_offset(stmt);
+        Some(collect_filtered_page(
+            &rows, &ids, &predicate, offset, limit,
+        ))
     }
 
     /// Multi-column route (EPIC-081 phase 3c): `ORDER BY <lead_field>, <more…>`
@@ -175,23 +178,23 @@ impl Collection {
         stmt: &crate::velesql::SelectStatement,
         lead_field: &str,
     ) -> Option<Vec<SearchResult>> {
-        let point_count = self.len();
-        if point_count > MAX_LIMIT {
+        if self.len() > MAX_LIMIT {
             return None;
         }
         let (limit, fetch_limit) = Self::compute_fetch_limit(stmt);
-        let Some(ids) =
-            self.ordered_prefix_if_covered(lead_field, order_descending(stmt), fetch_limit)
-        else {
+        let rows = self.hold_rows();
+        let Some(ids) = rows.leading_ids(lead_field, order_descending(stmt), fetch_limit) else {
+            drop(rows);
             self.query.order_by_advisor.write().observe(lead_field);
             return None;
         };
-        let mut hydrated: Vec<SearchResult> = self
+        let mut hydrated: Vec<SearchResult> = rows
             .get(&ids)
             .into_iter()
             .flatten()
             .map(|point| SearchResult::new(point, crate::velesql::METADATA_MATCH_SCORE))
             .collect();
+        drop(rows);
         if hydrated.len() != ids.len() {
             return None;
         }
@@ -206,43 +209,43 @@ impl Collection {
                 .collect(),
         )
     }
+}
 
-    /// Hydrates `ids` (already in ORDER BY order) in batches, keeps rows passing
-    /// `predicate`, skips the first `offset` matches, and collects up to `limit`
-    /// — stopping as soon as the page is full so a broad filter does not hydrate
-    /// the whole collection.
-    fn collect_filtered_page(
-        &self,
-        ids: &[u64],
-        predicate: &crate::filter::Filter,
-        offset: usize,
-        limit: usize,
-    ) -> Vec<SearchResult> {
-        let mut out: Vec<SearchResult> = Vec::new();
-        if limit == 0 {
-            return out;
-        }
-        let mut skipped = 0usize;
-        for chunk in ids.chunks(HYDRATION_CHUNK) {
-            for point in self.get(chunk).into_iter().flatten() {
-                if !predicate.matches_point(point.id, point.payload.as_ref()) {
-                    continue;
-                }
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-                out.push(SearchResult::new(
-                    point,
-                    crate::velesql::METADATA_MATCH_SCORE,
-                ));
-                if out.len() >= limit {
-                    return out;
-                }
+/// Hydrates `ids` (already in ORDER BY order) in batches, keeps rows passing
+/// `predicate`, skips the first `offset` matches, and collects up to `limit`
+/// — stopping as soon as the page is full so a broad filter does not hydrate
+/// the whole collection.
+fn collect_filtered_page(
+    rows: &HeldRows<'_>,
+    ids: &[u64],
+    predicate: &crate::filter::Filter,
+    offset: usize,
+    limit: usize,
+) -> Vec<SearchResult> {
+    let mut out: Vec<SearchResult> = Vec::new();
+    if limit == 0 {
+        return out;
+    }
+    let mut skipped = 0usize;
+    for chunk in ids.chunks(HYDRATION_CHUNK) {
+        for point in rows.get(chunk).into_iter().flatten() {
+            if !predicate.matches_point(point.id, point.payload.as_ref()) {
+                continue;
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            out.push(SearchResult::new(
+                point,
+                crate::velesql::METADATA_MATCH_SCORE,
+            ));
+            if out.len() >= limit {
+                return out;
             }
         }
-        out
     }
+    out
 }
 
 /// Whether the leading ORDER BY key is descending.

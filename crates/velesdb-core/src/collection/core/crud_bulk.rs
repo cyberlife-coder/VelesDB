@@ -269,8 +269,10 @@ impl Collection {
             .chain(nodes.ids())
             .collect();
         let writes = stored_writes(entries);
-        let (old_payloads, written) =
-            self.write_rows_whole(&ids, !sparse_batch.is_empty(), |stores| {
+        let (old_payloads, written) = self.write_rows_whole(
+            &ids,
+            || !sparse_batch.is_empty(),
+            |stores| {
                 let (old_payloads, written) = stores.both(|vectors, payloads| {
                     let old_payloads = self.store_payload_entries(payloads, entries)?;
                     let written = nodes.store(self, &|id| vectors.contains(id), payloads)?;
@@ -285,7 +287,8 @@ impl Collection {
                 });
                 self.change_node_text(stores, &written);
                 Ok((old_payloads, written))
-            })?;
+            },
+        )?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
         self.apply_payload_histograms(&writes, &old_payloads);
