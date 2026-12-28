@@ -506,6 +506,10 @@ impl Collection {
             .storage
             .index
             .insert_batch_parallel(vector_refs.iter().copied());
+        if inserted < count {
+            // Stored, and the graph refused them.
+            self.storage.storing.note_unindexed();
+        }
         self.settle_index(storing);
         #[allow(clippy::cast_possible_truncation)]
         self.generations

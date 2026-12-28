@@ -134,8 +134,7 @@ impl CachedSimdDistance {
     }
 
     /// Whether [`Self::new_prenormalized`] keeps `metric`'s vectors
-    /// unit-norm: the rule behind the graph's `stores_unit_norm` and
-    /// `HnswIndex::stores_unit_norm`.
+    /// unit-norm: the rule behind the graph's `stores_unit_norm`.
     pub(crate) const fn prenormalizes(metric: DistanceMetric) -> bool {
         metric.prenormalizes()
     }

@@ -17,6 +17,7 @@
 // Each cast site carries an inline #[allow] with a per-site justification.
 
 use super::append_log::{AppendLog, Barrier};
+use super::index_recheck::IndexRecheck;
 use super::presence::is_there;
 use super::sharded_index::ShardedIndex;
 use memmap2::MmapMut;
@@ -465,6 +466,9 @@ pub(super) struct CompactionContext<'a> {
     /// reclaimed, so compaction never discards a position a consumer still
     /// needs (Requirement 6.3).
     pub watermarks: &'a super::wal_cursor::WalWatermarkRegistry,
+    /// Asked before the log is emptied: the saved index is compared with
+    /// storage for the rows the log names.
+    pub recheck: &'a IndexRecheck,
 }
 
 impl CompactionContext<'_> {
@@ -656,6 +660,8 @@ impl CompactionContext<'_> {
             self.watermarks.min_watermark(),
             wal.end(),
         ) {
+            // Until the index is saved after this.
+            let _until_the_index_is_saved = self.recheck.ask()?;
             wal.cut_to(0)?;
         }
         Ok(())

@@ -6,6 +6,8 @@
 //! - Delta/deferred buffer draining into HNSW
 //! - Secondary index and sparse index persistence
 
+use std::sync::Arc;
+
 use super::run_to_end::RunToEnd;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
@@ -272,8 +274,22 @@ impl Collection {
     /// Saves the HNSW index in the collection's directory, which is not made
     /// again if it is gone, and resets the insert counter: the one way a
     /// collection that is open saves it.
+    ///
+    /// A save beside a write may hold a vector that is not the stored one,
+    /// of a row the vector log stops naming. So the next open is asked to
+    /// compare every row (`storage::index_recheck`) before the save, and no
+    /// longer once one is done that no write ran beside.
+    ///
+    /// LOCK ORDER: `vector_storage`(2, read), released; then as
+    /// [`Self::all_indexed`]; then the HNSW index (internal).
     pub(super) fn save_hnsw(&self) -> Result<()> {
+        let recheck = Arc::clone(self.storage.vector_storage.read().recheck());
+        let request = recheck.ask()?;
+        let idle = self.all_indexed();
         self.storage.index.save_in(&self.storage.path)?;
+        if idle.is_some_and(|idle| self.storage.storing.idle_since(idle)) {
+            recheck.answered(&request)?;
+        }
         self.generations
             .inserts_since_last_hnsw_save
             .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -591,10 +607,10 @@ impl Collection {
             .write()
             .compact()
             .map_err(|e| Error::Storage(format!("storage compaction failed: {e}")))?;
-        // Compaction truncates the vector WAL, so the WAL no longer covers
-        // the delta since the last HNSW save. Re-save the index to restore
-        // the invariant "WAL ⊇ writes since last index save" that open-time
-        // reconciliation relies on.
+        // Compaction empties the vector log, which no longer names the rows
+        // written since the last save of the index. It asked the next open to
+        // compare every row (`storage::index_recheck`), which this save
+        // withdraws unless a write runs beside it.
         //
         // Drained first, as `flush` does: the async builder may still hold
         // vectors whose mappings are already registered, and a save now would
@@ -602,8 +618,6 @@ impl Collection {
         // re-indexes only unmapped ids, so after a crash they would stay
         // stored and unreachable by graph search (#2246).
         self.drain_async_index_builder()?;
-        // The rows a queue or a running write still holds left the log too.
-        self.index_unindexed();
         self.save_hnsw()?;
         Ok(reclaimed)
     }

@@ -24,6 +24,7 @@ mod wal_replay;
 use super::append_log::{AppendLog, Barrier, VECTOR_LOG};
 use super::compaction;
 use super::guard::VectorSliceGuard;
+use super::index_recheck::IndexRecheck;
 use super::log_payload::DurabilityMode;
 use super::metrics::StorageMetrics;
 use super::sharded_index::ShardedIndex;
@@ -82,12 +83,14 @@ pub struct MmapStorage {
     /// entirely for bulk import scenarios where data can be re-derived.
     /// Default is `Fsync` (unchanged from pre-#423 behavior).
     durability: DurabilityMode,
-    /// Ids touched by the WAL replay performed in [`MmapStorage::new`]
-    /// (store + delete entries), deduplicated. The replay truncates the WAL,
-    /// so these ids are the only remaining witness of writes the persisted
-    /// HNSW index may not reflect; `Collection::open` drains them via
-    /// [`MmapStorage::take_wal_replayed_ids`] for stale-entry reconciliation.
-    wal_replayed_ids: Vec<u64>,
+    /// The ids the saved index may hold on another vector than the stored
+    /// one, each once: those the log this open replayed names, or every id
+    /// stored when a comparison of all was asked for
+    /// ([`IndexRecheck`]). `Collection::open` takes them
+    /// ([`MmapStorage::take_unverified_ids`]).
+    unverified_ids: Vec<u64>,
+    /// Asked before the log is emptied, and by every save of the index.
+    recheck: Arc<IndexRecheck>,
     /// Who reads the vector log (`storage::log_readers`): compaction consults
     /// the minimum watermark before reclaiming the log, so a registered
     /// consumer never loses a position it still needs (Requirement 6.3). With
@@ -118,6 +121,11 @@ impl HeldVectorIds {
         self.0.contains_key(id)
     }
 }
+
+/// The vector log, in the storage's directory.
+const LOG_FILE: &str = "vectors.wal";
+/// The id → offset index beside it.
+const INDEX_FILE: &str = "vectors.idx";
 
 impl MmapStorage {
     /// P2: Increased from 64KB to 16MB for better initial capacity.
@@ -171,28 +179,24 @@ impl MmapStorage {
         let path = path.as_ref().to_path_buf();
         std::fs::create_dir_all(&path)?;
 
-        let data_path = path.join("vectors.dat");
-        compaction::recover_compaction_artifacts(&data_path)?;
+        let (data_file, mmap) = Self::open_data_file(&path)?;
 
-        let data_file = Self::open_data_file(&data_path)?;
-        let mmap = Self::create_initial_mmap(&data_file)?;
-
-        let wal_path = path.join("vectors.wal");
-        let index_path = path.join("vectors.idx");
+        let index_path = path.join(INDEX_FILE);
         let data_len = data_file.metadata()?.len();
         let (index, next_offset) = Self::load_index(&index_path, dimension, data_len)?;
 
-        let (mmap, next_offset, wal_replayed_ids) = Self::replay_wal(
+        let recheck = Arc::new(IndexRecheck::of(&path)?);
+        let (mmap, next_offset, unverified_ids) = Self::replay_wal(
             mmap,
             next_offset,
-            &wal_path,
-            &index_path,
+            &path,
             &index,
             dimension,
             &data_file,
+            &recheck,
         )?;
         // After the replay, which empties the log of what it read.
-        let wal = AppendLog::open(&wal_path, VECTOR_LOG)?;
+        let wal = AppendLog::open(&path.join(LOG_FILE), VECTOR_LOG)?;
 
         Ok(Self {
             path,
@@ -206,7 +210,8 @@ impl MmapStorage {
             metrics: Arc::new(StorageMetrics::new()),
             remap_epoch: AtomicU64::new(0),
             durability,
-            wal_replayed_ids,
+            unverified_ids,
+            recheck,
             changes: super::ChangeLog::default(),
         })
     }
@@ -222,10 +227,26 @@ impl MmapStorage {
         &self.changes
     }
 
-    /// Drains the ids touched by the open-time WAL replay (see the
-    /// `wal_replayed_ids` field). Subsequent calls return an empty vec.
-    pub(crate) fn take_wal_replayed_ids(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.wal_replayed_ids)
+    /// Takes the ids the open compares with the saved index (see the
+    /// `unverified_ids` field): none are left for a second call.
+    pub(crate) fn take_unverified_ids(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.unverified_ids)
+    }
+
+    /// Withdraws the request the replay of the log made
+    /// ([`Self::take_unverified_ids`]): the index saved holds what is stored.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error that kept the request.
+    pub(crate) fn index_verified(&self) -> io::Result<()> {
+        self.recheck.answered(&self.recheck.last())
+    }
+
+    /// The request to compare every row with the saved index at the next
+    /// open.
+    pub(crate) fn recheck(&self) -> &Arc<IndexRecheck> {
+        &self.recheck
     }
 
     /// Registers a replication consumer, returning an opaque handle used to
@@ -335,8 +356,12 @@ impl MmapStorage {
         self.readers.consumers()
     }
 
-    /// Opens or creates the data file, ensuring it has at least `INITIAL_SIZE` bytes.
-    fn open_data_file(data_path: &Path) -> io::Result<File> {
+    /// Opens or creates the data file of `dir`, ensuring it has at least
+    /// `INITIAL_SIZE` bytes, once an interrupted compaction is recovered, and
+    /// maps it.
+    fn open_data_file(dir: &Path) -> io::Result<(File, MmapMut)> {
+        let data_path = dir.join("vectors.dat");
+        compaction::recover_compaction_artifacts(&data_path)?;
         let data_file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -348,7 +373,8 @@ impl MmapStorage {
         if file_len == 0 {
             data_file.set_len(Self::INITIAL_SIZE)?;
         }
-        Ok(data_file)
+        let mmap = Self::create_initial_mmap(&data_file)?;
+        Ok((data_file, mmap))
     }
 
     /// Creates the initial memory map for the data file.
@@ -445,8 +471,11 @@ impl MmapStorage {
     /// in that window. A WAL with no replayable entry has no such window and is
     /// emptied by the replay itself.
     ///
-    /// Returns the deduplicated ids touched by the replay so the caller can
-    /// reconcile the persisted HNSW index against them after the WAL is gone.
+    /// Returns the ids to compare with the saved HNSW index, each once: those
+    /// the log names, or every id stored when a comparison of all was asked
+    /// for, or when parts of the log cannot be read. Before the log is
+    /// emptied, a comparison of all is asked for: this process may stop
+    /// before it made its own.
     ///
     /// Retention (Requirement 6.3) is intentionally *not* consulted here: this
     /// runs during `open` before any [`WalWatermarkRegistry`](super::wal_cursor::WalWatermarkRegistry)
@@ -456,12 +485,13 @@ impl MmapStorage {
     fn replay_wal(
         mut mmap: MmapMut,
         mut next_offset: usize,
-        wal_path: &Path,
-        index_path: &Path,
+        dir: &Path,
         index: &ShardedIndex,
         dimension: usize,
         data_file: &File,
+        recheck: &IndexRecheck,
     ) -> io::Result<(MmapMut, usize, Vec<u64>)> {
+        let wal_path = &dir.join(LOG_FILE);
         let mut touched_ids = Vec::new();
         let replayed = wal_replay::replay_wal_to_index(
             wal_path,
@@ -472,33 +502,41 @@ impl MmapStorage {
             &mut next_offset,
             &mut touched_ids,
         )?;
-        if replayed.entries > 0 {
-            // 1. Make the recovered vector bytes durable (msync of dirty pages).
+        let compare_all = recheck.is_asked() || !replayed.unreadable.is_empty();
+        if replayed.read_something() {
             mmap.flush()?;
-            // 1b. fsync the data file so any file GROWTH performed during replay
-            //     (ReplayTarget::ensure_capacity -> set_len) is durably recorded
-            //     BEFORE we persist the index (whose offsets reference the grown
-            //     region) and truncate the WAL. `msync` flushes page contents but
-            //     does not guarantee the inode size is journaled; on such a
-            //     filesystem a crash after the WAL truncation could leave the data
-            //     file at its pre-growth length while vectors.idx points past EOF
-            //     -> next open, load_index rejects "offset exceeds data file size"
-            //     and open fails with the WAL already gone. Ordering the sync here
-            //     closes that window; the WAL is only cleared once both the data
-            //     file (size + bytes) and the index are durable.
-            data_file.sync_all()?;
-            // 2. Persist the rebuilt index so the recovered state survives even
-            //    after the WAL is cleared.
-            Self::persist_index_file(index_path, index)?;
-            // 3. What replay could not read is kept beside the WAL: the clear
-            //    below would remove the only copy.
-            wal_replay::keep_unreadable(wal_path, &replayed.unreadable)?;
-            // 4. Safe to clear the WAL now that mmap + index are durable.
-            wal_replay::truncate_wal(wal_path)?;
+            Self::empty_replayed_log(dir, data_file, index, &replayed, recheck)?;
+        }
+        if compare_all {
+            touched_ids.extend(index.keys());
         }
         touched_ids.sort_unstable();
         touched_ids.dedup();
         Ok((mmap, next_offset, touched_ids))
+    }
+
+    /// Empties the log of `dir` once what was `replayed` of it is durable
+    /// without it. The recovered vector bytes are, their mapping flushed.
+    fn empty_replayed_log(
+        dir: &Path,
+        data_file: &File,
+        index: &ShardedIndex,
+        replayed: &wal_replay::Replayed,
+        recheck: &IndexRecheck,
+    ) -> io::Result<()> {
+        let wal_path = &dir.join(LOG_FILE);
+        // The growth of the file during the replay (`ReplayTarget`'s
+        // `ensure_capacity`, a `set_len`), which flushing the mapping does not
+        // make durable everywhere: `vectors.idx`, written next, would point
+        // past the end of a file back at its former length, and the next open
+        // refuses that, with the log gone.
+        data_file.sync_all()?;
+        Self::persist_index_file(&dir.join(INDEX_FILE), index)?;
+        // The log holds the only copy of what the replay could not read.
+        wal_replay::keep_unreadable(wal_path, &replayed.unreadable)?;
+        // The HNSW index saved does not follow yet the writes the log names.
+        let _until_the_open_saved_it = recheck.ask()?;
+        wal_replay::truncate_wal(wal_path)
     }
 
     /// Serializes the sharded index to `index_path`, atomically.
@@ -605,7 +643,7 @@ impl MmapStorage {
     pub fn flush_index(&self) -> io::Result<()> {
         // EPIC-033/US-004: Convert ShardedIndex to flat HashMap for serialization
         // EPIC-069/US-001: fsync index file for crash recovery on Windows
-        let index_path = self.path.join("vectors.idx");
+        let index_path = self.path.join(INDEX_FILE);
         self.wal.write().keep();
         Self::persist_index_file(&index_path, &self.index)
     }

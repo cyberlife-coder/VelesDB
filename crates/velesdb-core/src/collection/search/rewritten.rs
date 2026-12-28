@@ -43,11 +43,6 @@ pub(crate) struct WritesSeen {
 }
 
 impl WritesSeen {
-    /// The ids the writes running then named, repeats included.
-    pub(super) fn storing_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.storing.iter().flat_map(|ids| ids.iter().copied())
-    }
-
     /// Whether the log of `vectors` still names every id stored since.
     pub(super) fn names_stored(&self, vectors: &MmapStorage) -> bool {
         vectors.changes().changed_since(self.stored).is_some()

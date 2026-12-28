@@ -4440,12 +4440,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write of the same point in between was stored, and no vector search found it.
   After: the delete takes it out while it holds them.
 
-- **A stop after a compaction of the vectors leaves no row on its old vector**
-  (core, REST server, Python, mobile, Tauri, 2026-12-27). Compaction
-  empties the vector log and saves the index. In 8.2.0 a row rewritten and
-  still waiting to be indexed, or being written, was in neither: after a crash,
-  searches scored it on its old vector until its next write. After: those rows
-  are indexed before the index is saved.
+- **After a crash, no row stays indexed on a vector it no longer has** (core,
+  REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27). An open brings
+  the saved index to what is stored for the rows the vector log names. In
+  8.2.0 the log could stop naming a row the saved index had wrong, and
+  searches scored that row on its old vector, or on the one of a refused
+  write, until its next write. It took a crash during or after a compaction
+  of the vectors, during an open, or after the index was saved beside a write
+  that was then refused; or a damaged log. After: the engine writes the empty
+  file `index.recheck` in the collection's directory before it empties the
+  log or saves the index, and removes it once the index is saved with no
+  write running. An open that finds the file, or a damaged vector log,
+  compares every row.
+
+- **A row added is found after a crash though another was deleted** (core,
+  REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27). In 8.2.0 an
+  open looked for rows missing from the index only when it held fewer or more
+  rows than were stored. As many added as deleted since the last save, and
+  the added ones were not found until the next open. After: an open looks
+  every stored row up.
+
+- **`ANALYZE` works while written rows wait to be indexed** (core, REST
+  server, Python, mobile, 2026-12-27). With `async_index_builder`, in 8.2.0 it
+  could fail with "Reorder permutation length … != vector count …" beside a
+  bulk write, or at every call once the index had refused a bulk write. After:
+  the rows waiting are moved with the others.
 
 - **A point rewritten twice while deferred indexing merges it is indexed as it
   was written last** (core, REST server, Python, mobile, 2026-12-27). A merge told the writes of a point

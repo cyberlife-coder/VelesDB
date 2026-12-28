@@ -46,6 +46,7 @@ use roaring::RoaringBitmap;
 use rustc_hash::FxHashSet;
 
 use super::rewritten::WritesSeen;
+use crate::collection::core::Idle;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::Result;
@@ -386,16 +387,35 @@ impl Collection {
         settled
     }
 
-    /// Indexes what storage holds for every row a queue holds, or a running
-    /// write names. The entries stay where they are: the merge that takes
-    /// them finds them indexed.
-    pub(crate) fn index_unindexed(&self) {
-        let pending = self.snapshot_pending();
-        let mut ids = pending.ids.to_vec();
-        ids.extend(pending.seen.storing_ids());
-        ids.sort_unstable();
-        ids.dedup();
-        self.index_current(&ids);
+    /// Those of `ids` the index does not map to what storage holds, linked or
+    /// not, a row that cannot be read among them.
+    ///
+    /// LOCK ORDER: `vector_storage`(2, read) → HNSW index (internal), for each
+    /// chunk of [`MERGE_CHUNK`] ids.
+    pub(crate) fn not_mapped_as_stored(&self, ids: &[u64]) -> Vec<u64> {
+        let index = &self.storage.index;
+        let mut wrong = Vec::new();
+        for chunk in ids.chunks(MERGE_CHUNK) {
+            let storage = self.storage.vector_storage.read();
+            let as_stored = |&id: &u64| match storage.retrieve(id) {
+                Ok(Some(vector)) => index.maps_vector(id, &vector),
+                _ => false,
+            };
+            wrong.extend(chunk.iter().copied().filter(|id| !as_stored(id)));
+            drop(storage);
+        }
+        wrong
+    }
+
+    /// This moment, if every row stored is in the index as it is stored, or
+    /// mapped there to a node that waits to be linked: no write is running,
+    /// and no queue holds a row.
+    ///
+    /// LOCK ORDER: as [`Self::snapshot_pending`].
+    pub(crate) fn all_indexed(&self) -> Option<Idle> {
+        // Before the queues: a write names its rows until a queue holds them.
+        let idle = self.storage.storing.idle()?;
+        self.snapshot_pending().ids.is_empty().then_some(idle)
     }
 
     /// Removes `ids` from the HNSW index only (`internal_bench::unindex`).

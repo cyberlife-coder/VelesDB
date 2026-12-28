@@ -1726,7 +1726,8 @@ ensure no data is lost.
 │  1. MmapStorage::new()                                                 │
 │     ├─ Load vectors.idx (ID → offset mapping)                          │
 │     ├─ Replay vectors.wal → restore writes since last flush_index()    │
-│     ├─ Record WAL-touched ids (drained by step 7, pass 3)              │
+│     ├─ Record the ids it names, or every id when a comparison of all   │
+│     │  is asked for (index.recheck); used by step 7, pass 3            │
 │     └─ Truncate WAL after successful replay                            │
 │                                                                        │
 │  2. LogPayloadStorage::new()                                           │
@@ -1757,17 +1758,16 @@ ensure no data is lost.
 │                                                                        │
 │  7. recover_index_state() — reconciliation passes                      │
 │     ├─ Pass 1 (gap): recover_hnsw_gap                                  │
-│     │  ├─ Early exit: if storage.len() == hnsw.len() → no gap          │
 │     │  ├─ find_gap_ids: storage.ids() \ index.mappings                 │
 │     │  ├─ retrieve_valid_vectors: load from mmap, validate dimension   │
 │     │  └─ reindex_vectors: insert_batch_parallel into HNSW             │
 │     ├─ Pass 2 (orphans): ids in index.mappings \ storage → remove      │
-│     ├─ Pass 3 (stale): WAL-touched ids on both sides — re-upsert when  │
+│     ├─ Pass 3 (stale): recorded ids on both sides — re-upsert when     │
 │     │  the indexed vector ≠ storage (storage is the source of truth)   │
 │     ├─ Pass 4 (unlinked): mapped ids whose node has no layer-0 link    │
 │     │  (entry point exempt) — re-upsert onto a fresh, linked node      │
 │     └─ Any pass mutated the index → index.save() before open returns   │
-│        (the WAL was truncated; the delta has no other witness)         │
+│        and index.recheck is removed                                    │
 │                                                                        │
 │  8. restore_auto_reindex_from_config(),                                │
 │     restore_secondary_indexes_from_config()                            │
@@ -1820,21 +1820,17 @@ below against the storage state, in order:
 
 **Pass 1 — gap** (`recover_hnsw_gap`):
 
-1. **Early exit heuristic**: If `storage.len() == 0` or
-   `storage.len() == hnsw.len()`, returns 0 (no gap). This check is
-   O(1) and avoids a full scan in the common case.
-
-2. **Gap ID detection** (`find_gap_ids`): Iterates all IDs in
+1. **Gap ID detection** (`find_gap_ids`): Iterates all IDs in
    `storage.ids()` and filters those not present in
    `index.mappings.contains(id)`. This is O(storage_count) with O(1)
    per-ID lookup in the sharded mappings.
 
-3. **Vector retrieval** (`retrieve_valid_vectors`): Loads each gap
+2. **Vector retrieval** (`retrieve_valid_vectors`): Loads each gap
    vector from mmap storage, skipping entries with mismatched dimension
    (corruption) or missing data (concurrent deletion between `ids()` and
    `retrieve()` calls).
 
-4. **Re-indexing** (`reindex_vectors`): Batch-inserts all valid gap
+3. **Re-indexing** (`reindex_vectors`): Batch-inserts all valid gap
    vectors into the HNSW graph via `insert_batch_parallel`. The re-index
    uses the same parallel rayon-based insertion as normal upserts.
 
@@ -1843,14 +1839,15 @@ below against the storage state, in order:
 WAL but not the next HNSW save) are soft-deleted from the index so the
 tombstone cannot resurface in search results.
 
-**Pass 3 — stale** (`reindex_stale_wal_ids`): for every id touched by
-the Layer-1 WAL replay that is present on both sides, the indexed
-sidecar vector is compared against the storage bytes; on mismatch the
-storage value is re-upserted (an upsert landed in the WAL after the
-last HNSW save). An index loaded without sidecar vector storage cannot
-be compared — when WAL-touched ids overlap its mappings it is replaced
-by an empty index and fully rebuilt by pass 1
-(`rebuild_if_unverifiable`).
+**Pass 3 — stale** (`reindex_stale_ids`): for every id to verify that is
+present on both sides, the indexed sidecar vector is compared against the
+storage bytes; on mismatch the storage value is re-upserted. The ids to
+verify are those the Layer-1 replay read in the vector log (an upsert
+landed there after the last HNSW save), or every stored id when the log
+may not name them all (see "When every row is compared", below). An index
+loaded without sidecar vector storage cannot be compared — when ids to
+verify overlap its mappings it is replaced by an empty index and fully
+rebuilt by pass 1 (`rebuild_if_unverifiable`).
 
 **Pass 4 — unlinked** (`relink_unlinked_ids`): a mapping is not proof of
 graph membership. `upsert_bulk`'s V2 path places each vector, maps its id
@@ -1861,12 +1858,32 @@ excepted, since a graph's first node has nothing to link to — is
 re-upserted onto a fresh, linked node, and its old slot is left behind as
 a tombstone.
 
-When any pass mutated the index, `Collection::open()` re-saves it
-before returning: the vector WAL was truncated during replay, so
-without a fresh save the reconciled delta would be undetectable after
-the next crash. For the same reason, `compact_vector_storage()` (which
-also truncates the WAL) re-saves the HNSW index after compaction, once
-it holds the rows that were waiting to be indexed or being written.
+When any pass mutated the index, `Collection::open()` re-saves it before
+returning.
+
+### When every row is compared
+
+Pass 3 repairs the rows the vector log names. A row the log does not name
+must therefore be in the saved index as it is stored. Three things break
+that:
+
+- the log is emptied, by a replay or a compaction, before the index that
+  follows it is saved;
+- the index is saved while a row is being written. It may hold the vector of
+  a write then refused, whose record leaves the log, or the older of two
+  writes of the row;
+- records of the log cannot be read: the rows they were of are not known.
+
+The first two ask for a comparison of every row at the next open, before
+they happen: `storage::index_recheck` writes the empty file `index.recheck`
+durably. The file goes once the index is saved with no write running beside
+the save, no row in a queue, and no request made since the save started. An
+open removes it once its passes are done and saved. If the process stops in
+between, the next open finds the file and pass 3 verifies every id. In the
+third case the open that reads the damaged log compares every row itself.
+
+A clean shutdown leaves no file, so the comparison costs an open nothing
+then. After a crash that left one, it reads every stored vector once.
 
 ### Gap Sources
 
@@ -1898,7 +1915,7 @@ what dominates at each size:
 
 | Gap Size | Dominant Cost |
 |----------|---------------|
-| 0 (no gap) | O(1) early exit heuristic |
+| 0 (no gap) | One lookup per stored id |
 | 1–100 vectors | Storage retrieval + HNSW insert |
 | 100–1 000 vectors | Parallel HNSW batch insert |
 | 1 000–10 000 vectors | Parallel HNSW batch insert (rayon) |

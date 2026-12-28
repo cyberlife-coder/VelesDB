@@ -51,7 +51,9 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ///
     /// Returns an error if vector storage reordering fails.
     pub fn reorder_for_locality(&self) -> crate::error::Result<Option<Vec<usize>>> {
-        let count = self.count.load(Ordering::Relaxed);
+        // Every node the arena holds: one placed and not linked yet is not in
+        // `count`, and is renumbered as the others are.
+        let count = self.with_vectors_read(crate::perf_optimizations::ContiguousVectors::len);
         if count < REORDER_THRESHOLD {
             return Ok(None);
         }

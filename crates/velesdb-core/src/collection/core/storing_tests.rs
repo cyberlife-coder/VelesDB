@@ -95,7 +95,7 @@ fn the_index_holds_no_row_deleted_before_its_write_indexed_it() {
 
 /// How a collection indexes what it stores.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Indexing {
+pub(super) enum Indexing {
     AtOnce,
     /// Buffered until this many rows wait.
     Deferred(usize),
@@ -103,13 +103,13 @@ enum Indexing {
     Queued(usize),
 }
 
-const EVERY_INDEXING: [Indexing; 3] = [
+pub(super) const EVERY_INDEXING: [Indexing; 3] = [
     Indexing::AtOnce,
     Indexing::Deferred(1_000),
     Indexing::Queued(1_000),
 ];
 
-fn indexing(dir: &tempfile::TempDir, indexing: Indexing) -> Collection {
+pub(super) fn indexing(dir: &tempfile::TempDir, indexing: Indexing) -> Collection {
     let collection = collection(dir, false);
     let (deferred, queued) = match indexing {
         Indexing::AtOnce => (None, None),
@@ -135,18 +135,18 @@ fn indexing(dir: &tempfile::TempDir, indexing: Indexing) -> Collection {
     collection
 }
 
-fn row(id: u64, at: f32) -> Point {
+pub(super) fn row(id: u64, at: f32) -> Point {
     Point::new(id, vec![at, 0.0], None)
 }
 
 /// The rows `ids`, each at the distance of its rank.
-fn rows(ids: std::ops::Range<u64>) -> Vec<Point> {
+pub(super) fn rows(ids: std::ops::Range<u64>) -> Vec<Point> {
     let ranks = (1_u16..).map(f32::from);
     ids.zip(ranks).map(|(id, at)| row(id, at)).collect()
 }
 
 /// The ids whose stored vector the index does not hold, or the reverse.
-fn differences(collection: &Collection) -> Vec<String> {
+pub(super) fn differences(collection: &Collection) -> Vec<String> {
     let vectors = collection.storage.vector_storage.read();
     let index = &collection.storage.index;
     let inner = index.inner.read();
@@ -182,9 +182,9 @@ fn assert_first_and_index(collection: &Collection, first: (u64, f32), case: &str
     assert_eq!(differences(collection), Vec::<String>::new(), "{case}");
 }
 
-const SPARSE_WAL: &str = "sparse WAL";
+pub(super) const SPARSE_WAL: &str = "sparse WAL";
 
-fn sparse_row(id: u64, at: f32) -> Point {
+pub(super) fn sparse_row(id: u64, at: f32) -> Point {
     let sparse = SparseVector::new(vec![(7, 1.0)]);
     let sparse = BTreeMap::from([(String::new(), sparse)]);
     Point::with_sparse(id, vec![at, 0.0], None, Some(sparse))
@@ -192,7 +192,7 @@ fn sparse_row(id: u64, at: f32) -> Point {
 
 /// Writes the row 1 at 9 and has its sparse WAL refuse it; `meanwhile` runs
 /// between the two.
-fn write_refused(collection: &Collection, meanwhile: impl FnOnce() + 'static) {
+pub(super) fn write_refused(collection: &Collection, meanwhile: impl FnOnce() + 'static) {
     let stored = fault::run_once_at(SPARSE_WAL, fault::At::LengthRead, meanwhile);
     let refusal = fault::fail_next_fsync(SPARSE_WAL);
     collection
@@ -300,7 +300,7 @@ fn a_large_write_beside_another_leaves_the_rows_of_both_waiting() {
 
 /// A copy of the files of `collection` as they are now, opened: what an open
 /// finds after the process stopped here.
-fn opened_after_a_stop(collection: &Collection, copy: &tempfile::TempDir) -> Collection {
+pub(super) fn opened_after_a_stop(collection: &Collection, copy: &tempfile::TempDir) -> Collection {
     for entry in std::fs::read_dir(&collection.storage.path).expect("test: files") {
         let entry = entry.expect("test: file");
         if entry.file_type().expect("test: kind").is_file() {

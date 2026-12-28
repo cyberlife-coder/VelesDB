@@ -499,52 +499,65 @@ impl Collection {
     /// sized collection.
     ///
     /// When the reconciliation mutated the index, it is re-saved before the
-    /// open completes: the vector WAL was truncated during replay, so without
-    /// a fresh save the reconciled delta would be undetectable after the next
-    /// crash. Returns the index to assemble (a fresh one when the loaded
-    /// index could not be verified — see [`Self::rebuild_if_unverifiable`]).
+    /// open completes, and only then is the comparison of every row the replay
+    /// asked for withdrawn (`storage::index_recheck`): the replay emptied the
+    /// vector log, which names the reconciled rows no longer.
+    ///
+    /// Returns the index to assemble (a fresh one when the loaded index could
+    /// not be verified — see [`Self::rebuild_if_unverifiable`]).
     fn recover_index_state(
         path: &std::path::Path,
         config: &CollectionConfig,
         vector_storage: &Arc<RwLock<MmapStorage>>,
         index: Arc<HnswIndex>,
     ) -> Result<Arc<HnswIndex>> {
-        let wal_ids = vector_storage.write().take_wal_replayed_ids();
-        let (index, rebuilt) = Self::rebuild_if_unverifiable(config, index, &wal_ids)?;
+        let unverified = vector_storage.write().take_unverified_ids();
+        let (index, rebuilt) = Self::rebuild_if_unverifiable(config, index, &unverified)?;
         #[cfg(feature = "persistence")]
-        super::quantizer_restore::preinstall_persisted_rabitq(path, config.dimension, &index)?;
-        #[cfg(feature = "persistence")]
-        super::quantizer_restore::preinstall_persisted_sq8(path, config.dimension, &index)?;
-        let changed =
-            super::recovery::run_crash_recovery(config, vector_storage, &index, &wal_ids)?;
-        if rebuilt || changed {
+        super::quantizer_restore::preinstall_persisted(path, config.dimension, &index)?;
+        let reconciled =
+            super::recovery::run_crash_recovery(config, vector_storage, &index, &unverified)?;
+        if rebuilt || reconciled.changed {
             index.save(path)?;
         }
+        Self::note_index_verified(vector_storage, &reconciled)?;
         Ok(index)
+    }
+
+    /// Notes that the saved index holds what is stored, unless the graph
+    /// refused a row: the next open then compares every row again.
+    fn note_index_verified(
+        vector_storage: &RwLock<MmapStorage>,
+        reconciled: &super::recovery::Reconciled,
+    ) -> Result<()> {
+        if reconciled.refused == 0 {
+            vector_storage.read().index_verified()?;
+        }
+        Ok(())
     }
 
     /// Replaces a loaded index that cannot be verified against storage.
     ///
     /// Pass 3 of the open-time reconciliation compares the indexed vectors
-    /// against storage for every WAL-touched id. A fast-insert index
+    /// against storage for every unverified id. A fast-insert index
     /// (`enable_vector_storage == false`) keeps its historical contract of
     /// not supporting exact-vector features, so it is not verified in place:
-    /// when WAL-touched ids overlap its mappings, some entries may be stale.
+    /// when such ids overlap its mappings, some entries may be stale.
     /// Fall back to a fresh empty index — gap recovery then rebuilds it
     /// entirely from storage (simple and safe).
     fn rebuild_if_unverifiable(
         config: &CollectionConfig,
         index: Arc<HnswIndex>,
-        wal_ids: &[u64],
+        unverified: &[u64],
     ) -> Result<(Arc<HnswIndex>, bool)> {
-        let overlap = wal_ids.iter().any(|id| index.mappings.contains(*id));
+        let overlap = unverified.iter().any(|id| index.mappings.contains(*id));
         if index.has_vector_storage() || !overlap {
             return Ok((index, false));
         }
         tracing::warn!(
             "loaded HNSW index cannot verify its vectors (exact-distance features off) \
-             and {} WAL-touched ids overlap it; rebuilding it from storage",
-            wal_ids.len()
+             and {} unverified ids overlap it; rebuilding it from storage",
+            unverified.len()
         );
         // Inherit the home from the index being replaced: this path has no
         // directory of its own, and a rebuild must not silently demote a

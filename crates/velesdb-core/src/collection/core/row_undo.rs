@@ -77,7 +77,7 @@ impl Collection {
             // Another write's end, or a merge, may have indexed what this one
             // had stored: the index follows what was put back.
             put_back.retain(|&id| self.storage.index.mappings.contains(id));
-            self.index_current(&put_back);
+            self.index_as_stored(&put_back);
             // A read may have cached what the write had stored.
             self.invalidate_caches_and_bump_generation();
         }

@@ -23,7 +23,21 @@ use crate::lock_audit::Mutex;
 ///
 /// Its lock is a leaf: nothing is taken while it is held.
 #[derive(Default)]
-pub(crate) struct StoringRows(Mutex<Vec<Running>>);
+pub(crate) struct StoringRows(Mutex<Writes>);
+
+#[derive(Default)]
+struct Writes {
+    running: Vec<Running>,
+    /// How many began, ended or not.
+    begun: u64,
+    /// Whether one ended with a row the index may hold on another vector
+    /// than the stored one: it could not be read, or the graph refused it.
+    left_unindexed: bool,
+}
+
+/// A moment no write was running ([`StoringRows::idle`]): how many had begun.
+#[derive(Clone, Copy)]
+pub(crate) struct Idle(u64);
 
 struct Running {
     /// The ids it writes, each once, sorted.
@@ -50,12 +64,13 @@ impl StoringRows {
         let ids: Arc<[u64]> = ids.into();
         let mut shared = Vec::new();
         let mut writes = self.0.lock();
-        for other in writes.iter_mut() {
+        writes.begun += 1;
+        for other in &mut writes.running {
             let both = common(&ids, &other.ids);
             other.shared.extend_from_slice(&both);
             shared.extend(both);
         }
-        writes.push(Running {
+        writes.running.push(Running {
             ids: Arc::clone(&ids),
             shared,
         });
@@ -66,7 +81,28 @@ impl StoringRows {
     /// The ids of every write named now, a sorted list each.
     pub(crate) fn now(&self) -> Vec<Arc<[u64]>> {
         let writes = self.0.lock();
-        writes.iter().map(|write| Arc::clone(&write.ids)).collect()
+        let ids = |write: &Running| Arc::clone(&write.ids);
+        writes.running.iter().map(ids).collect()
+    }
+
+    /// This moment, if no write is running and each that ended left its rows
+    /// indexed, or in a queue.
+    pub(crate) fn idle(&self) -> Option<Idle> {
+        let writes = self.0.lock();
+        let idle = writes.running.is_empty() && !writes.left_unindexed;
+        idle.then_some(Idle(writes.begun))
+    }
+
+    /// Whether no write began since `idle`.
+    pub(crate) fn idle_since(&self, idle: Idle) -> bool {
+        self.0.lock().begun == idle.0
+    }
+
+    /// Notes that a write ends with a row the index does not follow: no save
+    /// of this index says it holds what is stored, until an open compares
+    /// them.
+    pub(super) fn note_unindexed(&self) {
+        self.0.lock().left_unindexed = true;
     }
 }
 
@@ -90,7 +126,7 @@ impl Storing<'_> {
     /// The ids another write shared with this one so far, each once.
     fn shared(&self) -> Vec<u64> {
         let mut writes = self.rows.0.lock();
-        let own = writes.iter_mut().find(|write| self.is(write));
+        let own = writes.running.iter_mut().find(|write| self.is(write));
         let mut shared = own.map_or_else(Vec::new, |own| std::mem::take(&mut own.shared));
         drop(writes);
         shared.sort_unstable();
@@ -110,21 +146,33 @@ impl Collection {
     /// storage decides.
     ///
     /// LOCK ORDER: the leaf lock of the running writes, released; then as
-    /// [`Collection::index_current`].
+    /// [`Collection::index_as_stored`].
     pub(super) fn settle_index(&self, storing: Storing<'_>) {
         let shared = storing.shared();
-        if !shared.is_empty() {
-            self.index_current(&shared);
-        }
+        self.index_as_stored(&shared);
         drop(storing);
+    }
+
+    /// Brings those of `ids` the index maps to another vector than the stored
+    /// one, or to none, to what storage holds. A row whose node holds it and
+    /// waits to be linked is left to its queue.
+    ///
+    /// LOCK ORDER: as [`Collection::index_current`].
+    pub(super) fn index_as_stored(&self, ids: &[u64]) {
+        let wrong = self.not_mapped_as_stored(ids);
+        if self.index_current(&wrong).len() < wrong.len() {
+            self.storage.storing.note_unindexed();
+        }
     }
 }
 
 impl Drop for Storing<'_> {
     fn drop(&mut self) {
         let mut writes = self.rows.0.lock();
-        if let Some(at) = writes.iter().position(|write| self.is(write)) {
-            writes.swap_remove(at);
+        // A write that panicked may have stored rows it did not index.
+        writes.left_unindexed |= std::thread::panicking();
+        if let Some(at) = writes.running.iter().position(|write| self.is(write)) {
+            writes.running.swap_remove(at);
         }
     }
 }
