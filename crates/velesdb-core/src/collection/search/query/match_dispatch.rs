@@ -158,7 +158,6 @@ impl Collection {
     /// # Errors
     ///
     /// Returns an error if traversal, ordering, or a guard-rail check fails.
-    ///
     pub(in crate::collection::search::query) fn dispatch_match_ordered(
         &self,
         match_clause: &crate::velesql::MatchClause,
