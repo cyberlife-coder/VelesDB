@@ -4491,6 +4491,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of both logs. A write a sparse vector log refuses can still be read until it
   is taken back.
 
+- **`ORDER BY` an indexed field returns its page in order beside a write**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-28). The index
+  gave the order and the rows were read after it, so a row whose field a write
+  changed in between came back in its old place. Seen in 8.2.0. The index and
+  the rows are now read in one step.
+
+- **A row written twice in one batch is found by its last text** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a batch that
+  gave a row a text, then none, then a text again stored the last one and left
+  the row out of text search.
+
 - **A `MATCH` reads no expired point** (core, REST server, CLI, Python, Node,
   mobile, Tauri, 2026-12-28). In 8.2.0 `POST /collections/{name}/match`,
   `match_query_ordered`, `execute_match` and `execute_match_with_similarity`

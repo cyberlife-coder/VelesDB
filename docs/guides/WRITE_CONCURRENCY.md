@@ -243,7 +243,9 @@ Yes, for as long as a write stores its rows. Queries (vector search, text
 search, hybrid search, graph match, scroll) take **read** locks and run in
 parallel with other readers, but one that reads rows waits for the write that
 is storing some in the same collection, its `fsync` included, so it never
-reads a row half written. A write building its index entries blocks no query.
+reads a row half written. The secondary, label and range indexes are changed in
+that same wait. Building the vector index entries is not in it: it blocks no
+query.
 
 ### Why not just use more collections?
 

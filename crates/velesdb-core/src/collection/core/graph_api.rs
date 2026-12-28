@@ -290,8 +290,8 @@ impl Collection {
     /// gives up an id only through `&mut self` (`delete`, `delete_batch`),
     /// so under its WRITE guard, which waits for these read guards whichever
     /// write asks for it: `delete()`'s node removal takes both stores'
-    /// (`write_both_stores`), a metadata collection's delete and an upsert
-    /// removing a stored payload the payload store's. `delete()` therefore
+    /// (`write_both_stores`), an upsert removing a stored payload both or,
+    /// writing no vector, the payload store's. `delete()` therefore
     /// blocks until the read guards are released — by which point the edge
     /// is already durable, and its own edge cascade
     /// (`remove_rows_with_edges`, run under those write guards around the

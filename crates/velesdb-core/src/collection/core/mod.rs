@@ -57,6 +57,7 @@ mod graph_edge_wal_recovery_tests;
 mod graph_property_index_wiring;
 #[cfg(test)]
 mod graph_traversal_source_tests;
+pub(crate) mod held_rows;
 mod index_management;
 #[cfg(test)]
 mod index_management_tests;

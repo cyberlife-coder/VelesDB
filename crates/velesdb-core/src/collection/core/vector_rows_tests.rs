@@ -37,13 +37,17 @@ fn sparse(weight: f32) -> SparseVector {
 /// histogram counts — and sparse vectors, which a bulk write could add.
 fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
     let (writes, before) = ([(id, Some(payload))], [None]);
-    let planted = collection.write_rows_whole(&[id], false, |stores| {
-        stores.payloads(|_, log| Ok(log.store(id, payload)?))?;
-        collection.apply_payload_text(&writes, &before, |adds, removes| {
-            stores.change_text_index(adds, removes);
-        });
-        Ok(())
-    });
+    let planted = collection.write_rows_whole(
+        &[id],
+        || false,
+        |stores| {
+            stores.payloads(|_, log| Ok(log.store(id, payload)?))?;
+            collection.apply_payload_text(&writes, &before, |adds, removes| {
+                stores.change_text_index(adds, removes);
+            });
+            Ok(())
+        },
+    );
     planted.expect("test: legacy payload");
     collection.apply_payload_histograms(&writes, &before);
     collection

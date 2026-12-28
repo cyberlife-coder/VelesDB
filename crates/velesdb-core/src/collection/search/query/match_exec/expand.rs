@@ -4,7 +4,7 @@
 //! Holds the per-relationship expansion engine: relationship ordering,
 //! direction, multi-type, multi-hop / variable-length, and binding acceptance.
 
-use super::{AliasBinding, MatchResult, TraversalCtx};
+use super::{AliasBinding, MatchResult, StartRead, TraversalCtx};
 use crate::collection::graph::GraphEdge;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
@@ -51,34 +51,57 @@ impl Collection {
             if ctx.bound.is_full(ctx.all_results.len()) {
                 break;
             }
-            if !ctx.guards.is_live(*start_id) {
-                continue;
-            }
-
-            let mut path = Vec::new();
-            let mut bindings = start_bindings.clone();
-            let mut edge_bindings = HashMap::new();
-            // Pre-seed every variable-length alias with an empty list so a
-            // zero-hop match (`*0..N`) binds `[]` (openCypher) instead of
-            // silently degrading to node-alias resolution.
-            let mut edge_paths: HashMap<String, Vec<u64>> = pattern
-                .relationships
-                .iter()
-                .filter(|rel| rel.range.is_some())
-                .filter_map(|rel| rel.alias.clone().map(|alias| (alias, Vec::new())))
-                .collect();
-            let mut walk = Walk {
-                pattern,
-                edge_store,
-                ctx: &mut *ctx,
-                bindings: &mut bindings,
-                edge_bindings: &mut edge_bindings,
-                edge_paths: &mut edge_paths,
-                path: &mut path,
-            };
-            self.expand_pattern(&mut walk, *start_id, 0)?;
+            let guards = ctx.guards;
+            let read = StartRead::begin(&guards.payload_memo, *start_id, ctx.all_results.len());
+            self.traverse_from(pattern, (*start_id, start_bindings), edge_store, ctx)?;
+            read.end(ctx.all_results.len());
         }
         Ok(())
+    }
+
+    /// The paths of `pattern` from one start node.
+    fn traverse_from(
+        &self,
+        pattern: &GraphPattern,
+        (start_id, start_bindings): (u64, &HashMap<String, u64>),
+        edge_store: &crate::collection::graph::ConcurrentEdgeStore,
+        ctx: &mut TraversalCtx<'_>,
+    ) -> Result<()> {
+        // Without an edge no path of one hop or more starts here: most nodes
+        // of a sparse graph need no read to know it.
+        let first_hop = pattern.relationships.first();
+        let may_stay = first_hop.is_some_and(|rel| matches!(rel.range, Some((0, _))));
+        if !may_stay && !edge_store.has_stored_edges(start_id) {
+            ctx.starts += 1;
+            return Ok(());
+        }
+        if !ctx.guards.is_live(start_id) {
+            return Ok(());
+        }
+        ctx.starts += 1;
+
+        let mut path = Vec::new();
+        let mut bindings = start_bindings.clone();
+        let mut edge_bindings = HashMap::new();
+        // Pre-seed every variable-length alias with an empty list so a
+        // zero-hop match (`*0..N`) binds `[]` (openCypher) instead of
+        // silently degrading to node-alias resolution.
+        let mut edge_paths: HashMap<String, Vec<u64>> = pattern
+            .relationships
+            .iter()
+            .filter(|rel| rel.range.is_some())
+            .filter_map(|rel| rel.alias.clone().map(|alias| (alias, Vec::new())))
+            .collect();
+        let mut walk = Walk {
+            pattern,
+            edge_store,
+            ctx: &mut *ctx,
+            bindings: &mut bindings,
+            edge_bindings: &mut edge_bindings,
+            edge_paths: &mut edge_paths,
+            path: &mut path,
+        };
+        self.expand_pattern(&mut walk, start_id, 0)
     }
 
     fn expand_pattern(

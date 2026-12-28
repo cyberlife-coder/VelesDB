@@ -719,6 +719,13 @@ prefilter bitmap relies on
 it in place under `secondary_indexes` (6) write while it still holds it, so no
 write lands meanwhile and no reader sees the index before it holds every row
 (`a_secondary_index_is_seen_only_once_it_holds_every_row`).
+A read takes the ids an index holds under `payload_storage` (3) read
+(`Collection::read_indexes`, `Collection::build_prefilter_bitmap`), so it
+finds nothing there of a write that is taken back
+(`an_index_answers_nothing_of_a_refused_write`). An `ORDER BY` an index serves
+reads the index and the rows in one hold of the stores
+(`collection/core/held_rows.rs`): the order is that of the rows it returns
+(`an_order_an_index_gives_is_that_of_the_rows_returned`).
 BM25 and the histograms are still updated after that guard is released.
 
 **BM25 and its snapshot: `text_wal` (position 1a).** A BM25 change is
@@ -752,7 +759,8 @@ acquired while `text_wal` is held but what a row write or a delete takes
 after it, that read, and the BM25 index's own locks.
 A text or sparse search scores its candidates holding only its index's own
 locks (and `sparse_indexes`, 9, for a sparse one), sets aside those a
-filter's prefilter bitmap rules out under `secondary_indexes` (6) alone —
+filter's prefilter bitmap rules out under `payload_storage` (3) read and
+`secondary_indexes` (6) —
 having read the stores' revision under `vector_storage` (2) and
 `payload_storage` (3) read just before, released — then takes
 `vector_storage` (2) and `payload_storage` (3) read to admit the best of

@@ -96,13 +96,17 @@ impl Collection {
     fn write_node_payloads_as_rows(&self, entries: &[(u64, &Value)]) -> Result<()> {
         let empty = empty_payload();
         let ids = node_ids(entries, &[]);
-        let written = self.write_rows_whole(&ids, false, |stores| {
-            let written = stores.payloads(|has_vector, storage| {
-                self.store_node_payloads_in(has_vector, storage, entries, &[], &empty)
-            })?;
-            self.change_node_text(stores, &written);
-            Ok(written)
-        })?;
+        let written = self.write_rows_whole(
+            &ids,
+            || false,
+            |stores| {
+                let written = stores.payloads(|has_vector, storage| {
+                    self.store_node_payloads_in(has_vector, storage, entries, &[], &empty)
+                })?;
+                self.change_node_text(stores, &written);
+                Ok(written)
+            },
+        )?;
         self.finish_node_payloads(&written);
         Ok(())
     }
