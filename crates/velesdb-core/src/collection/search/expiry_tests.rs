@@ -207,7 +207,7 @@ fn a_parallel_aggregate_counts_no_expired_row() {
 }
 
 /// 1 and 2, expired, are the nearest: they take no place in the `LIMIT` of a
-/// MATCH ranked by a vector.
+/// MATCH ranked by a vector, run as a statement.
 #[test]
 fn an_expired_row_takes_no_place_in_a_ranked_match() {
     let dir = tempfile::tempdir().expect("test: tempdir");

@@ -93,16 +93,17 @@ directory by hand.
 `range_index.bin`, `bm25.snapshot`, `bm25.coverage` and the sparse
 snapshots are never written in place, nor is a WAL that is cut down, with
 one exception: `native_hnsw.vectors`, which the graph reads through a memory
-map, also takes new vectors at its end, and a reorder of the index moves the
-ones it holds, `index.recheck` written before. Otherwise the new content goes
-to `<file>.tmp.<6 letters or digits>` beside the file, is synced, and is
-renamed over it. A file has the mode and the group of the one it replaces — where the process may not give it that group, the
-group it has gets no right that others have not — and `0666` less the umask
-when it replaces none; an access control list is not kept. A link is
-replaced by a file, and what it led to is left. A temporary file a crash
-left is never read, and the next open of the collection by its database,
-which holds `velesdb.lock`, removes it: one whose name is that of a file
-above, no other.
+map, also takes new vectors at its end; a save rewrites its header, and a
+reorder of the index moves the vectors it holds, `index.recheck` written
+before either. Otherwise the new content goes to
+`<file>.tmp.<6 letters or digits>` beside the file, is synced, and is renamed
+over it. A file has the mode and the group of the one it replaces — where the
+process may not give it that group, the group it has gets no right that others
+have not — and `0666` less the umask when it replaces none; an access control
+list is not kept. A link is replaced by a file, and what it led to is left. A
+temporary file a crash left is never read, and the next open of the collection
+by its database, which holds `velesdb.lock`, removes it: one whose name is that
+of a file above, no other.
 
 ## Configuration File (config.json)
 

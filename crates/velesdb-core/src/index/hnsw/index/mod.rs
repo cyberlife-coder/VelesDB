@@ -113,13 +113,6 @@ pub struct HnswIndex {
     /// needs no part of it: it copies the mappings and dumps the graph under
     /// one read guard, which a renumber's write guard waits for.
     maintenance: Mutex<()>,
-    /// Serializes saves of this index (#2262). A save rewrites its vectors and
-    /// graph files in place and stamps every file with the generation after
-    /// the one it read from the directory, so two saves into one directory at
-    /// once stamped one generation, and the load took one save's mappings
-    /// beside the other's graph. Taken before `inner`, and never with
-    /// `maintenance`, so a save made during a vacuum's rebuild still saves the
-    /// old graph.
     /// Sealed by `vacuum` for its final settle, and held shared by every
     /// writer while it publishes a mapping (#2335).
     ///
@@ -136,6 +129,13 @@ pub struct HnswIndex {
     /// remainder cannot grow, so the last catch-up settles a frozen set
     /// outside the graph guard and the guard is held only for the swap.
     pub(in crate::index::hnsw) publishing: RwLock<()>,
+    /// Serializes saves of this index (#2262). A save rewrites its vectors and
+    /// graph files in place and stamps every file with the generation after
+    /// the one it read from the directory, so two saves into one directory at
+    /// once stamped one generation, and the load took one save's mappings
+    /// beside the other's graph. Taken before `inner`. No save takes
+    /// `maintenance`, so one made during a vacuum's rebuild still saves the old
+    /// graph; a collection's reorder holds it when it saves.
     saving: Mutex<()>,
     /// Whether exact-distance features are enabled: the automatic two-stage
     /// re-rank (`search_with_quality`, `search_batch_parallel`), the exact

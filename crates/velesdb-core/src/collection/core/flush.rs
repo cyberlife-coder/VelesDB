@@ -275,7 +275,7 @@ impl Collection {
     /// again if it is gone, and resets the insert counter.
     ///
     /// LOCK ORDER: `vector_storage`(2, read), released; then the index
-    /// saves(0b), held as in [`Self::save_changed_hnsw`].
+    /// saves(0c), held as in [`Self::save_changed_hnsw`].
     pub(super) fn save_hnsw(&self) -> Result<()> {
         self.save_changed_hnsw(|| Ok(()))
     }
@@ -290,7 +290,7 @@ impl Collection {
     /// is done that no write ran beside.
     ///
     /// LOCK ORDER: `vector_storage`(2, read), released; then the index
-    /// saves(0b) → as [`Self::all_indexed`], released → the HNSW index
+    /// saves(0c) → as [`Self::all_indexed`], released → the HNSW index
     /// (internal). Never its maintenance lock, which a vacuum holds
     /// throughout: a `change` that needs it has it already.
     pub(super) fn save_changed_hnsw(&self, change: impl FnOnce() -> Result<()>) -> Result<()> {

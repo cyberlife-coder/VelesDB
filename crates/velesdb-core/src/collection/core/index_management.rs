@@ -829,6 +829,9 @@ impl Collection {
     /// save still leaves the files apart. The next open is asked beforehand to
     /// compare every row, and mends them (`storage::index_recheck`).
     ///
+    /// LOCK ORDER: the queues' locks, released; then the index's
+    /// maintenance(0b) → as [`Self::save_changed_hnsw`].
+    ///
     /// # Errors
     ///
     /// Returns an error if vector storage reordering fails, or if the
