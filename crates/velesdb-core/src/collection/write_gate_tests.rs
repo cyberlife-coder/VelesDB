@@ -172,7 +172,6 @@ const READ_ONLY: &[(&str, &str)] = &[
         "Collection",
         "execute_query_with_client explain_analyze_query match_query_ordered",
     ),
-    ("Collection", "match_results_to_search_results"),
     (
         "VectorCollection",
         "execute_aggregate execute_match execute_match_with_similarity",

@@ -8,8 +8,7 @@
 // - All casts are for internal query execution, not user data validation
 #![allow(clippy::cast_precision_loss)]
 
-use super::parse_property_path;
-use super::{parse_projection_item, MatchResult, ProjectionItem};
+use super::{parse_projection_item, MatchCall, MatchResult, ProjectionItem};
 use crate::api_types::serde_id;
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::types::Collection;
@@ -282,8 +281,7 @@ impl Collection {
     /// ([`DistanceMetric::higher_is_better`](crate::DistanceMetric::higher_is_better));
     /// `None` keeps every scored row.
     ///
-    /// Acquires `payload_storage` and `vector_storage` once for the entire
-    /// scoring loop to avoid per-node lock acquisitions.
+    /// The whole MATCH reads the collection under one pair of storage guards.
     ///
     /// # Errors
     ///
@@ -322,13 +320,20 @@ impl Collection {
         sources: &super::MatchSources,
     ) -> Result<Vec<MatchResult>> {
         self.validate_scored_match(match_clause, query_vector, similarity_threshold, params)?;
-        self.match_rows_ranked(&super::near::RankedMatch {
+        let call = MatchCall {
             clause: match_clause,
-            query_vector,
-            threshold: similarity_threshold,
             params,
             ctx: None,
             sources,
+        };
+        let ranked = super::near::RankedMatch {
+            call,
+            query_vector,
+            threshold: similarity_threshold,
+        };
+        self.match_rows_ranked(&ranked, |mut rows, guards| {
+            Self::order_and_limit(&mut rows, &call, guards)?;
+            Ok(rows)
         })
     }
 
@@ -370,81 +375,29 @@ impl Collection {
         }
     }
 
-    /// ORDER BY a property path (e.g. `n.name`).
+    /// The first `limit` of `rows` as search results, read by the guards
+    /// that matched them. An expired node is no result.
     ///
     /// # Errors
     ///
-    /// Returns [`crate::error::Error::GraphNotSupported`] (VELES-018) when the
-    /// expression is not a valid `alias.property` path, so an unsupported
-    /// clause is reported instead of leaving the results unordered.
-    // The guards back the memo the whole sort reads through.
-    #[expect(clippy::significant_drop_tightening)]
-    pub(super) fn order_match_results_by_property(
-        &self,
-        results: &mut [MatchResult],
-        order_by: &str,
-        descending: bool,
-        sources: &super::MatchSources,
-    ) -> Result<()> {
-        let Some((alias, property)) = parse_property_path(order_by) else {
-            return Err(crate::error::Error::GraphNotSupported(format!(
-                "MATCH ORDER BY expression '{order_by}' is not supported \
-                 (use similarity(), depth, or alias.property)"
-            )));
-        };
-        // The annotated alias sorts on the properties WHERE and RETURN read,
-        // through the same memo — which also reads each node once per query
-        // instead of once per comparison.
-        let reads = super::MatchReads::acquire(self, sources);
-        let memo = super::PayloadMemo::with_annotations(&reads.payload, reads.annotations());
-        results.sort_by(|a, b| {
-            let get_value = |r: &MatchResult| -> Option<serde_json::Value> {
-                let node_id = *r.bindings.get(alias)?;
-                let payload = memo.get_bound(Some(alias), node_id);
-                super::where_eval::element_property(node_id, property, |path| {
-                    Self::get_nested_property(payload.as_deref()?.as_object()?, path)
-                })
-                .map(std::borrow::Cow::into_owned)
-            };
-
-            let a_value = get_value(a);
-            let b_value = get_value(b);
-            let cmp = super::super::compare_json_values(a_value.as_ref(), b_value.as_ref());
-            Self::apply_direction(cmp, descending)
-        });
-        Ok(())
-    }
-
-    /// Converts `MatchResults` to `SearchResults` for unified API (EPIC-045 US-002).
-    ///
-    /// This allows MATCH queries to return the same result type as SELECT queries,
-    /// enabling consistent downstream processing.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when vector storage access fails for any matched node.
-    // Both guards span the whole hydration loop: every iteration reads
-    // payload and vector. Order is the post-mortem decree recorded below.
-    #[expect(clippy::significant_drop_tightening)]
-    pub fn match_results_to_search_results(
-        &self,
-        match_results: Vec<MatchResult>,
+    /// Returns an error when vector storage access fails for a node.
+    pub(in crate::collection::search::query) fn hydrate_match_rows(
+        rows: Vec<MatchResult>,
+        limit: Option<usize>,
+        guards: &super::MatchStorageGuards<'_>,
     ) -> Result<Vec<SearchResult>> {
-        // LOCK ORDER: vector_storage(2) before payload_storage(3) — was
-        // reversed here. See tests/tokio_blocking_lock_contention_repro.rs.
-        let vector_storage = self.storage.vector_storage.read();
-        let payload_storage = self.storage.payload_storage.read();
-
         let mut results = Vec::new();
-
         let now_secs = now_unix_secs();
-
-        for mr in match_results {
-            let base = payload_storage.retrieve(mr.node_id).ok().flatten();
+        for mr in rows {
+            if limit.is_some_and(|limit| results.len() >= limit) {
+                break;
+            }
+            let base = guards.payload_guard.retrieve(mr.node_id).ok().flatten();
             if is_payload_expired(base.as_ref(), now_secs) {
                 continue;
             }
-            let vector = vector_storage
+            let vector = guards
+                .vector_guard
                 .retrieve(mr.node_id)?
                 .unwrap_or_else(Vec::new);
             let payload = Some(build_match_payload(base, &mr));

@@ -59,6 +59,8 @@ pub mod match_metrics;
 #[cfg(test)]
 mod match_metrics_tests;
 #[cfg(test)]
+mod match_one_read_tests;
+#[cfg(test)]
 mod match_order_by_validation_parity_tests;
 #[cfg(test)]
 mod match_row_bound_tests;

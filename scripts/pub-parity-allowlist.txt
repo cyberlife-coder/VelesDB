@@ -112,3 +112,7 @@ crates/velesdb-core/src/collection/search/query/pushdown.rs fn has_pushdown
 crates/velesdb-core/src/collection/search/query/pushdown.rs fn new
 crates/velesdb-core/src/collection/search/query/pushdown.rs fn total_conditions
 crates/velesdb-core/src/collection/search/query/pushdown.rs struct PushdownAnalysis
+# A method of `Collection`, which is `pub(crate)`, no caller was left for: the
+# rows of a MATCH become search results under the guards that read them
+# (`hydrate_match_rows`). It was unreachable from the published crate.
+crates/velesdb-core/src/collection/search/query/match_exec/similarity.rs fn match_results_to_search_results

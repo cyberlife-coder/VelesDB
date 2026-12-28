@@ -4407,8 +4407,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vector returned with it and ranked by that score, and a row whose write has
   returned is not missing for being written again. A row is found at its new
   place once its write returns. The scores and ranks of a hybrid or fused
-  search are still those of its component searches, and a `MATCH` ranked by a
-  vector still reads its rows after it scored them.
+  search are still those of its component searches.
 
 - **`NEAR` beside `similarity(field, $v)` on a named vector judges the row it
   returns** (core, REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27).
@@ -4469,11 +4468,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rows waiting are moved with the others.
 
 - **A point rewritten twice while deferred indexing merges it is indexed as it
-  was written last** (core, REST server, Python, mobile, 2026-12-27). A merge told the writes of a point
-  apart by their vectors, so A, then B, then A again could leave B in the
-  index. The buffer now numbers its writes, and no longer keeps a second copy
-  of each vector: the ones passed to `DeferredIndexer::push` and `extend` are
-  not kept.
+  was written last** (core, REST server, Python, mobile, 2026-12-27). A merge
+  told the writes of a point apart by their vectors, so A, then B, then A again
+  could leave B in the index. The buffer now numbers its writes, and no longer
+  keeps a second copy of each vector: the ones passed to
+  `DeferredIndexer::push` and `extend` are not kept.
+
+- **A MATCH ranked by a vector returns the rows it ranked** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a MATCH read
+  a node to score it, again to sort it, and again to return it. A node written
+  in between came back with the score of another vector, or out of order, and
+  one deleted in between with an empty vector. Now a node is scored, sorted
+  and returned from one read of the stores.
 
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With

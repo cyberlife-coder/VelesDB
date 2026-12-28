@@ -4,13 +4,27 @@
 //! house the arithmetic / `similarity(field, $v)` evaluators, which reuse the
 //! SELECT-side scoring helpers instead of re-implementing them.
 
-use super::{parse_property_path, MatchResult};
+use super::{parse_property_path, MatchResult, MatchStorageGuards};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
-use crate::storage::{PayloadStorage, VectorStorage};
+use crate::storage::VectorStorage;
 use crate::velesql::{compare_scores, evaluate_arithmetic, ScoreContext};
 use crate::velesql::{ArithmeticExpr, OrderByExpr, SimilarityOrderBy};
+use std::cmp::Ordering;
 use std::collections::HashMap;
+
+/// Sorts `rows` by `key`, read once for each row. Rows of equal keys stay in
+/// the order they came.
+fn sort_rows_by<K>(
+    rows: &mut Vec<MatchResult>,
+    descending: bool,
+    key: impl Fn(&MatchResult) -> K,
+    compare: impl Fn(&K, &K) -> Ordering,
+) {
+    let mut keyed: Vec<(K, MatchResult)> = rows.drain(..).map(|row| (key(&row), row)).collect();
+    keyed.sort_by(|a, b| Collection::apply_direction(compare(&a.0, &b.0), descending));
+    rows.extend(keyed.into_iter().map(|(_, row)| row));
+}
 
 impl Collection {
     /// Applies a structured ORDER BY expression to MATCH results.
@@ -31,16 +45,15 @@ impl Collection {
     /// expressions, or a parameter/storage error while resolving the query
     /// vector for `similarity(field, $v)`.
     pub(in crate::collection::search::query) fn order_match_results(
-        &self,
-        results: &mut [MatchResult],
+        results: &mut Vec<MatchResult>,
         expr: &OrderByExpr,
         descending: bool,
         params: &HashMap<String, serde_json::Value>,
-        sources: &super::MatchSources,
+        guards: &MatchStorageGuards<'_>,
     ) -> Result<()> {
         match expr {
             OrderByExpr::SimilarityBare => {
-                let higher_is_better = self.storage.config.read().metric.higher_is_better();
+                let higher_is_better = guards.metric.higher_is_better();
                 Self::sort_match_by_score(results, descending, higher_is_better);
                 Ok(())
             }
@@ -49,13 +62,13 @@ impl Collection {
                 Ok(())
             }
             OrderByExpr::Field(f) => {
-                self.order_match_results_by_property(results, f, descending, sources)
+                Self::order_match_results_by_property(results, f, descending, guards)
             }
             OrderByExpr::Similarity(sim) => {
-                self.sort_match_by_similarity(results, sim, descending, params)
+                Self::sort_match_by_similarity(results, sim, descending, params, guards)
             }
             OrderByExpr::Arithmetic(arith) => {
-                self.sort_match_by_arithmetic(results, arith, descending);
+                Self::sort_match_by_arithmetic(results, arith, descending, guards);
                 Ok(())
             }
             OrderByExpr::Aggregate(_) => Err(Error::GraphNotSupported(
@@ -98,31 +111,26 @@ impl Collection {
     /// The per-node key is normalized so a LARGER key always means "more
     /// similar" — distance metrics (lower = closer, `!higher_is_better`) are
     /// negated — so `DESC` is most-similar-first regardless of metric, matching
-    /// the SELECT-side `ORDER BY similarity()`. The metric is read before the
-    /// vector-storage lock (config precedes vector_storage in the lock order;
-    /// see `CONCURRENCY_MODEL.md`).
+    /// the SELECT-side `ORDER BY similarity()`.
     fn sort_match_by_similarity(
-        &self,
-        results: &mut [MatchResult],
+        results: &mut Vec<MatchResult>,
         sim: &SimilarityOrderBy,
         descending: bool,
         params: &HashMap<String, serde_json::Value>,
+        guards: &MatchStorageGuards<'_>,
     ) -> Result<()> {
         let query_vector = crate::velesql::bind_vector(&sim.vector, params)?;
-        let metric = self.storage.config.read().metric;
+        let metric = guards.metric;
         let higher_is_better = metric.higher_is_better();
         // `alias.property` => score the node bound to `alias`; bare => the anchor.
         let alias = parse_property_path(&sim.field).map(|(alias, _)| alias);
-        let vector_storage = self.storage.vector_storage.read();
-        results.sort_by(|a, b| {
-            let score = |r: &MatchResult| -> Option<f32> {
-                let node_id = resolve_scored_node_id(r, alias)?;
-                let v = vector_storage.retrieve(node_id).ok().flatten()?;
-                let raw = metric.checked_score_as_stored(&query_vector, &v)?;
-                Some(if higher_is_better { raw } else { -raw })
-            };
-            Self::apply_direction(compare_scores(score(a), score(b)), descending)
-        });
+        let key = |row: &MatchResult| -> Option<f32> {
+            let node_id = resolve_scored_node_id(row, alias)?;
+            let vector = guards.vector_guard.retrieve(node_id).ok().flatten()?;
+            let raw = metric.checked_score_as_stored(&query_vector, &vector)?;
+            Some(if higher_is_better { raw } else { -raw })
+        };
+        sort_rows_by(results, descending, key, |a, b| compare_scores(*a, *b));
         Ok(())
     }
 
@@ -130,21 +138,52 @@ impl Collection {
     /// reusing the SELECT-side [`evaluate_arithmetic`] (a property variable like
     /// `year` resolves against the bound node's payload, `id` to its id).
     fn sort_match_by_arithmetic(
-        &self,
-        results: &mut [MatchResult],
+        results: &mut Vec<MatchResult>,
         arith: &ArithmeticExpr,
         descending: bool,
+        guards: &MatchStorageGuards<'_>,
     ) {
-        let payload_storage = self.storage.payload_storage.read();
-        results.sort_by(|a, b| {
-            let score = |r: &MatchResult| -> f32 {
-                let payload = payload_storage.retrieve(r.node_id).ok().flatten();
-                let ctx = ScoreContext::new(r.score.unwrap_or(0.0), payload.as_ref())
-                    .for_point(r.node_id);
-                evaluate_arithmetic(arith, &ctx)
-            };
-            Self::apply_direction(score(a).total_cmp(&score(b)), descending)
+        let key = |row: &MatchResult| -> f32 {
+            let payload = guards.payload_memo.get(row.node_id);
+            let ctx = ScoreContext::new(row.score.unwrap_or(0.0), payload.as_deref())
+                .for_point(row.node_id);
+            evaluate_arithmetic(arith, &ctx)
+        };
+        sort_rows_by(results, descending, key, f32::total_cmp);
+    }
+
+    /// ORDER BY a property path (e.g. `n.name`), read where WHERE and RETURN
+    /// read it, a `@collection` annotation included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GraphNotSupported`] (VELES-018) when the expression
+    /// is not a valid `alias.property` path, so an unsupported clause is
+    /// reported instead of leaving the results unordered.
+    fn order_match_results_by_property(
+        results: &mut Vec<MatchResult>,
+        order_by: &str,
+        descending: bool,
+        guards: &MatchStorageGuards<'_>,
+    ) -> Result<()> {
+        let Some((alias, property)) = parse_property_path(order_by) else {
+            return Err(Error::GraphNotSupported(format!(
+                "MATCH ORDER BY expression '{order_by}' is not supported \
+                 (use similarity(), depth, or alias.property)"
+            )));
+        };
+        let key = |row: &MatchResult| -> Option<serde_json::Value> {
+            let node_id = *row.bindings.get(alias)?;
+            let payload = guards.payload_memo.get_bound(Some(alias), node_id);
+            super::where_eval::element_property(node_id, property, |path| {
+                Self::get_nested_property(payload.as_deref()?.as_object()?, path)
+            })
+            .map(std::borrow::Cow::into_owned)
+        };
+        sort_rows_by(results, descending, key, |a, b| {
+            super::super::compare_json_values(a.as_ref(), b.as_ref())
         });
+        Ok(())
     }
 }
 
