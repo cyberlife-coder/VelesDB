@@ -14,6 +14,9 @@ mod build_fusion_strategy_tests;
 #[cfg(test)]
 #[path = "hybrid_rrf_k_request_tests.rs"]
 mod hybrid_rrf_k_request_tests;
+#[cfg(test)]
+#[path = "timed_search_tests.rs"]
+mod timed_search_tests;
 
 use axum::{
     extract::{Path, State},
@@ -32,9 +35,7 @@ use crate::AppState;
 
 use admission::{admit_search, admit_search_within, SearchRead};
 use budget::RequestBudget;
-use outcome::{
-    finish_search_ids_with_cb, finish_search_with_cb, request_timeout_ms, search_timeout_response,
-};
+use outcome::{finish_search_ids_with_cb, finish_search_with_cb, search_timeout_response};
 use pipeline::{
     check_query_dimension, execute_dense_search_ids, execute_search_request,
     ids_fast_path_eligible, parse_mode_or_400, parse_optional_filter, validate_ef_search_or_400,
@@ -124,8 +125,7 @@ type SearchBody = fn(
 /// within the request's `timeout_ms`.
 ///
 /// The search runs on a blocking worker, so the async runtime stays
-/// responsive and the timer can fire. Its budget is clamped to the server's
-/// limit (`request_timeout_ms`), less what the read gate used of it. See
+/// responsive and the timer can fire. See
 /// `run_search_with_optional_timeout` for the cancellation contract.
 ///
 /// # Errors
@@ -148,20 +148,20 @@ async fn run_search_body(
     ),
     axum::response::Response,
 > {
-    let budget = RequestBudget::start(req.timeout_ms);
-    let (grant, collection) = admit_search_within(&budget, state, headers, name, read).await?;
+    let mut budget = RequestBudget::new(req.timeout_ms);
+    let (grant, collection) = admit_search_within(&mut budget, state, headers, name, read).await?;
     let quality_mode = parse_search_tuning(state, &req)?;
 
-    let timeout_ms = request_timeout_ms(&collection, req.timeout_ms);
+    let timer_ms = budget.search_timer_ms(&collection.guard_rails().limits());
     let (state_for_work, collection_for_work) = (Arc::clone(state), collection.clone());
     let work = move || {
         let state = &state_for_work;
         search(state, grant, &collection_for_work, &mut req, quality_mode)
     };
-    let outcome = run_search_with_optional_timeout(budget.search_timer_ms(timeout_ms), work)
+    let outcome = run_search_with_optional_timeout(timer_ms, work)
         .await
         .unwrap_or_else(|workers::TimeoutElapsed| {
-            let ran_for = timeout_ms.unwrap_or_default();
+            let ran_for = timer_ms.unwrap_or_default();
             Err(search_timeout_response(&collection, name, ran_for))
         });
     match outcome {

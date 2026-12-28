@@ -1,55 +1,60 @@
 use super::RequestBudget;
 use std::time::Duration;
+use velesdb_core::QueryLimits;
 
-/// A budget of `asked_ms`, `spent_ms` after its request started.
-fn after(asked_ms: Option<u64>, spent_ms: u64) -> RequestBudget {
-    let mut budget = RequestBudget::start(asked_ms);
-    budget.started -= Duration::from_millis(spent_ms);
-    budget
+/// The timer of a search that asked for `asked_ms`, under the server's
+/// `limit_ms`, once the gate has used `gate_ms`.
+fn timer(asked_ms: Option<u64>, gate_ms: u64, limit_ms: u64) -> Option<u64> {
+    let limits = QueryLimits::default().with_timeout_ms(limit_ms);
+    RequestBudget { asked_ms, gate_ms }.search_timer_ms(&limits)
 }
 
 #[test]
-fn a_request_without_a_budget_leaves_the_search_its_limit() {
-    for asked in [None, Some(0)] {
-        assert_eq!(after(asked, 5_000).search_timer_ms(Some(700)), Some(700));
-        assert_eq!(after(asked, 5_000).search_timer_ms(None), None);
-    }
+fn a_budget_is_clamped_to_the_servers_limit() {
+    assert_eq!(timer(None, 0, 1_000), None, "no budget asked");
+    assert_eq!(timer(Some(0), 0, 1_000), Some(1_000), "0 keeps the limit");
+    assert_eq!(timer(Some(250), 0, 1_000), Some(250));
+    assert_eq!(timer(Some(1_000), 0, 1_000), Some(1_000));
+    assert_eq!(timer(Some(9_000), 0, 1_000), Some(1_000));
+    assert_eq!(timer(Some(0), 0, 0), None, "neither has a limit");
+    assert_eq!(timer(Some(9_000), 0, 0), Some(9_000));
 }
 
 #[test]
 fn the_search_gets_what_the_gate_left() {
-    let left = after(Some(60_000), 20_000)
-        .search_timer_ms(Some(60_000))
-        .expect("test: a timer");
-    assert!((30_000..=40_000).contains(&left), "{left}");
-    // The collection's limit is tighter than what is left.
-    assert_eq!(
-        after(Some(60_000), 20_000).search_timer_ms(Some(500)),
-        Some(500)
-    );
+    assert_eq!(timer(Some(2_000), 1_800, 1_000), Some(200));
+    assert_eq!(timer(Some(2_000), 300, 1_000), Some(1_000));
+    assert_eq!(timer(Some(2_000), 300, 0), Some(1_700));
+    // A budget the gate used up must not read as `0`, which is no timer.
+    assert_eq!(timer(Some(100), 100, 1_000), Some(1));
+    assert_eq!(timer(Some(100), 5_000, 0), Some(1));
 }
 
-/// A budget the gate used up must not read as `0`, which is no timer.
-#[test]
-fn a_spent_budget_still_times_the_search() {
-    assert_eq!(after(Some(100), 5_000).search_timer_ms(Some(100)), Some(1));
-}
-
-/// The gate's answer is taken when it is there, even with no time left.
-#[tokio::test]
-async fn an_answer_already_there_is_not_a_timeout() {
-    let answer = after(Some(100), 5_000).await_gate(async { Ok(7) }).await;
-    assert_eq!(answer.expect("test: an answer"), 7);
-}
-
+/// The gate is asked in the time given, whatever the server's limit is, and
+/// without end when none is given.
 #[tokio::test]
 async fn a_gate_that_never_answers_is_the_clients_timeout() {
-    let budget = RequestBudget::start(Some(20));
-    let answer = budget
+    let refusal = RequestBudget::new(Some(20))
         .await_gate(std::future::pending::<velesdb_core::Result<()>>())
-        .await;
-    let refusal = answer.expect_err("test: a timeout");
+        .await
+        .expect_err("test: a timeout");
     assert_eq!(refusal.code(), "VELES-027");
     assert!(refusal.is_caller_error(), "{refusal}");
     assert!(refusal.to_string().contains("20ms"), "{refusal}");
+}
+
+/// The wait for the gate comes off the search's time.
+#[tokio::test]
+async fn the_wait_for_the_gate_is_taken_off() {
+    let slow = || async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        Ok(7)
+    };
+    let mut budget = RequestBudget::new(Some(60_000));
+    assert_eq!(budget.await_gate(slow()).await.expect("test: answer"), 7);
+    assert!(budget.gate_ms >= 29, "{}", budget.gate_ms);
+    for asked_ms in [None, Some(0)] {
+        let mut budget = RequestBudget::new(asked_ms);
+        assert_eq!(budget.await_gate(slow()).await.expect("test: answer"), 7);
+    }
 }

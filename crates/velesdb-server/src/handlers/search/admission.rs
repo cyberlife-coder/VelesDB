@@ -74,7 +74,7 @@ pub(super) async fn admit_search(
     name: &str,
     read: &SearchRead,
 ) -> Result<(ReadGrant, VectorCollection), axum::response::Response> {
-    admit_search_within(&RequestBudget::start(None), state, headers, name, read).await
+    admit_search_within(&mut RequestBudget::new(None), state, headers, name, read).await
 }
 
 /// Admits a search on `name`: the read gate, within the request's `budget`,
@@ -88,7 +88,7 @@ pub(super) async fn admit_search(
 ///
 /// The response of the first that refuses.
 pub(super) async fn admit_search_within(
-    budget: &RequestBudget,
+    budget: &mut RequestBudget,
     state: &Arc<AppState>,
     headers: &axum::http::HeaderMap,
     name: &str,

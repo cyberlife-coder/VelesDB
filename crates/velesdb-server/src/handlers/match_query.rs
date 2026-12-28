@@ -121,7 +121,7 @@ pub struct MatchQueryMeta {
     request_body = MatchQueryRequest,
     responses(
         (status = 200, description = "Match query results", body = MatchQueryResponse),
-        (status = 400, description = "Parse error or invalid query (VELES-010), or a `$name` parameter unbound or of the wrong type (VELES-038)", body = ErrorResponse),
+        (status = 400, description = "Parse error or invalid query (VELES-010), a `$name` parameter unbound or of the wrong type (VELES-038), or a `vector` for a collection that stores none (VELES-015) or has another dimension (VELES-004)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 429, description = "The client's rate limit", body = ErrorResponse),

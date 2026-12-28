@@ -16,7 +16,7 @@ use crate::AppState;
 
 use super::admission::{admit_search, SearchRead};
 use super::outcome::{build_search_response, record_circuit_breaker, search_error_response};
-use super::pipeline::validate_query_dimension;
+use super::pipeline::{has_sparse_input, validate_query_dimension};
 use crate::handlers::error_hint::FILTER_HINT;
 use crate::handlers::helpers::{record_query_timing, worker_failure};
 
@@ -136,7 +136,9 @@ fn finish_batch_search(
 /// dimension, and its search mode and `ef_search`, when given, are ones the
 /// parser reads and the documented range accepts. The first bad query gets a
 /// 400 naming its index. The batch applies neither override, but a typo or an
-/// out-of-range value must not pass silently there either (#2267, #2274).
+/// out-of-range value must not pass silently there either (#2267, #2274). An
+/// entry with a sparse vector is refused: its dense half answers another
+/// question.
 #[allow(clippy::result_large_err)]
 fn validate_batch_queries(
     state: &AppState,
@@ -150,6 +152,10 @@ fn validate_batch_queries(
             validate_query_dimension(state, name, expected_dimension, &search.vector)
         {
             return Err(invalid_batch_query(idx, &error.error, error.code.clone()));
+        }
+        if has_sparse_input(search) {
+            let error = "a batch searches with 'vector' alone; send a sparse vector to '/search'";
+            return Err(invalid_batch_query(idx, error, None));
         }
         if let Some(Err(error)) = search.mode.as_deref().map(parse_search_mode) {
             return Err(invalid_batch_query(idx, &error, None));

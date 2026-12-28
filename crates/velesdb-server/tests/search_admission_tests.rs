@@ -337,20 +337,167 @@ async fn a_filtered_hybrid_search_uses_its_rrf_k() {
     }
 }
 
-/// A `sparse_index` that names none of the `sparse_vectors` sent is refused.
-/// Dropping the sparse vector would answer a question nobody asked.
+/// The rows a sparse search ranks first in the default index are the last of
+/// `title`.
+async fn title_index(fixture: &Fixture) {
+    let rows: Vec<Value> = (1..=5)
+        .map(|id| {
+            json!({"id": id, "vector": [1.0, 0.0], "sparse_vectors": {
+                "": {"indices": [3], "values": [id]},
+                "title": {"indices": [3], "values": [10 - id]}}})
+        })
+        .collect();
+    let uri = "/collections/docs/points";
+    let (status, answer) = post(&fixture.app, uri, &json!({ "points": rows })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+/// A sparse vector is searched in the index of its name, given once or twice.
 #[tokio::test]
-async fn a_sparse_index_that_names_no_vector_sent_is_refused() {
+async fn a_sparse_vector_is_searched_in_the_index_it_names() {
     let fixture = setup().await;
-    let named = json!({"sparse_vectors": {"title": {"indices": [3], "values": [1.0]}},
-        "sparse_index": "body", "top_k": 3});
-    for body in [with(named.clone(), "vector", json!([1.0, 0.0])), named] {
-        for path in ["search", "search/ids"] {
-            let uri = format!("/collections/docs/{path}");
-            let (status, answer) = post(&fixture.app, &uri, &body).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}: {answer}");
-            let error = answer["error"].as_str().expect("test: an error");
-            assert!(error.contains("'body'"), "{path} {body}: {error}");
+    title_index(&fixture).await;
+    let one = json!({"indices": [3], "values": [1.0]});
+    let (default, title) = (vec![4, 5], vec![1, 2]);
+    let shapes = [
+        (json!({"sparse_vector": one}), &default),
+        (
+            json!({"sparse_vector": one, "sparse_vectors": {}}),
+            &default,
+        ),
+        (
+            json!({"sparse_vector": one, "sparse_index": "title"}),
+            &title,
+        ),
+        (json!({"sparse_vectors": {"title": one}}), &title),
+        (
+            json!({"sparse_vectors": {"title": one}, "sparse_index": "title"}),
+            &title,
+        ),
+        (
+            json!({"sparse_vectors": {"": one, "title": one}, "sparse_index": "title"}),
+            &title,
+        ),
+        (
+            json!({"sparse_vectors": {"": one, "title": one}, "sparse_index": ""}),
+            &default,
+        ),
+    ];
+    for (body, expected) in shapes {
+        let alone = with(body.clone(), "top_k", json!(2));
+        // Every row has the same dense vector: the sparse half decides.
+        let fusion = json!({"strategy": "rsf", "dense_w": 0.0, "sparse_w": 1.0});
+        let both = with(alone.clone(), "vector", json!([1.0, 0.0]));
+        for body in [alone, with(both, "fusion", fusion)] {
+            for path in ["search", "search/ids"] {
+                let uri = format!("/collections/docs/{path}");
+                let (status, answer) = post(&fixture.app, &uri, &body).await;
+                assert_eq!(status, StatusCode::OK, "{path} {body}: {answer}");
+                assert_eq!(&sorted_ids(&answer), expected, "{path} {body}");
+            }
         }
+    }
+}
+
+/// A request that leaves in doubt which sparse vector to search with is
+/// refused, and counted an error. Dropping one would answer a question nobody
+/// asked.
+#[tokio::test]
+async fn a_sparse_vector_that_would_be_dropped_is_refused() {
+    let fixture = setup().await;
+    title_index(&fixture).await;
+    let one = json!({"indices": [3], "values": [1.0]});
+    let shapes = [
+        (json!({"sparse_index": "title"}), "'title'"),
+        (
+            json!({"sparse_index": "title", "sparse_vectors": {}}),
+            "'title'",
+        ),
+        (
+            json!({"sparse_index": "body", "sparse_vectors": {"title": one}}),
+            "'body'",
+        ),
+        (
+            json!({"sparse_vectors": {"": one, "title": one}}),
+            "'sparse_index'",
+        ),
+        (
+            json!({"sparse_vector": one, "sparse_vectors": {"title": one}}),
+            "Both",
+        ),
+        (
+            json!({"sparse_vector": one, "sparse_vectors": {"title": one}, "sparse_index": "title"}),
+            "Both",
+        ),
+    ];
+    for (body, named) in shapes {
+        for body in [with(body.clone(), "vector", json!([1.0, 0.0])), body] {
+            for path in ["search", "search/ids", "search/batch"] {
+                let sent = match path {
+                    "search/batch" => {
+                        json!({ "searches": [with(body.clone(), "vector", json!([1.0, 0.0]))] })
+                    }
+                    _ => body.clone(),
+                };
+                let named = if path == "search/batch" {
+                    "index 0"
+                } else {
+                    named
+                };
+                let uri = format!("/collections/docs/{path}");
+                let bad = queries(&fixture.state, "error");
+                let (status, answer) = post(&fixture.app, &uri, &sent).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}: {answer}");
+                let error = answer["error"].as_str().expect("test: an error");
+                assert!(error.contains(named), "{path} {body}: {error}");
+                assert_eq!(queries(&fixture.state, "error"), bad + 1, "{path} {body}");
+            }
+        }
+    }
+}
+
+/// `velesdb_queries_by_type`, vector then hybrid.
+fn by_type(state: &AppState) -> [u64; 2] {
+    let exposition = state.operational_metrics.export_prometheus();
+    ["vector", "hybrid"].map(|kind| {
+        let key = format!("velesdb_queries_by_type{{type=\"{kind}\"}} ");
+        exposition
+            .lines()
+            .find_map(|line| line.strip_prefix(&key))
+            .and_then(|value| value.parse().ok())
+            .expect("test: a counter")
+    })
+}
+
+/// Every search is counted under what it is, refused or not, and one that
+/// names no collection is not counted.
+#[tokio::test]
+async fn a_search_is_counted_under_what_it_is() {
+    let fixture = setup().await;
+    let searches = json!({"searches": [dense()]});
+    let vectors = json!({"vectors": [[1.0, 0.0]], "top_k": 3});
+    for (path, body, counted) in [
+        ("search", dense(), [1, 0]),
+        ("search/ids", dense(), [1, 0]),
+        ("search/text", text(), [0, 0]),
+        ("search/hybrid", hybrid(), [0, 1]),
+        ("search/batch", searches, [1, 0]),
+        ("search/multi", vectors, [1, 0]),
+    ] {
+        for rule in [Rule::Allow, Rule::Deny] {
+            fixture.policy.set(rule);
+            let before = by_type(&fixture.state);
+            post(&fixture.app, &format!("/collections/docs/{path}"), &body).await;
+            let after = by_type(&fixture.state);
+            let moved = [after[0] - before[0], after[1] - before[1]];
+            assert_eq!(moved, counted, "{path}");
+        }
+        fixture.policy.set(Rule::Allow);
+        let all = || ["success", "error"].map(|status| queries(&fixture.state, status));
+        let before = (all(), by_type(&fixture.state));
+        let uri = format!("/collections/gone/{path}");
+        let (status, answer) = post(&fixture.app, &uri, &body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
+        assert_eq!((all(), by_type(&fixture.state)), before, "{path}");
     }
 }

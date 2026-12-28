@@ -19,7 +19,7 @@ pub(crate) type TimedSearchOutcome = Result<SearchOutcome, TimeoutElapsed>;
 
 /// Runs the sync search pipeline on a `spawn_blocking` worker with an optional
 /// timeout, already resolved against the server's limit
-/// ([`request_timeout_ms`](super::outcome::request_timeout_ms)). On expiry
+/// (`RequestBudget::search_timer_ms`). On expiry
 /// returns `Err(TimeoutElapsed)`; the blocking task keeps running (Tokio
 /// cannot cancel sync code) and its result is discarded.
 #[allow(clippy::result_large_err)]

@@ -2020,7 +2020,7 @@
             }
           },
           "400": {
-            "description": "Parse error or invalid query (VELES-010), or a `$name` parameter unbound or of the wrong type (VELES-038)",
+            "description": "Parse error or invalid query (VELES-010), a `$name` parameter unbound or of the wrong type (VELES-038), or a `vector` for a collection that stores none (VELES-015) or has another dimension (VELES-004)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6676,13 +6676,13 @@
               "string",
               "null"
             ],
-            "description": "Which named sparse index to search."
+            "description": "Name of the sparse index to search. Refused with a `400` when the\nrequest holds no sparse vector for it."
           },
           "sparse_vector": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparseVectorInput",
-                "description": "Single sparse query vector."
+                "description": "Sparse query vector, searched in the index `sparse_index` names, or in\nthe default one. Sent with `sparse_vectors`, it is refused with a `400`,\nand so is any sparse field in a batch entry."
               },
               {
                 "type": "null"
@@ -6694,7 +6694,7 @@
               "object",
               "null"
             ],
-            "description": "Named sparse query vectors map.",
+            "description": "Sparse query vectors by the name of their index. One is searched with:\nthe one `sparse_index` names, or the only one.",
             "additionalProperties": {
               "$ref": "#/components/schemas/SparseVectorInput"
             },
@@ -6708,7 +6708,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Query timeout in milliseconds. It can shorten the server's\n`timeout_ms` limit, never lengthen it; `0` keeps the server's limit.\nRunning out of a budget strictly tighter than the limit answers `408`;\nrunning out of the limit itself answers `503`.",
+            "description": "Time budget in milliseconds, for the access gate's answer and the\nsearch together. The search never runs longer than the server's\n`timeout_ms` limit, whatever is asked; `0` sets no budget and leaves the\nsearch that limit. A search stopped before it ran that long, or a gate\nthat did not answer in time, is a `408`; a search that ran as long as\nthe server's limit is a `503`. A batch entry's is not applied.",
             "example": 30000,
             "minimum": 0
           },

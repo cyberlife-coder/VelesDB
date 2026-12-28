@@ -359,10 +359,12 @@ pub struct SearchRequest {
         schema(example = 128, minimum = 16, maximum = 4096)
     )]
     pub ef_search: Option<usize>,
-    /// Query timeout in milliseconds. It can shorten the server's
-    /// `timeout_ms` limit, never lengthen it; `0` keeps the server's limit.
-    /// Running out of a budget strictly tighter than the limit answers `408`;
-    /// running out of the limit itself answers `503`.
+    /// Time budget in milliseconds, for the access gate's answer and the
+    /// search together. The search never runs longer than the server's
+    /// `timeout_ms` limit, whatever is asked; `0` sets no budget and leaves the
+    /// search that limit. A search stopped before it ran that long, or a gate
+    /// that did not answer in time, is a `408`; a search that ran as long as
+    /// the server's limit is a `503`. A batch entry's is not applied.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 30000))]
     pub timeout_ms: Option<u64>,
@@ -370,13 +372,17 @@ pub struct SearchRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = metadata_filter_schema))]
     pub filter: Option<serde_json::Value>,
-    /// Single sparse query vector.
+    /// Sparse query vector, searched in the index `sparse_index` names, or in
+    /// the default one. Sent with `sparse_vectors`, it is refused with a `400`,
+    /// and so is any sparse field in a batch entry.
     #[serde(default)]
     pub sparse_vector: Option<SparseVectorInput>,
-    /// Named sparse query vectors map.
+    /// Sparse query vectors by the name of their index. One is searched with:
+    /// the one `sparse_index` names, or the only one.
     #[serde(default)]
     pub sparse_vectors: Option<BTreeMap<String, SparseVectorInput>>,
-    /// Which named sparse index to search.
+    /// Name of the sparse index to search. Refused with a `400` when the
+    /// request holds no sparse vector for it.
     #[serde(default)]
     pub sparse_index: Option<String>,
     /// Fusion configuration for hybrid search.

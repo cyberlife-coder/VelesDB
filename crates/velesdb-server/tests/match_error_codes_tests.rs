@@ -301,6 +301,20 @@ async fn test_match_answers_as_query_does_on_what_it_cannot_walk() {
     let (status, answer) = send("/collections/notes/match", all).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["count"], 0, "{answer}");
+    let on_query = json!({"query": "MATCH (n) RETURN n LIMIT 5", "collection": "notes"});
+    let (status, answer) = send("/query", on_query).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["results"], json!([]), "{answer}");
+
+    let scored = json!({"query": "MATCH (n) RETURN n LIMIT 5", "vector": [1.0, 0.0]});
+    let (status, answer) = send("/collections/notes/match", scored).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], "VELES-015", "{answer}");
+
+    // A parameter is looked at when the statement runs, on a collection.
+    let unbound = json!({"query": "MATCH (n) WHERE n.rank = $x RETURN n LIMIT 5"});
+    let (status, answer) = send("/collections/ghost/match", unbound).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
 
     let select = json!({"query": "SELECT * FROM ghost LIMIT 5"});
     let (status, answer) = send("/collections/ghost/match", select).await;
