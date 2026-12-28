@@ -191,11 +191,10 @@ pub(crate) struct StorageState {
     /// (`collection/core/storing.rs`). Its lock is a leaf.
     pub(super) storing: Arc<crate::collection::core::StoringRows>,
 
-    /// Which ids `vector_storage` and `payload_storage` hold, readable
-    /// without their guards: what a graph's write reads of the store it does
-    /// not write, under its node locks (`collection/core/size.rs`).
+    /// Which ids `vector_storage` holds, readable without its guard: what a
+    /// write of payloads alone asks, under its node locks
+    /// (`collection/core/size.rs`).
     pub(super) held_vector_ids: crate::storage::HeldVectorIds,
-    pub(super) held_payload_ids: crate::storage::HeldPayloadIds,
 
     /// The collection's size — what `len`, `is_empty` and
     /// `config().point_count` read — kept exact by every write under the

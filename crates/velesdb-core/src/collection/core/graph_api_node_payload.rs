@@ -23,7 +23,7 @@ use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use super::row_reads::old_payloads;
-use super::size::{RowStores, StoreEffect};
+use super::size::{HasVector, RowStores};
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::Result;
@@ -90,14 +90,16 @@ impl Collection {
 
     /// The write half of [`Self::store_node_payloads`], for a batch its
     /// caller has validated ([`Self::validate_node_payload_batch`]): a row
-    /// write of its ids ([`Self::write_rows`]) storing them
+    /// write of its ids ([`Self::write_rows_whole`]) storing them
     /// ([`Self::store_node_payloads_in`]), then the histograms
     /// ([`Self::finish_node_payloads`]).
     fn write_node_payloads_as_rows(&self, entries: &[(u64, &Value)]) -> Result<()> {
         let empty = empty_payload();
         let ids = node_ids(entries, &[]);
         let written = self.write_rows_whole(&ids, false, |stores| {
-            let written = self.store_node_payloads_in(stores, entries, &[], &empty)?;
+            let written = stores.payloads(|has_vector, storage| {
+                self.store_node_payloads_in(has_vector, storage, entries, &[], &empty)
+            })?;
             self.change_node_text(stores, &written);
             Ok(written)
         })?;
@@ -105,18 +107,16 @@ impl Collection {
         Ok(())
     }
 
-    /// Stores node payloads through a row write's `stores` — each id once,
-    /// the last entry of a repeated id winning — under one barrier, with an
+    /// Stores node payloads in `storage`, under a row write's guard — each id
+    /// once, the last entry of a repeated id winning — with one barrier and an
     /// `empty` payload for each id of `create_if_absent` that stores no node
     /// (a row carrying no payload, which keeps the one stored: where no node
     /// is stored, an upsert of it creates one; it is decided under the
     /// storage guards, so a node a concurrent write creates is never
     /// overwritten). The secondary, label and range indexes follow what
     /// storage then holds under the storage guard, as every write maintains
-    /// them ([`Self::index_payload_writes`]); the size moves by the nodes it
-    /// created ([`RowStores::payloads_beside_vectors`], which hands over
-    /// whether an id holds a vector, which a graph asks "is this id a node"
-    /// of). BM25 follows ([`Self::change_node_text`]) once every log of the
+    /// them ([`Self::index_payload_writes`]). `has_vector` says whether an id
+    /// holds a vector, which makes it a node as a payload does. BM25 follows ([`Self::change_node_text`]) once every log of the
     /// row write has accepted it.
     ///
     /// The histograms are left to [`Self::finish_node_payloads`], once the
@@ -128,20 +128,16 @@ impl Collection {
     /// The store's refusal, with nothing stored.
     pub(super) fn store_node_payloads_in<'v>(
         &self,
-        stores: &RowStores<'_>,
+        has_vector: HasVector<'_>,
+        storage: &mut crate::storage::LogPayloadStorage,
         entries: &[(u64, &'v Value)],
         create_if_absent: &[u64],
         empty: &'v Value,
     ) -> Result<NodePayloads<'v>> {
         let deduped = dedup_last_wins(entries);
-        let ids = node_ids(&deduped, create_if_absent);
-        let write =
-            stores.payloads_beside_vectors(&ids, StoreEffect::Stores, |has_vector, storage| {
-                let batch = node_batch(&deduped, create_if_absent, empty, has_vector, storage);
-                self.store_node_batch(storage, batch)
-            });
+        let batch = node_batch(&deduped, create_if_absent, empty, has_vector, storage);
         Ok(NodePayloads {
-            write: write?,
+            write: self.store_node_batch(storage, batch)?,
             given: deduped.len(),
         })
     }
@@ -291,7 +287,7 @@ fn node_batch<'v>(
     deduped: &[(u64, &'v Value)],
     create_if_absent: &[u64],
     empty: &'v Value,
-    has_vector: &dyn Fn(u64) -> bool,
+    has_vector: HasVector<'_>,
     payloads: &crate::storage::LogPayloadStorage,
 ) -> Vec<(u64, &'v Value)> {
     let absent = |id: u64| !has_vector(id) && !payloads.contains(id);

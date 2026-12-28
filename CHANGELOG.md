@@ -4481,6 +4481,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one deleted in between with an empty vector. Now a node is scored, sorted
   and returned from one read of the stores.
 
+- **A read finds a row as one write left it** (core, REST server, CLI, Python,
+  Node, mobile, Tauri, 2026-12-28). In 8.2.0 a write stored a row's payload,
+  then its vector: a `get`, a scroll, a search, a `SELECT` or a `MATCH` in
+  between returned the new payload with the old vector, a row nobody had
+  written, and could do so for a write that was then refused. Now the two are
+  stored in one step, and a write that one of them refuses is taken back in
+  that step too. A read can wait longer for a write in progress: for the syncs
+  of both logs. A write a sparse vector log refuses can still be read until it
+  is taken back.
+
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
   `deferred_indexing` or `async_index_builder`, a search scores the rows not

@@ -24,7 +24,7 @@
 
 use super::graph_api_node_payload::{empty_payload, NodePayloads};
 use super::row_reads::UnreadRow;
-use super::size::RowStores;
+use super::size::HasVector;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
@@ -174,7 +174,8 @@ impl Collection {
         let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
         let sparse = self.changes_sparse(rows.iter(), absent);
         let written = self.write_rows_whole(&ids, sparse, |stores| {
-            let written = nodes.store(self, stores)?;
+            let written =
+                stores.payloads(|has_vector, storage| nodes.store(self, has_vector, storage))?;
             self.write_row_sparse(rows.iter(), absent)?;
             self.change_node_text(stores, &written);
             Ok(written)
@@ -201,7 +202,7 @@ impl Collection {
     /// The sparse vectors of written rows, as `absent` says: each row left
     /// with exactly the ones it carries, or those added, by name, to the
     /// ones it stores. Every row write ends here, under its node locks
-    /// ([`Self::write_rows`]), whichever store its vector or its payload went
+    /// ([`Self::write_rows_whole`]), whichever store its vector or its payload went
     /// to, so the kinds of collection cannot disagree on what a write does
     /// to a row's sparse vectors.
     ///
@@ -257,9 +258,11 @@ impl<'p> NodeRows<'p> {
     pub(super) fn store(
         &self,
         collection: &Collection,
-        stores: &RowStores<'_>,
+        has_vector: HasVector<'_>,
+        storage: &mut crate::storage::LogPayloadStorage,
     ) -> Result<NodePayloads<'_>> {
-        collection.store_node_payloads_in(stores, &self.entries, &self.bare, &self.empty)
+        let (entries, bare) = (&self.entries, &self.bare);
+        collection.store_node_payloads_in(has_vector, storage, entries, bare, &self.empty)
     }
 
     /// How many rows wrote something: a payload, sparse vectors, or the row

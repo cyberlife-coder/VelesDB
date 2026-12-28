@@ -60,20 +60,6 @@ pub enum DurabilityMode {
     None,
 }
 
-/// Which ids a payload store holds, read without the store's guard
-/// ([`LogPayloadStorage::held_ids`]): what a graph's write reads of the store
-/// it does not write, under node locks that keep its answer true
-/// (`collection/core/size.rs`).
-#[derive(Clone)]
-pub(crate) struct HeldPayloadIds(Arc<RwLock<FxHashMap<u64, u64>>>);
-
-impl HeldPayloadIds {
-    /// Whether the store holds a payload under `id`.
-    pub(crate) fn contains(&self, id: u64) -> bool {
-        self.0.read().contains_key(&id)
-    }
-}
-
 /// Log-structured payload storage with snapshot support.
 ///
 /// Stores payloads in an append-only log file with an in-memory index.
@@ -422,12 +408,6 @@ impl LogPayloadStorage {
     /// without reading the payload itself.
     pub(crate) fn contains(&self, id: u64) -> bool {
         self.index.read().contains_key(&id)
-    }
-
-    /// Which ids this store holds, readable without its guard: the index it
-    /// keeps them in, shared (it locks itself).
-    pub(crate) fn held_ids(&self) -> HeldPayloadIds {
-        HeldPayloadIds(Arc::clone(&self.index))
     }
 
     /// Returns whether a new snapshot should be created.

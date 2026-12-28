@@ -92,7 +92,6 @@ mod wal_recovery_tests;
 // Re-export public types
 pub(crate) use change_log::ChangeLog;
 pub use guard::VectorSliceGuard;
-pub(crate) use log_payload::HeldPayloadIds;
 pub use log_payload::{DurabilityMode, LogPayloadStorage};
 pub use metrics::{LatencyStats, StorageMetrics};
 pub(crate) use mmap::HeldVectorIds;

@@ -383,10 +383,9 @@ fn a_payload_write_and_a_vector_write_of_one_new_node_count_it_once() {
 }
 
 /// The same race with a write that only stores a vector — a bulk point
-/// without a payload, which leaves the payload store alone — so the only
-/// node lock it can wait on is its vector write's own. Without it, the
-/// vector write counts the new node from a payload store it read empty, and
-/// so does the payload write it slipped past.
+/// without a payload, which leaves the payload store alone. It waits for the
+/// node lock: without it, it would count the new node over an empty payload
+/// store, and so would the payload write it slipped past.
 #[test]
 fn a_vector_only_write_waits_for_a_payload_write_of_the_same_new_node() {
     let (_dir, graph) = graph(Some(2));
@@ -408,11 +407,8 @@ fn a_vector_only_write_waits_for_a_payload_write_of_the_same_new_node() {
 }
 
 /// A delete of a payload-only node, run while a vector-only write of it is
-/// paused having read that the node holds a payload. The delete takes the
-/// node's lock, so it waits for the vector write and then removes the whole
-/// node. Without it, the delete removes the payload and uncounts the node,
-/// and the vector write, still counting on the payload it read, leaves the
-/// node it embeds uncounted.
+/// paused holding the node's lock. The delete waits for it, then removes the
+/// whole node, its embedding and its payload.
 #[test]
 fn a_delete_waits_for_a_vector_only_write_of_a_payload_only_node() {
     let (_dir, graph) = graph(Some(2));
@@ -433,12 +429,8 @@ fn a_delete_waits_for_a_vector_only_write_of_a_payload_only_node() {
 }
 
 /// An upsert without a payload of a node that stores only one removes the
-/// payload while it stores the vector. Its payload write may remove a value,
-/// so it measures the node under its lock, whatever its store holds: the
-/// node loses its payload and gains its embedding, and stays counted once.
-/// Judged by the store alone, as a write that only stores is, the payload
-/// removal would move nothing and the vector write would count the node
-/// again.
+/// payload while it stores the vector: the node loses its payload and gains
+/// its embedding, and stays counted once.
 #[test]
 fn a_payloadless_upsert_of_a_payload_only_node_counts_it_once() {
     let (_dir, graph) = graph(Some(2));

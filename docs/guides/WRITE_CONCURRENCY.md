@@ -234,15 +234,16 @@ on Windows) to ensure a single process owns a data directory. See
 
 ### What if I have a read-heavy workload with occasional writes?
 
-You are in the sweet spot for Community Edition. Reads scale fully
-across threads and do not contend with the writer lock. The writer
-lock only blocks mutations, not searches.
+You are in the sweet spot for Community Edition. Reads run in parallel with
+each other, and wait only while a write stores rows in the same collection.
 
 ### Does the writer lock affect queries?
 
-No. Queries (vector search, text search, hybrid search, graph match,
-scroll) take **read** locks and run fully in parallel with other
-readers. A single writer does not block readers.
+Yes, for as long as a write stores its rows. Queries (vector search, text
+search, hybrid search, graph match, scroll) take **read** locks and run in
+parallel with other readers, but one that reads rows waits for the write that
+is storing some in the same collection, its `fsync` included, so it never
+reads a row half written. A write building its index entries blocks no query.
 
 ### Why not just use more collections?
 

@@ -180,13 +180,11 @@ impl Collection {
     ) -> crate::collection::types::StorageState {
         let text_wal = appender_for(&path, WalKind::Bm25);
         let held_vector_ids = vector_storage.read().held_ids();
-        let held_payload_ids = payload_storage.read().held_ids();
         crate::collection::types::StorageState {
             life: crate::index::dir_life::life_for(&path),
             config_file: Arc::new(super::config_file::ConfigFile::new(&path)),
             path,
             held_vector_ids,
-            held_payload_ids,
             size: Arc::new(std::sync::atomic::AtomicUsize::new(config.point_count)),
             config: Arc::new(crate::lock_audit::ConfigLock::new(config)),
             vector_storage,

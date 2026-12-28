@@ -50,6 +50,8 @@ mod vector_filter;
 mod vector_filter_tests;
 #[cfg(test)]
 mod vector_tests;
+#[cfg(test)]
+mod whole_row_read_tests;
 
 // Re-export all search methods via trait implementations
 // The actual impl blocks are in submodules

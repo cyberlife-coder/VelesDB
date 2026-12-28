@@ -461,7 +461,7 @@ taken with no other collection lock held).
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
-| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete; a graph's writes that may change its nodes; a vector collection's payload write to its rows. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
+| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
 | 2 | `vector_storage` | |
 | 3 | `payload_storage` | |
 | 3b | `edge_wal_lock` | Taken under the read or write guards of 2 and 3, or with no other collection lock held; see below |
@@ -491,7 +491,7 @@ and its in-memory apply, always with no collection lock held
 (`Collection::text_wal_shared` checks it in every unit test): by every row
 write and by a delete before their node locks and storage guards (1c, 2, 3,
 4, 7, 9), which they take under it and release before they release
-`text_wal` (`Collection::write_rows`). `flush_full` takes it exclusively,
+`text_wal` (`Collection::write_rows_whole`). `flush_full` takes it exclusively,
 holding no other collection lock, across the payload log position it records
 (read under `payload_storage`, 3, released at once), the BM25 snapshot and
 the WAL truncate. So a write waiting for that snapshot holds no guard a
@@ -542,9 +542,9 @@ index's own locks.
 A row write and a delete each change the sparse vectors of their ids last,
 under the node locks (1c) of those ids. A row write — of a vector row, a
 bulk write, a metadata row or a graph node, embedded or not — holds them
-from its payload store through its sparse change (`Collection::write_rows`):
-`text_wal(1a) → node_locks(1c) → payload_storage(3), released →
-vector_storage(2), released → sparse_indexes(9) → sparse_wal(9a)`. A delete
+from its stores through its sparse change (`Collection::write_rows_whole`):
+`text_wal(1a) → node_locks(1c) → vector_storage(2) → payload_storage(3), both
+released → sparse_indexes(9) → sparse_wal(9a)`. A delete
 removes the sparse vectors under them and its storage write guards
 (`delete_from_sparse_indexes`): `text_wal(1a) → node_locks(1c) →
 vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
@@ -827,15 +827,14 @@ while a full flush runs, and finds the change after a reopen.
 **The size counter.** A collection's size (`len`, `is_empty`,
 `config().point_count`) is a lock-free counter beside the storages, moved by
 every write that changes which ids a store holds while that write's storage
-guard is held (`collection/core/size.rs`). On a vector or metadata
-collection a write to one store takes no guard of the other. Every
+guards are held (`collection/core/size.rs`). Every
 collection's row writes follow one rule of **node locks** (position
 **1c**): a row write — `upsert`, `write_back`, `upsert_bulk`,
 `upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
 the DML writes that run through them, on every kind of collection — takes
 `text_wal` (1a) shared, then the node locks of its ids, and holds both
-across its payload store, its vector store (payloads first), its sparse
-vectors and its BM25 change (`Collection::write_rows`); on a vector
+across its stores, its sparse
+vectors and its BM25 change (`Collection::write_rows_whole`); on a vector
 collection a row write of payloads alone (`upsert_metadata`) checks that its
 ids store vectors through the vector store's shared id index under those
 locks, and changes its BM25 documents under them
@@ -843,10 +842,18 @@ locks, and changes its BM25 documents under them
 takes them before its storage guards. So a delete of an id lands wholly before or
 after a write of it — the row keeps its vector, its payload and its sparse
 vectors or loses them all, and its BM25 document follows whichever came last
-(`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no
-vector guard is held across a payload store and sync. The histograms are
-changed once the node locks are released: their I/O lock (12) is taken with
-no other lock held.
+(`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`). The
+histograms are changed once the node locks are released: their I/O lock (12)
+is taken with no other lock held.
+
+**A row is read as one write left it.** A write of rows with vectors stores
+their payloads, then their vectors, in one hold of both write guards
+(`RowStores::both`), and a read that returns a vector and a payload takes both
+read guards for the row: it never finds the vector of one write beside the
+payload of another (`whole_row_read_tests`). Such a read therefore waits for
+the two logs' syncs, and so does one that returns ids and scores only. A write
+of payloads alone holds no vector guard: no search waits on `vector_storage`
+behind it.
 
 **A row write is whole or not there.** The payload log, the vector log and
 the sparse logs each take their part of a row write in one append, or refuse
@@ -863,9 +870,11 @@ before the cut or after it. A disk that refuses that too leaves a log that owes 
 writes it, or makes its cut, before it accepts anything more, at a flush and
 when it is closed (`storage::append_log`), and only a stop or a power cut
 before that can show a part of the failed write at the next open. What is
-owed is therefore before every later write of these ids. A read running
-meanwhile may see the rows of a write that is then refused, as it may see
-those of one not yet acknowledged. The BM25 WAL refuses no write: the texts
+owed is therefore before every later write of these ids. A write one of the
+two stores refuses is taken back under the guards it was made under: no read
+sees any of it. One that a sparse log refuses comes later: a read running
+meanwhile may see its rows, as it may see those of a write not yet
+acknowledged. The BM25 WAL refuses no write: the texts
 are in the payload log, and an open indexes the ones the WAL does not hold.
 
 **What a row write is after a crash.** No record spans the logs. An
@@ -890,25 +899,17 @@ The open brings in line with the logs everything derived from them: the HNSW
 index, the text index, the label, property and range indexes. Writing such a
 batch again, or repeating the delete, leaves it whole.
 
-On a graph,
-whose size is `|vectors ∪ payloads|`, a write that only stores into ids its
-store already holds — an overwrite of existing nodes — cannot change the
-size and runs under its store's write guard alone (`StoreEffect::Stores`).
-Any other graph write first takes the **node locks** of its ids (position
-**1c**: 64 stripes, taken in ascending stripe order) — a row write holds
-them already, and its stores do not take them again — reads which of those
-ids the other store holds through that store's shared id index (the
-index's own internal lock — no store guard), then takes its own store's
-write guard and counts the nodes among its ids before and after writing. Every write that can change an id's
-membership of either store holds that id's node lock while it does — a
-delete takes them before both write guards — so the membership it read
-stays true until the size has moved, and two writes that can change the
-same part of the size never measure it at the same time. No graph write
-takes the other store's guard at all: its payload writers and vector
-writers wait on each other only where their ids share a stripe. On no kind
-of collection does a payload write hold a vector guard, so a search never
-waits on `vector_storage` behind one. A writer of an overwrite first takes its store's write guard to
-check, and releases it before taking the node locks when the check fails.
+The **node locks** (position **1c**) are 64 stripes, taken in ascending
+stripe order. A write of rows with vectors, and a delete, hold both stores'
+guards, so they count what they change directly. A write of payloads alone
+changes the size of a graph, `|vectors ∪ payloads|`, where it stores the
+payload of an id that was no node: it reads which of its ids the vector store
+holds through that store's shared id index (the index's own internal lock —
+no store guard), then counts the nodes among its ids before and after it
+writes, under the payload store's write guard. Every write that can change an
+id's membership of either store holds that id's node lock while it does, so
+the membership it read stays true until the size has moved, and two writes
+that can change the same part of the size never measure it at the same time.
 A flush takes each store's write guard in turn to flush it.
 
 **Pending points: async index builder, deferred indexer.** Their locks

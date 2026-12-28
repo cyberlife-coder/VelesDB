@@ -178,7 +178,11 @@ fn a_write_one_log_refuses_is_nowhere() {
                 drop(fault);
                 let when = format!("{what} refused by the {log}");
                 assert_eq!(answers(collection), before, "{when}");
-                assert!(collection.write_generation() > generation, "{when}");
+                // A store's refusal is undone before a read can see it; what a
+                // read saw before a sparse log's is no longer what is stored.
+                if log == SPARSE_WAL {
+                    assert!(collection.write_generation() > generation, "{when}");
+                }
                 let (_copy, opened) = reopened(collection);
                 assert_eq!(answers(&opened), before, "{when}, reopened");
             }
@@ -229,7 +233,7 @@ fn a_refused_write_with_another_behind_it_is_undone_and_the_other_kept() {
 
     let other = collection.clone();
     let fault = fault::fail_next_fsync(SPARSE_WAL);
-    let aside = super::write_hooks::pause_between_row_stores(move || {
+    let aside = super::write_hooks::pause_after_row_stores(move || {
         std::thread::spawn(move || other.upsert(rows(&KINDS[0], &[9], "aside")))
             .join()
             .expect("test: join")
