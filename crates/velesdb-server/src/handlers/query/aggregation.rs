@@ -15,7 +15,7 @@ use crate::types::{
 use crate::AppState;
 
 use super::velesql_helpers::{
-    parse_and_validate, velesql_collection_not_found, velesql_error, velesql_execution_error,
+    parse_statement, velesql_collection_not_found, velesql_error, velesql_execution_error,
 };
 
 fn aggregation_result_count(result: &serde_json::Value) -> usize {
@@ -44,11 +44,7 @@ pub(crate) fn execute_aggregation_query(
         }
         Err(e) => {
             state.operational_metrics.inc_errors();
-            return velesql_execution_error(
-                &e,
-                "VELESQL_AGGREGATION_ERROR",
-                "Verify GROUP BY/HAVING clauses and aggregate function arguments",
-            );
+            return velesql_execution_error(&e, "VELESQL_AGGREGATION_ERROR");
         }
     };
 
@@ -76,7 +72,7 @@ pub(crate) fn execute_aggregation_query(
 /// the error metric in ONE place instead of once per refusal arm.
 #[allow(clippy::result_large_err)]
 fn prepare_aggregation(req: &QueryRequest) -> Result<Query, axum::response::Response> {
-    let parsed = parse_and_validate(&req.query)?;
+    let parsed = parse_statement(&req.query)?;
     if !parsed.is_aggregation() {
         return Err(velesql_error(
             StatusCode::UNPROCESSABLE_ENTITY,

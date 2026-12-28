@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use serde_json::json;
 use velesdb_core::collection::GraphSchema;
 use velesdb_core::velesql::Parser;
-use velesdb_core::{Database, DistanceMetric, Point};
+use velesdb_core::{Database, DistanceMetric, Point, VelesConfig};
 
 const DIM: usize = 8;
 const POINTS: u64 = 4_000;
@@ -77,9 +77,12 @@ fn assert_one_score_per_row(db: &Database, plain: &str, ordered: &str) {
     );
 }
 
+/// [`POINTS`] rows, half of which one read may return.
 fn vectors(indexed: bool) -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().expect("test: tempdir");
-    let db = Database::open(dir.path()).expect("test: open");
+    let mut config = VelesConfig::default();
+    config.search.max_results = 2_000;
+    let db = Database::open_with_config(dir.path(), config).expect("test: open");
     db.create_vector_collection("docs", DIM, DistanceMetric::Cosine)
         .expect("test: create");
     let docs = db.get_vector_collection("docs").expect("test: collection");
@@ -158,5 +161,36 @@ fn an_anchored_near_scores_a_row_alike_with_and_without_an_order() {
             &format!("{near} LIMIT 200{with}"),
             &format!("{near} ORDER BY id ASC LIMIT 200{with}"),
         );
+    }
+}
+
+/// Few enough anchors to score one by one: each row carries the score the
+/// `NEAR` gives it alone under the same options, ordered or not.
+#[test]
+fn a_near_within_few_anchors_scores_a_row_as_the_near_alone() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: open");
+    db.create_graph_collection_with_embeddings(
+        "nodes",
+        GraphSchema::schemaless(),
+        DIM,
+        DistanceMetric::Cosine,
+    )
+    .expect("test: graph");
+    let graph = db.get_graph_collection("nodes").expect("test: collection");
+    for id in 1..=EMBEDDED {
+        graph
+            .upsert_node(id, &json!({"kind": "row"}), Some(vector(id)))
+            .expect("test: embedding");
+    }
+    for with in WITH {
+        let near = "SELECT * FROM nodes AS d WHERE vector NEAR $v";
+        for order in ["", " ORDER BY id ASC"] {
+            assert_one_score_per_row(
+                &db,
+                &format!("{near} LIMIT 300{with}"),
+                &format!("{near} AND MATCH (d){order} LIMIT 300{with}"),
+            );
+        }
     }
 }

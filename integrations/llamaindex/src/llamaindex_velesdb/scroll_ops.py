@@ -17,14 +17,16 @@ from velesdb_common.scroll import scroll_one_batch as _scroll_one_batch
 
 logger = logging.getLogger(__name__)
 
-_FILTERED_READ_BATCH = 1000
-
 
 def iter_points(collection: object, core_filter: Optional[dict]) -> Iterator[dict]:
-    """Every stored point ``core_filter`` selects (all of them for ``None``)."""
+    """Every stored point ``core_filter`` selects (all of them for ``None``).
+
+    Read by the engine's own page, so a low ``search.max_results`` makes the
+    walk longer and never refuses it.
+    """
     cursor: Optional[int] = None
     while True:
-        batch, cursor = _scroll_one_batch(collection, cursor, _FILTERED_READ_BATCH, core_filter)
+        batch, cursor = _scroll_one_batch(collection, cursor, filter=core_filter)
         yield from batch
         if cursor is None or not batch:
             return
@@ -41,7 +43,7 @@ class ScrollOpsMixin:
     def scroll(
         self,
         cursor: Optional[int] = None,
-        batch_size: int = 100,
+        batch_size: Optional[int] = None,
     ) -> tuple:
         """Return one batch of TextNodes and the next cursor for pagination.
 
@@ -60,7 +62,9 @@ class ScrollOpsMixin:
         Args:
             cursor: Opaque integer cursor returned by a previous call, or
                 ``None`` to start from the beginning.
-            batch_size: Maximum number of nodes per batch.  Defaults to 100.
+            batch_size: Maximum number of nodes per batch.  Defaults to the
+                engine's own page: 100, or the database's
+                ``search.max_results`` when that is lower.
 
         Returns:
             A ``(nodes, next_cursor)`` tuple where *nodes* is a list of

@@ -118,7 +118,7 @@ impl Collection {
             let score = |r: &MatchResult| -> Option<f32> {
                 let node_id = resolve_scored_node_id(r, alias)?;
                 let v = vector_storage.retrieve(node_id).ok().flatten()?;
-                let raw = metric.checked_calculate(&v, &query_vector)?;
+                let raw = metric.checked_score_as_stored(&query_vector, &v)?;
                 Some(if higher_is_better { raw } else { -raw })
             };
             Self::apply_direction(compare_scores(score(a), score(b)), descending)

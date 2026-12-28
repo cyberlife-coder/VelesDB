@@ -21,15 +21,32 @@ import sys
 import warnings
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Sized, Tuple
 
 if TYPE_CHECKING:  # pragma: no cover
     from packaging.requirements import Requirement
 
-__all__ = ["require_extra", "require_installed"]
+__all__ = ["assert_the_engine_decides", "require_extra", "require_installed"]
 
 #: Top-level names a distribution may ship that are not its code.
 _NOT_CODE = frozenset({"tests", "test", "docs", "examples", "benchmarks"})
+
+
+def assert_the_engine_decides(read: Callable[[], Sized]) -> None:
+    """``read``, asked for more rows than are stored, reaches the engine.
+
+    The engine answers with what it holds (velesdb 8.2.0 and older), or
+    refuses with its result-ceiling error (later ones). An error of the
+    integration's own is a failure.
+    """
+    import velesdb
+
+    try:
+        found = read()
+    except velesdb.VelesDBError as refusal:
+        assert "VELES-027" in str(refusal), refusal
+    else:
+        assert len(found) >= 1
 
 
 def require_extra(module: str, extra: str) -> ModuleType:

@@ -71,7 +71,11 @@ fn an_index_search_error_is_returned_not_read_as_no_match() {
             super::VectorScoreSource::Configured,
         )
         .expect("CONTROL: a well-formed query succeeds");
-    assert_eq!(control.len(), 1, "CONTROL: the fixture's point is found");
+    assert_eq!(
+        control.rows.len(),
+        1,
+        "CONTROL: the fixture's point is found"
+    );
 
     let outcome = collection.search_ids_with_adc_if_pq(
         &[1.0, 0.0],
@@ -84,4 +88,81 @@ fn an_index_search_error_is_returned_not_read_as_no_match() {
         outcome.is_err(),
         "a query the index refuses must be an error, got {outcome:?}"
     );
+}
+
+/// Three rows of a product-quantized collection, each its own centroid.
+fn pq_rows() -> (tempfile::TempDir, crate::Database) {
+    let dir = tempfile::tempdir().expect("test: temp dir");
+    {
+        let db = crate::Database::open(dir.path()).expect("test: open");
+        db.create_vector_collection("rows", 2, crate::DistanceMetric::Euclidean)
+            .expect("test: create");
+        let rows = db.get_vector_collection("rows").expect("test: rows");
+        let point = |id: u64, x: f32| crate::Point::without_payload(id, vec![x, 0.0]);
+        rows.upsert(vec![point(1, -3.0), point(2, 5.1), point(3, 9.4)])
+            .expect("test: upsert");
+        let train = "TRAIN QUANTIZER ON rows WITH (m=1, k=3, oversampling=16, type=pq)";
+        let train = crate::velesql::Parser::parse(train).expect("test: parse");
+        db.execute_query(&train, &HashMap::new())
+            .expect("test: train");
+        rows.flush().expect("test: flush");
+    }
+    let db = crate::Database::open(dir.path()).expect("test: reopen");
+    (dir, db)
+}
+
+/// A product-quantized search returns the score of each row's
+/// full-precision vector, not its code's: with the stored score owed, every
+/// candidate is scored on its stored vector, coded or not, before the
+/// ranking; a row the index no longer maps is dropped. With nothing owed,
+/// a row keeps the score the search gave it.
+#[test]
+fn a_pq_row_carries_the_score_of_its_full_precision_vector() {
+    let (_dir, db) = pq_rows();
+    let rows = db.get_vector_collection("rows").expect("test: rows");
+    // Coded to the centroid at -3.0, four from the query; it is 0.5 from it.
+    rows.upsert(vec![crate::Point::without_payload(4, vec![0.5, 0.0])])
+        .expect("test: upsert");
+    let collection = &rows.inner;
+    assert_eq!(collection.pq_cache_len(), 4, "premise: every row is coded");
+    collection.storage.pq_cache.write().remove(&2);
+
+    let query = [1.0_f32, 0.0];
+    let metric = crate::DistanceMetric::Euclidean;
+    // A score no row of the fixture has stands for the graph's.
+    let walked: Vec<ScoredResult> = [1, 2, 3, 4, 99]
+        .iter()
+        .map(|&id| ScoredResult::new(id, 0.5))
+        .collect();
+    let score_of = |rows: &[ScoredResult], id: u64| -> Option<u32> {
+        let row = rows.iter().find(|row| row.id == id)?;
+        Some(row.score.to_bits())
+    };
+    let stored = |id: u64| -> u32 {
+        let row = ScoredResult::new(id, 0.0);
+        let scored = collection
+            .storage
+            .index
+            .rerank_candidates_simd(&query, &[row]);
+        scored[0].score.to_bits()
+    };
+    assert_eq!(stored(4), 0.5_f32.to_bits(), "premise: the stored score");
+
+    crate::index::hnsw::index::take_rescorings();
+    let page = collection.rescore_pq_candidates(&query, 5, metric, walked.clone(), true);
+    // One rescoring, through the one device decision and its record.
+    assert_eq!(
+        crate::index::hnsw::index::take_rescorings(),
+        vec![(false, 5)]
+    );
+    for id in [1, 2, 3, 4] {
+        assert_eq!(score_of(&page, id), Some(stored(id)), "row {id}");
+    }
+    assert_eq!(score_of(&page, 99), None, "no stored vector, no row");
+
+    // Nothing owed: the scores the search gave are the rows' scores.
+    let page = collection.rescore_pq_candidates(&query, 5, metric, walked, false);
+    for id in [1, 2, 3, 4, 99] {
+        assert_eq!(score_of(&page, id), Some(0.5_f32.to_bits()), "row {id}");
+    }
 }

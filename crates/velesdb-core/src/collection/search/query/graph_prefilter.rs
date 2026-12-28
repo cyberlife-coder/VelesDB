@@ -6,7 +6,8 @@
 //!
 //! - **NEAR + MATCH**: selective anchor sets are scored exactly against the
 //!   query vector (provably exhaustive); large ones become a `RoaringBitmap`
-//!   pushed into filtered HNSW — either way the top-k is found *within* the
+//!   pushed into filtered HNSW, or judge what the HNSW search finds when an id
+//!   of theirs is past what a bitmap holds — either way the top-k is found *within* the
 //!   graph matches instead of hoping they appear inside a bounded over-fetch
 //!   window.
 //! - **Unranked + MATCH**: the anchor set IS the candidate set — hydrate it
@@ -14,17 +15,21 @@
 //! - **Sparse + MATCH**: the anchor set feeds the sparse index's per-id
 //!   filter, so the fetch is exact at `limit` (see `hybrid_sparse.rs`).
 //!
-//! Predicates under `OR`/`NOT` are not required and contribute no prefilter;
-//! those query shapes keep the post-filter execution. The exact WHERE
-//! post-filter always runs afterwards (with the warmed predicate cache, so
-//! anchor sets are never evaluated twice).
+//! Predicates under `OR`/`NOT` are not required and contribute no prefilter:
+//! a `NEAR` judges its rows by them as it finds them (`graph_judge.rs`), the
+//! other shapes keep the post-filter execution. The exact WHERE post-filter
+//! always runs afterwards (with the warmed predicate cache, so anchor sets are
+//! never evaluated twice).
 
+use super::graph_judge::{judged_depth, GraphJudge};
 use super::where_eval::GraphMatchEvalCache;
 use crate::collection::search::index_read::IndexRead;
 use crate::collection::search::live::Nearest;
+use crate::collection::search::pending::PendingRestriction;
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::velesql::{Condition, FilterStrategy, GraphMatchPredicate};
 use std::collections::HashSet;
@@ -43,21 +48,68 @@ fn anchors_use_bitmap(count: usize) -> bool {
     count > ANCHORED_EXACT_SCORE_MAX
 }
 
-/// Every scan candidate already belongs to MATCH. Only its u32 representation
-/// and an optional indexed metadata restriction can remove it from the native bitmap.
+/// The index read an ordered scan of many anchors stands in for.
 pub(super) struct OrderedAnchors {
-    indexed: Option<roaring::RoaringBitmap>,
+    /// Whether that read is restricted to a bitmap ([`anchor_bitmap`]).
+    pub(super) restricted: bool,
     #[cfg(any(feature = "gpu", test))]
     filter: Option<crate::filter::Filter>,
 }
 
-impl OrderedAnchors {
-    pub(super) fn in_native_bitmap(&self, id: u64) -> bool {
-        u32::try_from(id).is_ok_and(|id| {
-            self.indexed
-                .as_ref()
-                .is_none_or(|bitmap| bitmap.contains(id))
-        })
+/// The anchors an index search is restricted to, those `indexed` holds when a
+/// secondary index resolved the metadata. `None` when one is past `u32::MAX`,
+/// which no bitmap holds: the search is then not restricted, and the anchors
+/// judge what it finds. An index that resolved its condition holds every
+/// match, so an anchor past `u32::MAX` is none of them.
+fn anchor_bitmap(
+    mut ids: impl Iterator<Item = u64>,
+    indexed: Option<&roaring::RoaringBitmap>,
+) -> Option<roaring::RoaringBitmap> {
+    match indexed {
+        Some(matching) => Some(
+            ids.filter_map(|id| u32::try_from(id).ok())
+                .filter(|&id| matching.contains(id))
+                .collect(),
+        ),
+        None => ids.try_fold(roaring::RoaringBitmap::new(), |mut bitmap, id| {
+            bitmap.insert(u32::try_from(id).ok()?);
+            Some(bitmap)
+        }),
+    }
+}
+
+/// The anchors of a read of the index: which rows are one, and the bitmap its
+/// search is restricted to ([`anchor_bitmap`]).
+#[derive(Clone, Copy)]
+struct IndexedAnchors<'a> {
+    holds: &'a dyn Fn(u64) -> bool,
+    bitmap: Option<&'a roaring::RoaringBitmap>,
+}
+
+/// Whether a row, its id and payload given, is one a search may return.
+type RowJudge<'a> = dyn Fn(u64, Option<&serde_json::Value>) -> bool + 'a;
+
+/// What an anchored search admits its anchors by, beside being anchors.
+#[derive(Clone, Copy)]
+struct AnchorFilter<'a> {
+    /// The metadata conditions of the WHERE.
+    metadata: Option<&'a crate::filter::Filter>,
+    /// The whole WHERE, when a graph predicate of it is not required.
+    judge: Option<&'a RowJudge<'a>>,
+}
+
+impl<'a> AnchorFilter<'a> {
+    /// The anchors `metadata` matches.
+    fn by_metadata(metadata: Option<&'a crate::filter::Filter>) -> Self {
+        Self {
+            metadata,
+            judge: None,
+        }
+    }
+
+    fn admits(&self, id: u64, payload: Option<&serde_json::Value>) -> bool {
+        self.metadata.is_none_or(|f| f.matches_point(id, payload))
+            && self.judge.is_none_or(|judge| judge(id, payload))
     }
 }
 
@@ -146,6 +198,31 @@ impl Collection {
         self.search_near_within_anchors(vector, anchor_ids, metadata_filter.as_ref(), limit, opts)
     }
 
+    /// [`Self::search_near_with_anchor_ids`] admitting the anchors by the
+    /// whole WHERE, `judge`, whose metadata conditions `filter_condition`
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_near_within_anchors`].
+    pub(super) fn search_judged_anchors(
+        &self,
+        vector: &[f32],
+        anchor_ids: &HashSet<u64>,
+        filter_condition: Option<&Condition>,
+        judge: &GraphJudge<'_>,
+        limit: usize,
+        opts: &QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        let metadata = Self::postfilter_metadata(filter_condition, false);
+        let judge = |id: u64, payload: Option<&serde_json::Value>| judge.admits(id, payload);
+        let filter = AnchorFilter {
+            metadata: metadata.as_ref(),
+            judge: Some(&judge),
+        };
+        self.search_filtered_anchors(vector, anchor_ids, filter, limit, opts)
+    }
+
     /// [`Self::search_near_with_anchor_ids`] admitting the anchors by a
     /// payload `filter` already lowered: the top-`limit` vector neighbors
     /// among the anchors it matches.
@@ -161,81 +238,100 @@ impl Collection {
         limit: usize,
         opts: &QuerySearchOptions,
     ) -> Result<Vec<SearchResult>> {
-        // The anchors are the read's prefilter bitmap
-        // (`executed_filter_strategy`): scored exactly while few — none
-        // answers the read with no row — else the index search restricted
-        // to them, which records its own fallback to the filter-first scan.
-        let exact = !anchors_use_bitmap(anchor_ids.len());
-        opts.record_executed_strategy(if exact {
-            FilterStrategy::PreFilterExact
-        } else {
-            FilterStrategy::PreFilter
-        });
+        let filter = AnchorFilter::by_metadata(filter);
+        self.search_filtered_anchors(vector, anchor_ids, filter, limit, opts)
+    }
+
+    /// The anchors are the read's prefilter bitmap
+    /// (`executed_filter_strategy`): scored exactly while few — none answers
+    /// the read with no row — else read from the index.
+    ///
+    /// Both branches read the options: the exact one scores every anchor,
+    /// which meets any quality, and still refuses a `perfect` over the cap.
+    fn search_filtered_anchors(
+        &self,
+        vector: &[f32],
+        anchor_ids: &HashSet<u64>,
+        filter: AnchorFilter<'_>,
+        limit: usize,
+        opts: &QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        if anchors_use_bitmap(anchor_ids.len()) {
+            return self.search_many_anchors(vector, anchor_ids, filter, limit, opts);
+        }
+        opts.record_executed_strategy(FilterStrategy::PreFilterExact);
         if anchor_ids.is_empty() {
             return Ok(Vec::new());
         }
+        self.validate_query_and_read_metric(vector)?;
+        let source = self.index_read(opts)?.scan_row_scores(&self.storage.index);
+        Ok(self.score_anchors_exact(vector, anchor_ids, filter, limit, source))
+    }
+
+    /// The index search restricted to the anchors, or judged by them when a
+    /// bitmap cannot hold them; it records its own fallback to the
+    /// filter-first scan.
+    fn search_many_anchors(
+        &self,
+        vector: &[f32],
+        anchor_ids: &HashSet<u64>,
+        filter: AnchorFilter<'_>,
+        limit: usize,
+        opts: &QuerySearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        let bitmap = self.bitmap_of_anchors(anchor_ids.iter().copied(), filter.metadata);
+        opts.record_executed_strategy(if bitmap.is_some() {
+            FilterStrategy::PreFilter
+        } else {
+            FilterStrategy::PostFilter
+        });
         let metric = self.validate_query_and_read_metric(vector)?;
-        // Both branches read the options: the exact one scores every anchor,
-        // which meets any quality, and still refuses a `perfect` over the cap.
         let read = self.index_read(opts)?;
-        if exact {
-            return Ok(self.score_anchors_exact(
-                vector,
-                anchor_ids,
-                filter,
-                limit,
-                metric.higher_is_better(),
-            ));
-        }
         let want =
             Nearest::rows(vector, metric, limit).recording(opts.executed_strategy_probe.as_deref());
-        let bitmap = self.anchor_bitmap(anchor_ids, filter);
-        self.read_anchor_bitmap(want, &bitmap, filter, read)
+        let anchors = IndexedAnchors {
+            holds: &|id| anchor_ids.contains(&id),
+            bitmap: bitmap.as_ref(),
+        };
+        self.read_indexed_anchors(want, anchors, filter, read)
     }
 
-    /// The anchors as a bitmap, narrowed by what `metadata_filter`'s
-    /// secondary indexes match.
-    fn anchor_bitmap(
+    /// [`anchor_bitmap`] of `ids`, narrowed by what `metadata`'s secondary
+    /// indexes match.
+    fn bitmap_of_anchors(
         &self,
-        anchor_ids: &HashSet<u64>,
-        metadata_filter: Option<&crate::filter::Filter>,
-    ) -> roaring::RoaringBitmap {
-        let indexed = metadata_filter.and_then(|filter| self.build_prefilter_bitmap(filter));
-        Self::bitmap_for_anchors(anchor_ids.iter().copied(), indexed.as_ref())
+        ids: impl Iterator<Item = u64>,
+        metadata: Option<&crate::filter::Filter>,
+    ) -> Option<roaring::RoaringBitmap> {
+        let indexed = metadata.and_then(|filter| self.build_prefilter_bitmap(filter));
+        anchor_bitmap(ids, indexed.as_ref())
     }
 
+    /// The read [`Self::search_filtered_anchors`] makes of `ids`, `None` when
+    /// it scores them row by row.
     pub(super) fn ordered_anchors(
         &self,
-        count: usize,
+        ids: &[u64],
         condition: Option<&Condition>,
     ) -> Option<OrderedAnchors> {
-        if !anchors_use_bitmap(count) {
+        if !anchors_use_bitmap(ids.len()) {
             return None;
         }
         let filter = Self::postfilter_metadata(condition, false);
-        let indexed = filter.as_ref().and_then(|f| self.build_prefilter_bitmap(f));
+        let fits = |&id: &u64| u32::try_from(id).is_ok();
+        let restricted = ids.iter().all(fits)
+            || filter
+                .as_ref()
+                .is_some_and(|f| self.build_prefilter_bitmap(f).is_some());
         Some(OrderedAnchors {
-            indexed,
+            restricted,
             #[cfg(any(feature = "gpu", test))]
             filter,
         })
     }
 
-    fn bitmap_for_anchors(
-        ids: impl Iterator<Item = u64>,
-        indexed: Option<&roaring::RoaringBitmap>,
-    ) -> roaring::RoaringBitmap {
-        let mut bitmap: roaring::RoaringBitmap =
-            ids.filter_map(|id| u32::try_from(id).ok()).collect();
-        if let Some(metadata) = indexed {
-            bitmap &= metadata;
-        }
-        bitmap
-    }
-
-    /// Project the native anchored read, sharing the ordered scan's resolved
-    /// MATCH candidates and metadata lookup. Only this index read needs the
-    /// full u32 bitmap; CPU row scoring can test membership on its current id.
+    /// The native anchored read of an ordered scan's `ids`, which ascend,
+    /// projected to ids and scores.
     #[cfg(any(feature = "gpu", test))]
     pub(super) fn ordered_anchor_hits(
         &self,
@@ -246,88 +342,108 @@ impl Collection {
         metric: crate::DistanceMetric,
         read: IndexRead,
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
-        let bitmap = Self::bitmap_for_anchors(ids.iter().copied(), anchors.indexed.as_ref());
+        let filter = AnchorFilter::by_metadata(anchors.filter.as_ref());
+        let bitmap = self.bitmap_of_anchors(ids.iter().copied(), filter.metadata);
+        let anchors = IndexedAnchors {
+            holds: &|id| ids.binary_search(&id).is_ok(),
+            bitmap: bitmap.as_ref(),
+        };
         let want = Nearest::rows(vector, metric, limit);
-        self.read_anchor_bitmap(want, &bitmap, anchors.filter.as_ref(), read)
+        self.read_indexed_anchors(want, anchors, filter, read)
     }
 
-    /// `want`'s nearest anchors: the index search restricted to `bitmap`,
-    /// each candidate judged by the anchors and `metadata_filter`.
-    fn read_anchor_bitmap<T: super::super::live::LiveHit>(
+    /// `want`'s nearest `anchors`: the index search, restricted to their
+    /// bitmap when they have one, each candidate judged by the anchors and
+    /// `filter`.
+    fn read_indexed_anchors<T: super::super::live::LiveHit>(
         &self,
         want: Nearest<'_>,
-        bitmap: &roaring::RoaringBitmap,
-        metadata_filter: Option<&crate::filter::Filter>,
+        anchors: IndexedAnchors<'_>,
+        filter: AnchorFilter<'_>,
         read: IndexRead,
     ) -> Result<Vec<T>> {
         let (vector, metric, limit) = (want.query, want.metric, want.k);
         // Residual (non-indexed) metadata conditions are applied after the
         // fetch — oversample for them; pure graph prefilters need no slack.
-        let candidates_k = metadata_filter
-            .map_or(limit, |f| {
+        let wanted = filter.judge.map_or(limit, |_| judged_depth(limit));
+        let candidates_k = filter
+            .metadata
+            .map_or(wanted, |f| {
                 super::super::vector_filter::compute_oversampled_k(
-                    limit,
+                    wanted,
                     f,
                     Some(&self.get_stats()),
                 )
             })
             .min(super::MAX_LIMIT);
-        // The pending points get the same restriction as the index: the
-        // anchors (narrowed by the indexed metadata), and the residual
-        // metadata filter the nearest live rows are judged by below.
-        let restriction = crate::collection::search::pending::PendingRestriction::within(bitmap)
-            .post_filtered_if(metadata_filter.is_some());
-        // The anchors judge every candidate too. The index search reaches
-        // the bitmap's members alone: an answer holding every stored one
-        // settles the read, however short, and its exact scan scans them
-        // alone.
+        // The anchors judge every candidate too: a restricted search passes an
+        // id no bitmap can hold unread, and one that is not finds other rows.
         let accept = |id: u64, payload: Option<&serde_json::Value>| {
-            u32::try_from(id).is_ok_and(|id| bitmap.contains(id))
-                && metadata_filter.is_none_or(|filter| filter.matches_point(id, payload))
+            (anchors.holds)(id) && filter.admits(id, payload)
         };
-        self.nearest_live_where(&want.asking(candidates_k).within(bitmap), accept, |n| {
-            self.search_merging_pending(vector, n, metric, restriction, |m| {
-                read.nearest(&self.storage.index, vector, m, Some(bitmap))
+        let scorer = read.row_scores(&self.storage.index, anchors.bitmap.is_some());
+        let want = want.asking(candidates_k).scored_by(scorer);
+        // The pending points get the same restriction as the index. The search
+        // reaches the bitmap's members alone: an answer holding every stored
+        // one settles the read, however short, and an exact scan scores them
+        // alone.
+        let (want, pending) = match anchors.bitmap {
+            Some(bitmap) => (
+                want.within(bitmap),
+                PendingRestriction::within(bitmap)
+                    .post_filtered_if(filter.metadata.is_some() || filter.judge.is_some()),
+            ),
+            None => (want, PendingRestriction::post_filtered()),
+        };
+        self.nearest_live_where(&want, accept, |n| {
+            self.search_merging_pending(vector, n, metric, pending, |m| {
+                read.nearest(&self.storage.index, vector, m, anchors.bitmap)
             })
         })
     }
 
-    /// Exact anchored scoring: hydrates every anchor, applies the metadata
-    /// filter, scores against `query`, and returns the polarity-sorted
-    /// top-`limit`. Exhaustive by construction.
+    /// Exact anchored scoring: hydrates every anchor, applies `filter`,
+    /// scores against `query`, and returns the polarity-sorted top-`limit`,
+    /// each row with the score `source` names. Exhaustive by construction.
     fn score_anchors_exact(
         &self,
         query: &[f32],
         anchor_ids: &HashSet<u64>,
-        metadata_filter: Option<&crate::filter::Filter>,
+        filter: AnchorFilter<'_>,
         limit: usize,
-        higher_is_better: bool,
+        source: IndexRowScores,
     ) -> Vec<SearchResult> {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
 
-        let mut scored = Vec::new();
+        let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
             for point in self.get(chunk).into_iter().flatten() {
-                if metadata_filter
-                    .is_some_and(|f| !f.matches_point(point.id, point.payload.as_ref()))
-                {
+                if !filter.admits(point.id, point.payload.as_ref()) {
                     continue;
                 }
-                // A length-mismatched vector can't be scored against `query`;
-                // skip it rather than fabricate a score (see compute_metric_score).
-                let Some(score) = self.compute_metric_score(&point.vector, query) else {
+                // The score the bitmap walk of a larger anchor set gives the
+                // row: its vector in the form the index stores it. A
+                // length-mismatched vector can't be rows against `query`;
+                // skip it rather than fabricate a score.
+                let index = &self.storage.index;
+                let Some(score) = index.near_score_as_stored(query, &point.vector) else {
                     continue;
                 };
-                scored.push(SearchResult::new(point, score));
+                rows.push(SearchResult::new(point, score));
             }
         }
-        scored.sort_unstable_by(|a, b| {
+        if source == IndexRowScores::Graph {
+            self.score_rows_by_graph(query, &mut rows);
+        }
+        let higher_is_better = self.storage.config.read().metric.higher_is_better();
+        rows.sort_unstable_by(|a, b| {
             crate::distance::rank_scores(a.score, b.score, higher_is_better)
+                .then(a.point.id.cmp(&b.point.id))
         });
-        scored.truncate(limit);
-        crate::collection::search::tag_vector_component_scores(&mut scored);
-        scored
+        rows.truncate(limit);
+        crate::collection::search::tag_vector_component_scores(&mut rows);
+        rows
     }
 
     /// Anchored unranked fetch: hydrates the anchor set in deterministic

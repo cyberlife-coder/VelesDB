@@ -10,6 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use velesdb_core::config::SearchConfig;
 use velesdb_core::velesql::Parser;
 use velesdb_core::{Filter, Point, VectorCollection};
 
@@ -17,6 +18,21 @@ use crate::cli_types::ExportFormatArg;
 use crate::helpers;
 
 const PAGE_SIZE: usize = 1000;
+
+/// The page `data export` scrolls with: [`PAGE_SIZE`] rows, within the
+/// deployment's ceiling ([`SearchConfig::page_within_ceiling`]) — a scroll
+/// page above it is refused, never cut (#2591).
+#[must_use]
+pub fn page_size(search: &SearchConfig) -> usize {
+    search.page_within_ceiling(PAGE_SIZE)
+}
+
+/// What an export reads: the collection, its row filter and its page size.
+struct Scan<'a> {
+    col: &'a VectorCollection,
+    filter: Option<&'a Filter>,
+    page: usize,
+}
 
 /// Parses a `--where` clause into a [`Filter`].
 ///
@@ -48,15 +64,16 @@ pub fn parse_where_filter(clause: &str) -> Result<Filter> {
     Filter::try_from_where(condition).map_err(|e| anyhow::anyhow!("Invalid --where clause: {e}"))
 }
 
-/// Iterates a collection's points page by page, applying `filter`.
-fn for_each_point<F>(col: &VectorCollection, filter: Option<&Filter>, mut visit: F) -> Result<()>
+/// Iterates the scanned points page by page, applying the scan's filter.
+fn for_each_point<F>(scan: &Scan<'_>, mut visit: F) -> Result<()>
 where
     F: FnMut(&Point) -> Result<()>,
 {
     let mut cursor = None;
     loop {
-        let batch = col
-            .scroll_batch(cursor, PAGE_SIZE, filter)
+        let batch = scan
+            .col
+            .scroll_batch(cursor, scan.page, scan.filter)
             .map_err(|e| anyhow::anyhow!("Export scan failed: {e}"))?;
         for point in &batch.points {
             visit(point)?;
@@ -76,28 +93,21 @@ fn record_of(point: &Point, include_vectors: bool) -> serde_json::Value {
     helpers::point_to_export_record(point.id, vector, &point.payload)
 }
 
+/// Writes one element of a pretty JSON array, after its opening bracket or the
+/// comma that parts it from the one before.
+fn write_element<W: Write>(out: &mut W, first: bool, record: &serde_json::Value) -> Result<()> {
+    writeln!(out, "{}", if first { "[" } else { "," })?;
+    let pretty = serde_json::to_string_pretty(record)?;
+    write!(out, "  {}", pretty.replace('\n', "\n  "))?;
+    Ok(())
+}
+
 /// Streams records as a pretty JSON array, byte-identical to
 /// `serde_json::to_string_pretty` of the full `Vec<Value>`.
-fn write_json<W: Write>(
-    mut out: W,
-    col: &VectorCollection,
-    filter: Option<&Filter>,
-    include_vectors: bool,
-) -> Result<usize> {
+fn write_json<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let mut count = 0usize;
-    for_each_point(col, filter, |point| {
-        if count == 0 {
-            writeln!(out, "[")?;
-        } else {
-            writeln!(out, ",")?;
-        }
-        let pretty = serde_json::to_string_pretty(&record_of(point, include_vectors))?;
-        for (i, line) in pretty.lines().enumerate() {
-            if i > 0 {
-                writeln!(out)?;
-            }
-            write!(out, "  {line}")?;
-        }
+    for_each_point(scan, |point| {
+        write_element(&mut out, count == 0, &record_of(point, include_vectors))?;
         count += 1;
         Ok(())
     })?;
@@ -110,14 +120,9 @@ fn write_json<W: Write>(
 }
 
 /// Streams records as JSON Lines (one compact object per line).
-fn write_jsonl<W: Write>(
-    mut out: W,
-    col: &VectorCollection,
-    filter: Option<&Filter>,
-    include_vectors: bool,
-) -> Result<usize> {
+fn write_jsonl<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let mut count = 0usize;
-    for_each_point(col, filter, |point| {
+    for_each_point(scan, |point| {
         serde_json::to_writer(&mut out, &record_of(point, include_vectors))?;
         writeln!(out)?;
         count += 1;
@@ -127,9 +132,9 @@ fn write_jsonl<W: Write>(
 }
 
 /// Collects the union of top-level payload object keys as CSV columns.
-fn payload_columns(col: &VectorCollection, filter: Option<&Filter>) -> Result<Vec<String>> {
+fn payload_columns(scan: &Scan<'_>) -> Result<Vec<String>> {
     let mut keys = BTreeSet::new();
-    for_each_point(col, filter, |point| {
+    for_each_point(scan, |point| {
         if let Some(map) = point.payload.as_ref().and_then(|p| p.as_object()) {
             keys.extend(map.keys().cloned());
         }
@@ -151,16 +156,21 @@ fn csv_cell(payload: &Point, key: &str) -> String {
     }
 }
 
+/// The CSV cells of one point, in the header's order.
+fn csv_row(point: &Point, columns: &[String], include_vectors: bool) -> Result<Vec<String>> {
+    let mut row = vec![point.id.to_string()];
+    if include_vectors {
+        row.push(serde_json::to_string(&point.vector)?);
+    }
+    row.extend(columns.iter().map(|key| csv_cell(point, key)));
+    Ok(row)
+}
+
 /// Streams records as CSV: `id`, `vector` (JSON array) when included, then one
 /// column per payload key. `data import` reads this layout back — the
 /// `vector` JSON array and remaining columns re-enter the payload.
-fn write_csv<W: Write>(
-    out: W,
-    col: &VectorCollection,
-    filter: Option<&Filter>,
-    include_vectors: bool,
-) -> Result<usize> {
-    let columns = payload_columns(col, filter)?;
+fn write_csv<W: Write>(out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
+    let columns = payload_columns(scan)?;
     let mut writer = csv::Writer::from_writer(out);
 
     let mut header: Vec<String> = vec!["id".to_string()];
@@ -171,13 +181,8 @@ fn write_csv<W: Write>(
     writer.write_record(&header)?;
 
     let mut count = 0usize;
-    for_each_point(col, filter, |point| {
-        let mut row: Vec<String> = vec![point.id.to_string()];
-        if include_vectors {
-            row.push(serde_json::to_string(&point.vector)?);
-        }
-        row.extend(columns.iter().map(|key| csv_cell(point, key)));
-        writer.write_record(&row)?;
+    for_each_point(scan, |point| {
+        writer.write_record(csv_row(point, &columns, include_vectors)?)?;
         count += 1;
         Ok(())
     })?;
@@ -185,7 +190,8 @@ fn write_csv<W: Write>(
     Ok(count)
 }
 
-/// Exports `col` to `path` in `format`; returns the number of records written.
+/// Exports `col` to `path` in `format`, scrolling `page` rows at a time
+/// ([`page_size`]); returns the number of records written.
 ///
 /// # Errors
 ///
@@ -197,14 +203,16 @@ pub fn export_collection(
     format: ExportFormatArg,
     include_vectors: bool,
     filter: Option<&Filter>,
+    page: usize,
 ) -> Result<usize> {
     let file = std::fs::File::create(path)
         .with_context(|| format!("Failed to create {}", path.display()))?;
     let out = BufWriter::with_capacity(128 * 1024, file);
+    let scan = Scan { col, filter, page };
     match format {
-        ExportFormatArg::Json => write_json(out, col, filter, include_vectors),
-        ExportFormatArg::Jsonl => write_jsonl(out, col, filter, include_vectors),
-        ExportFormatArg::Csv => write_csv(out, col, filter, include_vectors),
+        ExportFormatArg::Json => write_json(out, &scan, include_vectors),
+        ExportFormatArg::Jsonl => write_jsonl(out, &scan, include_vectors),
+        ExportFormatArg::Csv => write_csv(out, &scan, include_vectors),
     }
 }
 

@@ -14,6 +14,7 @@ import tempfile
 
 import pytest
 
+import velesdb
 from llama_index.core import (
     Document,
     SimpleDirectoryReader,
@@ -132,6 +133,26 @@ class TestDeleteByRefDocId:
             doc_id="big_doc",
         )
         assert len(chunks) > 10
+        store.add(chunks)
+
+        store.delete("big_doc")
+
+        assert store.get_collection_info()["point_count"] == 0
+
+    def test_delete_removes_a_document_larger_than_the_ceiling(self, temp_dir):
+        """A document with more nodes than ``search.max_results`` loses them all."""
+        ceiling = 5
+        config = velesdb.VelesConfigOptions(
+            search=velesdb.SearchConfigOptions(max_results=ceiling)
+        )
+        store = VelesDBVectorStore(
+            path=temp_dir, collection_name="del_ceiling", config=config
+        )
+        chunks = self._chunks_for(
+            " ".join(f"Sentence number {i} talks about topic {i}." for i in range(40)),
+            doc_id="big_doc",
+        )
+        assert len(chunks) > 2 * ceiling, "test needs several pages of nodes"
         store.add(chunks)
 
         store.delete("big_doc")

@@ -679,7 +679,7 @@ fn scroll_collection_paginates() {
         ScrollRequest {
             collection: "docs".to_string(),
             cursor: None,
-            batch_size: 2,
+            batch_size: Some(2),
             filter: None,
         },
     ))
@@ -700,13 +700,41 @@ fn scroll_collection_paginates() {
         ScrollRequest {
             collection: "docs".to_string(),
             cursor: None,
-            batch_size: 100,
+            batch_size: None,
             filter: Some(eq_filter("category", "sports")),
         },
     ))
     .expect("scroll filtered");
     assert_eq!(filtered.points.len(), 1, "exactly one sports doc");
     assert_eq!(filtered.points[0].id, 3);
+}
+
+/// A scroll that names no page size pages within `search.max_results`; one
+/// that asks for more is refused.
+#[test]
+fn scroll_collection_without_a_batch_size_pages_within_the_ceiling() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = VelesConfig::from_toml_engine_only("[search]\nmax_results = 2\n")
+        .expect("test: engine config");
+    let app = mock_builder()
+        .build(mock_context(noop_assets()))
+        .expect("build mock app");
+    app.manage(VelesDbState::new_with_config(
+        dir.path().to_path_buf(),
+        config,
+    ));
+    seed_vector_collection(&app, "docs");
+    let scroll = |request: serde_json::Value| {
+        let request: ScrollRequest = serde_json::from_value(request).expect("test: request");
+        run(scroll_collection(handle(&app), st(&app), request))
+    };
+
+    let page = scroll(serde_json::json!({"collection": "docs"})).expect("test: default page");
+    assert_eq!(page.points.len(), 2);
+    assert_eq!(page.next_cursor, Some(2));
+    let refused = scroll(serde_json::json!({"collection": "docs", "batchSize": 3}))
+        .expect_err("test: above the ceiling");
+    assert_eq!(refused.code, "VELES-027");
 }
 
 // ===========================================================================

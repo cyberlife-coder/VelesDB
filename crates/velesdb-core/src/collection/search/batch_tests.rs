@@ -351,3 +351,31 @@ fn a_collection_without_vectors_refuses_every_batch_search() {
         }
     }
 }
+
+/// A filtered batch judges its filters on the candidates it reads, at one
+/// depth for every page within the candidate floor: the one row a filter
+/// matches, 150th by distance, is found at `k = 1` as at `k = 50`.
+#[test]
+fn a_filtered_batch_reads_one_depth_for_every_small_page() {
+    let (_dir, col) = setup_collection(2);
+    col.upsert((0..300_u16).map(|id| {
+        let angle = f32::from(id) * 0.01;
+        let category = if id == 150 { "rare" } else { "common" };
+        make_point_with_payload(
+            u64::from(id),
+            vec![angle.cos(), angle.sin()],
+            serde_json::json!({ "category": category }),
+        )
+    }))
+    .expect("test: upsert");
+    let rare = Filter::new(Condition::eq("category", "rare"));
+    let query: [f32; 2] = [1.0, 0.0];
+
+    for k in [1, 50] {
+        let found = col
+            .search_batch_with_filters(&[&query], k, &[Some(rare.clone())])
+            .expect("test: filtered batch");
+        let ids: Vec<u64> = found[0].iter().map(|r| r.point.id).collect();
+        assert_eq!(ids, [150], "k = {k}");
+    }
+}

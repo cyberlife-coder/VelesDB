@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 
 use crate::point::Point;
-use crate::velesql::{OrderByExpr, Parser};
+use crate::velesql::{OrderByExpr, Parser, MAX_SELECT_LIMIT};
 
 fn row(id: u64, score: f32, payload: serde_json::Value) -> SearchResult {
     SearchResult::new(Point::metadata_only(id, payload), score)
@@ -54,6 +54,44 @@ fn the_last_operands_clauses_window_the_combined_rows() {
         (last.order_by.is_none(), last.offset, last.limit),
         (true, None, Some(1000)),
         "the last operand runs unwindowed, up to the ceiling"
+    );
+}
+
+/// An operand with an `OFFSET` and no `LIMIT` reads down to the deepest row
+/// and no further: its page is one every engine runs, not one the page-depth
+/// rule refuses.
+#[test]
+fn an_operand_offset_without_a_limit_reads_down_to_the_ceiling() {
+    let query = parse("SELECT * FROM a ORDER BY year ASC OFFSET 2 UNION SELECT * FROM b");
+    let first = &operand_queries(&query, MAX_SELECT_LIMIT)[0];
+    assert_eq!(
+        (first.select.offset, first.select.limit),
+        (Some(2), Some(MAX_SELECT_LIMIT - 2))
+    );
+    crate::velesql::QueryValidator::validate(first).expect("test: a page any engine runs");
+}
+
+/// The validator checks a LIMIT-less operand with the `LIMIT` the compound
+/// runs it with, so it accepts every compound whose operands the engine
+/// runs in full, and refuses the one it would answer short.
+#[test]
+fn the_validator_checks_an_operand_with_the_limit_it_runs_with() {
+    let validate = |sql: &str| crate::velesql::QueryValidator::validate(&parse(sql));
+    for sql in [
+        "SELECT * FROM a ORDER BY year OFFSET 99995 UNION SELECT * FROM b",
+        "SELECT * FROM a UNION SELECT * FROM b ORDER BY year OFFSET 99995 UNION SELECT * FROM c",
+        "SELECT * FROM a OFFSET 100010 UNION SELECT * FROM b",
+    ] {
+        validate(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        for operand in operand_queries(&parse(sql), MAX_SELECT_LIMIT) {
+            crate::velesql::QueryValidator::validate(&operand)
+                .unwrap_or_else(|e| panic!("{sql}: the engine runs an operand it refuses: {e}"));
+        }
+    }
+    let deep = "SELECT * FROM a ORDER BY year OFFSET 100001 UNION SELECT * FROM b";
+    assert!(
+        validate(deep).is_err(),
+        "a ranked operand past the deepest row"
     );
 }
 
@@ -244,8 +282,9 @@ fn the_better_duplicate_brings_its_component_scores() {
     }
 }
 
-/// An explicit LIMIT above the engine's ceiling is held to it, as a SELECT's
-/// is.
+/// An explicit LIMIT above the ceiling a caller passes is held to it.
+/// Validation refuses a LIMIT above the engine's ceiling (`V024`) before a
+/// compound runs; this bound is the executor's own backstop.
 #[test]
 fn an_explicit_limit_is_held_to_the_ceiling() {
     let query = parse("SELECT * FROM a UNION ALL SELECT * FROM b LIMIT 200000");

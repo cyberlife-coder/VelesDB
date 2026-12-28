@@ -344,21 +344,6 @@ fn joined_window_counts_every_returned_child_of_one_base_row() {
 }
 
 #[test]
-fn joined_cardinality_observes_the_deployment_page() {
-    let dir = tempdir().unwrap();
-    let mut config = crate::config::VelesConfig::default();
-    config.search.max_results = 1;
-    let db = Database::open_with_config(dir.path(), config).unwrap();
-    seed_indexed_join_fixtures(&db);
-    db.update_guardrails(&crate::guardrails::QueryLimits::new().with_max_cardinality(1));
-    let sql = "SELECT i.id AS child, ROW_NUMBER() OVER (ORDER BY i.id) AS rn FROM products p \
-               JOIN inventory i ON i.sku = p.sku WHERE p.id = 1 ORDER BY i.id DESC LIMIT 2";
-    let rows = run_sql(&db, sql).expect("the deployment returns one joined row");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].point.payload.as_ref().unwrap()["rn"], 2);
-}
-
-#[test]
 fn joined_operand_cardinality_observes_the_compound_page() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path()).unwrap();
@@ -677,3 +662,6 @@ fn a_joined_side_match_tests_that_sides_hits() {
         assert_eq!(result_ids(&rows), [1, 3, 6], "{sql}");
     }
 }
+
+#[path = "query_join_ceiling_tests.rs"]
+mod ceiling;

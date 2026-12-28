@@ -1113,6 +1113,43 @@ Sparse vectors use `{index: weight}` format where `index` is a non-negative
 integer (dimension) and `weight` is a float value. Scoring uses inner product
 with MaxScore DAAT for efficient top-K retrieval.
 
+**The candidate depth of a ranked page.** A ranked read whose page depends
+on the candidates it takes — a fusion, a rescored pool, a condition judged
+on the ranked rows — takes them at one depth: the rows its page reads down
+to (`OFFSET + LIMIT`), at least 100 (the candidate floor), times the path's
+oversampling:
+
+| Path | Oversampling |
+|---|---|
+| Each branch of a dense + sparse hybrid, or of a `NEAR` with a text `MATCH`, under any `USING FUSION` | 2 |
+| Each branch of a `NEAR` with a text `MATCH`, restricted to a graph `MATCH`'s anchors (at most 10 000, or twice `OFFSET + LIMIT` when that is more) | 10 |
+| Each branch of a `NEAR_FUSED` | 5 |
+| The pool of a product-quantized `NEAR` | the collection's `oversampling` |
+| The pool of a `NEAR` under `WITH (rerank = true)` | 4 |
+| The rows a graph `MATCH` under `OR` or `NOT` is judged on (at most 10 000; a plain `NEAR` they leave short of `LIMIT` reads deeper) | 10 |
+
+Every page of such a read whose `OFFSET + LIMIT` is at most 100 ranks the
+same candidates, a score tie by ascending id, so it is a window of one
+ranking: `LIMIT 5 OFFSET 5` returns rows 5 to 9 of `LIMIT 10` and of
+`LIMIT 40`. A deeper page ranks the candidates of its own depth.
+
+A read that scores every row it can return is a window of one ranking at any
+depth: a `NEAR` whose filter a secondary index answers with at most 1 % of
+the collection, a `NEAR` under `WITH (mode = 'perfect')`, and a `SPARSE_NEAR`
+that is not fused.
+
+**Every other `NEAR` is approximate, and its pages are not windows of one
+ranking**: a plain one, one with any other metadata filter (`WITH (rerank =
+true)` included), one with a `similarity()` threshold, one within the anchors
+of a graph `MATCH`. Its walk of the graph is as wide as its page is deep, with
+no floor: 100 candidates for every page would slow every small search. Each
+row it returns carries its own vector's score, and the rows are in the order of
+those scores, ties by ascending id. But a longer page can find a row, nearer
+than some it returns, that a shorter page missed: `LIMIT 5` is then not the
+head of `LIMIT 40`, and a row can appear on two `OFFSET` pages or on none.
+Read the depth you need with one `LIMIT`, or page under one of the options
+above.
+
 ### Multi-Vector Fusion (NEAR_FUSED, v2.2+)
 
 `NEAR_FUSED` combines multiple embedding vectors into a single similarity search
@@ -1459,7 +1496,8 @@ the engine evaluates the graph patterns FIRST and fetches *within* their
 anchor sets — retrieval is then **exhaustive**: a matching row is returned no
 matter how it ranks globally. This covers `vector NEAR` (anchor sets up to
 10 000 ids are scored exactly; larger ones go through the bitmap-filtered
-HNSW path), metadata-only fetches (the anchors are hydrated directly),
+HNSW path, or judge what the unrestricted search finds when one of their ids is
+above 4294967295, which a bitmap cannot hold), metadata-only fetches (the anchors are hydrated directly),
 sparse-only fetches (anchors feed the sparse index's per-id filter), and
 exhaustive `similarity()` scans (restricted to the anchors).
 
@@ -1467,14 +1505,23 @@ A dense `NEAR` fused with a text `MATCH` takes it too: both hybrid
 branches rank only the anchors the WHERE's metadata conditions match, the
 text branch exhaustively, the vector branch as the anchored `NEAR` above.
 
-**Execution note (over-fetch window, residual shapes).** Query shapes that
-cannot use the anchored fetch keep the windowed execution: graph predicates
-under `OR`/`NOT`, combinations with a `similarity()` threshold cascade, a
-text `MATCH` without a `NEAR`, or hybrid dense+sparse fusion. There, a ranked fetch
-retrieves up to `max(LIMIT, min(LIMIT × 10, 10 000))` candidates and keeps
-those that satisfy the pattern (rows ranked beyond the window are not
-returned — increase `LIMIT` to widen it); unranked shapes scan up to 100 000
-candidates in storage order.
+**Execution note (a graph predicate under `OR`/`NOT` beside a `NEAR`).** The
+search judges each row it finds by the whole `WHERE` and reads deeper until
+the page is full or every row is read, as for a metadata filter: it returns
+`LIMIT` rows, or every row the `WHERE` holds for when fewer do. A pattern few
+rows satisfy reads the payload of every row; make the pattern required, or add
+an indexed condition, to read fewer.
+
+**Execution note (over-fetch window, residual shapes).** The other query
+shapes that cannot use the anchored fetch keep the windowed execution: a
+graph predicate beside a `similarity()` threshold cascade, a text `MATCH`
+without a `NEAR`, or hybrid dense+sparse fusion, and one under `OR`/`NOT`
+beside a `NEAR` with a text `MATCH`. There, a ranked fetch
+retrieves up to ten times the larger of `OFFSET + LIMIT` and 100 candidates
+(at most 10 000, or `OFFSET + LIMIT` when that is more) and keeps those that
+satisfy the pattern (rows ranked beyond the window are not returned —
+increase `LIMIT` past 100 to widen it); unranked shapes scan up to 100 000
+candidates by ascending id.
 
 ### Vector Search with Filters
 
@@ -1856,17 +1903,100 @@ of the requested page. Sparse hits already break ties by id.
 
 A descending `similarity(vector, $q)` on the same query vector can use the
 bounded fetch when retrieval uses the same scoring calculation. An explicit
-similarity key and a similarity threshold read the original vectors. They
-scan the admitted rows when PQ or OPQ codes, cosine or Jaccard rounding,
-or a device reduction could change the order. Bare `similarity()` on a
+similarity key and a similarity threshold score each row's vector in the
+form the index stores it (unit-norm under Cosine): bit for bit the score a
+`NEAR` gives the row, in SELECT and MATCH alike. They scan the admitted
+rows when PQ or OPQ codes, cosine or Jaccard rounding, or a device
+reduction could change the order. Bare `similarity()` on a
 `NEAR` uses the retrieval score. If a native ordered scan admits additional
 rows beyond the hits returned by a GPU graph traversal, it scores those
 rows on the CPU and keeps the GPU traversal's scores for its returned hits.
 The HNSW candidate search remains approximate.
-With a metadata post-filter, `NEAR` tests the live candidates within its
-search budget. It can return fewer than `LIMIT` even when more rows match.
+A `NEAR` with a metadata filter returns `LIMIT` rows, or every row the
+filter matches when fewer do. When a secondary index names the matching rows
+and they are at most 1 % of the collection, every one of them is scored
+exactly, with no graph walk. Any other filter judges the candidates of a
+graph walk, which reads deeper until the page is full, or scores every row
+the filter passes once that costs less; an explicit `ef_search` sets the
+quality of that walk, never how many rows come back. A filter few rows match,
+on fields no index holds, reads the payload of every row: `CREATE INDEX` on
+the field avoids it.
 The bounded fetch and its extension for ties stop at `MAX_SELECT_LIMIT`
-(100,000). A page whose offset reaches that ceiling can be empty.
+(100,000): a ranked page whose `OFFSET` plus `LIMIT` reaches past it is
+refused with `V024`, never answered short or empty.
+
+**The score of a `NEAR` row.** A row of a `NEAR` carries the score of the
+vector the index stores for it: the graph walk finds the candidates, their
+stored vectors score them. The score does not depend on how deep the search
+reads — the same row and the same query vector give the same score at any
+`LIMIT` and `OFFSET`, under every `mode`, with or without a filter, under
+one sort key or several. A Cosine index stores each vector normalized, and a
+row the engine scores from the collection's own copy — a row written and not
+yet indexed, a `NEAR` restricted to few graph anchors, the scan a compound
+sort key reads, a filtered `NEAR` run metadata first — is scored in that
+same form. The graph's own score — under Cosine and Jaccard a rounded
+`1 - distance` that differs from the stored vector's score in its last bits
+and ties rows the stored vectors tell apart — is returned in two cases:
+under `WITH (rerank = false)`, filtered or not, whatever strategy the
+planner picks (a row not yet indexed keeps its stored vector's score), and,
+with `rerank` unset, by an index built without exact distances (Rust:
+`HnswIndex::new_fast_insert`) when the search walks the graph, through an
+index bitmap or not. Such an index returns its stored vectors' scores when
+the search reads the rows instead — under `mode = 'perfect'`, on an index
+small enough to scan, or on a bitmap scanned row by row — and under
+`WITH (rerank = true)`, which rescores the rows it walked on their stored
+vectors. Under Euclidean, DotProduct and Hamming the two scores are the
+same bits.
+
+On a product-quantized collection a `NEAR` that names none of `mode`,
+`ef_search` and `rerank` and is not restricted by an index bitmap —
+unfiltered, or filtered after the search — gathers a candidate pool of
+`oversampling` times the larger of `OFFSET + LIMIT` and 100 rows (the
+candidate floor), and the pool is ranked, cut and paged by one score: the
+score of the vector the collection keeps at full precision for each row,
+which the row carries, a tie broken by ascending id. Every page whose
+`OFFSET + LIMIT` is at most 100 ranks the same pool, so it is a window of
+one ranking: no row repeats or goes missing from one such page to the
+next. A deeper page is a window of the full-precision ranking of the pool
+of its own depth: the search stays approximate, and a deeper pool can
+surface a row a shallower one missed. The codes' own scores are never
+returned. Every other read of such a collection — a
+`NEAR` with a `WITH` search option or restricted by an index bitmap, a page
+whose `ORDER BY` is sorted after the search, an ordered scan — reads the
+index's own search over the full-precision vectors, with no code pool, and
+its rows carry the scores this section gives for any index: the stored
+vector's, the graph's under `rerank = false`. Only an index that keeps no
+full-precision vectors ranks and scores rows by their codes.
+
+Under Cosine and Jaccard the cut of a page can fall inside a tie of the
+graph. The walk then runs again twice as deep, at most twice, and the page
+holds the best rows by stored score among those it read: every row of the
+tie when the walk reached the end of the index, or of the rows a filter
+admits — the page is then exact — and an approximation otherwise, as the
+walk itself is. A search that scores an oversampled candidate pool (the
+`fast`, `balanced`, `accurate` and `custom` modes on a page shorter than
+half the index) and the code pool of a product-quantized `NEAR` keep their
+pool as their approximation and are not read deeper.
+
+Rows with equal *stored* scores come by ascending row id within a page. When
+the cut falls inside such a tie, `ORDER BY similarity()` and `mode = 'perfect'`
+read the tie through and keep its lowest ids. A bare `NEAR` keeps the lowest
+ids among the rows it read: under the default options or `fast`, `balanced`
+and `accurate`, on a page shorter than half the index, those of its candidate
+pool, which holds the whole tie unless the tie is wider than the pool; under
+`autotune`, `adaptive:<min>:<max>` or `rerank = false`, and on a deeper page,
+those its walk stopped on. Write the `ORDER BY` when it matters which of them
+come back.
+
+In a default build those scores are the same bits on every read of the same
+row. In a build with the `gpu` feature they are while both reads pick the
+same scorer: rows rescored together are scored on the host, or on the device
+once their number times the dimension passes the device rerank threshold,
+except those of a search restricted to a set of ids (an indexed filter's, a
+graph pattern's), always scored on the host; a bounded read picks its scorer
+from its candidate pool, a read of the whole ranking from the whole index,
+and a device score can differ from a host score in its last bits. Hamming
+and Jaccard have no device scorer.
 
 An ordered scan ranks every admitted row for a scalar key, `ASC`, another
 vector or field, an arithmetic expression or a second key when the scan can
@@ -2039,6 +2169,14 @@ SELECT * FROM docs LIMIT 10
 SELECT * FROM docs LIMIT 10 OFFSET 20
 ```
 
+**Order without an `ORDER BY`.** A SELECT that ranks nothing and has no
+`ORDER BY` reads its rows by ascending `id`, whichever way the engine finds
+them (a full scan, an index, the payload mirror); the WASM executor reads
+them in its store's own order. That order never depends on `LIMIT` or
+`OFFSET`: over an unchanged collection, successive pages hold every row once.
+The same holds of the rows a `DISTINCT`, a `GROUP BY`, a JOIN or a compound
+makes of them.
+
 **Default LIMIT.** Unlike standard SQL, VelesQL applies `LIMIT 10` by default
 to every SELECT statement that has no explicit `LIMIT` clause — vector NEAR,
 sparse, scalar-filter, and hybrid forms alike. VelesQL is ANN-first: a SELECT
@@ -2049,17 +2187,60 @@ Exceptions (no implicit `LIMIT 10`):
 
 - `MATCH ... RETURN` graph queries return all matching rows, bounded by the
   cardinality guard-rail (`max_cardinality`, 100 000 rows by default): a walk
-  that would hold more rows is refused with `VELES-027`, never cut short. A
+  that would hold more rows is refused with `VELES-027`, never cut short, as
+  is one that would hand back more than the result ceiling below. A
   `LIMIT` stops the walk early only when nothing reorders the rows: an
   `ORDER BY` reorders them, and so does a `vector NEAR` in the `WHERE` (or
   REST `/match`'s query vector), which ranks every matched node by its own
   vector. Under either, every row is ranked before the `LIMIT` applies;
-- compound queries (`UNION` / `INTERSECT` / `EXCEPT`) evaluate their operands
-  up to the same 100 000-row ceiling; only an explicit outer `LIMIT` caps the
-  merged result.
+- compound queries (`UNION` / `INTERSECT` / `EXCEPT`) return every combined
+  row. An operand without a `LIMIT` reads up to 100 000 rows; on a `Database`
+  a combined result above the result ceiling below is refused.
 
 Always specify `LIMIT` explicitly — both to bound vector search and for
 exhaustive retrieval beyond the default 10 rows.
+
+**Result ceilings.** No engine cuts a result to a ceiling without a word:
+a request above one is refused.
+
+- An engine without a `Database` — a collection opened on its own, the
+  WASM executor — refuses a `LIMIT` above `MAX_SELECT_LIMIT` (100,000) at
+  validation, with `V024`. On a `Database` the result ceiling below, at
+  most 10,000, is checked first, so a statement's `LIMIT` too large is
+  `VELES-027` there however large it is. Every engine refuses with `V024`
+  a page that holds its leading rows — a `NEAR`, `SPARSE_NEAR`,
+  `NEAR_FUSED`, `similarity()`, text or graph `MATCH` in its WHERE, a
+  fusion, an `ORDER BY` on anything but `id` alone, `DISTINCT`, a window
+  function, an aggregation, a JOIN — whose `OFFSET` plus `LIMIT` (the
+  default `LIMIT 10` when none is written) reads past row 100,000: no
+  engine holds deeper. A scan without an `ORDER BY`, or by `id`, comes back
+  in full however deep its `OFFSET`. A compound operand written without a
+  `LIMIT` runs with every row of its page down to row 100,000 when it
+  holds its leading rows, else 100,000 rows.
+- A `Database` hands back at most `search.max_results` rows per request
+  (1,000 by default, at most 10,000; see
+  [Configuration](guides/CONFIGURATION.md)), through `VelesQL` and through
+  the collections it serves alike. A `LIMIT` above it, or the `k` / `top_k`
+  of a search, is refused with `VELES-027` (a guard-rail error that names
+  the ceiling and how to raise it), even when fewer rows match. A statement
+  without a `LIMIT` that would hand back more rows — a `MATCH ... RETURN`,
+  a compound, a SELECT whose default `LIMIT 10` is above a smaller ceiling
+  — is refused too. The ceiling counts the rows returned, after `ORDER BY`,
+  `OFFSET` and `LIMIT` — the groups of a `GROUP BY`, one row for a scalar
+  aggregate; a deployment that reads deeper pages raises it. The
+  `batch_size` of a scroll page above it is refused too.
+- The ceiling bounds reads only — SELECT, a compound, MATCH, `SELECT
+  EDGES`. A write (INSERT, UPSERT, UPDATE, DELETE) or a statement that hands
+  back no read rows (SHOW, DESCRIBE, EXPLAIN and EXPLAIN ANALYZE, DDL, TRAIN,
+  FLUSH) is never
+  measured against it, before or after it runs. Nor is what a statement
+  reads on the way: a scalar subquery, a compound operand, a JOIN stage.
+  EXPLAIN is still validated, so it plans a `LIMIT` the ceiling would refuse
+  and refuses one no engine can run: with the default ceiling, `LIMIT 5000`
+  is `VELES-027` when it runs and a plan under EXPLAIN; `LIMIT 200000` is
+  `VELES-027` when it runs and `V024` under EXPLAIN.
+- A collection opened without a `Database` (`Collection::open`,
+  `VectorCollection::create`) has no `search.max_results` ceiling.
 
 ---
 
@@ -2209,7 +2390,7 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
 | `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every engine (#2274) |
 | `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422`. An integer of 0 or more: any other value is refused (`V022`) |
-| `rerank` | boolean | `true`/`false` | Forces two-stage reranking on or off (on: retrieves 4x candidates, re-ranks with exact distance); unset, the engine decides. A value that is not a boolean is refused (`V022`), and so is either value beside a search that runs `perfect` — `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode — whose exhaustive scan scores every vector exactly and leaves a rerank nothing to change. Beside `mode = 'perfect', ef_search = 64` the search walks the graph at ef 64, and its `rerank` runs |
+| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for four times the larger of `OFFSET + LIMIT` and 100 rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). On an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A value that is not a boolean is refused (`V022`), and so is either value beside a search that runs `perfect` — `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode — whose exhaustive scan scores every stored vector exactly and leaves a rerank nothing to change. Beside `mode = 'perfect', ef_search = 64` the search walks the graph at ef 64, and its `rerank` runs |
 | `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget, of a SQL `GROUP BY` and of a vector `GROUP BY` alike. Lowers the default of a SQL `GROUP BY` (10,000); a value above 1,000,000 is **clamped down** to that server ceiling — it cannot raise it; a value below 1, or one that is not an integer, is refused (`V022`). See [GROUP BY](#group-by-clause-v20). |
 
 An option does what it says or the statement is refused: `WITH` accepts
@@ -2374,8 +2555,11 @@ WASM):
   last operand apply to the combined rows. A compound has no implicit
   `LIMIT 10` (see the defaults table): without a `LIMIT`, every combined row
   up to the 100 000-row ceiling. An operand other than the last keeps its own
-  clauses, and without a `LIMIT` it is not capped. A written `LIMIT` above the
-  ceiling is held to it.
+  clauses; without a `LIMIT` it returns 100 000 rows, or, when it holds its
+  leading rows (ranked, reordered, reshaped), every row of its page down to
+  row 100 000, the `LIMIT` validation checks it with. A `LIMIT` above
+  100 000 is refused (`V024`), and on a `Database` a combined result, or its
+  `LIMIT`, above `search.max_results` is (`VELES-027`).
 - **Columns.** Positional, named by the first operand: a later operand's
   column `i` comes back under the first operand's column `i`, so
   `SELECT year FROM a UNION ALL SELECT age FROM b` returns `b`'s ages under
@@ -4052,7 +4236,7 @@ SELECT id AS `select` FROM docs
 
 | Feature | Default | Notes |
 |---------|---------|-------|
-| LIMIT | 10 (every SELECT form) | Exceptions: `MATCH ... RETURN` and compound queries (UNION/INTERSECT/EXCEPT) have no implicit `LIMIT 10` (bounded by the 100 000-row server ceiling). Always specify LIMIT for exhaustive retrieval |
+| LIMIT | 10 (every SELECT form) | Exceptions: `MATCH ... RETURN` and compound queries (UNION/INTERSECT/EXCEPT) have no implicit `LIMIT 10`; on a `Database`, one that would return more than `search.max_results` rows (1,000 by default) is refused with `VELES-027`. Always specify LIMIT for exhaustive retrieval |
 | OFFSET | 0 | |
 | ORDER BY direction | ASC | Explicit DESC recommended for similarity |
 | metric (CREATE) | cosine | |

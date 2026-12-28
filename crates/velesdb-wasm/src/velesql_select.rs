@@ -500,11 +500,11 @@ pub(crate) fn page_search_rows(
 /// (`SelectStatement::window_groups`).
 fn apply_limit_offset<T>(stmt: &SelectStatement, rows: Vec<T>) -> Vec<T> {
     let offset = usize::try_from(stmt.offset.unwrap_or(0)).unwrap_or(usize::MAX);
-    // A LIMIT past the ceiling is capped to it, as core caps it.
+    // No LIMIT above `MAX_SELECT_LIMIT` reaches here: validation refuses it
+    // (`V024`).
     let limit = stmt
         .limit
-        .unwrap_or(velesdb_core::velesql::DEFAULT_SELECT_LIMIT)
-        .min(velesdb_core::velesql::MAX_SELECT_LIMIT);
+        .unwrap_or(velesdb_core::velesql::DEFAULT_SELECT_LIMIT);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     rows.into_iter().skip(offset).take(limit).collect()
 }

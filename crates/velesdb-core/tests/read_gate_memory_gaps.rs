@@ -18,13 +18,17 @@
 //!   payload. A scope the leaf cannot express silently degrades to
 //!   "match all" instead of refusing (`VELES-009`), so the caller that
 //!   AND-composes it runs unscoped.
+//!
+//! And what every sized memory read owes the gate: it is asked first, before
+//! the result ceiling and the dimension, and once.
 
 #![cfg(feature = "persistence")]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tempfile::TempDir;
-use velesdb_core::agent::{EpisodicMemory, SemanticMemory};
+use velesdb_core::agent::{AgentMemory, AgentMemoryError, EpisodicMemory, SemanticMemory};
 use velesdb_core::velesql::Parser;
 use velesdb_core::{
     AccessDecision, AccessScope, Database, DatabaseObserver, Error, QueryAccessContext,
@@ -131,6 +135,119 @@ fn raw_gate_refuses_a_scope_it_cannot_express() {
                 "a scope the leaf cannot express was lowered to a match-all \
                  tautology instead of being refused"
             );
+        }
+    }
+}
+
+/// Observer that counts the reads it is asked about and answers each alike.
+struct Counting {
+    deny: bool,
+    asked: AtomicUsize,
+}
+
+impl DatabaseObserver for Counting {
+    fn on_query_request(&self, ctx: &QueryAccessContext) -> velesdb_core::Result<AccessDecision> {
+        let _ = ctx;
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Ok(if self.deny {
+            AccessDecision::Deny(Error::AccessDenied("no memory read".to_string()))
+        } else {
+            AccessDecision::Allow
+        })
+    }
+}
+
+/// A memory whose reads `observer` decides, and that observer.
+fn counted_memory(dir: &TempDir, deny: bool) -> (AgentMemory, Arc<Counting>) {
+    let observer = Arc::new(Counting {
+        deny,
+        asked: AtomicUsize::new(0),
+    });
+    let db = Database::open_with_observer(dir.path(), Arc::clone(&observer) as Arc<_>)
+        .expect("test: open db");
+    let memory = AgentMemory::new(Arc::new(db)).expect("test: memory");
+    observer.asked.store(0, Ordering::Relaxed);
+    (memory, observer)
+}
+
+/// Every memory read that takes the number of rows the caller wants, run for
+/// `k` rows nearest `query`: its name and its outcome.
+fn sized_reads(
+    memory: &AgentMemory,
+    observer: &Counting,
+    query: &[f32],
+    k: usize,
+) -> Vec<(&'static str, Result<(), AgentMemoryError>, usize)> {
+    let (sem, epi, pro) = (memory.semantic(), memory.episodic(), memory.procedural());
+    let none = serde_json::Map::new();
+    let mut some = serde_json::Map::new();
+    some.insert("content".into(), serde_json::json!("x"));
+    let run = |name, read: &dyn Fn() -> Result<(), AgentMemoryError>| {
+        let before = observer.asked.load(Ordering::Relaxed);
+        let outcome = read();
+        let asked = observer.asked.load(Ordering::Relaxed) - before;
+        (name, outcome, asked)
+    };
+    vec![
+        run("semantic.query", &|| sem.query(query, k).map(drop)),
+        run("semantic.query_filtered", &|| {
+            sem.query_filtered(query, k, &none, 0).map(drop)
+        }),
+        run("semantic.query_excluding", &|| {
+            sem.query_excluding(query, k, &some).map(drop)
+        }),
+        run("semantic.query_excluding nothing", &|| {
+            sem.query_excluding(query, k, &none).map(drop)
+        }),
+        run("episodic.recall_similar", &|| {
+            epi.recall_similar(query, k).map(drop)
+        }),
+        run("episodic.recent", &|| epi.recent(k, None).map(drop)),
+        run("episodic.older_than", &|| {
+            epi.older_than(i64::MAX, k).map(drop)
+        }),
+        run("procedural.recall", &|| pro.recall(query, k, 0.0).map(drop)),
+    ]
+}
+
+/// GIVEN a database whose observer denies every read
+/// WHEN a memory read is also malformed: more rows than `search.max_results`,
+/// or a query vector of another dimension
+/// THEN it fails with the denial. The permission is asked first, so a caller
+/// who may not read learns nothing of the database's configuration.
+#[test]
+fn a_denied_memory_read_is_a_denial_whatever_it_asks_for() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let (memory, observer) = counted_memory(&dir, true);
+    let dimension = memory.semantic().dimension();
+    let above = velesdb_core::VelesConfig::default().search.max_results + 1;
+    for (query, k) in [(vec![1.0; dimension], above), (vec![1.0; dimension + 1], 3)] {
+        for (name, outcome, asked) in sized_reads(&memory, &observer, &query, k) {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(AgentMemoryError::DatabaseError(Error::AccessDenied(_)))
+                ),
+                "{name}, k = {k}: {outcome:?}"
+            );
+            assert_eq!(asked, 1, "{name}, k = {k}");
+        }
+    }
+}
+
+/// GIVEN an observer that allows every read
+/// WHEN a memory read runs
+/// THEN the observer is asked about it once, not once per helper it runs
+/// through: an audit trail holds one line per read.
+#[test]
+fn a_memory_read_asks_the_gate_once() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let (memory, observer) = counted_memory(&dir, false);
+    let query = vec![1.0; memory.semantic().dimension()];
+    for k in [0, 3] {
+        for (name, outcome, asked) in sized_reads(&memory, &observer, &query, k) {
+            assert!(outcome.is_ok(), "{name}, k = {k}: {outcome:?}");
+            assert_eq!(asked, 1, "{name}, k = {k}");
         }
     }
 }

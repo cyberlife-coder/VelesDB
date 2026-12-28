@@ -31,6 +31,7 @@ fn query_result(rows: usize) -> crate::repl::QueryResult {
             .collect(),
         duration_ms: 0.0,
         kind: crate::repl::QueryKind::Select,
+        default_limit: None,
     }
 }
 

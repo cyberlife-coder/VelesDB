@@ -14,6 +14,7 @@
 pub mod admin;
 pub mod collections;
 mod content_type;
+mod error_hint;
 pub mod graph;
 pub mod health;
 pub mod helpers;

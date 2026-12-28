@@ -1,6 +1,6 @@
 //! Batch operations for HnswIndex.
 
-use super::HnswIndex;
+use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::native::PARALLEL_BATCH_MIN;
 use crate::index::hnsw::native_inner::{NativeHnswInner, Placed};
 use crate::index::hnsw::params::SearchQuality;
@@ -18,6 +18,17 @@ pub(crate) struct UnlessIndexed {
     pub(crate) refused: Vec<u64>,
     /// Why the graph refused the batch.
     pub(crate) error: Option<crate::error::Error>,
+}
+
+/// The plan of a batch whose candidates are rescored from an oversampled
+/// pool: the page, the pool, the walk's `ef`, and the device
+/// [`HnswIndex::row_scores`] gave the search.
+#[derive(Clone, Copy)]
+struct RescoredBatch {
+    k: usize,
+    pool: usize,
+    ef_search: usize,
+    device: bool,
 }
 
 impl HnswIndex {
@@ -177,10 +188,10 @@ impl HnswIndex {
     /// between the lookups.
     fn slots_holding(&self, pairs: &[(u64, Vec<f32>)]) -> Vec<bool> {
         let inner = self.inner.read();
-        // The graph keeps a Cosine vector normalized (its distance engine is
-        // built pre-normalized), so a stored vector is compared in that form,
-        // as crash recovery's stale-vector pass compares it.
-        let normalize = self.metric == crate::DistanceMetric::Cosine;
+        // A stored vector is compared in the form the graph keeps it
+        // ([`Self::stores_unit_norm`]), as crash recovery's stale-vector pass
+        // compares it.
+        let normalize = self.stores_unit_norm();
         let same_vector: Vec<Option<usize>> = inner.with_contiguous_vectors(|arena| {
             pairs
                 .iter()
@@ -266,11 +277,11 @@ impl HnswIndex {
 
     /// Performs batch search for multiple queries in parallel.
     ///
-    /// `Perfect`, `Adaptive`, `AutoTune`, and an index of at most 100 vectors whose graph holds at
-    /// least one slot and whose exact-distance features are on, run [`Self::search_with_quality`]
-    /// per query. Otherwise, when the quality calls for two-stage reranking and the index's
-    /// exact-distance features are on, the method runs HNSW search for all queries (rayon), then
-    /// reranks each query's candidates on GPU or SIMD; failing that, it runs HNSW-only search.
+    /// Each query returns what [`Self::search_with_quality`] returns for it,
+    /// scored by the same scorer. While the index is large enough for an
+    /// oversampled candidate pool, the walks of all queries run first
+    /// (rayon), then each query's candidates are rescored on GPU or SIMD;
+    /// otherwise every query runs as a single search.
     ///
     /// # Arguments
     ///
@@ -300,45 +311,34 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<Vec<ScoredResult>>> {
         self.validate_batch_dimensions(queries)?;
 
-        // Perfect, Adaptive, AutoTune, or very small collections: delegate to
-        // search_with_quality per-query to match single-query behavior.
-        // - Perfect: brute force (the exact top-k) unless exact-distance
-        //   features are off
-        // - Adaptive: uses spread-based two-phase escalation (not batch-compatible)
-        // - AutoTune: computes auto-ef range per dataset/dim/k (issue #699 follow-up)
-        // - Small (<=100): uses brute-force for fully-connected graph safety
-        //
-        // Without AutoTune in this list, batch + AutoTune would fall through to the
-        // standard ef_search_for_scale HNSW path below — same fixed quality for every
-        // query — which silently disables the adaptive ef-range mechanism that the
-        // single-query path applies via try_search_special_quality.
-        if matches!(
-            quality,
-            SearchQuality::Perfect | SearchQuality::Adaptive { .. } | SearchQuality::AutoTune
-        ) || (self.len() <= 100 && self.enable_vector_storage && self.graph_vector_count() > 0)
-        {
-            return pools::map(queries, |query| self.search_with_quality(query, k, quality))
-                .into_iter()
-                .collect();
-        }
-
-        // Aligned with single-query path (search.rs:339): use ef_search_for_scale
-        // so batch and single-query produce the same ef value for the same quality
-        // profile when dataset_size > 10K. Without this, batch queries on large
-        // datasets would silently use a lower ef than equivalent single queries,
-        // breaking the implicit contract that single and batch with the same
-        // quality return the same results. See issue #694.
+        // Aligned with single-query path: use ef_search_for_scale so batch and
+        // single-query produce the same ef value for the same quality profile
+        // when dataset_size > 10K. See issue #694.
         let ef_search = quality.ef_search_for_scale(k, self.len());
-
-        // Two-stage GPU/SIMD reranking for Balanced/Accurate/Custom qualities.
-        if let Some(rerank_k) = self.should_two_stage_rerank(quality, k, ef_search) {
-            return Ok(self.search_batch_with_rerank(queries, k, rerank_k, ef_search));
+        let scorer = self.row_scores(NativeSearch::Automatic, quality, k);
+        match (scorer, self.oversampled_pool(quality, k, ef_search)) {
+            // The walks of every query, then their candidates rescored on
+            // the device `row_scores` gave the search, or SIMD.
+            (IndexRowScores::Rerank { device }, Some(pool)) => {
+                let plan = RescoredBatch {
+                    k,
+                    pool,
+                    ef_search,
+                    device,
+                };
+                Ok(self.search_batch_with_rerank(queries, plan))
+            }
+            // Past oversampling, and under Adaptive or AutoTune, whose walk
+            // is per query: each query's rows rescored as a single search's.
+            (IndexRowScores::Rerank { device }, None) => Ok(pools::map(queries, |query| {
+                self.search_rescored(query, k, k, quality, device)
+            })),
+            // The exhaustive scan (Perfect, a small index) or the graph's
+            // own score (exact distances off): the single-query search.
+            _ => pools::map(queries, |query| self.search_with_quality(query, k, quality))
+                .into_iter()
+                .collect(),
         }
-
-        // Fast path: HNSW-only search for each query (rayon parallel)
-        Ok(pools::map(queries, |query| {
-            self.search_hnsw_only(query, k, ef_search)
-        }))
     }
 
     /// Validates that all query vectors have the correct dimension.
@@ -356,23 +356,27 @@ impl HnswIndex {
 
     /// Batch search with two-stage reranking for all queries.
     ///
-    /// Phase 1: HNSW search with oversampled `rerank_k` candidates (rayon).
-    /// Phase 2: Rerank each query's candidates via GPU or SIMD.
+    /// Phase 1: HNSW search with oversampled `plan.pool` candidates (rayon).
+    /// Phase 2: Rescore each query's candidates on `plan.device` or SIMD.
     fn search_batch_with_rerank(
         &self,
         queries: &[&[f32]],
-        k: usize,
-        rerank_k: usize,
-        ef_search: usize,
+        plan: RescoredBatch,
     ) -> Vec<Vec<ScoredResult>> {
+        let RescoredBatch {
+            k,
+            pool,
+            ef_search,
+            device,
+        } = plan;
         let all_candidates: Vec<Vec<ScoredResult>> = pools::map(queries, |query| {
-            self.search_hnsw_only_needing(query, rerank_k, k, ef_search)
+            self.search_hnsw_only_needing(query, pool, k, ef_search)
         });
 
         // Rerank in parallel, collecting per-query latencies for aggregated EMA update.
         let timed_results: Vec<(Vec<ScoredResult>, u64)> =
             pools::map_enumerated(queries, |i, query| {
-                self.rerank_sort_and_truncate_timed(query, &all_candidates[i], k)
+                self.rerank_sort_and_truncate_timed(query, &all_candidates[i], k, device)
             });
 
         let total_us: u64 = timed_results.iter().map(|(_, e)| e).sum();
@@ -468,7 +472,13 @@ impl HnswIndex {
         if !self.enable_vector_storage {
             return Vec::new();
         }
+        self.scan_stored_rows(query, k)
+    }
 
+    /// The `k` best rows of every vector the graph stores, each scored on
+    /// it, whatever the exact-distance features: the scan behind
+    /// [`Self::brute_force_search_rayon`] and `Perfect`.
+    pub(super) fn scan_stored_rows(&self, query: &[f32], k: usize) -> Vec<ScoredResult> {
         let (flat, dimension, slot_ids) = {
             let inner = self.inner.read();
             inner.with_contiguous_vectors(|vectors| {

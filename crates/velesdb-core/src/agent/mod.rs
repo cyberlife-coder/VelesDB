@@ -47,6 +47,7 @@ mod procedural_memory_tests;
 pub mod reinforcement;
 #[cfg(test)]
 mod reinforcement_tests;
+mod result_ceiling;
 mod semantic_memory;
 #[cfg(test)]
 mod semantic_memory_tests;

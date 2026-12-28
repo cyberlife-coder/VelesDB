@@ -125,7 +125,9 @@ impl Collection {
     /// Yield batches of points from the collection.
     ///
     /// Args:
-    ///     batch_size: Points per batch (default 100).
+    ///     batch_size: Points per batch, at most the database's
+    ///         `search.max_results`. Omitted: 100, or `search.max_results`
+    ///         when that is lower (core's `SearchConfig::scroll_batch_size`).
     ///     filter: Optional payload filter dict.
     ///     as_dataframe: If True, yield DataFrames instead of list\[dict\].
     ///     backend: "pandas" or "polars" (default "pandas").
@@ -134,20 +136,18 @@ impl Collection {
     ///     Iterator of batches (list\[dict\] or DataFrame).
     ///
     /// Raises:
-    ///     ValueError: If batch_size is 0.
+    ///     ValueError: From the first batch, if batch_size is 0.
     ///     ImportError: If as_dataframe=True and backend is not installed.
-    #[pyo3(signature = (*, batch_size=100, filter=None, as_dataframe=false, backend="pandas"))]
+    #[pyo3(signature = (*, batch_size=None, filter=None, as_dataframe=false, backend="pandas"))]
     fn scroll(
         &self,
         py: Python<'_>,
-        batch_size: usize,
+        batch_size: Option<usize>,
         filter: Option<Py<PyAny>>,
         as_dataframe: bool,
         backend: &str,
     ) -> PyResult<ScrollIterator> {
-        if batch_size == 0 {
-            return Err(PyValueError::new_err("batch_size must be greater than 0"));
-        }
+        let batch_size = self.db.config().search.scroll_batch_size(batch_size);
 
         if as_dataframe {
             validate_backend_installed(py, backend)?;
@@ -177,17 +177,15 @@ impl Collection {
     /// Unlike the [`scroll`](Self::scroll) generator this is a stateless
     /// one-shot for callers that persist the cursor themselves (e.g.
     /// ``velesdb_common.scroll``), avoiding an O(n) re-scan per page.
-    #[pyo3(signature = (cursor=None, batch_size=100, filter=None))]
+    #[pyo3(signature = (cursor=None, batch_size=None, filter=None))]
     fn scroll_batch(
         &self,
         py: Python<'_>,
         cursor: Option<u64>,
-        batch_size: usize,
+        batch_size: Option<usize>,
         filter: Option<Py<PyAny>>,
     ) -> PyResult<(Vec<Py<PyAny>>, Option<u64>)> {
-        if batch_size == 0 {
-            return Err(PyValueError::new_err("batch_size must be greater than 0"));
-        }
+        let batch_size = self.db.config().search.scroll_batch_size(batch_size);
 
         let parsed_filter = parse_optional_filter(py, filter)?;
         let inner = self.inner.clone();

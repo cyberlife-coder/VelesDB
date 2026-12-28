@@ -280,7 +280,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     use crate::scored_result::ScoredResult;
 
     let k = 10;
-    let pending = PendingSnapshot::for_test((0..100).collect());
+    let pending = PendingSnapshot::new((0..100).collect());
     let calls = std::cell::Cell::new(0_usize);
     let search = |n: usize| -> crate::error::Result<Vec<ScoredResult>> {
         calls.set(calls.get() + 1);
@@ -293,7 +293,7 @@ fn crowding_pending_ids_take_logarithmically_many_refetches() {
     let results =
         Collection::index_results_past_pending(&pending, k, first, search).expect("test: refetch");
 
-    let unmasked = results.iter().filter(|r| r.id >= 100).count();
+    let unmasked = results.rows.iter().filter(|r| r.id >= 100).count();
     assert!(unmasked >= k, "{unmasked} results past the pending ids");
     assert!(
         calls.get() - 1 <= 4,
@@ -331,4 +331,81 @@ fn a_batch_search_takes_no_collection_lock_on_a_rayon_worker() {
         0,
         "a guard outlived its search"
     );
+}
+
+/// A row scored from storage — one not indexed yet, one the exact fallback
+/// meets — carries bit for bit the score the index's search gives the row:
+/// storage holds the vector as written, the index holds its stored form.
+#[test]
+fn a_row_scored_from_storage_carries_the_score_the_index_gives_it() {
+    let bits = |rows: &[crate::scored_result::ScoredResult]| -> Vec<(u64, u32)> {
+        rows.iter()
+            .map(|row| (row.id, row.score.to_bits()))
+            .collect()
+    };
+    for metric in [
+        DistanceMetric::Cosine,
+        DistanceMetric::Euclidean,
+        DistanceMetric::DotProduct,
+        DistanceMetric::Hamming,
+        DistanceMetric::Jaccard,
+    ] {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let coll = Collection::create(dir.path().join("c"), DIM, metric).expect("test: create");
+        coll.upsert_bulk(&linked_points()).expect("test: linked");
+        let query = query();
+        let indexed = coll
+            .storage
+            .index
+            .search_with_quality(&query, 300, crate::SearchQuality::Balanced)
+            .expect("test: search");
+        assert!(indexed.len() >= 250, "{metric:?}: {} rows", indexed.len());
+        let ids: Vec<u64> = indexed.iter().map(|row| row.id).collect();
+        let from_storage = coll.score_current(&query, &ids);
+        assert_eq!(bits(&from_storage), bits(&indexed), "{metric:?}");
+    }
+}
+
+/// `rerank = false` asks the index for the graph's scores. A row the graph
+/// does not hold yet has none: it carries the score of its stored vector.
+#[test]
+fn an_unindexed_row_carries_its_stored_score_under_rerank_false() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let coll = Collection::create(dir.path().join("c"), DIM, DistanceMetric::Cosine)
+        .expect("test: create");
+    coll.upsert_bulk(&linked_points()).expect("test: linked");
+    let deferred = DeferredIndexerConfig {
+        enabled: true,
+        merge_threshold: 100_000,
+        ..DeferredIndexerConfig::default()
+    };
+    coll.apply_advanced_config(None, Some(Some(deferred)), None)
+        .expect("test: install the deferred indexer");
+    coll.upsert_bulk(&pending_points()).expect("test: deferred");
+
+    let opts = crate::collection::search::query::QuerySearchOptions {
+        force_rerank: Some(false),
+        ..Default::default()
+    };
+    let query = query();
+    let rows = coll
+        .search_with_opts(&query, K, &opts)
+        .expect("test: search");
+    assert_eq!(rows.len(), K);
+    for row in rows {
+        assert!(
+            row.point.id >= BATCH,
+            "premise: the pending rows are nearest"
+        );
+        let stored = coll
+            .storage
+            .index
+            .score_as_stored(&query, &row.point.vector);
+        assert_eq!(
+            row.score.to_bits(),
+            stored.to_bits(),
+            "row {}",
+            row.point.id
+        );
+    }
 }

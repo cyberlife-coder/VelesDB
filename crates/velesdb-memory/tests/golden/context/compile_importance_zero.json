@@ -25,8 +25,8 @@
       "content_hash": 1337758366350361003,
       "fragment_id": 1337758366350361003,
       "memory_id": 1337758366350361003,
-      "reason": "prose kept subject to budget — pulled from memory 1337758366350361003 (vector 1.00, graph 0.00)",
-      "relevance": 1.0,
+      "reason": "prose kept subject to budget — pulled from memory 1337758366350361003 (vector 0.75, graph 0.00)",
+      "relevance": 0.75,
       "risk": "low",
       "rule_id": "preserve.default"
     },

@@ -27,10 +27,6 @@ use crate::error::Result;
 use crate::velesql::text_match::TextRanking;
 use crate::velesql::{OrderByExpr, SelectOrderBy, SelectStatement};
 
-pub(super) fn filtered_search_depth(limit: usize, over_fetch: usize) -> usize {
-    limit.saturating_mul(over_fetch).min(MAX_LIMIT)
-}
-
 /// The native threshold cascade grows the same candidate window for row
 /// and score-only reads. Its caller decides whether the ranked boundary
 /// already proves that no further candidate can pass.
@@ -59,8 +55,7 @@ pub(super) enum FetchWindow {
     /// cut: they are the window's.
     Bounded(usize),
     /// The ordered scan reads every admitted row and keeps the window.
-    /// A default PQ NEAR contributes its native primary scores.
-    OrderedScan { pq_scores: bool },
+    OrderedScan,
     /// The fetch reads up to [`MAX_LIMIT`] rows, and the window is selected
     /// from those.
     Exhaustive,
@@ -116,7 +111,7 @@ impl WindowScoreSource {
         if let Some((_, config)) = &extracted.fused_search {
             return Self::fused(&config.near_fused_strategy());
         }
-        // The exact scan scores by its first similarity leaf even under NOT/OR.
+        // The exact scan scores by its NEAR, or its first similarity leaf.
         if extracted.similarity_scan {
             return Self::Metric;
         }
@@ -223,7 +218,7 @@ impl FetchRanking<'_> {
         if matching {
             FetchWindow::Bounded(fetch_limit)
         } else if self.scannable() {
-            FetchWindow::OrderedScan { pq_scores: false }
+            FetchWindow::OrderedScan
         } else {
             FetchWindow::Exhaustive
         }
@@ -258,10 +253,8 @@ impl Collection {
         if self.native_prefix_orders_page(order_by, extracted, search_opts, fetch_limit) {
             return FetchWindow::Bounded(fetch_limit);
         }
-        if let Some(pq_scores) =
-            self.ordered_native_scores(stmt, extracted, search_opts, fetch_limit)
-        {
-            return FetchWindow::OrderedScan { pq_scores };
+        if self.ordered_native_scores(stmt, extracted, search_opts, fetch_limit) {
+            return FetchWindow::OrderedScan;
         }
         if matches!(window, FetchWindow::Bounded(_)) {
             search_opts.vector_score_source = super::super::vector::VectorScoreSource::Original;
@@ -269,24 +262,26 @@ impl Collection {
         window
     }
 
-    /// A search over rounded index scores or PQ codes cannot cut an order
-    /// on original stored vectors. A threshold alone owns its original score;
-    /// under a NEAR the candidates keep the native primary score as well.
+    /// A search over rounded index scores cannot cut an order on original
+    /// stored vectors. A threshold alone owns its original score; under a
+    /// NEAR the candidates keep the native primary score as well. A
+    /// product-quantized collection is no exception: its rows carry the
+    /// scores of their full-precision vectors, which the scan computes.
     fn ordered_native_scores(
         &self,
         stmt: &SelectStatement,
         extracted: &mut ExtractedComponents,
         search_opts: &QuerySearchOptions,
         limit: usize,
-    ) -> Option<bool> {
+    ) -> bool {
         // Required anchors choose between original-vector and bitmap scores
         // only after MATCH. The scan resolves them once with its WHERE cache.
         if Self::anchored_near(extracted) {
             if !self.anchored_scores_can_differ() {
-                return None;
+                return false;
             }
             extracted.ordered_index_scores = Some(super::options::OrderedIndexScores::Anchors);
-            return Some(false);
+            return true;
         }
         self.ordered_search_scores(stmt, extracted, search_opts, limit)
     }
@@ -297,28 +292,21 @@ impl Collection {
         extracted: &mut ExtractedComponents,
         search_opts: &QuerySearchOptions,
         limit: usize,
-    ) -> Option<bool> {
-        let (rounded, pq) = self.distinct_index_scores(search_opts)?;
-        let path = self.near_score_path(stmt, extracted, limit);
-        if path == NearPath::Rows {
-            return None;
+    ) -> bool {
+        if !self.distinct_index_scores(search_opts)
+            || self.near_score_path(stmt, extracted, limit) == NearPath::Rows
+        {
+            return false;
         }
-        let pq = pq && path != NearPath::Bitmap;
-        if !rounded && !pq {
-            return None;
-        }
-        if extracted.vector_search.is_none() {
-            return Some(false);
-        }
-        if rounded {
+        if extracted.vector_search.is_some() {
             extracted.ordered_index_scores = Some(super::options::OrderedIndexScores::Index(
                 self.near_index_scores(extracted, search_opts),
             ));
         }
-        Some(pq)
+        true
     }
 
-    fn anchored_near(extracted: &ExtractedComponents) -> bool {
+    pub(super) fn anchored_near(extracted: &ExtractedComponents) -> bool {
         extracted.vector_search.is_some()
             && extracted.similarity_conditions.is_empty()
             && !extracted.graph_match_predicates.is_empty()
@@ -337,25 +325,21 @@ impl Collection {
         rounded
     }
 
-    fn distinct_index_scores(&self, opts: &QuerySearchOptions) -> Option<(bool, bool)> {
-        let config = self.storage.config.read();
+    fn distinct_index_scores(&self, opts: &QuerySearchOptions) -> bool {
         // The cosine arena can be normalized on insert. Graph traversal
         // round-trips Jaccard through 1 - similarity and the inverse.
         let rounded = matches!(
-            config.metric,
+            self.storage.config.read().metric,
             crate::DistanceMetric::Cosine | crate::DistanceMetric::Jaccard
         );
-        let can_use_pq = config.pq_search_oversampling() != 0 && !opts.has_quality_overrides();
-        drop(config);
         #[cfg(feature = "gpu")]
         let rounded = rounded
             || self
                 .planned_index_read(opts)
                 .device_scoring_eligible(&self.storage.index);
-        let pq = can_use_pq
-            && !self.storage.pq_cache.read().is_empty()
-            && self.storage.pq_quantizer.read().is_some();
-        (rounded || pq).then_some((rounded, pq))
+        #[cfg(not(feature = "gpu"))]
+        let _ = opts;
+        rounded
     }
 
     /// The score the search a NEAR runs on gives each row: the one read
@@ -373,6 +357,17 @@ impl Collection {
         {
             return self.filtered_row_scores(bitmap, opts);
         }
+        self.native_row_scores(opts)
+    }
+
+    /// The score a `NEAR` row carries under `opts` on a search that reads
+    /// every row it admits: the one decision every strategy arm of a
+    /// filtered `NEAR` takes its scores from (the graph's under
+    /// `rerank = false`, else the stored vector's).
+    pub(crate) fn native_row_scores(
+        &self,
+        opts: &QuerySearchOptions,
+    ) -> crate::index::hnsw::index::IndexRowScores {
         self.planned_index_read(opts)
             .row_scores(&self.storage.index, false)
     }
@@ -387,12 +382,13 @@ impl Collection {
         if !extracted.similarity_conditions.is_empty() {
             return NearPath::Search;
         }
+        // Its rows are judged by the whole WHERE (`graph_judge.rs`).
+        if !extracted.graph_match_predicates.is_empty() {
+            return NearPath::Search;
+        }
         let Some(cond) = extracted.filter_condition.as_ref() else {
             return NearPath::Search;
         };
-        if !extracted.graph_match_predicates.is_empty() && Self::condition_contains_or(cond) {
-            return NearPath::Search;
-        }
         let Some(metadata) = Self::extract_metadata_filter(cond) else {
             return NearPath::Search;
         };

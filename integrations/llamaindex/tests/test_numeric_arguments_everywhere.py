@@ -14,6 +14,7 @@ import pytest
 from llama_index.core import VectorStoreIndex
 from llama_index.core.embeddings import MockEmbedding
 from llama_index.core.schema import TextNode
+from velesdb_test_support import assert_the_engine_decides
 
 NOT_AN_INTEGER = [True, 2.0, "2"]
 NOT_A_COUNT = [0, -1]
@@ -116,10 +117,12 @@ def test_a_memory_count_is_a_count(memories, name, call, value):
 
 @pytest.mark.parametrize("name, call", COUNT_CALLS)
 def test_a_memory_count_is_not_capped_at_the_search_limit(memories, name, call):
-    """Review r4 L2: a count took ``validate_k``'s 10 000 search cap; the
-    engine reads it as a ``usize`` and answers up to what it holds."""
-    assert len(call(memories, 20_000)) >= 1
-    assert len(call(memories, 2**64 - 1)) >= 1
+    """Review r4 L2: a count took ``validate_k``'s 10 000 search cap. The
+    engine reads it as a ``usize`` and has the last word: it answers up to
+    what it holds, or refuses with its own error a count above the
+    database's ``search.max_results`` (velesdb after 8.2.0)."""
+    assert_the_engine_decides(lambda: call(memories, 20_000))
+    assert_the_engine_decides(lambda: call(memories, 2**64 - 1))
     with pytest.raises(ValueError, match=f"{name} must be at most 18446744073709551615"):
         call(memories, 2**64)
 

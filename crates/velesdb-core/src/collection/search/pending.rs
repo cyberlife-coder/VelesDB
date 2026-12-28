@@ -31,12 +31,19 @@
 //!   on the merged list. Merged unrestricted and cut to `k`, unindexed points
 //!   outside the restriction could take every place and leave the
 //!   post-filter nothing.
+//! - **An unindexed point never stands for an indexed one the walk did not
+//!   reach** ([`Merged::counts`]). The merge scores every unindexed point, near
+//!   or far, where the index gives its nearest: past the last row it gave, an
+//!   indexed row nobody has seen may come first.
 //!
 //! Scoring reads storage in chunks of [`SCORE_CHUNK`] ids, taking and
 //! releasing the `vector_storage` read guard per chunk, so a writer waits at
 //! most one chunk's scan rather than the whole one.
 
+use std::sync::Arc;
+
 use roaring::RoaringBitmap;
+use rustc_hash::FxHashSet;
 
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
@@ -116,20 +123,94 @@ impl<'a> PendingRestriction<'a> {
 
 /// The unindexed ids — the async builder's and the deferred indexer's, each
 /// once, sorted — read before an index search.
-pub(crate) struct PendingSnapshot(Vec<u64>);
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSnapshot(Arc<[u64]>);
 
 impl PendingSnapshot {
-    /// A snapshot naming `ids` (sorted, each once), for a test.
-    #[cfg(test)]
-    pub(crate) fn for_test(mut ids: Vec<u64>) -> Self {
+    /// A snapshot naming `ids`, in any order.
+    pub(crate) fn new(mut ids: Vec<u64>) -> Self {
         ids.sort_unstable();
         ids.dedup();
-        Self(ids)
+        Self(ids.into())
     }
 
     /// Whether `id` is unindexed.
     pub(super) fn holds(&self, id: u64) -> bool {
         self.0.binary_search(&id).is_ok()
+    }
+}
+
+/// What the index answered to one ask: its rows, and how many were asked for.
+pub(crate) struct IndexAnswer {
+    pub(crate) rows: Vec<ScoredResult>,
+    pub(crate) asked: usize,
+}
+
+/// The rows of an index search and the unindexed points, best first, and which
+/// of them a read may count toward its page.
+#[derive(Debug)]
+pub(crate) struct Merged {
+    pub(crate) rows: Vec<ScoredResult>,
+    counting: Counting,
+}
+
+/// Which rows of a [`Merged`] answer no unseen indexed row can precede, as far
+/// as the walk can tell.
+#[derive(Debug)]
+enum Counting {
+    /// Every row: nothing was unindexed, or the index gave all it can.
+    Every,
+    /// The rows that rank no later than this score, the last the index gave:
+    /// it gave as many as asked, and the ones it did not give rank after.
+    UpTo(f32),
+    /// The rows of the index alone: it gave fewer than asked and holds
+    /// others, so its walk was cut short and says nothing of where the others
+    /// rank.
+    Indexed(PendingSnapshot),
+}
+
+impl Merged {
+    /// The rows of an index that had nothing to merge.
+    pub(crate) const fn indexed(rows: Vec<ScoredResult>) -> Self {
+        Self {
+            rows,
+            counting: Counting::Every,
+        }
+    }
+
+    /// Whether a read may count `row` toward its page.
+    pub(super) fn counts(&self, row: &ScoredResult, higher_is_better: bool) -> bool {
+        match &self.counting {
+            Counting::Every => true,
+            Counting::UpTo(last) => {
+                crate::distance::rank_scores(row.score, *last, higher_is_better).is_le()
+            }
+            Counting::Indexed(pending) => !pending.holds(row.id),
+        }
+    }
+}
+
+impl Counting {
+    /// What `answer` lets a read count, given what was `pending` before it.
+    /// `gave_all` says whether the index holds no row besides those of the
+    /// answer and the unindexed ones; only a short answer asks it.
+    fn of(
+        answer: &IndexAnswer,
+        pending: &PendingSnapshot,
+        metric: DistanceMetric,
+        gave_all: impl FnOnce() -> bool,
+    ) -> Self {
+        let better = metric.higher_is_better();
+        let last = answer
+            .rows
+            .iter()
+            .map(|row| row.score)
+            .max_by(|a, b| crate::distance::rank_scores(*a, *b, better));
+        match last {
+            Some(last) if answer.rows.len() >= answer.asked => Self::UpTo(last),
+            _ if gave_all() => Self::Every,
+            _ => Self::Indexed(pending.clone()),
+        }
     }
 }
 
@@ -147,9 +228,7 @@ impl Collection {
         if let Some(deferred) = self.streaming.deferred_indexer.load().as_ref() {
             ids.extend(deferred.ids());
         }
-        ids.sort_unstable();
-        ids.dedup();
-        PendingSnapshot(ids)
+        PendingSnapshot::new(ids)
     }
 
     /// Runs `index_search` (given how many results to return) between a
@@ -167,14 +246,14 @@ impl Collection {
         metric: DistanceMetric,
         restriction: PendingRestriction<'_>,
         index_search: impl Fn(usize) -> Result<Vec<ScoredResult>>,
-    ) -> Result<Vec<ScoredResult>> {
+    ) -> Result<Merged> {
         let pending = self.snapshot_pending();
         let first = index_search(k)?;
-        let results = Self::index_results_past_pending(&pending, k, first, index_search)?;
-        Ok(self.merge_pending(results, &pending, query, k, metric, restriction))
+        let answer = Self::index_results_past_pending(&pending, k, first, index_search)?;
+        Ok(self.merge_pending(answer, &pending, query, k, metric, restriction))
     }
 
-    /// `results`, an index search for `k`, or — while the unindexed ids among
+    /// `rows`, an index search for `k`, or — while the unindexed ids among
     /// them leave fewer than `k` others — `index_search` run again for more.
     /// The merge drops the index's result for an unindexed id, so without the
     /// refetch an id the index still holds, overwritten since, would take the
@@ -199,61 +278,69 @@ impl Collection {
     pub(crate) fn index_results_past_pending(
         pending: &PendingSnapshot,
         k: usize,
-        mut results: Vec<ScoredResult>,
+        mut rows: Vec<ScoredResult>,
         index_search: impl Fn(usize) -> Result<Vec<ScoredResult>>,
-    ) -> Result<Vec<ScoredResult>> {
+    ) -> Result<IndexAnswer> {
         let cap = k.saturating_add(pending.0.len());
-        let mut fetched = k;
+        let mut asked = k;
         loop {
-            let masked = results.iter().filter(|r| pending.holds(r.id)).count();
-            // Fewer than asked for: the index has no more to give.
-            if masked == 0 || results.len() < fetched || results.len() - masked >= k {
-                return Ok(results);
+            let masked = rows.iter().filter(|r| pending.holds(r.id)).count();
+            // Fewer than asked for: asking for more finds no more.
+            if masked == 0 || rows.len() < asked || rows.len() - masked >= k {
+                return Ok(IndexAnswer { rows, asked });
             }
-            let wanted = fetched
+            let wanted = asked
                 .saturating_mul(2)
                 .max(k.saturating_add(masked))
                 .min(cap);
-            if wanted <= fetched {
-                return Ok(results);
+            if wanted <= asked {
+                return Ok(IndexAnswer { rows, asked });
             }
-            fetched = wanted;
-            results = index_search(fetched)?;
+            asked = wanted;
+            rows = index_search(asked)?;
         }
     }
 
-    /// Merges `results` with the unindexed points `pending` names that
+    /// Merges `answer` with the unindexed points `pending` names that
     /// `restriction` admits, each scored on its current vector, after
     /// dropping the index's result for every unindexed id; keeps the
     /// search's `k` (all of them for a post-filtered search), best first.
     pub(crate) fn merge_pending(
         &self,
-        mut results: Vec<ScoredResult>,
+        answer: IndexAnswer,
         pending: &PendingSnapshot,
         query: &[f32],
         k: usize,
         metric: DistanceMetric,
         restriction: PendingRestriction<'_>,
-    ) -> Vec<ScoredResult> {
-        let ids = &pending.0;
-        if ids.is_empty() {
-            return results;
+    ) -> Merged {
+        if pending.0.is_empty() {
+            return Merged::indexed(answer.rows);
         }
+        let counting = Counting::of(&answer, pending, metric, || {
+            let given: FxHashSet<u64> = answer.rows.iter().map(|row| row.id).collect();
+            let index = &self.storage.index;
+            index.maps_only(|id| given.contains(&id) || pending.holds(id))
+        });
         let keep = restriction.keep(k);
-        results.retain(|result| !pending.holds(result.id));
-        let admitted: Vec<u64> = ids
+        let mut rows = answer.rows;
+        rows.retain(|row| !pending.holds(row.id));
+        let admitted: Vec<u64> = pending
+            .0
             .iter()
             .copied()
             .filter(|&id| restriction.admits(id))
             .collect();
-        results.extend(self.score_current(query, &admitted));
-        metric.top_k_scored_results(&mut results, keep);
-        results
+        rows.extend(self.score_current(query, &admitted));
+        metric.top_k_scored_results(&mut rows, keep);
+        Merged { rows, counting }
     }
 
-    /// Scores each id on the vector storage holds for it now, with the
-    /// index's distance and clamp ([`crate::index::hnsw::HnswIndex::score`]);
-    /// an id storage no longer holds is skipped.
+    /// Scores each id on the vector storage holds for it now, in the form
+    /// the index stores it
+    /// ([`crate::index::hnsw::HnswIndex::score_as_stored`]): the score the
+    /// index's search gives the row once it is indexed. An id storage no
+    /// longer holds is skipped.
     pub(super) fn score_current(&self, query: &[f32], ids: &[u64]) -> Vec<ScoredResult> {
         let index = &self.storage.index;
         let mut scored = Vec::with_capacity(ids.len());
@@ -265,7 +352,7 @@ impl Collection {
                 };
                 if let Ok(vector) = vector.as_slice() {
                     if vector.len() == query.len() {
-                        scored.push(ScoredResult::new(id, index.score(query, vector)));
+                        scored.push(ScoredResult::new(id, index.score_as_stored(query, vector)));
                     }
                 }
             }
@@ -425,3 +512,7 @@ impl KeptIds {
 #[cfg(test)]
 #[path = "pending_merge_hooks.rs"]
 pub(crate) mod merge_hooks;
+
+#[cfg(test)]
+#[path = "pending_counting_tests.rs"]
+mod counting_tests;

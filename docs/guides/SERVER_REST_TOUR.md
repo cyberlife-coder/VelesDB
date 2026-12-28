@@ -317,7 +317,7 @@ curl -X POST http://localhost:8080/v1/collections/demo/search \
 ```
 
 ```json
-{"error":"[VELES-009] Configuration error: Sparse index 'bm42' not found Hint: if you get empty results, retry without strict filters/thresholds, then tighten progressively.","code":"VELES-009"}
+{"error":"[VELES-009] Configuration error: Sparse index 'bm42' not found","code":"VELES-009"}
 ```
 
 ### Hybrid, batch, multi-query fusion

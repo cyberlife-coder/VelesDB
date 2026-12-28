@@ -68,6 +68,10 @@ pub struct QueryResult {
     pub duration_ms: f64,
     /// What kind of statement produced this result.
     pub kind: QueryKind,
+    /// The `LIMIT` the session added to a read written without one (the
+    /// session `max_results`, at most the database's `search.max_results`),
+    /// announced with the result.
+    pub default_limit: Option<u64>,
 }
 
 #[derive(Completer, Helper, Highlighter, Hinter, Validator)]
@@ -319,6 +323,13 @@ fn run_query(state: &mut ReplState, line: &str, config: &ReplConfig) {
             // A global `--output` on the command line wins over `.format`.
             let fmt = crate::output::effective_format(fmt);
             print_result(&result, &fmt);
+            if let Some(limit) = result.default_limit {
+                println!(
+                    "{}",
+                    format!("LIMIT {limit} added: the session max_results (\\set max_results)")
+                        .yellow()
+                );
+            }
             if config.timing {
                 println!(
                     "\n{} rows ({:.2}ms)\n",

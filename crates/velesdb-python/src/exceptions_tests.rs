@@ -399,6 +399,12 @@ fn every_variant_with_class(py: Python<'_>) -> Vec<(CoreError, Bound<'_, PyType>
         (CoreError::Config("x".into()), value.clone()),
         (CoreError::Query("x".into()), value.clone()),
         (
+            CoreError::InvalidQuery(velesdb_core::velesql::ValidationError::multiple_similarity(
+                "x",
+            )),
+            value.clone(),
+        ),
+        (
             CoreError::Io(std::io::Error::other("disk error")),
             veles.clone(),
         ),

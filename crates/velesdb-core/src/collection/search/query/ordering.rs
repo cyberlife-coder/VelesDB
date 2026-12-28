@@ -196,13 +196,13 @@ impl Collection {
             .iter()
             .map(|r| {
                 if field == crate::velesql::PRIMARY_VECTOR_FIELD {
-                    return Ok(metric.checked_calculate(&r.point.vector, order_vec));
+                    return Ok(metric.checked_score_as_stored(order_vec, &r.point.vector));
                 }
                 let Some(payload) = &r.point.payload else {
                     return Ok(None);
                 };
                 let vector = crate::velesql::payload_vector(payload, field)?;
-                Ok(vector.and_then(|v| metric.checked_calculate(&v, order_vec)))
+                Ok(vector.and_then(|v| metric.checked_score_as_stored(order_vec, &v)))
             })
             .collect()
     }

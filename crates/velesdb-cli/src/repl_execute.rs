@@ -43,46 +43,61 @@ pub fn execute_query(
 
     // Apply REPL session settings (the session's search quality, timeout_ms
     // and rerank into the AST WITH-options of the SELECTs that read them,
-    // max_results as a LIMIT cap). Inline overrides always win.
-    if let Some(session) = session {
-        apply_session_settings(&mut parsed, session);
-    }
+    // max_results as the default LIMIT of a read written without one). What
+    // the user wrote always wins.
+    let default_limit = session.and_then(|session| {
+        apply_session_settings(&mut parsed, session, db.config().search.max_results)
+    });
 
     // Aggregation (GROUP BY / COUNT / SUM / ...) routes through the dedicated
     // aggregate engine; the standard SELECT projection path returns empty rows
     // for aggregate columns, so without this the REPL would print raw rows.
-    if parsed.is_aggregation() {
-        return run_aggregation_query(db, &parsed, start);
-    }
-
-    run_row_query(db, &parsed, active_collection, start)
+    let result = if parsed.is_aggregation() {
+        run_aggregation_query(db, &parsed, start)
+    } else {
+        run_row_query(db, &parsed, active_collection, start)
+    };
+    result.map(|result| QueryResult {
+        default_limit,
+        ..result
+    })
 }
 
-/// Applies REPL session settings to a parsed query before execution.
+/// Applies REPL session settings to a parsed query before execution, and
+/// returns the `LIMIT` it added, if any, for the REPL to announce.
 ///
 /// Every SELECT of the statement — the statement itself and each operand of
 /// a `UNION` / `INTERSECT` / `EXCEPT` — is given the session's options it
-/// reads ([`inject_session_with_options`]), and `max_results` caps the
-/// `LIMIT` of the rows it returns: a compound's is the one after its last
-/// operand. The session adds nothing to a statement of another kind.
+/// reads ([`inject_session_with_options`]). A read written without a `LIMIT`
+/// gets the session `max_results`, at most `ceiling` (the database's
+/// `search.max_results`), as core's [`Query::default_read_limit`] gives it:
+/// never one that turns an accepted statement into a refusal, none for a
+/// scalar aggregate or a statement that reads no rows. A `LIMIT` the user
+/// wrote is never changed: one above the ceiling is the database's to
+/// refuse. An `EXPLAIN` describes the statement the session would run.
+///
+/// [`Query::default_read_limit`]: velesdb_core::velesql::Query::default_read_limit
 pub fn apply_session_settings(
     parsed: &mut velesdb_core::velesql::Query,
     session: &SessionSettings,
-) {
-    if !parsed.is_select_query() {
-        return;
+    ceiling: usize,
+) -> Option<u64> {
+    use velesdb_core::velesql::IntrospectionStatement;
+    if let Some(IntrospectionStatement::Explain(inner)) = parsed.introspection.as_mut() {
+        return apply_session_settings(inner, session, ceiling);
     }
-    let options = session_with_options(session);
-    let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
-    let mut selects: Vec<_> = std::iter::once(&mut parsed.select)
-        .chain(operands.map(|(_, select)| select))
-        .collect();
-    for select in &mut selects {
-        inject_session_with_options(select, &options);
+    if parsed.is_select_query() {
+        let options = session_with_options(session);
+        let operands = parsed.compound.iter_mut().flat_map(|c| &mut c.operations);
+        let selects = std::iter::once(&mut parsed.select).chain(operands.map(|(_, s)| s));
+        for select in selects {
+            inject_session_with_options(select, &options);
+        }
     }
-    if let Some(last) = selects.last_mut() {
-        cap_limit_to_max_results(last, session.max_results());
-    }
+    let wanted = u64::try_from(session.max_results().min(ceiling)).unwrap_or(u64::MAX);
+    let limit = parsed.default_read_limit(wanted)?;
+    parsed.set_read_limit(limit);
+    Some(limit)
 }
 
 /// One option a session adds to a statement's `WITH`: its key and value, and
@@ -189,16 +204,6 @@ fn inject_session_with_options(
     }
 }
 
-/// Caps the effective `LIMIT` at the session `max_results`: a missing `LIMIT`
-/// becomes `max_results`, and a larger explicit `LIMIT` is reduced to it.
-fn cap_limit_to_max_results(
-    select: &mut velesdb_core::velesql::SelectStatement,
-    max_results: usize,
-) {
-    let cap = max_results as u64;
-    select.limit = Some(select.limit.map_or(cap, |l| l.min(cap)));
-}
-
 /// Returns `true` when a SELECT or MATCH `WHERE` references a `$parameter`
 /// vector, which the REPL cannot supply (the user must use the REST API).
 fn has_param_vector(parsed: &velesdb_core::velesql::Query) -> bool {
@@ -252,6 +257,7 @@ fn run_row_query(
         rows,
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
         kind,
+        default_limit: None,
     })
 }
 
@@ -322,6 +328,7 @@ fn run_aggregation_query(
         rows: aggregate_value_to_rows(value),
         duration_ms: start.elapsed().as_secs_f64() * 1000.0,
         kind: QueryKind::Select,
+        default_limit: None,
     })
 }
 
@@ -390,3 +397,11 @@ pub(crate) fn contains_param_vector(condition: &velesdb_core::velesql::Condition
 #[cfg(test)]
 #[path = "repl_execute_tests.rs"]
 mod repl_execute_tests;
+
+#[cfg(test)]
+#[path = "repl_default_limit_tests.rs"]
+mod repl_default_limit_tests;
+
+#[cfg(test)]
+#[path = "repl_default_window_tests.rs"]
+mod repl_default_window_tests;

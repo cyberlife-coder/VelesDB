@@ -149,7 +149,7 @@ A keyword argument a method does not read is a `TypeError`, not a silent no-op: 
 - `client` - The `velesdb.Database` the store reads and writes (property), for what the store does not wrap: creating a graph collection, listing collections
 - `get_collection_info()` - Get collection metadata (name, dimension, point_count)
 - `is_empty()` - Check if collection is empty
-- `scroll(batch_size=100, filter=None)` - Iterate over all points in stable batches without a query vector
+- `scroll(cursor=None, batch_size=None, filter=None)` - Read all points in stable batches without a query vector; without a `batch_size`, a batch is 100 points, or the database's `search.max_results` when that is lower
 
 **One database directory, one process.** Within a process, every store, graph retriever and memory
 on the same `path` shares one database handle (`velesdb_common.database`):

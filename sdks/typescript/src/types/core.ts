@@ -107,8 +107,8 @@ export interface CollectionConfig {
   /**
    * PQ rescore oversampling factor (quantised storage modes only).
    *
-   * The search pipeline fetches `max(k * factor, k + 32)` candidates from
-   * HNSW and rescores them with full-precision ADC. Default is `4`.
+   * The search fetches `factor` times the larger of `k` and 100 candidates
+   * from HNSW and ranks them on their full-precision vectors. Default is `4`.
    * Setting `0` disables rescoring (fastest, lowest recall).
    */
   pqRescoreOversampling?: number;

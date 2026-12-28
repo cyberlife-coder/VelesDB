@@ -434,9 +434,10 @@ pub enum DataCommands {
         /// Collection name
         collection: String,
 
-        /// Batch size (number of points per page)
-        #[arg(short, long, default_value = "20")]
-        batch_size: usize,
+        /// Batch size (number of points per page). Omitted: 20, or the
+        /// database's `search.max_results` when that is lower.
+        #[arg(short, long)]
+        batch_size: Option<usize>,
 
         /// Starting cursor (point ID to resume after). Omit for first page.
         #[arg(long)]

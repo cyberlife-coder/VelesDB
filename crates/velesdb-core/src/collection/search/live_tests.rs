@@ -7,10 +7,10 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::{exact_scans, on_index_answered, Judged, Nearest, MAX_ASK};
+use super::{exact_scans, on_index_answered, Judged, Merged, Nearest, MAX_ASK};
 
 /// The ids `ids` as the bitmap a restricted read is restricted to.
-fn members(ids: &[u64]) -> roaring::RoaringBitmap {
+pub(super) fn members(ids: &[u64]) -> roaring::RoaringBitmap {
     ids.iter()
         .map(|&id| u32::try_from(id).expect("test: ids fit in u32"))
         .collect()
@@ -20,20 +20,21 @@ use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
 use crate::point::{Point, SearchResult};
+use crate::scored_result::ScoredResult;
 
 fn ids(results: &[SearchResult]) -> Vec<u64> {
     results.iter().map(|r| r.point.id).collect()
 }
 
-const QUERY: [f32; 2] = [1.0, 0.0];
+pub(super) const QUERY: [f32; 2] = [1.0, 0.0];
 
 /// The first live id: every id below it is expired.
-const LIVE: u64 = 10_000;
+pub(super) const LIVE: u64 = 10_000;
 
 /// `expired` rows nearest `QUERY` — ids `1..=expired` — then `live` rows
 /// farther away, ids from [`LIVE`], the nearer the lower; every row holds
 /// `"k": 1` and `"content": "apple"`.
-fn crowded(dir: &std::path::Path, expired: u64, live: u64) -> Collection {
+pub(super) fn crowded(dir: &std::path::Path, expired: u64, live: u64) -> Collection {
     let collection =
         Collection::create(dir.join("c"), 2, DistanceMetric::Cosine).expect("test: collection");
     let mut points: Vec<Point> = (1..=expired)
@@ -58,7 +59,7 @@ fn k_is_one() -> Filter {
 }
 
 /// The `k` nearest live ids.
-fn nearest_live(k: u64) -> Vec<u64> {
+pub(super) fn nearest_live(k: u64) -> Vec<u64> {
     (LIVE..LIVE + k).collect()
 }
 
@@ -220,8 +221,8 @@ fn an_answer_measures_how_many_candidates_the_read_needs() {
     let want = Nearest::judging(&QUERY, DistanceMetric::Cosine, 5, 40);
     let judged = |accepted: usize, seen: usize| Judged {
         accepted: std::iter::repeat_n((0_u64, 0.0_f32), accepted).collect(),
+        counted: accepted,
         seen,
-        live: seen,
         stored: seen,
     };
     assert_eq!(judged(1, 10).needed(&want), 10 + 4 * 10);
@@ -265,7 +266,6 @@ fn a_row_deleted_after_the_index_answered_takes_no_place() {
 /// short answer taken for every stored vector.
 #[test]
 fn a_short_answer_of_expired_rows_is_not_the_index_running_out() {
-    use crate::scored_result::ScoredResult;
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = crowded(dir.path(), EXPIRED, 100);
     let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 3);
@@ -273,7 +273,8 @@ fn a_short_answer_of_expired_rows_is_not_the_index_running_out() {
 
     let hits = collection
         .nearest_live_ids(&want, |_| {
-            Ok((1..=5).map(|id| ScoredResult::new(id, 1.0)).collect())
+            let expired = (1..=5).map(|id| ScoredResult::new(id, 1.0));
+            Ok(Merged::indexed(expired.collect()))
         })
         .expect("test: read");
 
@@ -313,16 +314,13 @@ fn read_answering(
     want: &Nearest<'_>,
     answer: &[u64],
 ) -> (Vec<u64>, u32, u32) {
-    use crate::scored_result::ScoredResult;
     let scans = exact_scans();
     let asks = std::cell::Cell::new(0_u32);
     let hits = collection
         .nearest_live_ids(want, |_| {
             asks.set(asks.get() + 1);
-            Ok(answer
-                .iter()
-                .map(|&id| ScoredResult::new(id, 0.5))
-                .collect())
+            let rows = answer.iter().map(|&id| ScoredResult::new(id, 0.5));
+            Ok(Merged::indexed(rows.collect()))
         })
         .expect("test: read");
     let hits = hits.into_iter().map(|r| r.id).collect();
@@ -364,10 +362,11 @@ fn a_restricted_answer_holding_every_member_settles_however_short() {
     assert_eq!(scans, 0, "the read scanned exactly");
 }
 
-/// A restricted read's short answer from a graph holding tombstones settles
-/// nothing while its set holds more stored vectors: the walk may have died
-/// among them. The read asks again and, past the bound — the set's members,
-/// not the collection's — scans exactly.
+/// A restricted read's short answer settles nothing while its set holds more
+/// stored vectors, on a graph holding tombstones or not: the walk may have
+/// died among them, or never come near the members. The read asks again and,
+/// past the bound — the set's members, not the collection's — scans exactly,
+/// the members alone.
 #[test]
 fn a_restricted_short_answer_past_tombstones_asks_again() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -408,6 +407,27 @@ fn a_restricted_short_answer_from_a_graph_without_tombstones_asks_again() {
         assert_eq!(hits, nearest_live(10), "{want:?}");
         assert!(asks > 1, "the read did not ask again: {want:?}");
         assert_eq!(scans, 1, "the read did not scan exactly: {want:?}");
+    }
+}
+
+/// The same whatever the graph holds and however short the answer: two
+/// members far from the query, or none at all, from a graph written once and
+/// from one full of tombstones. The scan reads the set's members alone.
+#[test]
+fn a_restricted_short_answer_asks_again_then_scans_its_members() {
+    let nearest_members: Vec<u64> = (LIVE + 20..LIVE + 50).collect();
+    let set = members(&nearest_members);
+    let want = Nearest::rows(&QUERY, DistanceMetric::Cosine, 10).within(&set);
+    let dirs = [(); 2].map(|()| tempfile::tempdir().expect("test: tempdir"));
+
+    for collection in [crowded(dirs[0].path(), 0, 100), overwritten(dirs[1].path())] {
+        for answer in [vec![LIVE + 45, LIVE + 46], Vec::new()] {
+            let (hits, asks, scans) = read_answering(&collection, &want, &answer);
+
+            assert_eq!(hits, nearest_members[..10], "answer {answer:?}");
+            assert_eq!(asks, 2, "the read did not ask up to its set's bound");
+            assert_eq!(scans, 1, "the read did not scan exactly");
+        }
     }
 }
 

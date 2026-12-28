@@ -96,12 +96,15 @@ Rules:
   retrieval is exhaustive within its anchor set (NEAR, metadata-only,
   sparse-only and `NOT similarity()` shapes; a NEAR fused with a text
   `MATCH` ranks both branches within the anchors its metadata conditions
-  match). Residual shapes (predicates under `OR`/`NOT`, `similarity()`
-  cascades, a text `MATCH` without a `NEAR`, hybrid dense+sparse fusion)
-  keep the windowed execution: a ranked fetch filters an
-  over-fetched window of `max(LIMIT, min(LIMIT × 10, 10 000))` candidates
+  match). A `NEAR` beside a predicate under `OR`/`NOT` judges each row it
+  finds by the whole WHERE and reads until the page is full or no row is
+  left. Residual shapes (`similarity()` cascades, a text `MATCH` without a
+  `NEAR`, hybrid dense+sparse fusion, a predicate under `OR`/`NOT` beside a
+  `NEAR` fused with a text `MATCH`) keep the windowed execution: a ranked fetch filters an
+  over-fetched window of ten times the larger of `OFFSET + LIMIT` and 100
+  candidates, at most 10 000 or `OFFSET + LIMIT` when that is more
   (rows ranked beyond it are not returned); unranked shapes scan up to
-  100 000 points in storage order.
+  100 000 points by ascending id.
 
 Success response shape:
 
@@ -256,7 +259,13 @@ binds to a value its position cannot take (`Error::QueryParameter`,
 VELES-038), answers `422` with `VELESQL_PARAMETER_ERROR` on every endpoint, in
 place of the endpoint's own code, and names the parameter in
 `details.parameter` (`{"parameter": "v"}`), so a client tells "supply the
-parameter" from "fix the statement" without reading the message. `WITH
+parameter" from "fix the statement" without reading the message. Likewise a
+statement the validator refuses (`Error::InvalidQuery`, any `V0XX`) answers
+`422` with `VELESQL_VALIDATION_ERROR` on every endpoint, the validator's
+remedy in `hint`. The `hint` is always present. It is filled for these two
+errors, a vector of the wrong dimension, a collection that is missing or not
+named, and a statement `/aggregate` does not run. It is empty for any other
+error, whose message is the whole answer. `WITH
 (timeout_ms = N)` can shorten the server's limit, never lengthen it, and `0`
 keeps it.
 

@@ -1136,15 +1136,19 @@ fn test_collection_aggregate_rejects_a_bad_mode() {
 /// 20 points with a `title` the BM25 branch reads, capped so that it refuses
 /// `perfect`: which quality the dense stream runs at becomes observable.
 fn setup_hybrid_collection() -> (TempDir, Collection) {
+    hybrid_collection(20)
+}
+
+fn hybrid_collection(rows: u16) -> (TempDir, Collection) {
     let dir = TempDir::new().unwrap();
     let col = Collection::create(dir.path().join("hybrid_opts"), 4, DistanceMetric::Cosine)
         .expect("create collection");
-    let points: Vec<Point> = (0u64..20)
+    let points: Vec<Point> = (0..rows)
         .map(|i| {
-            let fi = i as f32;
+            let share = f32::from(i) / f32::from(rows);
             Point {
-                id: i,
-                vector: vec![fi / 20.0, 1.0 - fi / 20.0, 0.5, 0.3],
+                id: u64::from(i),
+                vector: vec![share, 1.0 - share, 0.5, 0.3],
                 payload: Some(serde_json::json!({ "idx": i, "title": format!("alpha note {i}") })),
                 sparse_vectors: None,
             }
@@ -1196,12 +1200,14 @@ fn test_hybrid_near_and_text_match_run_the_dense_stream_at_the_with_quality() {
 /// configured quality would run in the dense stream, as on a NEAR alone.
 #[test]
 fn test_hybrid_near_and_text_match_read_the_rerank_option() {
-    use crate::index::hnsw::index::RERANK_PASSES;
-    let (_dir, col) = setup_hybrid_collection();
+    use crate::index::hnsw::index::take_rescorings;
+    // More rows than twice the pool a forced rerank reads: a pool of the whole
+    // index is scanned, and rescores nothing.
+    let (_dir, col) = hybrid_collection(6_000);
     let passes = |query: &str| {
-        RERANK_PASSES.with(|p| p.set(0));
+        take_rescorings();
         col.execute_query_str(query, &hybrid_params()).expect(query);
-        RERANK_PASSES.with(std::cell::Cell::get)
+        take_rescorings().len()
     };
     let alone = "SELECT * FROM docs WHERE vector NEAR $v LIMIT 5 WITH (rerank = false)";
     assert_eq!(passes(alone), 0, "CONTROL: {alone}");

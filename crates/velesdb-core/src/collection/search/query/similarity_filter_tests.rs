@@ -11,6 +11,7 @@ mod scan_score_semantics {
     use crate::collection::Collection;
     use crate::distance::DistanceMetric;
     use crate::filter::{Condition, Filter};
+    use crate::index::hnsw::index::IndexRowScores;
     use crate::point::Point;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -30,6 +31,17 @@ mod scan_score_semantics {
             Collection::create(PathBuf::from(dir.path()), 2, metric).expect("test: collection");
         col.upsert(points).expect("test: upsert");
         (dir, col)
+    }
+
+    /// The rows the exact scan of `condition` returns, ranked as a SELECT
+    /// ranks them.
+    fn exact_scan(
+        col: &Collection,
+        condition: &crate::velesql::Condition,
+    ) -> crate::error::Result<Vec<crate::point::SearchResult>> {
+        let params = std::collections::HashMap::new();
+        let ranking = Collection::scan_ranking(condition, &params)?;
+        col.execute_similarity_scan(condition, &params, &ranking, 10, None)
     }
 
     fn cat_filter() -> Filter {
@@ -52,7 +64,8 @@ mod scan_score_semantics {
             ],
         );
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1, 3], "ascending true distance 3 < 7 < 10");
@@ -78,7 +91,8 @@ mod scan_score_semantics {
             ],
         );
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1], "descending raw dot 5.0 > 2.0");
@@ -116,7 +130,8 @@ mod scan_score_semantics {
                 .expect("test: seed a stored NaN");
         }
 
-        let results = col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3);
+        let results =
+            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(
@@ -230,9 +245,7 @@ mod scan_score_semantics {
             Box::new(cat_is_a()),
         ));
 
-        let results = col
-            .execute_similarity_scan(&condition, &std::collections::HashMap::new(), 10, None)
-            .expect("test: NOT similarity scan");
+        let results = exact_scan(&col, &condition).expect("test: NOT similarity scan");
         let mut ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         ids.sort_unstable();
 
@@ -260,14 +273,7 @@ mod scan_score_semantics {
         );
 
         // sim(id 1) = 1.0 is excluded; sim(id 2) = cos 45 degrees is kept.
-        let results = col
-            .execute_similarity_scan(
-                &not_of(sim_gt(0.9)),
-                &std::collections::HashMap::new(),
-                10,
-                None,
-            )
-            .expect("test: NOT similarity scan");
+        let results = exact_scan(&col, &not_of(sim_gt(0.9))).expect("test: NOT similarity scan");
 
         assert_eq!(results.len(), 1, "{results:?}");
         assert_eq!(results[0].point.id, 2);
@@ -295,9 +301,7 @@ mod scan_score_semantics {
             Box::new(cat_is_a()),
         ));
 
-        let results = col
-            .execute_similarity_scan(&condition, &std::collections::HashMap::new(), 10, None)
-            .expect("test: NOT similarity scan");
+        let results = exact_scan(&col, &condition).expect("test: NOT similarity scan");
         let mut ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         ids.sort_unstable();
 
@@ -340,9 +344,7 @@ mod scan_score_semantics {
             Box::new(cat_is_a()),
         ));
 
-        let results = col
-            .execute_similarity_scan(&condition, &std::collections::HashMap::new(), 10, None)
-            .expect("test: NOT similarity scan");
+        let results = exact_scan(&col, &condition).expect("test: NOT similarity scan");
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
 
         // id 1: UNKNOWN AND true  = UNKNOWN -> NOT UNKNOWN = UNKNOWN -> excluded
@@ -377,9 +379,7 @@ mod scan_score_semantics {
             });
         let condition = crate::velesql::Condition::Not(Box::new(condition));
 
-        let results = col
-            .execute_similarity_scan(&condition, &std::collections::HashMap::new(), 10, None)
-            .expect("test: NOT similarity scan");
+        let results = exact_scan(&col, &condition).expect("test: NOT similarity scan");
 
         assert!(
             results.is_empty(),

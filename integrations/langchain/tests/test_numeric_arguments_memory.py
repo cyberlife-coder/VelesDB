@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 
 import pytest
-from velesdb_test_support import require_extra
+from velesdb_test_support import assert_the_engine_decides, require_extra
 
 require_extra("langchain", "dev")
 
@@ -116,12 +116,15 @@ def test_numbers_that_are_numbers_still_read(tmp_path):
 
 def test_a_memory_count_is_not_capped_at_the_search_limit(tmp_path):
     """Review r4 L2: ``k`` and ``window`` took ``validate_k``'s 10 000 cap,
-    a search limit the memories' engine calls do not have (a ``usize``)."""
+    a cap of the integration's own. The engine reads a ``usize`` and has the
+    last word: it answers, or refuses with its own error a count above the
+    database's ``search.max_results`` (velesdb after 8.2.0)."""
     path = str(tmp_path / "db")
     memory = _semantic(path)
+    procedural = _procedural(str(tmp_path / "other"))
 
-    assert [found["content"] for found in memory.query("alpha", k=20_000)] == ["alpha"]
-    assert len(_procedural(str(tmp_path / "other")).recall("alpha", top_k=2**64 - 1)) == 1
+    assert_the_engine_decides(lambda: memory.query("alpha", k=20_000))
+    assert_the_engine_decides(lambda: procedural.recall("alpha", top_k=2**64 - 1))
     chat = _chat(path, window=20_000)
     assert chat.window == 20_000
     with pytest.raises(ValueError, match=r"window must be at most 18446744073709551615"):

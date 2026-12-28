@@ -12,6 +12,7 @@ mod batch;
 mod batch_tests;
 #[cfg(test)]
 mod distance_semantics_tests;
+mod exact_set;
 #[cfg(test)]
 mod expiry_tests;
 #[cfg(test)]

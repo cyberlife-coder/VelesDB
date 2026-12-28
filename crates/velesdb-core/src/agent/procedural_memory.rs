@@ -433,7 +433,9 @@ impl ProceduralMemory {
     /// # Errors
     ///
     /// Returns an error when embedding dimension is invalid, collection access fails,
-    /// or vector search fails.
+    /// or vector search fails, and
+    /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when `k`
+    /// is above the `Database`'s `search.max_results`.
     pub fn recall(
         &self,
         query_embedding: &[f32],

@@ -23,12 +23,13 @@ use std::collections::{HashMap, HashSet};
 
 use super::graph_prefilter::OrderedAnchors;
 use super::options::{OrderedIndexScores, QueryFinalizationContext};
-use super::row_universe::{RowScope, RowUniverse};
-use super::similarity_scan::{RankingLeaf, RowScore, ScanCtx};
+use super::row_universe::RowUniverse;
+use super::similarity_scan::{ScanCtx, ScanRanking};
 use super::{ExtractedComponents, QuerySearchOptions};
 use crate::collection::expiry::now_unix_secs;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::velesql::{LetBinding, SelectOrderBy, SelectStatement};
 
@@ -87,19 +88,17 @@ struct ScanPlan {
     anchors: Option<OrderedAnchors>,
     ids: Vec<u64>,
     universe: RowUniverse,
-    leaf: Option<RankingLeaf>,
-    near: Option<Vec<f32>>,
+    ranking: ScanRanking,
 }
 
 /// Primary scores that use an index representation of the row, after WHERE
 /// has judged the original. Pending rows take their current stored vector.
 struct NativeScanScores<'a> {
-    anchors: Option<&'a OrderedAnchors>,
     query: &'a [f32],
     pending: super::super::pending::PendingSnapshot,
+    #[cfg(feature = "gpu")]
     metric: crate::DistanceMetric,
-    index: Option<crate::index::hnsw::index::IndexRowScores>,
-    pq: bool,
+    index: Option<IndexRowScores>,
     #[cfg(any(feature = "gpu", test))]
     emitted: Option<std::iter::Peekable<std::vec::IntoIter<crate::scored_result::ScoredResult>>>,
 }
@@ -119,31 +118,29 @@ impl NativeScanScores<'_> {
 }
 
 impl ScanPlan {
-    /// The score source of the search this scan stands in for. A large
-    /// anchor set is read on the index restricted to the anchors' bitmap,
-    /// as `opts` ask ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores)).
+    /// The score source of the search this scan stands in for, `None` when it
+    /// is the stored vectors as the scan reads them. A large anchor set is
+    /// read on the index, restricted to the anchors' bitmap or not, as `opts` ask
+    /// ([`IndexRead::row_scores`](super::super::index_read::IndexRead::row_scores));
+    /// a small one is scored row by row, by the graph when they ask for it.
     fn native_index(
         &self,
         collection: &Collection,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
-    ) -> Option<crate::index::hnsw::index::IndexRowScores> {
+    ) -> Option<IndexRowScores> {
         match extracted.ordered_index_scores {
-            Some(OrderedIndexScores::Anchors) => self.anchors.as_ref().map(|_| {
-                collection
-                    .planned_index_read(opts)
-                    .row_scores(&collection.storage.index, true)
-            }),
+            Some(OrderedIndexScores::Anchors) => {
+                let read = collection.planned_index_read(opts);
+                let index = &collection.storage.index;
+                match &self.anchors {
+                    Some(anchors) => Some(read.row_scores(index, anchors.restricted)),
+                    None => Some(read.scan_row_scores(index))
+                        .filter(|scores| *scores == IndexRowScores::Graph),
+                }
+            }
             Some(OrderedIndexScores::Index(source)) => Some(source),
             None => None,
-        }
-    }
-
-    fn score(&self) -> RowScore<'_> {
-        match (&self.near, &self.leaf) {
-            (Some(near), _) => RowScore::Near(near),
-            (None, Some(leaf)) => RowScore::Leaf(leaf),
-            (None, None) => RowScore::Unscored,
         }
     }
 }
@@ -160,7 +157,6 @@ impl Collection {
         &self,
         finalization: &QueryFinalizationContext<'_>,
         search_opts: &QuerySearchOptions,
-        pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         if finalization.extracted.requests_dense_search() {
             // The scan ranks every admitted row exactly, which meets any
@@ -169,7 +165,7 @@ impl Collection {
             self.index_read(search_opts)?;
         }
         let mut results = self
-            .ordered_scan_rows(finalization, search_opts, pq_scores)
+            .ordered_scan_rows(finalization, search_opts)
             .inspect_err(|e| self.runtime.guard_rails.circuit_breaker.record_error(e))?;
         self.finalize_query_results(&mut results, finalization)?;
         Ok(results)
@@ -181,7 +177,6 @@ impl Collection {
         &self,
         context: &QueryFinalizationContext<'_>,
         opts: &QuerySearchOptions,
-        pq_scores: bool,
     ) -> Result<Vec<SearchResult>> {
         let stmt = context.stmt;
         let offset = stmt
@@ -203,8 +198,7 @@ impl Collection {
             &mut graph_cache,
             window.leading,
         )?;
-        let mut native =
-            self.native_scan_scores(&plan, context.extracted, opts, pq_scores, window.leading);
+        let mut native = self.native_scan_scores(&plan, context.extracted, opts, window.leading);
         #[cfg(feature = "gpu")]
         if let Some(scores) = &mut native {
             self.load_ordered_graph_hits(scores, &plan, context, opts)?;
@@ -225,24 +219,30 @@ impl Collection {
         plan: &'q ScanPlan,
         extracted: &ExtractedComponents,
         opts: &QuerySearchOptions,
-        pq: bool,
         leading: usize,
     ) -> Option<NativeScanScores<'q>> {
         if leading == 0 || plan.ids.is_empty() {
             return None;
         }
         let index = plan.native_index(self, extracted, opts);
-        let query = plan.near.as_deref().filter(|_| pq || index.is_some())?;
+        let query = plan.ranking.near().filter(|_| index.is_some())?;
         Some(NativeScanScores {
-            anchors: plan.anchors.as_ref(),
             query,
             pending: self.snapshot_pending(),
+            #[cfg(feature = "gpu")]
             metric: self.storage.config.read().metric,
             index,
-            pq,
             #[cfg(any(feature = "gpu", test))]
             emitted: None,
         })
+    }
+
+    /// Whether a device walks the graph for the read this scan stands in for:
+    /// none does for a set of anchors scored row by row.
+    #[cfg(feature = "gpu")]
+    fn walks_on_device(&self, plan: &ScanPlan, context: &QueryFinalizationContext<'_>) -> bool {
+        let by_row = plan.anchors.is_none() && Self::anchored_near(context.extracted);
+        !by_row && self.storage.index.has_graph_score_device()
     }
 
     /// A compound order ranks one relation. Capture its native graph scores
@@ -255,9 +255,7 @@ impl Collection {
         context: &QueryFinalizationContext<'_>,
         opts: &QuerySearchOptions,
     ) -> Result<()> {
-        if scores.index == Some(crate::index::hnsw::index::IndexRowScores::Graph)
-            && self.storage.index.has_graph_score_device()
-        {
+        if scores.index == Some(IndexRowScores::Graph) && self.walks_on_device(plan, context) {
             let depth = self.vector_count().min(super::MAX_LIMIT);
             let hits = match &plan.anchors {
                 Some(anchors) => self.ordered_anchor_hits(
@@ -291,25 +289,16 @@ impl Collection {
                 .index
                 .score_admitted_rows(scoring.query, &mut candidates, source);
         }
-        if scoring.pq {
-            if let Some(rescored) = self.pq_scores(scoring.query, scoring.metric, &candidates) {
-                candidates = rescored;
-            }
-        }
         for (row, score) in rows.iter_mut().zip(candidates) {
-            if scoring
-                .anchors
-                .is_some_and(|anchors| !anchors.in_native_bitmap(row.point.id))
-            {
-                continue;
-            }
             #[cfg(any(feature = "gpu", test))]
             if let Some(emitted) = scoring.emitted_score(row.point.id) {
                 row.score = emitted;
                 continue;
             }
             row.score = if scoring.pending.holds(row.point.id) {
-                self.storage.index.score(scoring.query, &row.point.vector)
+                self.storage
+                    .index
+                    .score_as_stored(scoring.query, &row.point.vector)
             } else {
                 score.score
             };
@@ -317,9 +306,8 @@ impl Collection {
         super::super::tag_vector_component_scores(rows);
     }
 
-    /// The ids an ordered scan of `stmt` reads and how it scores them: a
-    /// `NEAR` reads only the rows storing a vector, the exact scan's shapes
-    /// score by their first leaf. Its candidates are those the WHERE's
+    /// The ids an ordered scan of `stmt` reads and how it scores them
+    /// ([`Self::scan_ranking`]). Its candidates are those the WHERE's
     /// AND-required graph predicates anchor, else those a secondary index
     /// holds for a WHERE made of metadata predicates only, else every row.
     fn ordered_scan_plan<const SIMILARITY_MAX: usize>(
@@ -330,26 +318,17 @@ impl Collection {
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
         limit: usize,
     ) -> Result<ScanPlan> {
-        let near = extracted
-            .vector_search
-            .clone()
-            .filter(|_| !extracted.similarity_scan);
-        let scope = if near.is_some() {
-            RowScope::Embedded
-        } else {
-            RowScope::All
-        };
-        let leaf = match stmt.where_clause.as_ref() {
-            Some(cond) => Self::ranking_leaf(cond, params)?,
-            None => None,
+        let ranking = match stmt.where_clause.as_ref() {
+            Some(cond) => Self::scan_ranking(cond, params)?,
+            None => ScanRanking::Unranked,
         };
         let candidates = self.ordered_scan_candidates(stmt, params, extracted, graph_cache)?;
-        let universe = scope.universe(self.row_universe());
+        let universe = ranking.scope().universe(self.row_universe());
         let ids =
             self.ordered_scan_ids::<SIMILARITY_MAX>(extracted, universe, candidates, limit)?;
         let anchors = match extracted.ordered_index_scores {
             Some(OrderedIndexScores::Anchors) => {
-                self.ordered_anchors(ids.len(), extracted.filter_condition.as_ref())
+                self.ordered_anchors(&ids, extracted.filter_condition.as_ref())
             }
             _ => None,
         };
@@ -357,8 +336,7 @@ impl Collection {
             anchors,
             ids,
             universe,
-            leaf,
-            near,
+            ranking,
         })
     }
 
@@ -479,7 +457,7 @@ impl Collection {
             universe: plan.universe,
             metric,
             now_secs,
-            score: plan.score(),
+            score: plan.ranking.score(&self.storage.index),
         };
         let mut rows = Vec::new();
         for &id in chunk {

@@ -143,7 +143,7 @@ impl Collection {
                 continue;
             };
             validate_dimension_match(dimension, node_vector.len())?;
-            let score = metric.calculate(&node_vector, ranked.query_vector);
+            let score = metric.score_as_stored(ranked.query_vector, &node_vector);
             if !crate::velesql::match_threshold_keeps(ranked.threshold, score, higher_is_better) {
                 continue;
             }

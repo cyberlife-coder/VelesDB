@@ -20,7 +20,11 @@ export interface ScrollRequest {
    * anything that is not a u64). Omit to start from the beginning.
    */
   cursor?: string | number;
-  /** Number of points per page (1-10000, default 100). */
+  /**
+   * Points per page: at least 1 and at most the server's
+   * `search.max_results` (core refuses a larger page). Omitted, the server
+   * pages 100 rows, or its ceiling when that is lower.
+   */
   batchSize?: number;
   /** Optional filter expression. Accepts typed `Filter` (recommended) or legacy raw JSON. */
   filter?: FilterInput;

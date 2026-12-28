@@ -25,7 +25,7 @@ pub struct SessionSettings {
     /// `WITH (rerank = ...)` to every vector search that names none; a
     /// session that set none leaves the choice to the engine.
     rerank: Option<bool>,
-    /// Maximum results per query.
+    /// The `LIMIT` of a read written without one.
     max_results: usize,
     /// Active collection (for \use command).
     active_collection: Option<String>,
@@ -106,6 +106,25 @@ impl SessionSettings {
         self.active_collection.as_deref()
     }
 
+    /// Refuses a `max_results` above `ceiling`, the database's
+    /// `search.max_results`: a session default LIMIT the database would
+    /// refuse is refused when it is set, not on every query after.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, naming `search.max_results`, when `value` is an integer
+    /// above `ceiling`; any other `value` is left to [`Self::set`].
+    pub fn admit_max_results(value: &str, ceiling: usize) -> Result<(), String> {
+        match value.parse::<usize>() {
+            Ok(max) if max > ceiling => Err(format!(
+                "max_results {max} is above search.max_results ({ceiling}), the most rows \
+                 this database returns per request: set at most {ceiling}, or raise \
+                 search.max_results in the configuration"
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Sets a session parameter.
     ///
     /// # Errors
@@ -150,11 +169,7 @@ impl SessionSettings {
     }
 
     fn set_max_results(&mut self, value: &str) -> Result<(), String> {
-        let max = parse_integer::<usize>(value)?;
-        if max == 0 || max > 10000 {
-            return Err("max_results must be between 1 and 10000".to_string());
-        }
-        self.max_results = max;
+        self.max_results = parse_max_results(value)?;
         Ok(())
     }
 
@@ -308,7 +323,8 @@ fn ef_search_help() -> String {
 
 /// Every setting. Each one is read: `mode`, `ef_search`, `timeout_ms` and
 /// `rerank` go into the `WITH` options of the statements that read them,
-/// `max_results` caps the `LIMIT`, `collection` is the one `\use` chose.
+/// `max_results` is the `LIMIT` of a read written without one, `collection`
+/// is the one `\use` chose.
 pub(crate) const SETTINGS: [Setting; 6] = [
     Setting {
         name: "mode",
@@ -348,7 +364,7 @@ pub(crate) const SETTINGS: [Setting; 6] = [
         set: Some(SessionSettings::set_max_results),
         reset: |s| s.max_results = DEFAULT_MAX_RESULTS,
         shown: |s, _| s.shown_max_results(),
-        help: Help::Says("Max results per query"),
+        help: Help::Says("Default LIMIT when none is set"),
     },
     Setting {
         name: "collection",
@@ -434,6 +450,19 @@ fn parse_bool(value: &str) -> Result<bool, String> {
             value
         )),
     }
+}
+
+/// A session `max_results`: a positive integer no larger than the bound any
+/// configuration accepts ([`SearchConfig::MAX_RESULTS_BOUND`]).
+///
+/// [`SearchConfig::MAX_RESULTS_BOUND`]: velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND
+fn parse_max_results(value: &str) -> Result<usize, String> {
+    let max = parse_integer::<usize>(value)?;
+    let bound = velesdb_core::config::SearchConfig::MAX_RESULTS_BOUND;
+    if max == 0 || max > bound {
+        return Err(format!("max_results must be between 1 and {bound}"));
+    }
+    Ok(max)
 }
 
 #[cfg(test)]

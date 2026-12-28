@@ -1,11 +1,11 @@
 //! Text and hybrid search methods for Collection.
 
-use super::pending::PendingRestriction;
 use super::resolve;
 use crate::collection::expiry::now_unix_secs;
 use crate::collection::search::query::row_universe::{RowScope, RowUniverse};
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::fusion::dense_sparse_candidate_k;
 use crate::point::SearchResult;
 use std::collections::HashSet;
 
@@ -24,19 +24,6 @@ fn resolve_rrf_params(vector_weight: Option<f32>, rrf_k: Option<u32>) -> Result<
     // u32→f32: RRF k is typically 1–1000, lossless below 2^24.
     let k = rrf_k.unwrap_or(60).max(1) as f32;
     Ok((w, 1.0 - w, k))
-}
-
-/// How many of each branch's best rows a weighted-RRF hybrid search fuses
-/// for `k` results: twice `k`. A filter does not deepen it — each branch
-/// admits only the rows the filter matches ([`HybridQuery::filter`]).
-pub(super) const fn rrf_depth(k: usize) -> usize {
-    k.saturating_mul(2)
-}
-
-/// How many of each branch's best anchors an anchored hybrid search fuses
-/// for `k` results: four times `k`, at least `k + 10`.
-pub(super) fn anchored_depth(k: usize) -> usize {
-    k.saturating_mul(4).max(k.saturating_add(10))
 }
 
 /// What a hybrid search fuses: a vector and a text query, each branch's
@@ -157,7 +144,8 @@ impl Collection {
     }
 
     /// The best `k` BM25 hits for `query` among the ids that are rows of
-    /// `universe`, best first: an indexed document of any other id never
+    /// `universe`, that `within` takes and, given a `filter`, whose payload
+    /// it matches, best first: an indexed document of any other id never
     /// takes a row's place among the `k` ([`super::ranked::Ranked`]). A vector collection
     /// may hold such documents — the payloads an earlier version let
     /// `upsert_metadata` store without a vector.
@@ -165,17 +153,6 @@ impl Collection {
     /// LOCK ORDER: the BM25 index's own locks, released; then
     /// vector_storage(2) before payload_storage(3), both read, per batch of
     /// the walk ([`Collection::ranked_rows`]).
-    pub(crate) fn bm25_rows(
-        &self,
-        query: &str,
-        k: usize,
-        universe: RowUniverse,
-    ) -> Vec<(u64, f32)> {
-        self.bm25_rows_where(query, k, universe, |_| true, None)
-    }
-
-    /// [`Self::bm25_rows`] over the rows `within` also takes and, given a
-    /// `filter`, whose payload it matches ([`Collection::ranked_rows`]).
     pub(crate) fn bm25_rows_where(
         &self,
         query: &str,
@@ -203,7 +180,9 @@ impl Collection {
     /// # Performance (v0.9+)
     ///
     /// - **Streaming RRF**: `BinaryHeap` maintains top-k during fusion (O(n log k) vs O(n log n))
-    /// - **Vector-first gating**: Text search limited to 2k candidates for efficiency
+    /// - **One candidate depth**: each branch fuses its best rows down to
+    ///   [`dense_sparse_candidate_k`], so every page of at most 100 rows is a
+    ///   window of one ranking
     /// - **`FxHashMap`**: Faster hashing for score aggregation
     ///
     /// # Errors
@@ -222,7 +201,7 @@ impl Collection {
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
-            depth: rrf_depth(k),
+            depth: dense_sparse_candidate_k(k),
             filter: None,
             anchors: None,
             opts: &opts,
@@ -245,9 +224,9 @@ impl Collection {
         vector_weight: Option<f32>,
         rrf_k: Option<u32>,
     ) -> Result<Vec<SearchResult>> {
-        let metric = self.query_vector_metric(query.vector)?;
+        self.query_vector_metric(query.vector)?;
         let (weight, text_weight, rrf_constant) = resolve_rrf_params(vector_weight, rrf_k)?;
-        let (vector_scored, text_scored) = self.hybrid_streams(query, metric)?;
+        let (vector_scored, text_scored) = self.hybrid_streams(query)?;
         let (fused_scores, component_map) = Self::compute_rrf_scores_with_components(
             &vector_scored,
             &text_scored,
@@ -287,18 +266,14 @@ impl Collection {
     /// ([`Self::search_near_within_anchors`], [`Self::search_with_filter_and_opts`])
     /// and the BM25 walk admitting by both ([`Self::bm25_rows_where`]) — so
     /// the filter and the anchors decide which rows are fused, not which of
-    /// the fused rows are kept. `metric` is the collection's, checked against
-    /// the vector ([`Self::query_vector_metric`]).
+    /// the fused rows are kept. The caller checked the vector against the
+    /// collection ([`Self::query_vector_metric`]).
     ///
     /// # Errors
     ///
     /// Returns an error if the vector search fails.
-    pub(super) fn hybrid_streams(
-        &self,
-        query: &HybridQuery<'_>,
-        metric: crate::DistanceMetric,
-    ) -> Result<HybridStreams> {
-        let vector_scored = self.hybrid_vector_branch(query, metric)?;
+    pub(super) fn hybrid_streams(&self, query: &HybridQuery<'_>) -> Result<HybridStreams> {
+        let vector_scored = self.hybrid_vector_branch(query)?;
         let text_scored = self.bm25_rows_where(
             query.text,
             query.depth,
@@ -314,7 +289,6 @@ impl Collection {
     fn hybrid_vector_branch(
         &self,
         query: &HybridQuery<'_>,
-        metric: crate::DistanceMetric,
     ) -> Result<Vec<crate::scored_result::ScoredResult>> {
         let results = match (query.anchors, query.filter) {
             (Some(anchors), filter) => self.search_near_within_anchors(
@@ -333,18 +307,7 @@ impl Collection {
             // no place.
             (None, None) => {
                 let read = self.index_read(query.opts)?;
-                self.nearest_live(
-                    &super::live::Nearest::rows(query.vector, metric, query.depth),
-                    |asked| {
-                        self.search_merging_pending(
-                            query.vector,
-                            asked,
-                            metric,
-                            PendingRestriction::NONE,
-                            |n| read.nearest(&self.storage.index, query.vector, n, None),
-                        )
-                    },
-                )?
+                self.nearest_by_read(query.vector, query.depth, read)?
             }
         };
         Ok(results
@@ -462,7 +425,7 @@ impl Collection {
         let query = HybridQuery {
             vector: vector_query,
             text: text_query,
-            depth: rrf_depth(k),
+            depth: dense_sparse_candidate_k(k),
             filter: Some(filter),
             anchors: None,
             opts: &opts,

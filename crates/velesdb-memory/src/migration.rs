@@ -24,19 +24,16 @@
 //!
 //! * a `VelesQL` scan with no vector predicate, walked by `LIMIT`/`OFFSET`
 //!   ([`crate::migration::enumerate_collection`]) — complete and
-//!   deterministic, but quadratic, and BOUNDED: the pipeline clamps
-//!   `limit + offset` to 100_000 and goes silently empty past that mark;
+//!   deterministic, but quadratic: each page reads every row before it;
 //! * the collection's own `scroll_batch`
 //!   ([`crate::migration::enumerate_by_cursor`]) — a cursor keyed on the point
-//!   id, exclusive and ascending, which bypasses the query pipeline and so
-//!   carries neither the clamp nor the re-sort.
+//!   id, exclusive and ascending, which bypasses the query pipeline and reads
+//!   each fact once.
 //!
-//! The first was written first because `WHERE id > n` did not work then —
-//! filters read the payload and the id is not in it. Since 8.0.0 `id` is the
-//! point id in every `VelesQL` clause, so a cursor could be expressed in
-//! `VelesQL`, but it would still run through the query pipeline and its clamp:
-//! the language's limit was never the architecture's, which is the error this
-//! module records rather than repeats.
+//! The walk pages `ORDER BY id`, which streams its rows and comes back in full
+//! at any depth. In 8.2.0 the pipeline cut `limit + offset` to 100 000 rows
+//! instead, and a page past that mark came back empty as if the store ended
+//! there. The rebuild pages by the cursor, which never had such a bound.
 //!
 //! That either *parses* is not the proof. Both are measured by running them
 //! against a seeded store and comparing what comes back, field by field, and
