@@ -437,7 +437,7 @@ fn test_hnsw_params_alpha_backward_compat_missing_field() {
 
 #[test]
 fn test_validate_accepts_valid_alpha() {
-    // The default and any alpha in the valid VAMANA range (>= 1.0) must pass
+    // The default and any alpha in range (>= 1.0) must pass
     // unchanged — validate() is a no-op on well-formed configs.
     for alpha in [1.0_f32, 1.2, 2.0, 10.0] {
         let params = HnswParams::auto(768).with_alpha(alpha);
@@ -450,7 +450,7 @@ fn test_validate_accepts_valid_alpha() {
 
 #[test]
 fn test_validate_rejects_alpha_below_one() {
-    // alpha < 1.0 under-diversifies the graph and silently degrades recall.
+    // Below 1.0 a node would drop links nothing stands for.
     for alpha in [0.99_f32, 0.5, 0.0, -1.0] {
         let params = HnswParams::auto(768).with_alpha(alpha);
         let err = params.validate().expect_err("alpha < 1.0 must be rejected");

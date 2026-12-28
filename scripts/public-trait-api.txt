@@ -28,6 +28,7 @@ pub fn velesdb_core::index::VectorIndex::len(&self) -> usize
 pub fn velesdb_core::index::VectorIndex::metric(&self) -> velesdb_core::distance::DistanceMetric
 pub fn velesdb_core::index::VectorIndex::remove(&self, u64) -> bool
 pub fn velesdb_core::index::VectorIndex::search(&self, &[f32], usize) -> alloc::vec::Vec<velesdb_core::scored_result::ScoredResult>
+pub fn velesdb_core::index::hnsw::native::DistanceEngine::apart(&self, &[f32], &[f32]) -> f32
 pub fn velesdb_core::index::hnsw::native::DistanceEngine::batch_distance(&self, &[f32], &[&[f32]]) -> alloc::vec::Vec<f32>
 pub fn velesdb_core::index::hnsw::native::DistanceEngine::distance(&self, &[f32], &[f32]) -> f32
 pub fn velesdb_core::index::hnsw::native::DistanceEngine::is_pre_normalized(&self) -> bool

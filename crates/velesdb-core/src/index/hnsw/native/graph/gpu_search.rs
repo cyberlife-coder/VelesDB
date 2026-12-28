@@ -55,9 +55,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         // Prepare query (normalize for cosine)
         let prepared = self.prepare_query(query);
 
-        // Phase 1: CPU greedy descent through upper layers (tiny, < 1000 nodes)
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-        let current_ep = self.descend_to_layer0(&prepared, ep, max_layer);
+        // Phase 1: CPU descent through upper layers (tiny, < 1000 nodes)
+        let current_ep = self.descend(&prepared, ep)[0];
 
         // Phase 2: Build or reuse cached CSR from layer 0.
         //
@@ -160,16 +159,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
 
             Self::merge_gpu_probe_results(all_results, k)
         }
-    }
-
-    /// CPU greedy descent through the upper layers (1..=`max_layer`), returning
-    /// the layer-0 entry point. Layer 0 itself is offloaded to the GPU.
-    fn descend_to_layer0(&self, prepared: &[f32], ep: usize, max_layer: usize) -> usize {
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(prepared, current_ep, layer_idx);
-        }
-        current_ep
     }
 
     /// Merges multi-probe GPU results: dedups by node id and returns the top-`k`

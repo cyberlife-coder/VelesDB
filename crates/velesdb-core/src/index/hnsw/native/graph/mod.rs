@@ -12,6 +12,7 @@
 //! - `anchors`: Reachability anchors, one protected base-layer in-edge per node (#2259)
 
 mod anchors;
+mod descent;
 mod insert;
 mod layers;
 pub(crate) mod locking;
@@ -91,10 +92,8 @@ pub struct NativeHnsw<D: DistanceEngine> {
     pub(in crate::index::hnsw::native) count: AtomicUsize,
     /// Simple PRNG state for layer selection during insertion.
     ///
-    /// Used exclusively by `random_layer()` on the write path.  The search
-    /// path previously also consumed this via `gather_multi_entry_points`, but
-    /// that was replaced by the thread-local `PROBE_RNG` in `search.rs`
-    /// (issue #967) to eliminate shared-atomic contention under concurrent load.
+    /// Used by `random_layer()` on the write path only: a search draws its
+    /// probes from the thread-local `PROBE_RNG` of `search.rs` (#967).
     pub(in crate::index::hnsw::native) rng_state: AtomicU64,
     /// Maximum connections per node (M parameter)
     pub(in crate::index::hnsw::native) max_connections: usize,
@@ -455,7 +454,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
     }
 
-    /// Returns the alpha diversification parameter.
+    /// Returns the alpha the links are chosen with.
     #[must_use]
     pub fn get_alpha(&self) -> f32 {
         self.alpha
@@ -672,8 +671,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// with per-batch latency 66% higher than single-threaded.
     ///
     /// **Cause 1 — `rng_state` CAS (fixed in this file's companion `search.rs`).**
-    /// `gather_multi_entry_points` called `self.rng_state.fetch_update` once per
-    /// search when `num_probes > 1` (triggered at 100 K vectors with the default
+    /// A search called `self.rng_state.fetch_update` once for its random probes
+    /// when `num_probes > 1` (triggered at 100 K vectors with the default
     /// `Balanced` quality, ef_search = 320).  With 8 concurrent threads, all
     /// competing on the same `AtomicU64`, this produced measurable cache-line
     /// bouncing (~1 cache miss per search per thread).  **Fix**: thread-local

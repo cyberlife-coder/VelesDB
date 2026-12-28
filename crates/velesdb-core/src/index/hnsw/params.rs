@@ -359,7 +359,7 @@ impl HnswParams {
     pub fn validate(&self) -> crate::error::Result<()> {
         if !self.alpha.is_finite() || self.alpha < 1.0 {
             return Err(crate::error::Error::Config(format!(
-                "hnsw alpha must be finite and >= 1.0 (VAMANA range), got {}",
+                "hnsw alpha must be finite and >= 1.0, got {}",
                 self.alpha
             )));
         }

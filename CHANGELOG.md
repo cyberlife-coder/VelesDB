@@ -18,13 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were rows beside many copies of others. Now one rule chooses the links, for
   a new node and for a full list that a new node links back to: a candidate is
   left out when a link kept before it is nearer to it than the node is, or is
-  a copy of it. The slots this leaves empty stay empty. Under `dot`, the two
-  distances compared are Euclidean, and the best candidates left out take the
-  empty slots. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default,
+  a copy of it. The slots this leaves empty stay empty. Under `dot`, half of a
+  node's links are chosen so by Euclidean distance, the other half are its best
+  inner products, and a search enters the graph by several rows. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default,
   is HNSW's own, and a larger value keeps more links, where it used to keep
-  fewer. `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0. Migration:
-  a saved graph keeps its links and its `alpha` until it is built again. To
-  have the new ones, create the collection again and insert its rows.
+  fewer. `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0, and the
+  trait `DistanceEngine` there has a new method, `apart`: an engine of your
+  own for `dot` returns the Euclidean distance from it. Migration: a saved
+  graph keeps its links until a vacuum builds it again, by the new rule and
+  with the `alpha` it was saved with, 1.2 when none was named. To have the
+  new `alpha` too, create the collection again and insert its rows.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not

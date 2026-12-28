@@ -84,7 +84,7 @@ pub(crate) struct InnerBuild<'a> {
     pub dimension: usize,
     /// Selects the backend, and with it whether a mapped arena applies.
     pub storage_mode: crate::StorageMode,
-    /// VAMANA diversification factor.
+    /// How many links a node keeps ([`HnswParams::alpha`](super::params::HnswParams::alpha)).
     pub alpha: f32,
     /// Directory for the f32 arena file, when it should live on disk.
     ///
@@ -245,7 +245,7 @@ impl NativeHnswInner {
         }
     }
 
-    /// Returns the VAMANA alpha used by this backend's graph.
+    /// Returns the alpha used by this backend's graph.
     #[must_use]
     pub(crate) fn alpha(&self) -> f32 {
         match &self.backend {

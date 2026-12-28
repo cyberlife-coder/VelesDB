@@ -27,6 +27,10 @@ pub trait DistanceEngine: Send + Sync {
     /// How far apart two rows lie, where the graph asks whether one may stand
     /// for the other. An inner product does not say: a long row scores above
     /// a row's own neighbours with every row, near it or not.
+    ///
+    /// An engine for `DotProduct` returns the Euclidean distance, or an
+    /// increasing function of it. Left as it is here, the method answers with
+    /// the inner product, and searches of that graph miss rows.
     fn apart(&self, a: &[f32], b: &[f32]) -> f32 {
         self.distance(a, b)
     }

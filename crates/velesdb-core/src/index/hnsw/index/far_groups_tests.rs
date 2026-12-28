@@ -97,12 +97,52 @@ fn a_long_row_hides_no_other_from_an_inner_product_search() {
     rows[0].1.iter_mut().for_each(|x| *x *= 10.0);
     let index = built(DistanceMetric::DotProduct, &rows);
 
-    let mut found = 0;
-    for query in (0..50).map(|_| row()) {
-        let exact = nearest(&index, &query, 10, SearchQuality::Perfect);
-        let ids = nearest(&index, &query, 10, SearchQuality::Balanced);
-        found += ids.iter().filter(|id| exact.contains(id)).count();
-    }
+    let queries: Vec<Vec<f32>> = (0..50).map(|_| row()).collect();
+    let found = found_of_exact(&index, &queries);
 
     assert!(found >= 490, "{found} of 500");
+}
+
+/// How many of the ten best rows of each query a search finds.
+fn found_of_exact(index: &HnswIndex, queries: &[Vec<f32>]) -> usize {
+    let found = |query: &Vec<f32>| {
+        let exact = nearest(index, query, 10, SearchQuality::Perfect);
+        let ids = nearest(index, query, 10, SearchQuality::Balanced);
+        ids.iter().filter(|id| exact.contains(id)).count()
+    };
+    queries.iter().map(found).sum()
+}
+
+/// Under an inner product too, the rows of a group inserted after a larger one
+/// are found, whatever the draw.
+#[test]
+fn a_far_group_is_found_by_an_inner_product_search() {
+    for seed in 0..4 {
+        let mut draw = StdRng::seed_from_u64(seed);
+        let mut group = |centers: usize, from: usize, to: usize, count: usize| {
+            let mut row = || -> Vec<f32> {
+                let mut row = vec![0.0; 32];
+                row[from..to].fill_with(|| draw.random::<f32>() - 0.5);
+                row
+            };
+            let centers: Vec<Vec<f32>> = (0..centers).map(|_| row()).collect();
+            let near = |i: usize| {
+                let noise = row();
+                let center = &centers[i % centers.len()];
+                center.iter().zip(noise).map(|(x, y)| x + 0.3 * y).collect()
+            };
+            (0..count).map(near).collect::<Vec<Vec<f32>>>()
+        };
+        let first = group(20, 0, 16, 4_000);
+        let far = group(20, 16, 32, 1_050);
+        let (queries, far) = far.split_at(50);
+        let rows: Vec<(u64, &[f32])> = (0..)
+            .zip(first.iter().chain(far).map(Vec::as_slice))
+            .collect();
+        let index = built(DistanceMetric::DotProduct, &rows);
+
+        let found = found_of_exact(&index, queries);
+
+        assert!(found >= 475, "seed {seed}: {found} of 500");
+    }
 }

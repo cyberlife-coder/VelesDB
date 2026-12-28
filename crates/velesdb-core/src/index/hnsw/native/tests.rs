@@ -129,15 +129,13 @@ fn test_cpu_vs_simd_consistency() {
 }
 
 // =============================================================================
-// Phase 2: VAMANA α diversification tests (TDD)
+// A graph built with an alpha above the default
 // =============================================================================
 
 #[test]
-fn test_native_hnsw_with_alpha_diversification() {
-    // Test that higher alpha produces more diverse neighbors
+fn a_graph_built_with_a_larger_alpha_is_searched() {
     let engine = CachedSimdDistance::new(DistanceMetric::Cosine, 32);
 
-    // Create index with alpha=1.2 (VAMANA-style diversification)
     let hnsw = NativeHnsw::with_alpha(engine, 16, 100, 100, 1.2);
 
     // Insert clustered vectors (two clusters)

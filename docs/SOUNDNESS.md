@@ -821,7 +821,7 @@ traversal, where the node IDs are guaranteed valid by construction.
    out-of-range ID ever reaches `get_unchecked` on the search hot path (the
    release-mode OOB read class is closed at the source).
 
-**Usage in `search.rs`** (greedy descent + layer search):
+**Usage in `search.rs`** (descent + layer search):
 ```rust
 // SAFETY: entry/neighbor is a valid node_id from entry_point or
 // the graph's neighbor list, always IDs of inserted nodes.
@@ -1110,7 +1110,7 @@ disk), allocated with the base layer.
 which has no anchor. The
 anchors therefore form a tree rooted at the entry point, and every anchored
 node is reachable from it over the base layer. Reachable is the guarantee: a
-search starts from where its greedy descent lands and stops on stagnation,
+search starts from where its descent lands and stops on stagnation,
 so it still walks that graph approximately.
 
 - **Set and checked under the parent's list lock.** `link_protected` makes

@@ -7,7 +7,7 @@ Scope: `velesdb-core` SIMD kernels and HNSW implementation.
 
 Short answer: **partially yes**.
 
-- The codebase contains several modern optimizations (runtime SIMD dispatch, AVX2/AVX-512 kernels with FMA, masked tails, prefetch, fused cosine paths, and HNSW diversification hooks).
+- The codebase contains several modern optimizations (runtime SIMD dispatch, AVX2/AVX-512 kernels with FMA, masked tails, prefetch, fused cosine paths, and an `alpha` for the choice of HNSW links).
 - But it is **not yet fully state of the art** versus current ANN leaders (Faiss/ScaNN/DiskANN/SPANN style stacks), mainly due to missing algorithmic layers and some implementation bottlenecks.
 
 ## What is already strong
@@ -22,12 +22,12 @@ Short answer: **partially yes**.
    - Fused cosine variants are present for large vectors.
 
 3. **HNSW search-side optimizations**
-   - Standard top-down greedy descent + bottom-layer ef search.
+   - Top-down descent, greedy but under `dot`, then the bottom-layer ef search.
    - Multi-entry probing is implemented for harder queries.
    - Software prefetch is used during neighbor expansion for larger dimensions.
 
-4. **Graph diversification support**
-   - Neighbor selection includes an alpha-based diversification criterion (VAMANA-style idea).
+4. **Choice of a node's links**
+   - HNSW's rule, widened by an `alpha` as in DiskANN's `RobustPrune`; under `dot`, half of a node's links are its nearest rows and half its best inner products.
 
 ## Gaps vs state-of-the-art (priority order)
 

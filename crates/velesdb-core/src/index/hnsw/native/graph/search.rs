@@ -5,7 +5,7 @@ use super::super::layer::{Layer, NodeId};
 use super::super::ordered_float::OrderedFloat;
 use super::search_pools::{should_prefetch, QUERY_BUF};
 use super::search_state::{gather_unvisited_neighbors, process_batch_results, SearchState};
-use super::{NativeHnsw, NO_ENTRY_POINT};
+use super::NativeHnsw;
 use crate::index::hnsw::native::csr_adjacency::NeighborSlice;
 use crate::perf_optimizations::ContiguousVectors;
 use smallvec::SmallVec;
@@ -84,33 +84,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// [`Self::recycle_cow`] reclaims the buffer.
     #[inline]
     fn search_prepared(&self, query: &[f32], k: usize, ef_search: usize) -> Vec<(NodeId, f32)> {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
-            return Vec::new();
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
-        let count = self.count.load(Ordering::Relaxed);
-        let probes = self.adaptive_num_probes(count, ef_search, k);
-
-        if probes > 1 {
-            self.search_multi_entry_prepared(query, k, ef_search, probes)
-        } else {
-            self.search_layer(
-                query,
-                &[current_ep],
-                ef_search,
-                0,
-                self.stagnation_limit,
-                Some(k),
-            )
-        }
+        let probes = self.adaptive_num_probes(self.count.load(Ordering::Relaxed), ef_search, k);
+        self.search_multi_entry_prepared(query, k, ef_search, probes)
     }
 
     /// Adaptive number of entry-point probes for high-recall searches.
@@ -163,24 +138,9 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         ef_search: usize,
         num_probes: usize,
     ) -> Vec<(NodeId, f32)> {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
+        let Some(entry_points) = self.base_entry_points(query, num_probes) else {
             return Vec::new();
-        }
-
-        let count = self.count.load(Ordering::Relaxed);
-        if count == 0 {
-            return Vec::new();
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
-        let entry_points = Self::gather_multi_entry_points(current_ep, count, num_probes);
+        };
 
         self.search_layer(
             query,
@@ -190,31 +150,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             self.stagnation_limit,
             Some(k),
         )
-    }
-
-    /// Gathers multiple entry points by adding random probes alongside the
-    /// greedy-descent entry point.
-    ///
-    /// Probe IDs are drawn from the **thread-local** XORshift64 RNG (issue #967).
-    /// This eliminates the shared `rng_state.fetch_update` CAS that previously
-    /// ran once per search on every thread simultaneously, causing cache-line
-    /// bouncing proportional to the number of concurrent searchers.
-    #[inline]
-    fn gather_multi_entry_points(
-        primary_ep: NodeId,
-        count: usize,
-        num_probes: usize,
-    ) -> Vec<NodeId> {
-        let mut entry_points = vec![primary_ep];
-        if num_probes > 1 && count > 10 {
-            for _ in 1..num_probes.min(4) {
-                let random_id = (Self::next_probe_rng() as usize) % count;
-                if !entry_points.contains(&random_id) {
-                    entry_points.push(random_id);
-                }
-            }
-        }
-        entry_points
     }
 
     /// Advances the thread-local probe RNG and returns the next value.
@@ -227,7 +162,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// memory.  Eight concurrent threads therefore generate independent random
     /// sequences with zero inter-thread synchronisation.
     #[inline]
-    fn next_probe_rng() -> u64 {
+    pub(in crate::index::hnsw::native::graph) fn next_probe_rng() -> u64 {
         PROBE_RNG.with(|cell| {
             let mut s = cell.get();
             if s == 0 {
@@ -273,7 +208,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// [`Self::search_resumable`] on an already-prepared query vector.
     ///
     /// Mirrors [`Self::search_prepared`] / [`Self::search_multi_entry_prepared`]
-    /// (greedy upper-layer descent, adaptive probe count, layer-0 traversal)
+    /// (upper-layer descent, adaptive probe count, layer-0 traversal)
     /// but keeps the [`SearchState`] alive inside the returned handle.
     fn search_resumable_prepared(
         &self,
@@ -281,41 +216,21 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         k: usize,
         ef_search: usize,
     ) -> (Vec<(NodeId, f32)>, Option<ResumableSearch>) {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
-            return (Vec::new(), None);
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
         let count = self.count.load(Ordering::Relaxed);
         let probes = self.adaptive_num_probes(count, ef_search, k);
+        let Some(entry_points) = self.base_entry_points(query, probes) else {
+            return (Vec::new(), None);
+        };
 
         let mut state = SearchState::new(count);
-        if probes > 1 {
-            let entry_points = Self::gather_multi_entry_points(current_ep, count, probes);
-            self.run_layer_search(
-                query,
-                &entry_points,
-                ef_search,
-                0,
-                self.stagnation_limit,
-                &mut state,
-            );
-        } else {
-            self.run_layer_search(
-                query,
-                &[current_ep],
-                ef_search,
-                0,
-                self.stagnation_limit,
-                &mut state,
-            );
-        }
+        self.run_layer_search(
+            query,
+            &entry_points,
+            ef_search,
+            0,
+            self.stagnation_limit,
+            &mut state,
+        );
 
         let results = state.peek_sorted_results(Some(k));
         (results, Some(ResumableSearch { state }))
@@ -490,7 +405,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// uses `select_nth_unstable_by` to return only the top-k nearest
     /// results in O(n + k log k) instead of sorting all ef candidates
     /// in O(ef log ef). Pass `None` during construction to get all
-    /// candidates sorted (needed for VAMANA neighbor selection).
+    /// candidates sorted (a node's links are chosen among them).
     #[inline]
     pub(in crate::index::hnsw::native::graph) fn search_layer(
         &self,

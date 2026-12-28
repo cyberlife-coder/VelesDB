@@ -5,6 +5,8 @@ use super::super::super::layer::{Layer, NodeId};
 use super::super::{NativeHnsw, DEFAULT_ALPHA};
 use super::stands_for;
 use crate::distance::DistanceMetric;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 
 /// A `DotProduct` distance is below zero between vectors that agree: a node
 /// farther than every entry of a full list displaces none.
@@ -183,16 +185,63 @@ fn one_copy_stands_for_the_others() {
     }
 }
 
-/// The second row scores above every other with every row, for being long: it
-/// stands for none. The third does for the fourth, which is beside it.
+/// The first half of an inner-product list goes to the rows nearest in space
+/// that no other stands for, the second to the best scores, long rows that are
+/// near none.
 #[test]
-fn a_long_row_stands_for_no_other_under_an_inner_product() {
-    let rows: [&[f32]; 5] = [
+fn an_inner_product_list_is_half_near_rows_and_half_best_scores() {
+    let rows: [&[f32]; 8] = [
         &[1.0, 1.0],
-        &[9.0, 10.0],
-        &[1.5, 1.4],
-        &[1.5, 1.3],
-        &[0.2, 1.0],
+        &[1.0, 1.1],
+        &[1.0, 1.2],
+        &[1.2, 0.9],
+        &[-1.0, 1.0],
+        &[9.0, 1.0],
+        &[1.0, 9.0],
+        &[8.0, 1.0],
     ];
-    assert_eq!(links_among(DistanceMetric::DotProduct, &rows, 3), [1, 2, 4]);
+    // 2 is beside 1, and 5 to 7 score best, 7 the least of them.
+    assert_eq!(
+        links_among(DistanceMetric::DotProduct, &rows, 4),
+        [1, 3, 5, 6]
+    );
+    assert_eq!(
+        links_among(DistanceMetric::DotProduct, &rows, 5),
+        [1, 3, 5, 6, 7]
+    );
+}
+
+/// Sixty copies of a row stored at a unit norm, whose distance to itself is
+/// not always zero, take one link.
+#[test]
+fn copies_at_a_unit_norm_take_one_link() {
+    let mut draw = StdRng::seed_from_u64(7);
+    for dimension in [32, 128, 384] {
+        for _ in 0..20 {
+            let row: Vec<f32> = (0..dimension).map(|_| draw.random()).collect();
+            let engine = CachedSimdDistance::new_prenormalized(DistanceMetric::Cosine, dimension);
+            let g = NativeHnsw::new_with_dimension(engine, 24, 100, 64, dimension)
+                .expect("test: graph");
+            let placed = g
+                .allocate_batch(&[row.as_slice(); 60])
+                .expect("test: place");
+            let links = g.with_vectors_read(|vectors| {
+                let at = |n: NodeId| vectors.get(n).expect("test: vector");
+                let owner = at(placed[0].0);
+                let nodes = placed[1..].iter().map(|p| p.0);
+                let candidates: Vec<(NodeId, f32)> = nodes
+                    .map(|n| (n, g.distance.distance(owner, at(n))))
+                    .collect();
+                g.select_neighbors(owner, &candidates, 48)
+            });
+            assert_eq!(links.len(), 1, "{dimension}: {links:?}");
+        }
+    }
+}
+
+/// Rows of other values and the same bits lie at no Hamming distance.
+#[test]
+fn rows_at_no_distance_take_one_link() {
+    let rows: [&[f32]; 4] = [&[0.6, 0.1], &[0.7, 0.2], &[0.8, 0.3], &[0.9, 0.4]];
+    assert_eq!(links_among(DistanceMetric::Hamming, &rows, 3), [1]);
 }

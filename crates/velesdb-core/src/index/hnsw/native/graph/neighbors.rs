@@ -9,10 +9,12 @@
 //! a list has no room for the node of a far group that links back to it, and
 //! the group is out of reach of the walk, though stored and linked.
 //!
-//! Under `DotProduct`, whether a row stands for another is asked of their
-//! Euclidean distance ([`DistanceEngine::apart`]), and the best candidates left
-//! out fill the empty slots. The rows a query wants are the longest that point
-//! its way, and nearness to a node kept does not lead to them.
+//! Under `DotProduct`, near says two things, and a list gives each half of its
+//! slots. The first half goes to the rows nearest in space
+//! ([`DistanceEngine::apart`]), by the rule above: they lead from one group to
+//! the next, and between the rows of a group. The other half goes to the rows of
+//! best inner product, the long rows a query wants, but for copies of a row the
+//! list holds.
 
 use super::super::distance::DistanceEngine;
 use super::super::layer::{Layer, NodeId};
@@ -31,17 +33,8 @@ fn stands_for(alpha: f32, to_owner: f32, to_kept: f32) -> bool {
     !kept_apart
 }
 
-/// Adds to `links` the first `candidates` it does not hold, up to `max`.
-fn fill(links: &mut Vec<NodeId>, candidates: &[(NodeId, f32)], max: usize) {
-    for &(candidate, _) in candidates {
-        if links.len() >= max {
-            break;
-        }
-        if !links.contains(&candidate) {
-            links.push(candidate);
-        }
-    }
-}
+/// The nodes a list keeps, with their rows.
+type Kept<'a> = Vec<(NodeId, &'a [f32])>;
 
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// The nodes a new node holding `owner` links to among `candidates`, given
@@ -57,8 +50,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         })
     }
 
-    /// The first `max` of `candidates`, nearest first, that no candidate kept
-    /// before them stands for ([`stands_for`]).
+    /// The links of `owner` among `candidates`, given with their distance to
+    /// it, nearest first: at most `max`.
     fn choose_links(
         &self,
         owner: &[f32],
@@ -66,29 +59,64 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         max: usize,
         vectors: &ContiguousVectors,
     ) -> Vec<NodeId> {
-        let by_inner_product = self.distance.metric() == DistanceMetric::DotProduct;
-        let mut kept: Vec<(NodeId, &[f32])> = Vec::with_capacity(max.min(candidates.len()));
-        for &(candidate, distance) in candidates {
+        let mut kept = Kept::with_capacity(max.min(candidates.len()));
+        if self.distance.metric() == DistanceMetric::DotProduct {
+            self.keep_by_inner_product(&mut kept, owner, candidates, max, vectors);
+        } else {
+            self.keep(&mut kept, candidates, max, vectors);
+        }
+        kept.into_iter().map(|(node, _)| node).collect()
+    }
+
+    /// Adds to `kept`, up to `max`, those of `candidates` that no node kept
+    /// before them stands for ([`stands_for`]).
+    fn keep<'a>(
+        &self,
+        kept: &mut Kept<'a>,
+        candidates: &[(NodeId, f32)],
+        max: usize,
+        vectors: &'a ContiguousVectors,
+    ) {
+        for &(candidate, to_owner) in candidates {
             if kept.len() >= max {
                 break;
             }
-            let Some(vector) = vectors.get(candidate) else {
-                continue;
-            };
-            let to_owner = if by_inner_product {
-                self.distance.apart(vector, owner)
-            } else {
-                distance
-            };
-            if !self.is_stood_for(vector, to_owner, &kept) {
-                kept.push((candidate, vector));
+            if let Some(vector) = vectors.get(candidate) {
+                if !self.is_stood_for(vector, to_owner, kept) {
+                    kept.push((candidate, vector));
+                }
             }
         }
-        let mut links = kept.into_iter().map(|(node, _)| node).collect();
-        if by_inner_product {
-            fill(&mut links, candidates, max);
+    }
+
+    /// The choice under `DotProduct`: half of `max` by nearness in space, half
+    /// by inner product, the order `candidates` come in.
+    fn keep_by_inner_product<'a>(
+        &self,
+        kept: &mut Kept<'a>,
+        owner: &[f32],
+        candidates: &[(NodeId, f32)],
+        max: usize,
+        vectors: &'a ContiguousVectors,
+    ) {
+        let mut nearest: Vec<(NodeId, f32)> = candidates
+            .iter()
+            .filter_map(|&(node, _)| Some((node, self.distance.apart(vectors.get(node)?, owner))))
+            .collect();
+        nearest.sort_by(|a, b| a.1.total_cmp(&b.1));
+        self.keep(kept, &nearest, max / 2, vectors);
+
+        let max = kept.len() + max.div_ceil(2);
+        for &(node, _) in candidates {
+            if kept.len() >= max {
+                break;
+            }
+            if let Some(vector) = vectors.get(node) {
+                if kept.iter().all(|&(_, other)| other != vector) {
+                    kept.push((node, vector));
+                }
+            }
         }
-        links
     }
 
     /// Whether one of `kept` stands for `candidate`, at `to_owner` of the
