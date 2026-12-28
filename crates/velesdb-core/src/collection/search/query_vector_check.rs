@@ -4,7 +4,7 @@
 //! Every SELECT, aggregate and MATCH entry point calls one of these before
 //! it dispatches: [`Collection::execute_query_traced`] (SELECT, each operand
 //! of a compound), [`Collection::execute_aggregate`], and the three MATCH
-//! funnels — the planner's `dispatch_match_strategy` (SQL `/query` and
+//! funnels — the planner's `dispatch_match` (SQL `/query` and
 //! `match_query_ordered`), `execute_match_with_context` (`execute_match`) and
 //! `execute_match_with_similarity_reading` (REST `/match` with a vector).
 

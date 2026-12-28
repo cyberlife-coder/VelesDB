@@ -8,7 +8,7 @@
 //! - Result cardinality statistics
 //!
 //! [`global_match_metrics`] is the single process-wide collector every MATCH
-//! query records into (`match_dispatch::dispatch_match_strategy`).
+//! query records into (`match_dispatch::dispatch_match`).
 //! [`MatchMetrics::to_prometheus`] reaches `/metrics` via
 //! `Database::match_metrics_prometheus`. `QueryTimer` and the `avg_*`
 //! accessors have no caller outside this module's own tests.

@@ -1155,6 +1155,15 @@ says, must not call the database.
 reads, writes and flushes in each callback, by every way that reports a
 write, and the ring above, each under a timeout.
 
+### One read per MATCH
+
+`Collection::walk_then` takes the storage guards of a MATCH once and keeps
+them until its rows are built: the walk, the scores, `ORDER BY`, `LIMIT` and
+the vector and payload returned all read one state of the stores. A step
+handed to it takes no storage lock and no `config` lock: the metric and the
+payloads come with the guards (`MatchStorageGuards`). `VectorFirst` looks for
+its seeds before, and the walk judges each seed again.
+
 ### Locks of two collections: a MATCH reading `@collection`
 
 Every rule above orders the locks of **one** collection. A MATCH whose

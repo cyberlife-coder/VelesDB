@@ -302,6 +302,19 @@ impl<'a> PayloadMemo<'a> {
     }
 }
 
+/// One MATCH to run: its clause, and what it is read with.
+#[derive(Clone, Copy)]
+pub(in crate::collection::search::query) struct MatchCall<'a> {
+    /// The clause whose pattern is walked.
+    pub(in crate::collection::search::query) clause: &'a MatchClause,
+    /// The statement's parameters.
+    pub(in crate::collection::search::query) params: &'a HashMap<String, serde_json::Value>,
+    /// The guard-rail context, when the entry point runs under one.
+    pub(in crate::collection::search::query) ctx: Option<&'a QueryContext>,
+    /// The collections `@collection`-annotated nodes read.
+    pub(in crate::collection::search::query) sources: &'a MatchSources,
+}
+
 /// Where a MATCH walk takes its start nodes from.
 #[derive(Clone, Copy)]
 pub(in crate::collection::search::query) enum StartNodes<'s> {
@@ -411,50 +424,38 @@ struct TraversalCtx<'a> {
 }
 
 impl Collection {
-    /// Executes a MATCH query on this collection (EPIC-045 US-002).
-    ///
-    /// This method performs graph pattern matching by:
-    /// 1. Finding start nodes matching the first node pattern
-    /// 2. Traversing relationships according to the pattern
-    /// 3. Filtering results by WHERE clause conditions
-    /// 4. Returning results according to RETURN clause
-    ///
-    /// # Arguments
-    ///
-    /// * `match_clause` - The parsed MATCH clause
-    /// * `params` - Query parameters for resolving placeholders
-    ///
-    /// # Returns
-    ///
-    /// Vector of `MatchResult` containing matched nodes and their bindings.
+    /// Runs a MATCH: finds the start nodes of its first pattern node, follows
+    /// the pattern, filters by WHERE, and answers the rows in RETURN
+    /// `ORDER BY` order, cut at `LIMIT`. No guard-rail context: neither the
+    /// timeout nor the rate limit applies
+    /// ([`Self::match_query_ordered`] runs under them).
     ///
     /// # Errors
     ///
-    /// Returns an error if the query cannot be executed.
-    /// Executes a MATCH query without guard-rail context (backward-compatible entry point).
-    ///
-    /// Direct entry point for the graph REST `/match` endpoint and the SDK
-    /// bindings. Applies RETURN `ORDER BY` and the post-sort `LIMIT` so these
-    /// surfaces match the SQL `/query` pipeline (which finalizes via
-    /// `finalize_match_results`); without it the result would be raw traversal
-    /// order with the ordering clause silently ignored.
+    /// Returns an error if the clause is invalid or cannot be executed.
     pub fn execute_match(
         &self,
         match_clause: &MatchClause,
         params: &HashMap<String, serde_json::Value>,
     ) -> Result<Vec<MatchResult>> {
         super::match_dispatch::validate_match_clause(match_clause)?;
-        // A `vector NEAR` in WHERE ranks the rows: ordered and limited there.
+        self.check_match_query_vectors(match_clause, params, None)?;
         let sources = MatchSources::default();
-        if let Some(ranked) = self.match_near_ranked(match_clause, params, None, &sources)? {
+        let call = MatchCall {
+            clause: match_clause,
+            params,
+            ctx: None,
+            sources: &sources,
+        };
+        let finish = |mut rows: Vec<MatchResult>, guards: &MatchStorageGuards<'_>| {
+            Self::order_and_limit(&mut rows, &call, guards)?;
+            Ok(rows)
+        };
+        // A `vector NEAR` in WHERE ranks the rows.
+        if let Some(ranked) = self.match_near_ranked(&call, finish)? {
             return Ok(ranked);
         }
-        let mut results = self.execute_match_with_context(match_clause, params, None)?;
-        self.apply_match_order_by(&mut results, match_clause, params, &MatchSources::default())?;
-        if let Some(limit) = super::match_dispatch::match_return_limit(match_clause) {
-            results.truncate(limit);
-        }
-        Ok(results)
+        self.walk_then(&call, StartNodes::Scan, RowOrder::Clause, finish)
     }
 
     /// Executes a MATCH query on this collection (EPIC-045 US-002, EPIC-048).
@@ -486,66 +487,54 @@ impl Collection {
         ctx: Option<&QueryContext>,
     ) -> Result<Vec<MatchResult>> {
         self.check_match_query_vectors(match_clause, params, None)?;
-        self.execute_match_reading(
-            match_clause,
+        let call = MatchCall {
+            clause: match_clause,
             params,
             ctx,
-            &MatchSources::default(),
-            RowOrder::Clause,
-        )
+            sources: &MatchSources::default(),
+        };
+        self.walk_then(&call, StartNodes::Scan, RowOrder::Clause, |rows, _| {
+            Ok(rows)
+        })
     }
 
-    /// [`Self::execute_match_with_context`] whose `@collection`-annotated
-    /// aliases read `sources` too: every guard the walk needs is taken once,
-    /// in the cross-collection order [`MatchReads::acquire`] sets.
+    /// Walks the pattern of `call` from `starts`, then answers what `then`
+    /// makes of the rows under the guards the walk read them by: a row is
+    /// matched, scored, sorted and returned from one state of its node,
+    /// whatever is written meanwhile.
     ///
-    /// `order` says whether the caller re-sorts the rows before `LIMIT`
-    /// ([`RowOrder::Rescored`]), which keeps the walk from stopping at it.
+    /// Every guard is taken once, in the cross-collection order
+    /// [`MatchReads::acquire`] sets; `then` takes none itself. `order` says
+    /// whether it re-sorts the rows before `LIMIT` ([`RowOrder::Rescored`]),
+    /// which keeps the walk from stopping at it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the query cannot be executed or a guard-rail is violated.
-    pub(in crate::collection::search::query) fn execute_match_reading(
-        &self,
-        match_clause: &MatchClause,
-        params: &HashMap<String, serde_json::Value>,
-        ctx: Option<&QueryContext>,
-        sources: &MatchSources,
-        order: RowOrder,
-    ) -> Result<Vec<MatchResult>> {
-        self.execute_match_from(match_clause, params, ctx, sources, StartNodes::Scan, order)
-    }
-
-    /// [`Self::execute_match_reading`] whose walk starts from `starts`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the query cannot be executed or a guard-rail is violated.
-    // Every guard is lent into MatchStorageGuards for the whole match
-    // execution, in the cross-collection order MatchReads sets.
+    /// Returns an error if the query cannot be executed, a guard-rail is
+    /// violated, or `then` fails.
+    // The guards are lent to the walk, then to `then`.
     #[expect(clippy::significant_drop_tightening)]
-    pub(in crate::collection::search::query) fn execute_match_from(
+    pub(in crate::collection::search::query) fn walk_then<T>(
         &self,
-        match_clause: &MatchClause,
-        params: &HashMap<String, serde_json::Value>,
-        ctx: Option<&QueryContext>,
-        sources: &MatchSources,
+        call: &MatchCall<'_>,
         starts: StartNodes<'_>,
         order: RowOrder,
-    ) -> Result<Vec<MatchResult>> {
+        then: impl FnOnce(Vec<MatchResult>, &MatchStorageGuards<'_>) -> Result<T>,
+    ) -> Result<T> {
         // Every text MATCH of the WHERE is read as its hit set, from the text
         // index, before any guard is taken (`bind_match_statement_text`).
-        let match_clause = &*self.bind_match_statement_text(match_clause)?;
-        let bound = self.row_bound(match_clause, order, ctx);
+        let clause = &*self.bind_match_statement_text(call.clause)?;
+        let bound = self.row_bound(clause, order, call.ctx);
         // Metric and rows snapshot (config, rank 1) BEFORE the guards. See
         // `MatchStorageGuards`.
-        let (metric, rows) = {
+        let (metric, universe) = {
             let config = self.storage.config.read();
             (config.metric, RowUniverse::of(&config))
         };
-        let reads = MatchReads::acquire(self, sources);
-        let guards = MatchStorageGuards::over(metric, rows, &reads);
-        self.walk_match(match_clause, params, ctx, &guards, starts, bound)
+        let reads = MatchReads::acquire(self, call.sources);
+        let guards = MatchStorageGuards::over(metric, universe, &reads);
+        let rows = self.walk_match(clause, call.params, call.ctx, &guards, starts, bound)?;
+        then(rows, &guards)
     }
 
     /// Guard-accepting MATCH execution of a graph predicate's pattern: the

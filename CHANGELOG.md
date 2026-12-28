@@ -4397,6 +4397,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A MATCH ranked by a vector returns the rows it ranked** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a MATCH read
+  a node to score it, again to sort it, and again to return it. A node written
+  in between came back with the score of another vector, or out of order, and
+  one deleted in between with an empty vector. Now nothing is
+  written between the read that matches a node and the one that returns it.
+
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
   `deferred_indexing` or `async_index_builder`, a search scores the rows not
