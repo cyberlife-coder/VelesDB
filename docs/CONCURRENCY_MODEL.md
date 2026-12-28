@@ -456,7 +456,7 @@ taken with no other collection lock held).
 | before 0 | `StreamQueue::collection` (`collection/streaming/ingester.rs`) | Held for a whole write of a stream's batch, taken in no life and under no other lock. See "The end of a stream" |
 | 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
 | 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
-| 0b | the index saves (`IndexRecheck::saves`) | One change of the HNSW index's files at a time, from the request that the next open compares every row to its answer. Held while the waiting rows are indexed, which takes 11 and 2, and while the index is written (`Collection::save_changed_hnsw`). A plain mutex |
+| 0b | the index saves (`IndexRecheck::saves`) | One change of the HNSW index's files at a time, from the request that the next open compares every row to its answer. Held while the ids that still wait to be indexed are read, which takes 11 and 2, while a reorder renumbers the vectors, and while the index is written (`Collection::save_changed_hnsw`). A reorder takes the index's maintenance lock before it, so no save waits for a vacuum. A plain mutex |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
@@ -1619,7 +1619,8 @@ for neighbor in neighbors {
      dump like for any read guard
    - Saves of one index wait for each other on a lock of their own, never on
      the maintenance lock: two saves into one directory rewrote the same
-     files under one generation
+     files under one generation. In a collection, they and the reorder also
+     wait for each other (position 0b), and none for a vacuum
    - The swap holds the index write lock for the mapping rebuild only, never
      for a copy: a **publishing** lock, taken shared by every mapping
      publication and exclusively by the vacuum for its last catch-up, freezes
@@ -1882,11 +1883,12 @@ The first three ask for a comparison of every row at the next open, before
 they happen: `storage::index_recheck` writes the empty file `index.recheck`
 durably. One change of the index's files runs at a time, from that request to
 its answer (`IndexRecheck::begin_save`, position 0b): beside another, the
-first to end would remove the file while the other still writes. The file goes once the index is saved with no write running beside
-the save, no row in a queue, and no request made since the save started. An
-open removes it once its passes are done and saved. If the process stops in
-between, the next open finds the file and pass 3 verifies every id. In the
-last case the open that reads the damaged log compares every row itself.
+first to end would remove the file while the other still writes. The file goes
+once the index is saved with no write running beside the save, no row in a
+queue, and no request made since the save started. An open removes it once its
+passes are done and saved. If the process stops in between, the next open
+finds the file and pass 3 verifies every id. In the last case the open that
+reads the damaged log compares every row itself.
 
 A clean shutdown leaves no file, so the comparison costs an open nothing
 then. After a crash that left one, it reads every stored vector once.

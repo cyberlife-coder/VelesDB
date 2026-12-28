@@ -207,8 +207,10 @@ lock, never the other way round, so the two orders cannot cross. Searches
 never take it. It is what turns the swap's remainder from unbounded into
 empty: `new` is the vacuum's own graph, invisible until the swap, so
 inserting into it never needed the index write guard — only the mappings had
-to hold still, and this is what holds them. Saves of one index hold a save lock of their own for their whole run, so
-two saves wait for each other and never for a vacuum. `HnswIndex` and
+to hold still, and this is what holds them. Saves of one index hold a save
+lock of their own for their whole run, so two saves wait for each other and
+never for a vacuum. In a collection, a reorder and its save count as one save:
+a flush waits for them, not for the vacuum the reorder may wait for. `HnswIndex` and
 `NativeHnswIndex` each hold one: they are two wrappers over the same files,
 and a lock on only one of them leaves the other pair of saves reading one
 generation and stamping it twice. A save made during a vacuum's rebuild saves the old graph, and the swap

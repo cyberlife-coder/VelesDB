@@ -840,6 +840,8 @@ impl Collection {
         // `compact_vector_storage`); draining first also lets the renumbering
         // cover them.
         self.drain_async_index_builder()?;
-        self.save_changed_hnsw(|| self.storage.index.reorder_for_locality())
+        // Before the save: a flush must not wait for a vacuum this waits for.
+        let renumbering = self.storage.index.renumbering();
+        self.save_changed_hnsw(|| renumbering.reorder())
     }
 }

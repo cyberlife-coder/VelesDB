@@ -54,26 +54,21 @@ fn a_directory_that_is_gone_refuses_the_request() {
     assert!(!dir.path().exists());
 }
 
-/// Two saves at once: the second to ask waits for the end of the first.
+/// One at a time, whether or not the first was answered.
 #[test]
-fn a_save_begins_once_the_one_before_is_done() {
+fn a_save_keeps_the_others_out_until_it_is_dropped() {
     let dir = tempfile::tempdir().expect("test: directory");
     let recheck = IndexRecheck::of(dir.path()).expect("test: open");
-    let first = recheck.begin_save().expect("test: first");
-    let ended = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let second = scope.spawn(|| {
-            let second = recheck.begin_save().expect("test: second");
-            assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
-            second.holds_what_is_stored();
-        });
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(asked_at_the_next_open(&dir));
-        ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        drop(first);
-        second.join().expect("test: the second save");
-    });
+
+    let save = recheck.begin_save().expect("test: save");
+    assert!(recheck.is_saving());
+    assert!(asked_at_the_next_open(&dir));
+    save.holds_what_is_stored();
+    assert!(recheck.is_saving());
     assert!(!asked_at_the_next_open(&dir));
+
+    drop(save);
+    assert!(!recheck.is_saving());
 }
 
 /// A directory of that name cannot be removed as a file, whoever asks.

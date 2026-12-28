@@ -91,10 +91,12 @@ directory by hand.
 `payloads.snapshot`, the `native_*`, `rabitq.idx`, `sq8.idx`,
 `codebook.pq`, `rotation.opq`, `edge_store.bin`, `property_index.bin`,
 `range_index.bin`, `bm25.snapshot`, `bm25.coverage` and the sparse
-snapshots are never written in place, nor is a WAL that is cut down:
-the new content goes to `<file>.tmp.<6 letters or digits>` beside the file,
-is synced, and is renamed over it. A file has the mode and the group
-of the one it replaces — where the process may not give it that group, the
+snapshots are never written in place, nor is a WAL that is cut down, with
+one exception: `native_hnsw.vectors`, which the graph reads through a memory
+map, also takes new vectors at its end, and a reorder of the index moves the
+ones it holds, `index.recheck` written before. Otherwise the new content goes
+to `<file>.tmp.<6 letters or digits>` beside the file, is synced, and is
+renamed over it. A file has the mode and the group of the one it replaces — where the process may not give it that group, the
 group it has gets no right that others have not — and `0666` less the umask
 when it replaces none; an access control list is not kept. A link is
 replaced by a file, and what it led to is left. A temporary file a crash

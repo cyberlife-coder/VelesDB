@@ -291,7 +291,8 @@ impl Collection {
     ///
     /// LOCK ORDER: `vector_storage`(2, read), released; then the index
     /// saves(0b) → as [`Self::all_indexed`], released → the HNSW index
-    /// (internal).
+    /// (internal). Never its maintenance lock, which a vacuum holds
+    /// throughout: a `change` that needs it has it already.
     pub(super) fn save_changed_hnsw(&self, change: impl FnOnce() -> Result<()>) -> Result<()> {
         let recheck = Arc::clone(self.storage.vector_storage.read().recheck());
         let save = recheck.begin_save()?;

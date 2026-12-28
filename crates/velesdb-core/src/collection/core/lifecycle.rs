@@ -518,7 +518,8 @@ impl Collection {
         let reconciled =
             super::recovery::run_crash_recovery(config, vector_storage, &index, &unverified)?;
         let changed = rebuilt || reconciled.changed;
-        Self::save_recovered(path, &index, changed, &vector_storage.read())?;
+        let recheck = Arc::clone(vector_storage.read().recheck());
+        Self::save_recovered(path, &index, changed, &recheck)?;
         // A row the graph refused has the next open compare every row again.
         if reconciled.refused == 0 {
             vector_storage.read().index_verified();
@@ -531,10 +532,10 @@ impl Collection {
         path: &std::path::Path,
         index: &HnswIndex,
         changed: bool,
-        vectors: &MmapStorage,
+        recheck: &crate::storage::index_recheck::IndexRecheck,
     ) -> Result<()> {
         if changed {
-            let _save = vectors.recheck().begin_save()?;
+            let _save = recheck.begin_save()?;
             index.save(path)?;
         }
         Ok(())

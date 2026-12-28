@@ -122,6 +122,12 @@ impl IndexRecheck {
         })
     }
 
+    /// Whether a change of the index's files is under way.
+    #[cfg(test)]
+    pub(crate) fn is_saving(&self) -> bool {
+        self.saves.is_locked()
+    }
+
     /// The last request made, for an open that did what it asks.
     pub(crate) fn last(&self) -> Request {
         Request(self.state.lock().asked)

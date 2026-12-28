@@ -290,14 +290,22 @@ impl HnswIndex {
     ///
     /// Returns an error if vector storage reordering fails.
     pub fn reorder_for_locality(&self) -> crate::error::Result<()> {
-        let _maintenance = self.maintenance.lock();
-        let guard = self.inner.write();
-        let reordered = guard.reorder_for_locality()?;
-        if let Some(old_to_new) = reordered {
-            self.mappings.remap_indices(&old_to_new);
+        self.renumbering().reorder()
+    }
+
+    /// Waits for the vacuum or the reorder under way, if there is one; none
+    /// begins until this is dropped.
+    pub(crate) fn renumbering(&self) -> Renumbering<'_> {
+        Renumbering {
+            index: self,
+            _maintenance: self.maintenance.lock(),
         }
-        drop(guard);
-        Ok(())
+    }
+
+    /// Whether a vacuum or a reorder holds the maintenance lock.
+    #[cfg(test)]
+    pub(crate) fn is_renumbering(&self) -> bool {
+        self.maintenance.is_locked()
     }
 
     /// Takes the maintenance lock, for the test that proves
@@ -309,6 +317,25 @@ impl HnswIndex {
     #[cfg(test)]
     pub(crate) fn lock_maintenance(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.maintenance.lock()
+    }
+}
+
+/// The right to renumber an index's slots, held under its maintenance lock.
+#[must_use = "a vacuum may begin once this is dropped"]
+pub(crate) struct Renumbering<'i> {
+    index: &'i HnswIndex,
+    _maintenance: parking_lot::MutexGuard<'i, ()>,
+}
+
+impl Renumbering<'_> {
+    /// [`HnswIndex::reorder_for_locality`], the maintenance lock held.
+    pub(crate) fn reorder(&self) -> crate::error::Result<()> {
+        let guard = self.index.inner.write();
+        if let Some(old_to_new) = guard.reorder_for_locality()? {
+            self.index.mappings.remap_indices(&old_to_new);
+        }
+        drop(guard);
+        Ok(())
     }
 }
 

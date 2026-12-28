@@ -2,6 +2,10 @@
 //! stored, whatever the vector log and the last save of the index held.
 
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use super::storing_tests::{
     copy_files, differences, indexing, opened_after_a_stop, row, rows, sparse_row, write_refused,
@@ -13,7 +17,7 @@ use crate::collection::types::Collection;
 use crate::index::hnsw::persistence::save_window;
 use crate::index::wal_framing::fault;
 use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
-use crate::storage::MmapStorage;
+use crate::storage::{index_recheck, MmapStorage};
 
 /// Forty-nine rows, all indexed and saved, and a hole to compact.
 fn saved(dir: &tempfile::TempDir, how: Indexing) -> Collection {
@@ -192,6 +196,71 @@ fn a_reorder_that_cannot_be_saved_leaves_every_row_on_its_vector() {
 
         assert_right_after_a_stop(&collection, &format!("{written} files written"));
     }
+}
+
+/// While the index's files are written, the next open is asked for the
+/// comparison, and no other save of the collection has begun.
+#[test]
+fn a_save_and_a_reorder_write_the_index_alone_and_asked() {
+    let dir = tempfile::tempdir().expect("test: directory");
+    let collection = indexing(&dir, Indexing::AtOnce);
+    collection.upsert_bulk(&rows(1..1_201)).expect("test: rows");
+    let recheck = Arc::clone(collection.storage.vector_storage.read().recheck());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let window = {
+        let (recheck, seen) = (Arc::clone(&recheck), Arc::clone(&seen));
+        save_window::install(&collection.storage.path, move || {
+            let alone = recheck.is_saving();
+            seen.lock().push((recheck.is_asked(), alone));
+        })
+    };
+    collection.flush_full().expect("test: flush");
+    collection.reorder_for_locality().expect("test: reorder");
+    drop(window);
+
+    assert_eq!(*seen.lock(), [(true, true), (true, true)]);
+    assert!(!recheck.is_asked() && !recheck.is_saving());
+}
+
+/// A reorder waits for a vacuum before it keeps the saves out, so no flush
+/// waits for the vacuum too.
+#[test]
+fn a_reorder_begins_its_save_once_no_vacuum_runs() {
+    let dir = tempfile::tempdir().expect("test: directory");
+    let collection = indexing(&dir, Indexing::AtOnce);
+    collection.upsert_bulk(&rows(1..51)).expect("test: rows");
+    let recheck = Arc::clone(collection.storage.vector_storage.read().recheck());
+
+    let save = recheck.begin_save().expect("test: a save under way");
+    let reordering = collection.clone();
+    let reorder = std::thread::spawn(move || reordering.reorder_for_locality());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !collection.storage.index.is_renumbering() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let waits_with_it = collection.storage.index.is_renumbering();
+    drop(save);
+
+    let reordered = reorder.join().expect("test: thread");
+    reordered.expect("test: reorder");
+    assert!(waits_with_it, "the reorder waits for the saves first");
+}
+
+/// Whatever keeps the file, here a directory of its name, keeps no
+/// collection shut: each open compares again.
+#[test]
+fn a_request_that_cannot_be_removed_refuses_nothing() {
+    let dir = tempfile::tempdir().expect("test: directory");
+    drop(saved(&dir, Indexing::AtOnce));
+    let path = dir.path().join("c");
+    std::fs::create_dir(path.join(index_recheck::FILE)).expect("test: not a file");
+
+    let collection = Collection::open(path).expect("test: open");
+    collection.upsert(vec![row(1, 0.5)]).expect("test: write");
+    collection.flush_full().expect("test: flush");
+    collection.reorder_for_locality().expect("test: reorder");
+
+    assert_eq!(differences(&collection), Vec::<String>::new());
 }
 
 /// The index's file is damaged: the open builds it again, and stops in the
