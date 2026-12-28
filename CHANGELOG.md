@@ -4495,7 +4495,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-28). The index
   gave the order and the rows were read after it, so a row whose field a write
   changed in between came back in its old place. Seen in 8.2.0. The index and
-  the rows are now read in one step.
+  the rows are now read in one step. A write waits until the page is read, as
+  it does beside a `SELECT` no index serves; under a `WHERE`, 8.2.0 let writes
+  in every 1,024 rows.
 
 - **A row written twice in one batch is found by its last text** (core, REST
   server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a batch that
@@ -4508,7 +4510,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned points past their TTL. A `MATCH` statement left them out of its
   rows, but after its `LIMIT`, so it could return fewer rows than it had to
   give, and it still followed paths through them. Now an expired point is no
-  node of the pattern.
+  node of the pattern. `nodes_visited` of `EXPLAIN ANALYZE` counts the start
+  nodes a `MATCH` read: no expired one, and none that an index or the lack of
+  an edge ruled out first.
 
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With

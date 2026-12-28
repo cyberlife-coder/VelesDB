@@ -247,6 +247,12 @@ reads a row half written. The secondary, label and range indexes are changed in
 that same wait. Building the vector index entries is not in it: it blocks no
 query.
 
+A write waits for the reads too. A `SELECT` holds the rows of its collection
+until it has read its page, so that the page is of one moment. The longest
+waits come from a page that reads many rows to find its own: a filter no index
+answers, a large `OFFSET`, or an `ORDER BY` on an indexed field whose `WHERE`
+rejects most of the first rows.
+
 ### Why not just use more collections?
 
 You can, and for many workloads that is the right answer. But some

@@ -71,11 +71,8 @@ impl Collection {
         // of a sparse graph need no read to know it.
         let first_hop = pattern.relationships.first();
         let may_stay = first_hop.is_some_and(|rel| matches!(rel.range, Some((0, _))));
-        if !may_stay && !edge_store.has_stored_edges(start_id) {
-            ctx.starts += 1;
-            return Ok(());
-        }
-        if !ctx.guards.is_live(start_id) {
+        let leads_nowhere = !may_stay && !edge_store.has_stored_edges(start_id);
+        if leads_nowhere || !ctx.guards.is_live(start_id) {
             return Ok(());
         }
         ctx.starts += 1;

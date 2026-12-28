@@ -474,8 +474,9 @@ struct SingleNodeCtx<'a> {
     bound: RowBound,
     /// S4-08: Pre-computed index filter set. `None` = no index available.
     prefilter: Option<std::collections::HashSet<u64>>,
-    /// The start nodes walked from, an expired one not among them — unless
-    /// the walk could tell without reading it that no row starts there.
+    /// The live start nodes whose row the walk read. One passed over without
+    /// a read, for want of an edge or by an index, is not counted: whether it
+    /// has expired is not known.
     starts: u64,
 }
 
@@ -793,11 +794,9 @@ impl Collection {
         bindings: &HashMap<String, u64>,
         ctx: &mut SingleNodeCtx<'_>,
     ) -> Result<()> {
-        if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), node_id) {
-            ctx.starts += 1;
-            return Ok(());
-        }
-        if !ctx.guards.is_live(node_id) {
+        if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), node_id)
+            || !ctx.guards.is_live(node_id)
+        {
             return Ok(());
         }
         ctx.starts += 1;

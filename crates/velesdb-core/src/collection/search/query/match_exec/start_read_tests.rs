@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use super::sources::MatchSources;
-use super::{MatchCall, RowOrder, StartNodes};
+use super::{MatchCall, MatchResult, MatchStorageGuards, RowOrder, StartNodes};
 use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::types::Collection;
 use crate::velesql::{MatchClause, Parser};
@@ -38,10 +38,16 @@ fn clause(sql: &str) -> MatchClause {
     query.match_clause.expect("test: a MATCH")
 }
 
-/// How many rows `sql` finds, and how many payloads its walk keeps.
-fn rows_and_kept(graph: &Collection, sql: &str) -> (usize, usize) {
+/// What `then` makes of the rows of `sql` and of what its walk read.
+fn walked<T>(
+    graph: &Collection,
+    sql: &str,
+    annotated: &Collection,
+    then: impl FnOnce(Vec<MatchResult>, &MatchStorageGuards<'_>) -> T,
+) -> T {
     let (clause, params) = (clause(sql), HashMap::new());
-    let sources = MatchSources::default();
+    let sources =
+        MatchSources::for_clause(&clause, |_| Ok(annotated.clone())).expect("test: sources");
     let call = MatchCall {
         clause: &clause,
         params: &params,
@@ -50,9 +56,19 @@ fn rows_and_kept(graph: &Collection, sql: &str) -> (usize, usize) {
     };
     graph
         .walk_then(&call, StartNodes::Scan, RowOrder::Clause, |rows, guards| {
-            Ok((rows.len(), guards.payload_memo.cache.borrow().len()))
+            Ok(then(rows, guards))
         })
         .expect("test: walk")
+}
+
+/// How many rows `sql` finds, and how many payloads its walk keeps, annotated
+/// or not.
+fn rows_and_kept(graph: &Collection, sql: &str) -> (usize, usize) {
+    walked(graph, sql, graph, |rows, guards| {
+        let memo = &guards.payload_memo;
+        let kept = memo.cache.borrow().len() + memo.united.borrow().len();
+        (rows.len(), kept)
+    })
 }
 
 #[test]
@@ -62,9 +78,11 @@ fn a_walk_keeps_no_payload_of_a_start_that_ends_in_no_row() {
     for (sql, expected) in [
         ("MATCH (a)-[:NEXT]->(b) RETURN b", (2, 4)),
         ("MATCH (a:L)-[:NEXT]->(b) RETURN b", (2, 4)),
+        ("MATCH (a)<-[:NEXT]-(b) RETURN b", (2, 4)),
         ("MATCH (a)-[:NONE]->(b) RETURN b", (0, 0)),
         ("MATCH (a)-[:NEXT*0..1]->(b) WHERE b.k = 2 RETURN b", (0, 2)),
         ("MATCH (n) WHERE n.k = 2 RETURN n", (0, 0)),
+        ("MATCH (n:L@g) WHERE n.k = 2 RETURN n", (0, 0)),
         ("MATCH (n) RETURN n LIMIT 3", (3, 3)),
     ] {
         assert_eq!(rows_and_kept(&graph, sql), expected, "{sql}");
@@ -83,6 +101,9 @@ fn an_expired_start_is_no_node_the_walk_visited() {
     for (sql, rows, visited) in [
         ("MATCH (n) RETURN n", NODES - 2, NODES - 2),
         ("MATCH (n:L) RETURN n", NODES - 2, NODES - 2),
+        ("MATCH (n:L) WHERE n.id = 4 RETURN n", 1, 1),
+        // Node 3, node 4 at the end of its edge and as a start of its own.
+        ("MATCH (a)-[:NEXT]->(b) RETURN a, b", 1, 3),
         (
             "MATCH (a)-[:NEXT*0..1]->(b) RETURN a, b",
             NODES - 1,
@@ -115,20 +136,9 @@ fn an_expired_point_of_an_annotated_collection_lends_no_property() {
         "MATCH (n:L@prices) WHERE n.price = 9 RETURN n",
         "MATCH (n:L@prices {price: 9}) RETURN n",
     ] {
-        let (clause, params) = (clause(sql), HashMap::new());
-        let sources =
-            MatchSources::for_clause(&clause, |_| Ok(prices.clone())).expect("test: sources");
-        let call = MatchCall {
-            clause: &clause,
-            params: &params,
-            ctx: None,
-            sources: &sources,
-        };
-        let nodes: Vec<u64> = graph
-            .walk_then(&call, StartNodes::Scan, RowOrder::Clause, |rows, _| {
-                Ok(rows.iter().map(|row| row.node_id).collect())
-            })
-            .expect("test: walk");
+        let nodes: Vec<u64> = walked(&graph, sql, &prices, |rows, _| {
+            rows.iter().map(|row| row.node_id).collect()
+        });
         assert_eq!(nodes, [1], "{sql}");
     }
 }

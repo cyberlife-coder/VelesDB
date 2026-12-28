@@ -352,7 +352,7 @@ pub struct ActualStats {
     pub loops: u64,
     /// Approximate, best-effort count of nodes visited during MATCH graph
     /// traversal — a lower bound, not an exact figure. For GraphFirst this is
-    /// start nodes examined plus nodes reached by following edges; for the
+    /// start nodes read plus nodes reached by following edges; for the
     /// similarity-anchored VectorFirst strategy it is the candidate nodes
     /// evaluated plus per-candidate existence-BFS nodes reached, where each BFS
     /// uses `limit(1)` and so undercounts the true frontier. 0 for non-graph

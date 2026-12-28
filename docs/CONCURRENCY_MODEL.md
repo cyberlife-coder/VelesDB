@@ -722,7 +722,8 @@ write lands meanwhile and no reader sees the index before it holds every row
 A read takes the ids an index holds under `payload_storage` (3) read
 (`Collection::read_indexes`, `Collection::build_prefilter_bitmap`), so it
 finds nothing there of a write that is taken back
-(`an_index_answers_nothing_of_a_refused_write`). An `ORDER BY` an index serves
+(`an_index_answers_nothing_of_a_refused_write`,
+`an_index_names_every_row_of_a_key_beside_a_refused_write`). An `ORDER BY` an index serves
 reads the index and the rows in one hold of the stores
 (`collection/core/held_rows.rs`): the order is that of the rows it returns
 (`an_order_an_index_gives_is_that_of_the_rows_returned`).
