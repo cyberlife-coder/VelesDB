@@ -4213,6 +4213,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The REST server asks the read gate before it says anything of a
+  collection** (core, REST server, 2026-12-28). Under an observer that denies a
+  caller every read, 8.2.0 still answered `404` for a collection that does not
+  exist, and `/search`, `/search/ids`, `/search/hybrid`, `/search/batch` and
+  `/search/multi` answered a query of the wrong dimension with the
+  collection's: the caller learned both. `GET /collections/{name}/indexes` did
+  not ask the gate at all. After: every read route asks first, once a
+  request, and a refused caller gets the same answer whatever it names. A
+  denied search no longer counts against the collection's rate limit, nor in
+  `velesdb_queries_total`. A caller allowed only within a scope is refused the
+  index list with `VELES-009`, as the other metadata reads are. New in core:
+  `Database::admit_read` and `ReadGrant`, `GatedRead::run_on`,
+  `Database::has_observer`.
+
 - **BREAKING (core, every surface): a graph predicate of a `WHERE` asks the
   read gate about the graph it walks** (core, REST, Python, CLI, 2026-12-24).
   Under an observer that scopes a collection's rows, 8.2.0 refuses a `MATCH`

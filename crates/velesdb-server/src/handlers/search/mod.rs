@@ -1,5 +1,6 @@
 //! Search handlers for vector similarity, text, and hybrid search.
 
+mod admission;
 pub(crate) mod batch;
 pub(crate) mod multi;
 mod outcome;
@@ -15,12 +16,12 @@ mod hybrid_rrf_k_request_tests;
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
     response::IntoResponse,
     Json,
 };
 use std::sync::Arc;
 use velesdb_core::collection::VectorCollection;
+use velesdb_core::ReadGrant;
 
 use crate::types::{
     HybridSearchRequest, HybridSearchRequestWithRrf, SearchIdsResponse, SearchRequest,
@@ -28,14 +29,13 @@ use crate::types::{
 };
 use crate::AppState;
 
-use super::helpers::{apply_pre_check, extract_client_id, get_vector_collection_or_404};
+use admission::{admit_search, SearchRead};
 use outcome::{
-    finish_search_ids_with_cb, finish_search_with_cb, read_refused, request_timeout_ms,
-    search_timeout_response,
+    finish_search_ids_with_cb, finish_search_with_cb, request_timeout_ms, search_timeout_response,
 };
 use pipeline::{
-    execute_dense_search_ids, execute_search_request, ids_fast_path_eligible, parse_mode_or_400,
-    parse_optional_filter, validate_ef_search_or_400, validate_query_dimension,
+    check_query_dimension, execute_dense_search_ids, execute_search_request,
+    ids_fast_path_eligible, parse_mode_or_400, parse_optional_filter, validate_ef_search_or_400,
 };
 use workers::{run_blocking_search, run_search_with_optional_timeout};
 
@@ -48,52 +48,17 @@ pub use multi::__path_multi_query_search;
 pub use multi::__path_multi_query_search_ids;
 pub use multi::{multi_query_search, multi_query_search_ids};
 
-/// Shared search preamble: record onboarding metric and resolve collection.
-///
-/// Does NOT check guard rails — `text_search` and `hybrid_search` inline
-/// `apply_pre_check` after recording their query-type counter so that
-/// rate-limited requests are visible in metrics with `status="rate_limited"`;
-/// `search` and `search_ids` get the same guard-rail check, plus the vector
-/// counter and `mode`/`ef_search` parsing, from [`search_request_pre_check`].
-///
-/// Does NOT record the query-type counter (vector / hybrid / text) — each
-/// handler calls the appropriate `record_*_query()` method itself so that
-/// BM25 text searches are not miscounted as vector queries.
-///
-/// Returns `Ok(collection)` or `Err(response)` on failure.
+/// The `mode` and `ef_search` of a `/search` or `/search/ids` body, checked
+/// before the circuit breaker could count a bad one as the collection's
+/// failure (#2267).
 #[allow(clippy::result_large_err)]
-fn search_preamble(
+fn parse_search_tuning(
     state: &AppState,
-    name: &str,
-) -> Result<VectorCollection, axum::response::Response> {
-    state.onboarding_metrics.record_search_request();
-    get_vector_collection_or_404(state, name)
-}
-
-/// Shared pre-check for `/search` and `/search/ids` (both accept
-/// `SearchRequest`): resolves the collection, records the vector-query
-/// counter, applies guard rails, and parses `mode` and `ef_search`.
-///
-/// Returns `Ok((collection, quality_mode))` or `Err(response)` on failure.
-#[allow(clippy::result_large_err)]
-fn search_request_pre_check(
-    state: &AppState,
-    name: &str,
-    headers: &axum::http::HeaderMap,
     req: &SearchRequest,
-) -> Result<(VectorCollection, Option<velesdb_core::SearchQuality>), axum::response::Response> {
-    let collection = search_preamble(state, name)?;
-    state.operational_metrics.record_vector_query();
-
-    let client_id = extract_client_id(headers);
-    if let Err(resp) = apply_pre_check(collection.guard_rails(), &client_id) {
-        state.operational_metrics.inc_rate_limited();
-        return Err(resp);
-    }
+) -> Result<Option<velesdb_core::SearchQuality>, axum::response::Response> {
     let quality_mode = parse_mode_or_400(state, req.mode.as_deref())?;
     validate_ef_search_or_400(state, req.ef_search)?;
-
-    Ok((collection, quality_mode))
+    Ok(quality_mode)
 }
 
 /// Search for similar vectors.
@@ -135,8 +100,13 @@ pub async fn search(
 ) -> impl IntoResponse {
     let start = std::time::Instant::now();
 
-    let (collection, quality_mode) = match search_request_pre_check(&state, &name, &headers, &req) {
-        Ok(v) => v,
+    let admitted = admit_search(&state, &headers, &name, &SearchRead::of(&req)).await;
+    let (grant, collection) = match admitted {
+        Ok(admitted) => admitted,
+        Err(resp) => return resp,
+    };
+    let quality_mode = match parse_search_tuning(&state, &req) {
+        Ok(quality_mode) => quality_mode,
         Err(resp) => return resp,
     };
 
@@ -147,14 +117,13 @@ pub async fn search(
     // `run_search_with_optional_timeout` for the cancellation contract.
     let timeout_ms = request_timeout_ms(&collection, req.timeout_ms);
     let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
     let collection_for_work = collection.clone();
 
     let execution = run_search_with_optional_timeout(timeout_ms, move || {
         let mut owned_req = req;
         execute_search_request(
             &state_for_work,
-            &name_for_work,
+            grant,
             &collection_for_work,
             &mut owned_req,
             quality_mode,
@@ -164,8 +133,8 @@ pub async fn search(
 
     let search_result = match execution {
         Ok(Ok(inner)) => inner,
-        // The request refused before any search ran (a bad body, a read the
-        // gate denied): not the collection's failure, so nothing is recorded.
+        // The request refused before any search ran (a bad body): not the
+        // collection's failure, so nothing is recorded.
         Ok(Err(resp)) => {
             state.operational_metrics.inc_errors();
             return resp;
@@ -185,22 +154,22 @@ pub async fn search(
 ///
 /// Neither path touches the circuit breaker. Their `Err` refuses the request
 /// before any search runs — a bad body (a wrong dimension, a bad filter,
-/// sparse input or fusion) or a read the gate denied ([`read_refused`]) —
+/// sparse input or fusion) —
 /// and is never the collection's failure; the core outcome in `Ok` is
 /// recorded by [`finish_search_ids_with_cb`], which counts only an engine
 /// failure (`CircuitBreaker::record_error`).
 #[allow(clippy::result_large_err)]
 fn execute_search_ids_owned(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &mut SearchRequest,
     quality_mode: Option<velesdb_core::SearchQuality>,
 ) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
     if ids_fast_path_eligible(req) {
-        return execute_dense_search_ids(state, name, collection, req);
+        return execute_dense_search_ids(state, grant, collection, req);
     }
-    execute_search_request(state, name, collection, req, quality_mode)
+    execute_search_request(state, grant, collection, req, quality_mode)
 }
 
 /// Search using BM25 full-text search.
@@ -229,18 +198,11 @@ pub async fn text_search(
     Path(name): Path<String>,
     Json(req): Json<TextSearchRequest>,
 ) -> impl IntoResponse {
-    let collection = match search_preamble(&state, &name) {
-        Ok(c) => c,
+    let admitted = admit_search(&state, &headers, &name, &SearchRead::TEXT).await;
+    let (grant, collection) = match admitted {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
-    // BM25 text search is not a vector query — only count in queries_total.
-    state.operational_metrics.inc_queries();
-
-    let client_id = extract_client_id(&headers);
-    if let Err(resp) = apply_pre_check(collection.guard_rails(), &client_id) {
-        state.operational_metrics.inc_rate_limited();
-        return resp;
-    }
 
     let start = std::time::Instant::now();
 
@@ -250,12 +212,9 @@ pub async fn text_search(
     let filter_json = req.filter.clone();
     let query = req.query.clone();
     let top_k = req.top_k;
-    let name_for_work = name.clone();
+    let collection_for_work = collection.clone();
     let state_for_work = Arc::clone(&state);
 
-    // Route through the control-plane read gate (CORE-1/CORE-2) rather than the
-    // detached collection handle, so text reads inherit governance. No observer
-    // ⇒ single `Option` check then the same BM25 leaf (zero overhead).
     let work_result = run_blocking_search(move || {
         let filter =
             parse_optional_filter(filter_json.as_ref(), &state_for_work.onboarding_metrics)?;
@@ -264,10 +223,7 @@ pub async fn text_search(
             k: top_k,
             filter: filter.as_ref(),
         };
-        state_for_work
-            .db
-            .gated_search_outcome(&name_for_work, None, None, read)
-            .map_err(|refusal| read_refused(&refusal))
+        Ok(grant.run(|scope| read.run_on(&collection_for_work, scope, None)))
     })
     .await;
 
@@ -308,26 +264,17 @@ pub async fn hybrid_search(
     Path(name): Path<String>,
     Json(req): Json<HybridSearchRequestWithRrf>,
 ) -> impl IntoResponse {
-    let collection = match search_preamble(&state, &name) {
-        Ok(c) => c,
+    let admitted = admit_search(&state, &headers, &name, &SearchRead::HYBRID).await;
+    let (grant, collection) = match admitted {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
-    state.operational_metrics.record_hybrid_query();
-
-    let client_id = extract_client_id(&headers);
-    if let Err(resp) = apply_pre_check(collection.guard_rails(), &client_id) {
-        state.operational_metrics.inc_rate_limited();
-        return resp;
-    }
 
     let start = std::time::Instant::now();
 
-    let expected_dimension = collection.config().dimension;
-    if let Err(error) =
-        validate_query_dimension(&state, &name, expected_dimension, &req.base.vector)
-    {
+    if let Err(resp) = check_query_dimension(&state, &collection, &req.base.vector) {
         state.operational_metrics.inc_errors();
-        return (StatusCode::BAD_REQUEST, Json(error)).into_response();
+        return resp;
     }
 
     // F-01 / F-03 sweep: the hybrid BM25 + dense path is CPU-bound
@@ -335,7 +282,7 @@ pub async fn hybrid_search(
     // Move the whole closure to a blocking worker so the async
     // runtime stays responsive.
     let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
+    let collection_for_work = collection.clone();
     let HybridSearchRequestWithRrf { base, rrf_k } = req;
     let HybridSearchRequest {
         vector,
@@ -345,8 +292,6 @@ pub async fn hybrid_search(
         filter,
     } = base;
 
-    // Route through the control-plane read gate (CORE-1/CORE-2). No observer ⇒
-    // single `Option` check then the same hybrid leaf (zero overhead).
     let work_result = run_blocking_search(move || {
         let filter = parse_optional_filter(filter.as_ref(), &state_for_work.onboarding_metrics)?;
         let read = velesdb_core::GatedRead::Hybrid {
@@ -356,10 +301,7 @@ pub async fn hybrid_search(
             alpha: Some(vector_weight),
             filter: filter.as_ref(),
         };
-        state_for_work
-            .db
-            .gated_search_outcome_with_rrf(&name_for_work, None, None, read, rrf_k)
-            .map_err(|refusal| read_refused(&refusal))
+        Ok(grant.run(|scope| read.run_on(&collection_for_work, scope, rrf_k)))
     })
     .await;
 
@@ -413,8 +355,18 @@ pub async fn search_ids(
 ) -> impl IntoResponse {
     let start = std::time::Instant::now();
 
-    let (collection, quality_mode) = match search_request_pre_check(&state, &name, &headers, &req) {
-        Ok(v) => v,
+    let read = if ids_fast_path_eligible(&req) {
+        SearchRead::IDS_ONLY
+    } else {
+        SearchRead::of(&req)
+    };
+    let admitted = admit_search(&state, &headers, &name, &read).await;
+    let (grant, collection) = match admitted {
+        Ok(admitted) => admitted,
+        Err(resp) => return resp,
+    };
+    let quality_mode = match parse_search_tuning(&state, &req) {
+        Ok(quality_mode) => quality_mode,
         Err(resp) => return resp,
     };
 
@@ -425,14 +377,13 @@ pub async fn search_ids(
     // share the same timeout semantics for the same `SearchRequest` type.
     let timeout_ms = request_timeout_ms(&collection, req.timeout_ms);
     let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
     let collection_for_work = collection.clone();
 
     let execution = run_search_with_optional_timeout(timeout_ms, move || {
         let mut owned_req = req;
         execute_search_ids_owned(
             &state_for_work,
-            &name_for_work,
+            grant,
             &collection_for_work,
             &mut owned_req,
             quality_mode,

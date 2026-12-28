@@ -218,19 +218,20 @@ pub async fn get_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     let config = collection.config();
     Json(CollectionResponse {
@@ -260,19 +261,20 @@ pub async fn collection_sanity(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     let config = collection.config();
     build_sanity_response(&state, &config, &collection)
@@ -385,19 +387,20 @@ pub async fn is_empty(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     Json(serde_json::json!({
         "is_empty": collection.is_empty()

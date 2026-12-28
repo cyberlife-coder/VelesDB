@@ -13,9 +13,7 @@ use axum::{
 use velesdb_core::collection::graph::TraversalConfig;
 use velesdb_core::observer::QueryOperationKind;
 
-use crate::handlers::helpers::{
-    authorize_unscoped_read, core_error_body, edge_removal_answer, run_blocking_typed,
-};
+use crate::handlers::helpers::{core_error_body, edge_removal_answer, run_blocking_typed};
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -72,7 +70,13 @@ pub async fn get_edge_count(
     Path(name): Path<String>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<EdgeCountResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     // Edge counting takes edge-store shard locks — run it on the blocking pool.
     let count = run_blocking_typed(move || coll.edge_count()).await?;
     Ok(Json(EdgeCountResponse { count }))
@@ -98,7 +102,13 @@ pub async fn list_nodes(
     Path(name): Path<String>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<NodeListResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     // Node enumeration takes node-store locks — run it on the blocking pool.
     let node_ids = run_blocking_typed(move || coll.all_node_ids()).await?;
     let count = node_ids.len();
@@ -128,7 +138,13 @@ pub async fn get_node_edges(
     Query(params): Query<NodeEdgeQueryParams>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<EdgesResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
 
     // An unknown direction must be rejected, not silently treated as "out"
     // (#2755) — same 400 shape the traverse endpoint uses for its strategy.
@@ -237,7 +253,13 @@ pub async fn get_node_payload(
     Path((name, node_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<NodePayloadResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     // Payload lookup takes storage locks — run it on the blocking pool.
     let payload = run_blocking_typed(move || coll.get_node_payload(node_id))
         .await?
@@ -275,7 +297,13 @@ pub async fn traverse_parallel(
         ));
     }
 
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     state.operational_metrics.record_graph_query();
 
     let limit = request.limit;
@@ -335,7 +363,8 @@ pub async fn graph_search(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphSearchRequest>,
 ) -> Result<Json<GraphSearchResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(&state, &name)?;
+    let operation = QueryOperationKind::VectorSearch;
+    let coll = graph_read_preamble(&state, &name, operation, "graph embedding search").await?;
 
     if !coll.has_embeddings() {
         return Err((
@@ -349,17 +378,6 @@ pub async fn graph_search(
             }),
         ));
     }
-
-    // Gate the read (CORE-2). Graph embedding search has no metadata-filter
-    // channel, so a scope narrowing refuses it (fail closed), and a denial
-    // answers with the denial error's canonical status and code.
-    authorize_unscoped_read(
-        &state,
-        &name,
-        QueryOperationKind::VectorSearch,
-        "graph embedding search",
-    )
-    .map_err(|refusal| core_error_body(&refusal))?;
 
     // Embedding search is CPU-bound, lock-taking core code — run it on the
     // blocking pool so the async workers stay responsive.

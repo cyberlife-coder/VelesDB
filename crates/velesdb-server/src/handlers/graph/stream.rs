@@ -85,7 +85,10 @@ pub async fn stream_traverse(
         &state,
         &collection,
         velesdb_core::observer::QueryOperationKind::GraphTraversal,
-    ) {
+        "graph reads",
+    )
+    .await
+    {
         Ok(coll) => coll,
         Err(refusal) => return refusal.into_response(),
     };

@@ -28,11 +28,8 @@ use super::types::{
     EdgeResponse, EdgesResponse, TraversalStats, TraverseRequest, TraverseResponse,
 };
 
-/// Shared graph preamble: record metric and resolve collection.
-///
-/// Mirrors [`super::super::search::search_preamble`] for graph handlers.
-/// `GraphCollection` does not expose guard rails, so only the metrics
-/// recording and collection resolution steps are performed.
+/// Counts the graph request, then resolves its collection. A read asks the
+/// gate first, through [`graph_read_preamble`].
 #[allow(clippy::result_large_err)]
 pub(super) fn graph_preamble(
     state: &AppState,
@@ -99,27 +96,22 @@ pub(super) fn get_graph_collection_or_404(
     ))
 }
 
-/// Shared graph preamble for **read** operations: resolves the collection via
-/// [`graph_preamble`], then routes the read through the control-plane gate
-/// (CORE-2). Graph reads have no metadata-filter channel to narrow, so a
-/// scope-narrowed decision refuses the request (fail closed, `400`
-/// `VELES-009`) rather than running it unfiltered, and a denial answers the
-/// denial error's canonical status and code ([`authorize_unscoped_read`]).
-///
-/// Mirrors the gate `MATCH` (`handlers::match_query`) and embedding
-/// [`super::handlers_extended::graph_search`] already apply — centralized
-/// here so every plain REST graph read is governed the same way instead of
-/// each handler wiring the check individually.
-#[allow(clippy::result_large_err)]
-pub(super) fn graph_read_preamble(
-    state: &AppState,
+/// Shared graph preamble for **read** operations: asks the read gate, then
+/// resolves the collection. A graph read has no filter to narrow, so a read
+/// allowed only within a scope is refused (`400` `VELES-009`), and a denial
+/// answers the denial error's status and code ([`authorize_unscoped_read`]).
+/// `what` names the read.
+pub(super) async fn graph_read_preamble(
+    state: &Arc<AppState>,
     name: &str,
     operation: QueryOperationKind,
+    what: &str,
 ) -> Result<velesdb_core::GraphCollection, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(state, name)?;
-    authorize_unscoped_read(state, name, operation, "graph reads")
+    state.onboarding_metrics.record_graph_request();
+    authorize_unscoped_read(state, name, operation, what)
+        .await
         .map_err(|refusal| core_error_body(&refusal))?;
-    Ok(coll)
+    get_graph_collection_or_404(state, name)
 }
 
 /// Get edges from a collection's graph filtered by label.
@@ -151,7 +143,13 @@ pub async fn get_edges(
         )
     })?;
 
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
 
     // Edge listing takes graph store locks — run it on the blocking pool.
     let raw_edges = run_blocking_typed(move || coll.get_edges(Some(&label))).await?;
@@ -315,7 +313,13 @@ pub async fn traverse_graph(
     State(state): State<Arc<AppState>>,
     Json(request): Json<TraverseRequest>,
 ) -> Result<Json<TraverseResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     state.operational_metrics.record_graph_query();
 
     let use_bfs = match request.strategy.to_lowercase().as_str() {
@@ -400,7 +404,13 @@ pub async fn get_node_degree(
     Path((name, node_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<DegreeResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_read_preamble(&state, &name, QueryOperationKind::GraphTraversal)?;
+    let coll = graph_read_preamble(
+        &state,
+        &name,
+        QueryOperationKind::GraphTraversal,
+        "graph reads",
+    )
+    .await?;
     // Degree lookup takes edge-store shard locks — run it on the blocking pool.
     let (in_degree, out_degree) = run_blocking_typed(move || coll.node_degree(node_id)).await?;
     Ok(Json(DegreeResponse {

@@ -149,7 +149,7 @@ pub async fn match_query(
     }
 }
 
-/// Resolve, parse, validate, and execute a MATCH request, surfacing every
+/// Parse, validate and execute a MATCH request, surfacing every
 /// failure as a `velesdb_core::Error` so the handler can route it through
 /// `auto_core_error_response` (canonical VELES code + HTTP status).
 fn run_match(
@@ -159,16 +159,12 @@ fn run_match(
 ) -> Result<MatchQueryResponse, Error> {
     let start = std::time::Instant::now();
 
-    if !is_match_target(state, collection_name) {
-        return Err(Error::CollectionNotFound(collection_name.to_string()));
-    }
-
     let match_clause = parse_match_clause(&request.query, collection_name)?;
     let scoring = velesdb_core::MatchScoring::new(request.vector.as_deref(), request.threshold)?;
 
-    // Core gates the read (CORE-2) — the target and every `@collection` the
-    // pattern names, each a graph-traversal read allowed unscoped — before
-    // anything is traversed, then runs the MATCH as `/query` runs it.
+    // Core asks the read gate for the target and every `@collection` the
+    // pattern names, each a graph-traversal read allowed unscoped, before it
+    // looks any of them up, then runs the MATCH as `/query` runs it.
     let rows = state
         .db
         .match_query(collection_name, &match_clause, &request.params, scoring)?;
@@ -223,12 +219,6 @@ fn parse_match_clause(
                 .to_string(),
         )
     })
-}
-
-/// Whether `name` is a collection MATCH can target: a vector or a graph
-/// collection (a metadata collection has no graph to traverse).
-fn is_match_target(state: &AppState, name: &str) -> bool {
-    state.db.get_vector_collection(name).is_some() || state.db.get_graph_collection(name).is_some()
 }
 
 #[cfg(test)]

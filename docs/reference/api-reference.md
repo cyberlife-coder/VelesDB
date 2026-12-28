@@ -794,6 +794,8 @@ The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`
 
 The graph endpoints answer a core error, and a read the access gate denied, the same way: the error's canonical status and its `VELES-NNN` code. A scope narrowing that batch search, multi-query search or a graph read cannot apply answers `400` `VELES-009`.
 
+Every read endpoint asks the access gate before it looks the collection up. A caller the gate refuses gets the same answer for a collection that exists, one that does not, and a query of the wrong dimension. `GET /collections` and `SHOW COLLECTIONS` list every name: the gate decides on one collection at a time and is not asked about the list.
+
 ```json
 {
   "error": {

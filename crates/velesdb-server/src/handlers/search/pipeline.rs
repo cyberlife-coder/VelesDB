@@ -5,10 +5,10 @@
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use velesdb_core::collection::VectorCollection;
 use velesdb_core::index::sparse::DEFAULT_SPARSE_INDEX_NAME;
+use velesdb_core::ReadGrant;
 
-use super::outcome::read_refused;
 use crate::handlers::error_hint::DIMENSION_HINT;
-use crate::handlers::helpers::{and_scope, scope_unsupported};
+use crate::handlers::helpers::and_scope;
 use crate::types::{parse_search_mode, validate_ef_search, ErrorResponse, SearchRequest};
 use crate::AppState;
 
@@ -74,6 +74,18 @@ pub(crate) fn validate_query_dimension(
         "Search rejected due to vector dimension mismatch"
     );
     Err(dimension_mismatch_error(collection_name, expected, actual))
+}
+
+/// [`validate_query_dimension`] against `collection`, as a `400` response.
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_query_dimension(
+    state: &AppState,
+    collection: &VectorCollection,
+    query_vector: &[f32],
+) -> Result<(), axum::response::Response> {
+    let config = collection.config();
+    validate_query_dimension(state, &config.name, config.dimension, query_vector)
+        .map_err(|error| (StatusCode::BAD_REQUEST, Json(error)).into_response())
 }
 
 /// Resolves sparse input from a `SearchRequest`, validating ambiguity rules.
@@ -242,31 +254,20 @@ pub(crate) fn validate_ef_search_or_400(
 #[allow(clippy::result_large_err)]
 pub(crate) fn execute_dense_search(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &SearchRequest,
     quality_mode: Option<velesdb_core::SearchQuality>,
 ) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
-    let expected_dimension = collection.config().dimension;
-    if let Err(error) = validate_query_dimension(state, name, expected_dimension, &req.vector) {
-        return Err((StatusCode::BAD_REQUEST, Json(error)).into_response());
-    }
+    check_query_dimension(state, collection, &req.vector)?;
 
-    // Parse the optional metadata filter up front so the search can be routed
-    // through the governed facade. A filter no longer drops mode/ef_search:
-    // `gated_search` resolves them onto the filtered-quality leaf, `ef`
-    // winning over `mode` the way `QuerySearchOptions::resolved_quality` does.
+    // A filter drops neither `mode` nor `ef_search`: the dense read resolves
+    // both, `ef_search` winning over `mode`.
     let filter = match req.filter {
         Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
         None => None,
     };
 
-    // Route the read through the control-plane gate (CORE-1/CORE-2) instead of
-    // the detached collection handle. With no observer registered this is a
-    // single `Option` check followed by the same leaf search (zero overhead);
-    // when a governance observer is present, RBAC / tenant / scope apply and a
-    // denied read is refused and audited. The open-core server has no per-request
-    // principal, so principal/tenant are `None` and the observer decides.
     let read = velesdb_core::GatedRead::Dense {
         query: &req.vector,
         k: req.top_k,
@@ -274,10 +275,7 @@ pub(crate) fn execute_dense_search(
         quality: quality_mode,
         filter: filter.as_ref(),
     };
-    state
-        .db
-        .gated_search_outcome(name, None, None, read)
-        .map_err(|refusal| read_refused(&refusal))
+    Ok(grant.run(|scope| read.run_on(collection, scope, None)))
 }
 
 /// Builds payload-less [`SearchResult`]s from id/score pairs.
@@ -300,7 +298,7 @@ pub(crate) fn id_score_results(
 }
 
 /// Returns `true` when `req` carries any sparse query payload.
-fn has_sparse_input(req: &SearchRequest) -> bool {
+pub(super) fn has_sparse_input(req: &SearchRequest) -> bool {
     req.sparse_vector.is_some() || req.sparse_vectors.as_ref().is_some_and(|m| !m.is_empty())
 }
 
@@ -331,32 +329,17 @@ pub(crate) fn ids_fast_path_eligible(req: &SearchRequest) -> bool {
 #[allow(clippy::result_large_err)]
 pub(crate) fn execute_dense_search_ids(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &SearchRequest,
 ) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
-    let expected_dimension = collection.config().dimension;
-    if let Err(error) = validate_query_dimension(state, name, expected_dimension, &req.vector) {
-        return Err((StatusCode::BAD_REQUEST, Json(error)).into_response());
-    }
-    // Gate and report the read (CORE-2). The ids fast path is only taken for
-    // filter-free dense requests, so a scope decision fails closed rather than
-    // silently running unscoped.
-    state
-        .db
-        .run_gated_read(
-            name,
-            velesdb_core::observer::QueryOperationKind::VectorSearch,
-            None,
-            None,
-            |scope| match scope {
-                None => collection
-                    .search_ids(&req.vector, req.top_k)
-                    .map(|scored| id_score_results(scored.into_iter().map(|s| (s.id, s.score)))),
-                Some(_) => Err(scope_unsupported("the ids fast path")),
-            },
-        )
-        .map_err(|refusal| read_refused(&refusal))
+    check_query_dimension(state, collection, &req.vector)?;
+    Ok(grant.run(|_| {
+        let scored = collection.search_ids(&req.vector, req.top_k)?;
+        Ok(id_score_results(
+            scored.into_iter().map(|s| (s.id, s.score)),
+        ))
+    }))
 }
 
 /// Search mode classification used by [`execute_search_request`] to
@@ -429,7 +412,7 @@ impl<'a> SearchMode<'a> {
 #[allow(clippy::result_large_err)]
 pub(crate) fn execute_search_request(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &mut SearchRequest,
     quality_mode: Option<velesdb_core::SearchQuality>,
@@ -444,11 +427,11 @@ pub(crate) fn execute_search_request(
 
     match SearchMode::classify(has_dense, sparse_vec.as_ref())? {
         SearchMode::Hybrid { sparse } => {
-            execute_hybrid_sparse(state, name, collection, req, sparse, index_name)
+            execute_hybrid_sparse(state, grant, collection, req, sparse, index_name)
         }
-        SearchMode::DenseOnly => execute_dense_search(state, name, collection, req, quality_mode),
+        SearchMode::DenseOnly => execute_dense_search(state, grant, collection, req, quality_mode),
         SearchMode::SparseOnly { sparse } => {
-            execute_sparse_search(state, name, collection, req, sparse, index_name)
+            execute_sparse_search(state, grant, collection, req, sparse, index_name)
         }
     }
 }
@@ -461,7 +444,7 @@ pub(crate) fn execute_search_request(
 #[allow(clippy::result_large_err)]
 fn execute_sparse_search(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &SearchRequest,
     sparse_query: &velesdb_core::index::sparse::SparseVector,
@@ -471,40 +454,25 @@ fn execute_sparse_search(
         Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
         None => None,
     };
-    state
-        .db
-        .run_gated_read(
-            name,
-            velesdb_core::observer::QueryOperationKind::VectorSearch,
-            None,
-            None,
-            |scope| match and_scope(filter, scope) {
-                Some(filter) => collection.sparse_search_with_filter(
-                    sparse_query,
-                    req.top_k,
-                    index_name,
-                    &filter,
-                ),
-                None => collection.sparse_search(sparse_query, req.top_k, index_name),
-            },
-        )
-        .map_err(|refusal| read_refused(&refusal))
+    Ok(grant.run(|scope| match and_scope(filter, scope) {
+        Some(filter) => {
+            collection.sparse_search_with_filter(sparse_query, req.top_k, index_name, &filter)
+        }
+        None => collection.sparse_search(sparse_query, req.top_k, index_name),
+    }))
 }
 
 /// Hybrid dense+sparse search path with dimension validation and fusion.
 #[allow(clippy::result_large_err)]
 fn execute_hybrid_sparse(
     state: &AppState,
-    name: &str,
+    grant: ReadGrant,
     collection: &VectorCollection,
     req: &SearchRequest,
     sparse_query: &velesdb_core::index::sparse::SparseVector,
     index_name: &str,
 ) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
-    let expected_dimension = collection.config().dimension;
-    if let Err(error) = validate_query_dimension(state, name, expected_dimension, &req.vector) {
-        return Err((StatusCode::BAD_REQUEST, Json(error)).into_response());
-    }
+    check_query_dimension(state, collection, &req.vector)?;
     let strategy = parse_fusion_strategy(req.fusion.as_ref())?;
     // The request's metadata filter applies to BOTH branches (dense pre-filter
     // + sparse post-filter) inside core; it was previously never read on this
@@ -513,29 +481,16 @@ fn execute_hybrid_sparse(
         Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
         None => None,
     };
-    // Gate and report the read (CORE-2): the gate is consulted without a
-    // filter leaf, so a scope decision still fails closed rather than running
-    // under-scoped.
-    state
-        .db
-        .run_gated_read(
-            name,
-            velesdb_core::observer::QueryOperationKind::HybridSearch,
-            None,
-            None,
-            |scope| match scope {
-                None => collection.hybrid_sparse_search_filtered(
-                    &req.vector,
-                    sparse_query,
-                    req.top_k,
-                    index_name,
-                    &strategy,
-                    filter.as_ref(),
-                ),
-                Some(_) => Err(scope_unsupported("hybrid dense+sparse search")),
-            },
+    Ok(grant.run(|_| {
+        collection.hybrid_sparse_search_filtered(
+            &req.vector,
+            sparse_query,
+            req.top_k,
+            index_name,
+            &strategy,
+            filter.as_ref(),
         )
-        .map_err(|refusal| read_refused(&refusal))
+    }))
 }
 
 // Async worker wrappers (TimeoutElapsed, run_search_with_optional_timeout,

@@ -121,8 +121,9 @@ use velesdb_core::{
     QueryAccessContext,    // collection, operation, principal, tenant_hint
     QueryOperationKind,    // VectorSearch, TextSearch, HybridSearch, GraphTraversal, Select
     GatedRead,             // Dense | Text | Hybrid, for Database::gated_search
+    ReadGrant,             // a read the gate admitted, from Database::admit_read
 };
-// Database::open_with_observer, Database::gated_search, Database::authorize_read
+// Database::open_with_observer, gated_search, authorize_read, admit_read
 ```
 
 Usage: [Core: operations API](./CORE_OPERATIONS_API.md#control-plane-observer).

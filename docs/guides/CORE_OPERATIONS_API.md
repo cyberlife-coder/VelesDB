@@ -198,6 +198,27 @@ match db.authorize_read("kg", QueryOperationKind::GraphTraversal, Some("user-42"
 }
 ```
 
+`admit_read` takes the same arguments and returns a `ReadGrant`: the right to
+run one read, later and on another thread if need be. Ask for it first, before
+you look the collection up or check the query against it, so that a refused
+caller is not told whether the collection exists or what its dimension is. The
+REST server does this on every read route.
+
+```rust
+use velesdb_core::{Error, QueryOperationKind};
+
+let grant = db
+    .admit_read("docs", QueryOperationKind::VectorSearch, Some("user-42"), None)?
+    .unscoped("batch search")?; // this read cannot apply a scope: refuse one
+let docs = db
+    .get_vector_collection("docs")
+    .ok_or_else(|| Error::CollectionNotFound("docs".into()))?;
+let hits = grant.run(|_| docs.search_batch_parallel(&queries, 10))?;
+```
+
+`run` hands the scope's filter to the read, `None` when there is none, and
+reports the read to `on_query` once it succeeds.
+
 Which bindings route their reads through this gate is tracked in
 [ECOSYSTEM_PARITY.md](../reference/ECOSYSTEM_PARITY.md) (read-path gate parity).
 

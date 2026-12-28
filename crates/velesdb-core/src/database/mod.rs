@@ -119,7 +119,7 @@ mod whole_create_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod whole_delete_tests;
 
-pub use gated_search::GatedRead;
+pub use gated_search::{GatedRead, ReadGrant};
 pub use handle_read::HandleRead;
 pub use match_query::MatchScoring;
 pub use vector_options::VectorSettings;

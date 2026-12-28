@@ -1,6 +1,10 @@
 //! Shared handler helpers to reduce duplication across endpoint modules.
 
+use std::sync::Arc;
+
 use axum::{http::StatusCode, response::IntoResponse, Json};
+use velesdb_core::observer::QueryOperationKind;
+use velesdb_core::ReadGrant;
 
 use crate::types::ErrorResponse;
 use crate::AppState;
@@ -58,30 +62,48 @@ where
         .map_err(|e| core_error_body(&worker_failure("blocking", &e)))
 }
 
-/// The read gate for an endpoint with no channel to narrow a read's scope
-/// (batch and multi-query search, the graph endpoints): a scope narrowing
-/// refuses the read (fail closed) as a `VELES-009` configuration error, and
-/// a denial is returned as the error the gate gave, so the endpoint answers
-/// it with that error's canonical status and code.
+/// Asks the read gate for a read of the collection `name`: the first thing a
+/// read route does once its body is read. What it answers of the collection —
+/// that it exists, its dimension, its rate limit — it answers to a caller the
+/// gate admitted, so a denied one is told the same thing whatever it names.
+///
+/// The gate runs on the blocking pool: an observer may take locks or write
+/// its audit log. Without an observer there is nothing to wait for.
 ///
 /// # Errors
 ///
-/// The gate's denial, or [`velesdb_core::Error::Config`] for a scope
-/// narrowing `what` cannot apply.
-pub(crate) fn authorize_unscoped_read(
-    state: &AppState,
+/// The gate's denial, or the observer's own failure.
+pub(crate) async fn admit_read(
+    state: &Arc<AppState>,
     name: &str,
-    operation: velesdb_core::observer::QueryOperationKind,
-    what: &str,
-) -> velesdb_core::Result<()> {
-    match state.db.authorize_read(name, operation, None, None)? {
-        None => Ok(()),
-        Some(_) => Err(scope_unsupported(what)),
+    operation: QueryOperationKind,
+) -> velesdb_core::Result<ReadGrant> {
+    if !state.db.has_observer() {
+        return state.db.admit_read(name, operation, None, None);
     }
+    let (state, name) = (Arc::clone(state), name.to_string());
+    tokio::task::spawn_blocking(move || state.db.admit_read(&name, operation, None, None))
+        .await
+        .unwrap_or_else(|e| Err(worker_failure("read gate", &e)))
 }
 
-/// The `VELES-009` refusal of a read scope that `what` has no channel to
-/// apply: it fails closed rather than running unscoped.
+/// [`admit_read`] for a route that cannot narrow what it reads (the graph
+/// endpoints, a collection's metadata): a read allowed only within a scope is
+/// refused (`VELES-009`), never run unscoped. `what` names the read.
+///
+/// # Errors
+///
+/// The gate's denial, or [`velesdb_core::Error::Config`] for a scope.
+pub(crate) async fn authorize_unscoped_read(
+    state: &Arc<AppState>,
+    name: &str,
+    operation: QueryOperationKind,
+    what: &str,
+) -> velesdb_core::Result<()> {
+    let grant = admit_read(state, name, operation).await?;
+    grant.unscoped(what).map(drop)
+}
+
 /// AND-composes the caller's filter with the read gate's scope filter, so the
 /// scope can only narrow what the caller asked for.
 pub(crate) fn and_scope(
@@ -94,10 +116,6 @@ pub(crate) fn and_scope(
         )),
         (caller, scope) => caller.or(scope),
     }
-}
-
-pub(crate) fn scope_unsupported(what: &str) -> velesdb_core::Error {
-    velesdb_core::Error::Config(format!("scope narrowing is not supported for {what}"))
 }
 
 /// Build an error response from a [`velesdb_core::Error`], including the

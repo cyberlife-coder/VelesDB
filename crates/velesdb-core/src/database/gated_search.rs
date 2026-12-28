@@ -12,9 +12,11 @@
 //! When no observer is registered the gate is a single `Option` check and the
 //! search runs exactly as the ungated path did (zero-overhead contract).
 
+use std::sync::Arc;
+
 use crate::collection::VectorCollection;
 use crate::filter::{Condition, Filter};
-use crate::observer::QueryOperationKind;
+use crate::observer::{DatabaseObserver, QueryOperationKind};
 use crate::point::SearchResult;
 use crate::{Error, Result};
 
@@ -83,6 +85,118 @@ impl GatedRead<'_> {
             GatedRead::Hybrid { .. } => QueryOperationKind::HybridSearch,
         }
     }
+
+    /// Runs this read on `collection`, the filter of its read scope
+    /// AND-composed with the caller's. `rrf_k` applies to a hybrid read only.
+    ///
+    /// Asks no permission: `scope` is what [`ReadGrant::run`] hands over.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the search.
+    pub fn run_on(
+        self,
+        collection: &VectorCollection,
+        scope: Option<Filter>,
+        rrf_k: Option<u32>,
+    ) -> Result<Vec<SearchResult>> {
+        match self {
+            GatedRead::Dense {
+                query,
+                k,
+                ef,
+                quality,
+                filter,
+            } => {
+                collection.search_dense(query, k, ef, quality, and_filters(filter, scope).as_ref())
+            }
+            GatedRead::Text { query, k, filter } => match and_filters(filter, scope) {
+                Some(f) => collection.text_search_with_filter(query, k, &f),
+                None => collection.text_search(query, k),
+            },
+            GatedRead::Hybrid {
+                vector,
+                text,
+                k,
+                alpha,
+                filter,
+            } => match and_filters(filter, scope) {
+                Some(f) => {
+                    collection.hybrid_search_with_rrf_and_filter(vector, text, k, alpha, rrf_k, &f)
+                }
+                None => collection.hybrid_search_with_rrf(vector, text, k, alpha, rrf_k),
+            },
+        }
+    }
+}
+
+/// A read the read gate admitted, not yet run ([`Database::admit_read`]).
+///
+/// It holds what the gate answered, so a caller asks once, before it says
+/// anything of the collection, and reads later, on another thread if it
+/// wants to.
+#[must_use = "an admitted read is run, or the gate was asked for nothing"]
+pub struct ReadGrant {
+    scope: Option<Filter>,
+    /// Who hears of the read, and the collection it is reported under.
+    report_to: Option<(Arc<dyn DatabaseObserver>, String)>,
+}
+
+impl ReadGrant {
+    /// This grant, for a read that has no channel to apply a scope.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when the read is allowed only within a scope: it is
+    /// refused rather than run unscoped. `what` names the read.
+    pub fn unscoped(self, what: &str) -> Result<Self> {
+        if self.scope.is_some() {
+            return Err(Error::Config(format!(
+                "scope narrowing is not supported for {what}"
+            )));
+        }
+        Ok(self)
+    }
+
+    /// Runs `read` with the filter of the read's scope to AND into it, `None`
+    /// when the read is allowed as it is. A completed read is reported to
+    /// `DatabaseObserver::on_query` once, with the duration of `read`.
+    ///
+    /// # Errors
+    ///
+    /// What `read` returns; a failed read is not reported.
+    pub fn run<T, E>(
+        self,
+        read: impl FnOnce(Option<Filter>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let Self { scope, report_to } = self;
+        let report_to = report_to
+            .as_ref()
+            .map(|(observer, name)| (observer, name.as_str()));
+        reported(report_to, || read(scope))
+    }
+
+    /// The filter of the read's scope, for a read core does not report.
+    #[must_use]
+    pub fn into_scope(self) -> Option<Filter> {
+        self.scope
+    }
+}
+
+/// Runs `read` and, when it succeeds, reports its duration to the observer's
+/// `on_query`. Untimed with no observer.
+fn reported<T, E>(
+    report_to: Option<(&Arc<dyn DatabaseObserver>, &str)>,
+    read: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let Some((observer, collection)) = report_to else {
+        return read();
+    };
+    let started = std::time::Instant::now();
+    let outcome = read()?;
+    let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    observer.on_query(collection, duration_us);
+    Ok(outcome)
 }
 
 /// Lowers an [`AccessScope`](crate::observer::AccessScope) filter — expressed in
@@ -106,45 +220,6 @@ fn and_filters(caller: Option<&Filter>, scope: Option<Filter>) -> Option<Filter>
         (Some(c), Some(s)) => Some(Filter::new(Condition::And {
             conditions: vec![c.condition.clone(), s.condition],
         })),
-    }
-}
-
-/// Dispatches a gated read to its collection search leaf, AND-composing the
-/// observer scope filter with any caller filter first.
-fn dispatch_gated_read(
-    coll: &VectorCollection,
-    read: GatedRead<'_>,
-    scope_filter: Option<Filter>,
-    rrf_k: Option<u32>,
-) -> Result<Vec<SearchResult>> {
-    match read {
-        GatedRead::Dense {
-            query,
-            k,
-            ef,
-            quality,
-            filter,
-        } => coll.search_dense(
-            query,
-            k,
-            ef,
-            quality,
-            and_filters(filter, scope_filter).as_ref(),
-        ),
-        GatedRead::Text { query, k, filter } => match and_filters(filter, scope_filter) {
-            Some(f) => coll.text_search_with_filter(query, k, &f),
-            None => coll.text_search(query, k),
-        },
-        GatedRead::Hybrid {
-            vector,
-            text,
-            k,
-            alpha,
-            filter,
-        } => match and_filters(filter, scope_filter) {
-            Some(f) => coll.hybrid_search_with_rrf_and_filter(vector, text, k, alpha, rrf_k, &f),
-            None => coll.hybrid_search_with_rrf(vector, text, k, alpha, rrf_k),
-        },
     }
 }
 
@@ -176,11 +251,45 @@ impl Database {
         principal: Option<&str>,
         tenant_hint: Option<&str>,
     ) -> Result<Option<Filter>> {
-        match self.read_gate_raw(collection, operation, principal, tenant_hint)? {
-            RawGateOutcome::Allow => Ok(None),
-            RawGateOutcome::Deny(err) => Err(err),
-            RawGateOutcome::Scope(scope) => Ok(scope.filter.map(scope_to_core_filter)),
-        }
+        self.admit_read(collection, operation, principal, tenant_hint)
+            .map(ReadGrant::into_scope)
+    }
+
+    /// Asks the read gate for a read of `collection`, and answers the right
+    /// to run it. The gate hears of the read whether the collection exists or
+    /// not: a caller that asks before it looks the collection up tells a
+    /// denied reader nothing of it.
+    ///
+    /// With no observer registered this is a single `Option` check.
+    ///
+    /// # Errors
+    ///
+    /// Returns the observer's `Deny` error when access is refused, or the
+    /// observer's own error on an internal failure.
+    pub fn admit_read(
+        &self,
+        collection: &str,
+        operation: QueryOperationKind,
+        principal: Option<&str>,
+        tenant_hint: Option<&str>,
+    ) -> Result<ReadGrant> {
+        let scope = match self.read_gate_raw(collection, operation, principal, tenant_hint)? {
+            RawGateOutcome::Allow => None,
+            RawGateOutcome::Deny(err) => return Err(err),
+            RawGateOutcome::Scope(scope) => scope.filter.map(scope_to_core_filter),
+        };
+        let observer = self.observer.as_ref();
+        Ok(ReadGrant {
+            scope,
+            report_to: observer.map(|observer| (Arc::clone(observer), collection.to_string())),
+        })
+    }
+
+    /// Whether an observer is asked about reads: with none,
+    /// [`admit_read`](Self::admit_read) does no work and never blocks.
+    #[must_use]
+    pub fn has_observer(&self) -> bool {
+        self.observer.is_some()
     }
 
     /// Executes a search through the control-plane read gate.
@@ -260,7 +369,7 @@ impl Database {
             |scope_filter| {
                 self.get_collection_view(collection)
                     .ok_or_else(|| Error::CollectionNotFound(collection.to_string()))
-                    .and_then(|coll| dispatch_gated_read(&coll, read, scope_filter, rrf_k))
+                    .and_then(|coll| read.run_on(&coll, scope_filter, rrf_k))
             },
         )
     }
@@ -295,8 +404,8 @@ impl Database {
         tenant_hint: Option<&str>,
         read: impl FnOnce(Option<Filter>) -> std::result::Result<T, E>,
     ) -> Result<std::result::Result<T, E>> {
-        let scope_filter = self.authorize_read(collection, operation, principal, tenant_hint)?;
-        Ok(self.report_read(collection, || read(scope_filter)))
+        let grant = self.admit_read(collection, operation, principal, tenant_hint)?;
+        Ok(grant.run(read))
     }
 
     /// Runs `read` and, when it succeeds, reports its duration to the
@@ -306,13 +415,7 @@ impl Database {
         collection: &str,
         read: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let Some(observer) = self.observer.as_ref() else {
-            return read();
-        };
-        let started = std::time::Instant::now();
-        let outcome = read()?;
-        let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        observer.on_query(collection, duration_us);
-        Ok(outcome)
+        let observer = self.observer.as_ref();
+        reported(observer.map(|observer| (observer, collection)), read)
     }
 }
