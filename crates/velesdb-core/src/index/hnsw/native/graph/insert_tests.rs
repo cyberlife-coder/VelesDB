@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use super::super::NativeHnsw;
 use crate::distance::DistanceMetric;
-use crate::index::hnsw::native::distance::CpuDistance;
+use crate::index::hnsw::native::distance::{CachedSimdDistance, CpuDistance};
 
 fn graph(max_elements: usize) -> NativeHnsw<CpuDistance> {
     NativeHnsw::new(
@@ -218,4 +218,21 @@ fn wait_for_every_searcher(searched: &std::sync::atomic::AtomicUsize) -> usize {
         }
         std::thread::yield_now();
     }
+}
+
+/// Under `DotProduct` the rows that score best with a new one are long ones: it
+/// is linked to the row beside it all the same.
+#[test]
+fn a_new_row_is_linked_to_the_one_beside_it_past_longer_rows() {
+    let engine = CachedSimdDistance::new(DistanceMetric::DotProduct, 2);
+    let hnsw = NativeHnsw::new(engine, 8, 32, 0);
+    let beside = hnsw.insert(&[1.0, 1.0]).expect("insert");
+    for i in 0..200_u8 {
+        hnsw.insert(&[100.0 + f32::from(i), 0.0]).expect("insert");
+    }
+
+    let new = hnsw.insert(&[1.0, 1.1]).expect("insert");
+
+    let links = hnsw.with_layers_read(|layers| layers[0].get_neighbors(new));
+    assert!(links.contains(&beside), "{links:?}");
 }

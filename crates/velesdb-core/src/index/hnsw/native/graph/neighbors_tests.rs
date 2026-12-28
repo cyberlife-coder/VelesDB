@@ -185,11 +185,11 @@ fn one_copy_stands_for_the_others() {
     }
 }
 
-/// The first half of an inner-product list goes to the rows nearest in space
-/// that no other stands for, the second to the best scores, long rows that are
-/// near none.
+/// Three quarters of an inner-product list go to the rows nearest in space that
+/// no other stands for, the rest to the best scores, long rows that are near
+/// none. The slots the first part leaves empty are not given to the second.
 #[test]
-fn an_inner_product_list_is_half_near_rows_and_half_best_scores() {
+fn an_inner_product_list_is_near_rows_then_best_scores() {
     let rows: [&[f32]; 8] = [
         &[1.0, 1.0],
         &[1.0, 1.1],
@@ -200,15 +200,17 @@ fn an_inner_product_list_is_half_near_rows_and_half_best_scores() {
         &[1.0, 9.0],
         &[8.0, 1.0],
     ];
-    // 2 is beside 1, and 5 to 7 score best, 7 the least of them.
-    assert_eq!(
-        links_among(DistanceMetric::DotProduct, &rows, 4),
-        [1, 3, 5, 6]
-    );
-    assert_eq!(
-        links_among(DistanceMetric::DotProduct, &rows, 5),
-        [1, 3, 5, 6, 7]
-    );
+    // 1 and 3 stand for every row but 4, and 5 and 6 score best.
+    let links = |max| links_among(DistanceMetric::DotProduct, &rows, max);
+    assert_eq!(links(4), [1, 3, 4, 5]);
+    assert_eq!(links(8), [1, 3, 4, 5, 6], "three of the six stay empty");
+}
+
+/// A row that is not a number differs from itself, and still takes one link.
+#[test]
+fn a_row_that_is_not_a_number_takes_one_link() {
+    let rows: [&[f32]; 2] = [&[1.0, 1.0], &[f32::NAN, 1.0]];
+    assert_eq!(links_among(DistanceMetric::DotProduct, &rows, 4), [1]);
 }
 
 /// Sixty copies of a row stored at a unit norm, whose distance to itself is

@@ -265,7 +265,7 @@ After:    [0b10100110, ...]      → 768 / 8 = 96 bytes
 | **Recall@10** | ~85% | ~90-93% |
 | **Compression** | 32x | 32x |
 | **Training** | No | Yes (rotation) |
-| **Distance** | Hamming | Binary inner product |
+| **Distance** | Hamming | Estimate of the L2 distance or inner product, from the row's bits and 4 bits a coordinate of the query |
 
 ### Use cases
 

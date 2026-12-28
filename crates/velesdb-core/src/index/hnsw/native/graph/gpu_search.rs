@@ -1,7 +1,7 @@
 //! GPU-accelerated search integration for `NativeHnsw`.
 //!
 //! Adds `search_gpu()` to `NativeHnsw<D>` which offloads layer-0 BFS
-//! expansion to the GPU while keeping upper-layer greedy descent on CPU.
+//! expansion to the GPU while keeping the descent of the upper layers on CPU.
 //!
 //! Key design properties:
 //! - **Per-instance CsrCache**: Each `NativeHnsw` owns its own `gpu_csr_cache`
@@ -23,7 +23,7 @@ use crate::gpu::gpu_traversal::GpuTraversalContext;
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// GPU-accelerated search for k nearest neighbors.
     ///
-    /// Performs upper-layer greedy descent on CPU (layers 1..max are tiny),
+    /// Descends the upper layers on CPU (layers 1..max are tiny),
     /// then offloads layer-0 BFS expansion to GPU via the SONG 3-stage pipeline.
     ///
     /// Uses the per-instance `gpu_csr_cache` field for O(1) amortized CSR
@@ -261,7 +261,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
 
     /// Selects diversified entry points for multi-probe GPU search.
     ///
-    /// Uses the primary entry point from greedy descent, then adds
+    /// Uses the best entry point of the descent, then adds
     /// deterministic stride-based points for spatial coverage.
     #[allow(clippy::unused_self)] // kept as a method for symmetry with other NativeHnsw helpers; may grow to consult index state in a follow-up
     fn diversified_entry_points(

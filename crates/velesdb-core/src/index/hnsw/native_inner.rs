@@ -84,7 +84,8 @@ pub(crate) struct InnerBuild<'a> {
     pub dimension: usize,
     /// Selects the backend, and with it whether a mapped arena applies.
     pub storage_mode: crate::StorageMode,
-    /// How many links a node keeps ([`HnswParams::alpha`](super::params::HnswParams::alpha)).
+    /// Factor that widens the choice of a node's links
+    /// ([`HnswParams::alpha`](super::params::HnswParams::alpha)).
     pub alpha: f32,
     /// Directory for the f32 arena file, when it should live on disk.
     ///

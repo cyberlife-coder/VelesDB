@@ -27,7 +27,7 @@ Short answer: **partially yes**.
    - Software prefetch is used during neighbor expansion for larger dimensions.
 
 4. **Choice of a node's links**
-   - HNSW's rule, widened by an `alpha` as in DiskANN's `RobustPrune`; under `dot`, half of a node's links are its nearest rows and half its best inner products.
+   - HNSW's rule, widened by an `alpha` as in DiskANN's `RobustPrune`; under `dot`, three quarters of a node's links are chosen so in Euclidean space and the others are its best inner products.
 
 ## Gaps vs state-of-the-art (priority order)
 

@@ -74,7 +74,8 @@ pub struct CreateCollectionRequest {
     /// HNSW `ef_construction` parameter. Auto-tuned if omitted.
     #[serde(default)]
     pub hnsw_ef_construction: Option<usize>,
-    /// How many links a node of the graph keeps: 1.0, the default, or more.
+    /// Factor that widens the choice of a node's links: 1.0, the default, or
+    /// more to keep more links.
     #[serde(default)]
     pub hnsw_alpha: Option<f32>,
     /// HNSW initial max elements capacity. Auto-tuned if omitted.

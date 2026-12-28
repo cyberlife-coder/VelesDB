@@ -1041,7 +1041,7 @@ With no live id the rebuild still runs, into an empty graph, so an index
 whose ids are all deleted is left with no tombstone. Tests:
 `writes_racing_a_vacuum_survive_it`,
 `writes_racing_a_vacuum_of_an_sq8_index_survive_it`,
-`deletes_racing_a_vacuum_keep_the_tombstone_count_exact`,
+`deletes_during_a_vacuum_keep_the_tombstone_count_exact`,
 `vacuum_keeps_the_index_parameters` and
 `vacuum_of_an_index_with_no_live_id_empties_it` in
 `index/hnsw/index_tests.rs`, and

@@ -45,6 +45,22 @@ pub trait DistanceEngine: Send + Sync {
     }
 }
 
+/// An engine whose distance is how far apart the rows lie under another
+/// ([`DistanceEngine::apart`]): a walk by it goes to the rows near the query,
+/// whatever their inner product with it.
+pub(crate) struct InSpace<'a, D>(pub(crate) &'a D);
+
+impl<D: DistanceEngine> DistanceEngine for InSpace<'_, D> {
+    #[inline]
+    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.0.apart(a, b)
+    }
+
+    fn metric(&self) -> DistanceMetric {
+        DistanceMetric::Euclidean
+    }
+}
+
 // =============================================================================
 // Shared SIMD distance helpers (RF-DEDUP: eliminates 3x copy-paste)
 // =============================================================================

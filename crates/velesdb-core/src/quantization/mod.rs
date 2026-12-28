@@ -61,6 +61,7 @@ pub(crate) mod pq_opq;
 #[cfg(feature = "persistence")]
 mod pq_persistence;
 mod rabitq;
+mod rabitq_estimate;
 #[cfg(feature = "persistence")]
 pub(crate) mod rabitq_store;
 mod scalar;
@@ -74,9 +75,9 @@ pub use pq::{PQCodebook, PQVector, ProductQuantizer};
 pub use pq_opq::train_opq;
 
 // Re-export RaBitQ quantization
-#[cfg(feature = "persistence")]
-pub use rabitq::PreparedQuery;
 pub use rabitq::{RaBitQCorrection, RaBitQIndex, RaBitQVector};
+#[cfg(feature = "persistence")]
+pub use rabitq_estimate::PreparedQuery;
 #[cfg(feature = "persistence")]
 pub(crate) use rabitq_store::RaBitQVectorStore;
 

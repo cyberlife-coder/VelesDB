@@ -7,7 +7,9 @@ use super::super::distance::CachedSimdDistance;
 use super::super::layer::NodeId;
 use super::super::ordered_float::OrderedFloat;
 use super::search_pools::{BitVecVisited, CANDIDATE_HEAP_POOL, POOL_MAX, RESULT_HEAP_POOL};
-use super::search_state::{gather_unvisited_neighbors, process_batch_results, SearchState};
+use super::search_state::{
+    gather_unvisited_neighbors, process_batch_results, LayerWalk, SearchState,
+};
 use super::{NativeHnsw, NO_ENTRY_POINT};
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::native::csr_adjacency::NeighborSlice;
@@ -595,6 +597,21 @@ fn test_bitvec_visited_clear_preserves_capacity() {
     assert_eq!(visited.words.len(), words_before);
 }
 
+/// Emptying the set writes the words that hold a node, not those of the graph.
+#[test]
+fn test_bitvec_visited_is_emptied_where_it_holds_a_node() {
+    let mut visited = BitVecVisited::with_capacity(1_000_000);
+    for id in [3, 5, 3, 999_999] {
+        visited.insert(id);
+    }
+    assert_eq!(visited.touched, [0, 999_999 / 64]);
+
+    visited.clear();
+
+    assert!(visited.touched.is_empty());
+    assert!(visited.words.iter().all(|&word| word == 0));
+}
+
 #[test]
 fn test_bitvec_visited_out_of_bounds_grows() {
     let mut visited = BitVecVisited::with_capacity(10);
@@ -1163,11 +1180,19 @@ fn test_search_layer_walks_past_a_run_of_already_discovered_candidates() {
     // pops that discover nothing, longer than the stagnation limit.
     assert!(HUB_FANOUT - 1 > STAGNATION_LIMIT);
     let ef = 4 * n;
+    let walked = |stagnation_limit| {
+        let walk = LayerWalk {
+            layer: 0,
+            ef,
+            stagnation_limit,
+        };
+        hnsw.search_layer(&hnsw.distance, &[0.0, 0.0], &[0], walk, None)
+    };
     // The tail is reachable: a walk with no stagnation limit finds every node.
-    let unbounded = hnsw.search_layer(&[0.0, 0.0], &[0], ef, 0, 0, None);
+    let unbounded = walked(0);
     assert_eq!(unbounded.len(), n, "the tail must be reachable from node 0");
 
-    let found = hnsw.search_layer(&[0.0, 0.0], &[0], ef, 0, STAGNATION_LIMIT, None);
+    let found = walked(STAGNATION_LIMIT);
 
     assert_eq!(
         found.len(),

@@ -26,6 +26,7 @@
 use super::distance::DistanceEngine;
 use super::graph::NativeHnsw;
 use super::layer::NodeId;
+use super::quantized_traversal::Codes;
 use crate::DistanceMetric;
 use parking_lot::{Mutex, RwLock};
 use std::sync::Arc;
@@ -96,6 +97,17 @@ pub trait TraversalCodec: Send + Sync + 'static {
         dimension: usize,
         capacity: usize,
     ) -> Self::Store;
+
+    /// [`Self::new_store`], for a graph that ranks its rows by `metric`. A
+    /// codec whose codes rank differently from one metric to another needs it.
+    fn new_store_for(
+        _metric: DistanceMetric,
+        quantizer: &Arc<Self::Quantizer>,
+        dimension: usize,
+        capacity: usize,
+    ) -> Self::Store {
+        Self::new_store(quantizer, dimension, capacity)
+    }
 
     /// Encodes `vector` and appends its code to the store.
     ///
@@ -682,10 +694,10 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     ) -> crate::error::Result<C::Store> {
         let vectors_guard = self.inner.vectors.read();
         let Some(vectors) = vectors_guard.as_ref() else {
-            return Ok(C::new_store(quantizer, self.dimension, 1000));
+            return Ok(self.empty_store(quantizer, 1000));
         };
         let count = vectors.len();
-        let mut store = C::new_store(quantizer, self.dimension, count + 1000);
+        let mut store = self.empty_store(quantizer, count + 1000);
         for node_id in 0..count {
             let Some(vector) = vectors.get(node_id) else {
                 break;
@@ -694,6 +706,11 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         }
         drop(vectors_guard);
         Ok(store)
+    }
+
+    fn empty_store(&self, quantizer: &Arc<C::Quantizer>, capacity: usize) -> C::Store {
+        let metric = self.inner.distance.metric();
+        C::new_store_for(metric, quantizer, self.dimension, capacity)
     }
 
     /// Trains the codec from accumulated samples and encodes them.
@@ -732,7 +749,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         };
 
         let quantizer = Arc::new(C::train(&training_data)?);
-        let mut store = C::new_store(&quantizer, self.dimension, self.inner.len() + 1000);
+        let mut store = self.empty_store(&quantizer, self.inner.len() + 1000);
 
         for vec in &training_data {
             C::encode_push(&quantizer, vec, &mut store)?;
@@ -779,15 +796,13 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             return self.search_and_transform(query, k, ef_search);
         };
 
-        let candidates_k = k * oversampling_ratio;
-        let coarse =
-            self.search_layer_quantized(&prepared, candidates_k, ef_search, &quantizer, store);
-
-        if coarse.is_empty() {
-            return Vec::new();
-        }
-
-        let candidate_ids: Vec<NodeId> = coarse.into_iter().map(|(id, _)| id).collect();
+        let codes = Codes {
+            quantizer: quantizer.as_ref(),
+            store,
+            query: &prepared,
+        };
+        let candidate_ids =
+            self.search_layer_quantized(&prepared_f32, &codes, k * oversampling_ratio, ef_search);
         self.rerank_with_exact_f32(&prepared_f32, &candidate_ids, k)
     }
 

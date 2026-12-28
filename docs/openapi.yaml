@@ -3069,7 +3069,7 @@ components:
           - number
           - "null"
           format: float
-          description: "How many links a node of the graph keeps: from 1.0, the default and\nHNSW's own rule, up. A larger value keeps more links and slows inserts."
+          description: "Factor that widens the choice of a node's links, 1.0 or more. At 1.0,\nthe default, that is HNSW's own rule; a larger value keeps more links\nand slows inserts."
           example: 1.2
         hnsw_ef_construction:
           type:

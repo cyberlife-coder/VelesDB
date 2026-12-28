@@ -17,7 +17,8 @@ pub struct HnswOverrides {
     pub ef_construction: Option<usize>,
     /// Node slots reserved before the first insert (a capacity hint).
     pub max_elements: Option<usize>,
-    /// How many links a node keeps, `1.0` or more ([`HnswParams::alpha`]).
+    /// Factor that widens the choice of a node's links, `1.0` or more
+    /// ([`HnswParams::alpha`]).
     pub alpha: Option<f32>,
 }
 

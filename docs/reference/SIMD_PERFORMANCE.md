@@ -126,8 +126,8 @@ class serves op X on target Y" for everything.
 | SQ8 quantized dot/L2/cosine | — | — | — | **unrolled scalar everywhere** (no VNNI, no `sdot`/`udot`) |
 | f16 / bf16 | — | — | — | scalar convert to f32, then the f32 kernels above (no F16C, no FP16 arithmetic) |
 
-RaBitQ is the exception on the quantized side: its Hamming step routes through
-`hamming_binary_native`, so it gets the full binary-Hamming ladder including
+RaBitQ is the exception on the quantized side: its Hamming steps, four a row, route
+through `hamming_binary_native`, so it gets the full binary-Hamming ladder including
 `vpopcntdq`.
 
 ### GPU (feature `gpu`, wgpu)

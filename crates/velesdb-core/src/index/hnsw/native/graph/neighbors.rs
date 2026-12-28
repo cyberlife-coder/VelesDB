@@ -9,12 +9,13 @@
 //! a list has no room for the node of a far group that links back to it, and
 //! the group is out of reach of the walk, though stored and linked.
 //!
-//! Under `DotProduct`, near says two things, and a list gives each half of its
-//! slots. The first half goes to the rows nearest in space
+//! Under `DotProduct`, near says two things, and a list gives each a part of its
+//! slots. Three quarters go to the rows nearest in space
 //! ([`DistanceEngine::apart`]), by the rule above: they lead from one group to
-//! the next, and between the rows of a group. The other half goes to the rows of
-//! best inner product, the long rows a query wants, but for copies of a row the
-//! list holds.
+//! the next, and between the rows of a group. The last quarter goes to the rows
+//! of best inner product, the long rows a query wants, but for copies of a row
+//! the list holds. With half and half, a group of twenty rows inserted first was
+//! lost to the walk three times in twenty.
 
 use super::super::distance::DistanceEngine;
 use super::super::layer::{Layer, NodeId};
@@ -89,8 +90,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
     }
 
-    /// The choice under `DotProduct`: half of `max` by nearness in space, half
-    /// by inner product, the order `candidates` come in.
+    /// The choice under `DotProduct`: three quarters of `max` by nearness in
+    /// space, the rest by inner product, the order `candidates` come in.
     fn keep_by_inner_product<'a>(
         &self,
         kept: &mut Kept<'a>,
@@ -104,15 +105,19 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             .filter_map(|&(node, _)| Some((node, self.distance.apart(vectors.get(node)?, owner))))
             .collect();
         nearest.sort_by(|a, b| a.1.total_cmp(&b.1));
-        self.keep(kept, &nearest, max / 2, vectors);
+        let in_space = max * 3 / 4;
+        self.keep(kept, &nearest, in_space, vectors);
 
-        let max = kept.len() + max.div_ceil(2);
+        let max = kept.len() + max - in_space;
         for &(node, _) in candidates {
             if kept.len() >= max {
                 break;
             }
             if let Some(vector) = vectors.get(node) {
-                if kept.iter().all(|&(_, other)| other != vector) {
+                if kept
+                    .iter()
+                    .all(|&(at, other)| at != node && other != vector)
+                {
                     kept.push((node, vector));
                 }
             }

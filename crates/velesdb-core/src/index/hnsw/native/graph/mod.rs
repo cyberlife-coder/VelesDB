@@ -13,6 +13,9 @@
 
 mod anchors;
 mod descent;
+#[cfg(test)]
+pub(in crate::index::hnsw::native) use descent::tests as descent_tests;
+pub(in crate::index::hnsw::native) use descent::EntryPoints;
 mod insert;
 mod layers;
 pub(crate) mod locking;
@@ -30,6 +33,7 @@ pub(crate) use search::ResumableSearch;
 mod csr_freshness_tests;
 mod search_pipeline;
 mod search_pools;
+pub(in crate::index::hnsw::native) use search_pools::PooledVisited;
 mod search_state;
 #[cfg(test)]
 mod search_tests;

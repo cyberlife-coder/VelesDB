@@ -488,196 +488,13 @@ fn rabitq_save_propagates_shared_durability_failure() {
     assert!(error.to_string().contains("TemporaryFileSync"));
 }
 
-// ====================================================================
-// Phase 2: SIMD-dispatched popcount regression tests
-// ====================================================================
-
-/// Reference scalar XOR+popcount implementation for regression testing.
-///
-/// Computes the same result as the old `xor_popcount_ip` before SIMD dispatch.
-fn xor_popcount_ip_scalar_reference(
-    q_bits: &[u64],
-    enc_bits: &[u64],
-    num_words: usize,
-    dim: usize,
-) -> f32 {
-    let mut matching_bits: u32 = 0;
-    for (qw, ew) in q_bits.iter().zip(enc_bits.iter()).take(num_words) {
-        let xor = qw ^ ew;
-        matching_bits += 64 - xor.count_ones();
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let padding_bits = (num_words * 64 - dim) as u32;
-    let matching_bits = matching_bits - padding_bits;
-
-    #[allow(clippy::cast_precision_loss)]
-    let d_f = dim as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let ip = (2.0f32.mul_add(matching_bits as f32, -d_f)) / d_f;
-    ip
-}
-
-#[test]
-fn rabitq_simd_dispatch_matches_scalar_reference() {
-    use rand::{RngExt, SeedableRng};
-    let mut rng = rand::rngs::StdRng::seed_from_u64(7777);
-
-    // Test across multiple dimensions including non-64-aligned
-    for &dim in &[64_usize, 128, 191, 256, 384, 768] {
-        let num_words = dim.div_ceil(64);
-        let index = identity_index(dim);
-
-        for _ in 0..10 {
-            let query: Vec<f32> = (0..dim).map(|_| rng.random::<f32>() * 10.0 - 5.0).collect();
-            let vector: Vec<f32> = (0..dim).map(|_| rng.random::<f32>() * 10.0 - 5.0).collect();
-
-            let encoded = index.encode(&vector).unwrap();
-
-            let q_rotated = apply_rotation_flat(
-                &index.rotation,
-                &{
-                    let norm_sq: f32 = query
-                        .iter()
-                        .zip(index.centroid.iter())
-                        .map(|(&v, &c)| (v - c) * (v - c))
-                        .sum();
-                    let norm = norm_sq.sqrt();
-                    if norm < f32::EPSILON {
-                        continue;
-                    }
-                    query
-                        .iter()
-                        .zip(index.centroid.iter())
-                        .map(|(&v, &c)| (v - c) / norm)
-                        .collect::<Vec<f32>>()
-                },
-                dim,
-            );
-            let q_bits = signs_to_bits(&q_rotated, dim);
-
-            let scalar_ip =
-                xor_popcount_ip_scalar_reference(&q_bits, &encoded.bits, num_words, dim);
-            let simd_ip = xor_popcount_ip(&q_bits, &encoded.bits, num_words, dim);
-
-            assert!(
-                (scalar_ip - simd_ip).abs() < 1e-7,
-                "dim={dim}: scalar_ip={scalar_ip} != simd_ip={simd_ip}"
-            );
-        }
-    }
-}
-
-#[test]
-fn rabitq_simd_dispatch_distance_unchanged() {
-    // Verify end-to-end distance results are identical before/after SIMD wiring.
-    use rand::{RngExt, SeedableRng};
-    let mut rng = rand::rngs::StdRng::seed_from_u64(8888);
-
-    let dim = 128;
-    let index = identity_index(dim);
-
-    let vectors: Vec<Vec<f32>> = (0..50)
-        .map(|_| (0..dim).map(|_| rng.random::<f32>() * 10.0 - 5.0).collect())
-        .collect();
-    let query: Vec<f32> = (0..dim).map(|_| rng.random::<f32>() * 10.0 - 5.0).collect();
-
-    let encoded: Vec<RaBitQVector> = vectors.iter().map(|v| index.encode(v).unwrap()).collect();
-
-    // Distances must be non-negative and batch must match individual
-    let batch = index.batch_distance(&query, &encoded);
-    for (i, ev) in encoded.iter().enumerate() {
-        let d = index.distance(&query, ev);
-        assert!(d >= 0.0, "distance[{i}] = {d} must be non-negative");
-        assert!(
-            (d - batch[i]).abs() < 1e-6,
-            "distance mismatch at {i}: individual={d}, batch={}",
-            batch[i]
-        );
-    }
-}
-
-#[test]
-fn rabitq_prepared_query_is_pub_crate() {
-    // Compile-time check that PreparedQuery and prepare_query are accessible
-    // from within the crate (pub(crate) visibility).
-    let dim = 64;
-    let index = identity_index(dim);
-    let v: Vec<f32> = vec![1.0; dim];
-    let pq = index.prepare_query(&v);
-    assert!(pq.is_some());
-    let pq = pq.unwrap();
-    assert_eq!(pq.num_words, 1);
-    assert_eq!(pq.bits.len(), 1);
-    assert_eq!(pq.rotated.len(), dim);
-    // Deterministic pipeline: centroid [0;64], identity rotation, v = [1.0;64]
-    // => centered = [1.0;64] => norm_sq = 64, norm = sqrt(64) = 8.
-    assert!((pq.norm - 8.0).abs() < 1e-4, "norm should be sqrt(64)=8");
-    assert!((pq.norm_sq - 64.0).abs() < 1e-4, "norm_sq should be 64");
-    // All 64 rotated values are positive => every sign bit is set.
-    assert_eq!(
-        pq.bits[0],
-        u64::MAX,
-        "all rotated values are positive so all bits should be set"
-    );
-    assert!(
-        pq.rotated.iter().all(|&x| x > 0.0),
-        "identity rotation of a positive normalized vector stays positive"
-    );
-}
-
-// ====================================================================
-// #895: RaBitQ padding-bit safety (u32 underflow guard on load)
-// ====================================================================
-
-#[test]
-fn last_word_mask_covers_used_bits_only() {
-    // dim multiple of 64 → all bits used.
-    assert_eq!(last_word_mask(64), u64::MAX);
-    assert_eq!(last_word_mask(128), u64::MAX);
-    // dim == 0 → no in-use bits in a (nonexistent) last word; mask is full.
-    assert_eq!(last_word_mask(0), u64::MAX);
-    // dim = 70 → last word uses 6 low bits.
-    assert_eq!(last_word_mask(70), (1u64 << 6) - 1);
-    // dim = 1 → only bit 0.
-    assert_eq!(last_word_mask(1), 1);
-}
-
-#[test]
-fn xor_popcount_ip_no_underflow_with_set_padding_bits() {
-    // dim = 70 → 2 words; bits 70..128 of word 1 are padding.
-    let dim: usize = 70;
-    let num_words = dim.div_ceil(64);
-    // Query and encoded agree on all real bits (all zero), so a clean estimate
-    // would be ip = +1 (all matching). Inject padding bits into the encoded
-    // word — without the guard these would count as "differing" and drive
-    // matching_bits negative (u32 underflow → garbage / non-finite).
-    let q_bits = vec![0u64; num_words];
-    let mut enc_bits = vec![0u64; num_words];
-    enc_bits[1] = !((1u64 << 6) - 1); // set every padding bit (bits 6..64).
-
-    // Safety: with raw (unsanitized) padding bits set, the clamp keeps the
-    // estimate finite and in range — no u32 underflow / garbage.
-    let ip = xor_popcount_ip(&q_bits, &enc_bits, num_words, dim);
-    assert!(ip.is_finite(), "ip must be finite, got {ip}");
-    assert!(
-        (-1.0..=1.0).contains(&ip),
-        "ip must stay in [-1, 1], got {ip}"
-    );
-
-    // Correctness: masking padding to zero restores the exact clean estimate.
-    let mut masked = enc_bits.clone();
-    masked[1] &= last_word_mask(dim);
-    let ref_ip = xor_popcount_ip(&q_bits, &masked, num_words, dim);
-    assert!((ref_ip - 1.0).abs() < 1e-6, "all-matching ip should be 1.0");
-}
-
 #[test]
 fn distance_with_tampered_padding_stays_finite_and_masks_to_clean() {
     // End-to-end: a tampered RaBitQVector (padding bits set) must yield a finite
-    // distance (the `xor_popcount_ip` clamp is defense-in-depth, no underflow), and
-    // masking the padding (what `signs_to_bits`/`push` do) restores the exact clean
-    // encoding and distance.
+    // distance, and masking the padding (`signs_to_bits` never sets it) restores
+    // the clean encoding and distance.
     let dim: usize = 70;
+    let used = (1u64 << 6) - 1;
     let index = identity_index(dim);
     let mut vector = vec![0.0f32; dim];
     for (i, x) in vector.iter_mut().enumerate() {
@@ -690,7 +507,7 @@ fn distance_with_tampered_padding_stays_finite_and_masks_to_clean() {
     // Tamper: set the padding bits of the last word.
     let mut tampered = clean.clone();
     let last = tampered.bits.len() - 1;
-    tampered.bits[last] |= !last_word_mask(dim);
+    tampered.bits[last] |= !used;
 
     let query = vec![1.0f32; dim];
     let d_clean = index.distance(&query, &clean);
@@ -702,7 +519,7 @@ fn distance_with_tampered_padding_stays_finite_and_masks_to_clean() {
     // pattern and the clean distance exactly.
     let mut masked = tampered.clone();
     let last = masked.bits.len() - 1;
-    masked.bits[last] &= last_word_mask(dim);
+    masked.bits[last] &= used;
     assert_eq!(masked.bits, clean.bits);
     let d_masked = index.distance(&query, &masked);
     assert!(
@@ -727,14 +544,6 @@ fn rabitq_load_rejects_rotation_length_mismatch() {
     assert!(matches!(err, Error::IndexCorrupted(_)), "got {err:?}");
 }
 
-// =============================================================================
-// Regression (#2104): the symmetric (query-binarized) estimator must de-bias
-// the binary inner product. For a random rotation, per-coordinate sign
-// agreement follows the arcsine law (E[agreement] = 1/2 + arcsin(cosθ)/π),
-// so E[ip_binary] = 1 - 2θ/π — not cosθ. Using ip_binary as cosθ
-// overestimated every non-zero angle's distance by a norm-dependent amount.
-// =============================================================================
-
 /// Deterministic unit vector orthogonalized against `q` (Gram-Schmidt).
 #[cfg(feature = "persistence")]
 fn unit_orthogonal_to(q: &[f32], seed: u64) -> Vec<f32> {
@@ -755,15 +564,14 @@ fn unit_orthogonal_to(q: &[f32], seed: u64) -> Vec<f32> {
 }
 
 /// At θ = 60° between unit vectors the true L2 distance is exactly 1.0.
-/// The pre-fix estimator used ip_binary ≈ 1/3 as cosθ, reporting
-/// sqrt(2 - 2/3) ≈ 1.155 — a systematic +15% bias no averaging removes.
-/// The arcsine-law transform recovers cosθ = sin(π/2 · 1/3) ≈ 0.5.
+/// The share of matching bits, read as a cosine, gives 1.155: a bias that no
+/// averaging removes (#2104).
 #[cfg(feature = "persistence")]
 #[test]
 fn rabitq_estimator_unbiased_at_sixty_degrees() {
     let dim = 256;
     // A trained rotation over throwaway vectors provides the random
-    // orthogonal rotation the arcsine law assumes; force a zero centroid so
+    // orthogonal rotation the estimate assumes; force a zero centroid so
     // vector geometry (angles/norms) is exactly as constructed.
     let filler: Vec<Vec<f32>> = (0..8)
         .map(|s| unit_orthogonal_to(&vec![1.0; dim], 900 + s))
@@ -799,8 +607,8 @@ fn rabitq_estimator_unbiased_at_sixty_degrees() {
     #[allow(clippy::cast_precision_loss)]
     let mean_estimate = total / n_candidates as f64;
 
-    // True distance is 1.0; binary-estimator noise at dim 256 averages out
-    // over 32 candidates, but the pre-fix +15% bias would not.
+    // True distance is 1.0; the noise at dim 256 averages out over 32
+    // candidates, a bias would not.
     assert!(
         (mean_estimate - 1.0).abs() < 0.05,
         "mean estimated distance at 60° must be ~1.0 (unbiased), got {mean_estimate:.4}"

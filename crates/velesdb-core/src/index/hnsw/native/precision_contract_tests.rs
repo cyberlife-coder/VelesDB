@@ -46,15 +46,24 @@ pub(super) fn trained_planted_backend<C: TraversalCodec>(
     metric: DistanceMetric,
     dim: usize,
 ) -> (Backend<C>, Vec<Vec<f32>>) {
-    let engine = CachedSimdDistance::new_prenormalized(metric, dim);
-    let hnsw = Backend::<C>::new(engine, dim, 16, 200, 1000).expect("test");
     let vectors = planted_unit_vectors(100, dim, PLANTED_QUERY_ID);
-    for v in &vectors {
-        hnsw.insert(v).expect("test");
+    (trained_backend(metric, &vectors), vectors)
+}
+
+/// A backend of `metric` that holds `rows`, trained.
+pub(super) fn trained_backend<C: TraversalCodec>(
+    metric: DistanceMetric,
+    rows: &[Vec<f32>],
+) -> Backend<C> {
+    let dim = rows[0].len();
+    let engine = CachedSimdDistance::new_prenormalized(metric, dim);
+    let hnsw = Backend::<C>::new(engine, dim, 16, 200, rows.len()).expect("test");
+    for row in rows {
+        hnsw.insert(row).expect("test");
     }
     hnsw.force_train_quantizer().expect("test");
     assert!(hnsw.is_quantizer_trained());
-    (hnsw, vectors)
+    hnsw
 }
 
 /// The self-query id used by [`trained_planted_backend`].

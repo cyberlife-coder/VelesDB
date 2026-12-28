@@ -283,7 +283,7 @@ enum HnswBackend {
 ```
 
 - **`Standard`**: Full f32 distances for both traversal and results. Default for `StorageMode::Full`.
-- **`RaBitQ`**: Binary distances (XOR + popcount) for graph traversal, f32 re-ranking for final results. Activated by `StorageMode::RaBitQ`.
+- **`RaBitQ`**: Distances estimated from one bit a coordinate for graph traversal, f32 re-ranking for final results. Activated by `StorageMode::RaBitQ`.
 
 ### Enabling RaBitQ
 
@@ -330,7 +330,7 @@ POST /collections
 ├──────────────────────────────────────────────────────────────┤
 │  inner: NativeHnsw<D>          (graph structure + float32)   │
 │  rabitq_index: RaBitQIndex     (rotation matrix + centroid)  │
-│  rabitq_store: RaBitQVectorStore  (bits + corrections)       │
+│  rabitq_store: RaBitQVectorStore  (bits + three terms a row) │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -339,7 +339,7 @@ POST /collections
 ### Search Flow
 
 1. **Query preparation**: Rotate the query vector using the learned orthogonal rotation matrix. Cost: one matrix-vector product, amortized over the hundreds of distance evaluations of a search (not benchmarked on its own).
-2. **Binary traversal**: Traverse the HNSW graph using XOR + popcount binary distances with affine correction factors. Oversampling ratio of 6x compensates for coarser binary fidelity (SQ8 oversamples 4x). Cost: an XOR and a popcount per candidate (not benchmarked on its own).
+2. **Binary traversal**: Traverse the HNSW graph with the estimate of [arXiv:2405.12497](https://arxiv.org/abs/2405.12497), section 3.3: a row is one bit a coordinate, the query four. A row at a small angle to the query is ranked by the share of signs that differ, which is closer there. It ranks by inner product under `DotProduct` and by L2 distance otherwise, which is the order of Cosine (unit rows) and of Hamming over 0/1 rows, and near that of Jaccard. Oversampling 6x makes up for the estimate's error (SQ8 oversamples 4x). Cost: four XOR and popcount passes over a row's code per candidate (not benchmarked on its own).
 3. **Float32 re-ranking**: Collect `k * 6` coarse candidates, then compute exact f32 distances from the inner `NativeHnsw` vector store. Return the top-k with exact distances.
 
 If the quantizer is not yet trained, search falls back transparently to standard f32 distances.
@@ -375,7 +375,7 @@ rabitq_hnsw.force_train_quantizer()?;
 | Metric | Standard (f32) | RaBitQ | Ratio |
 |--------|---------------|--------|-------|
 | Memory bandwidth per candidate | 1x | 1/32x | **32x reduction** |
-| Distance computation | f32 SIMD | XOR + popcount | Cheaper per candidate (not benchmarked) |
+| Distance computation | f32 SIMD | Four XOR + popcount passes | Not benchmarked on its own |
 | Query preparation | 0 | One query rotation (not benchmarked) | One-time per query |
 | Minimum index size | N/A | 5000 vectors | Below threshold: f32 fallback |
 

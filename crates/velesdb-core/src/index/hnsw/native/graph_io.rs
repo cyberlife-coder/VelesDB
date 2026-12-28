@@ -24,11 +24,14 @@ const MAX_NEIGHBORS_PER_NODE: usize = 1 << 20;
 
 /// Current `.graph` file format version, written on every dump.
 ///
-/// - v1: header without alpha — loads with [`DEFAULT_ALPHA`].
-/// - v2: header carries the VAMANA `alpha` (f32 LE) after `count_check`, so
-///   a custom alpha survives the save/load round-trip instead of silently
-///   resetting to the default.
-const GRAPH_FORMAT_VERSION: u32 = 2;
+/// - v1: header without alpha.
+/// - v2: header carries `alpha` (f32 LE) after `count_check`. The rule of its
+///   time was stricter the larger `alpha` was, the reverse of today's, so its
+///   value says nothing here.
+/// - v3: the same header, its `alpha` that of today's rule.
+///
+/// v1 and v2 load with [`DEFAULT_ALPHA`].
+const GRAPH_FORMAT_VERSION: u32 = 3;
 
 /// Current `.vectors` file format version, written on every dump.
 ///
@@ -121,7 +124,7 @@ pub(super) struct LoadedGraph {
     pub(super) ef_construction: usize,
     pub(super) entry_point: usize,
     pub(super) max_layer: usize,
-    /// VAMANA alpha (v2 header); [`DEFAULT_ALPHA`] for v1 files.
+    /// That of a v3 header, [`DEFAULT_ALPHA`] for an older file.
     pub(super) alpha: f32,
 }
 
@@ -358,7 +361,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         })
     }
 
-    /// Writes the graph file header fields to the writer (v2: alpha last).
+    /// Writes the graph file header fields to the writer (alpha last).
     fn write_graph_header(
         writer: &mut BufWriter<File>,
         header: &GraphFileHeader,
@@ -751,8 +754,8 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
         Ok(header)
     }
 
-    /// Rejects an alpha read from an untrusted v2 `.graph` header that falls
-    /// outside the VAMANA range enforced by `HnswParams::validate` (finite
+    /// Rejects an alpha read from an untrusted `.graph` header that falls
+    /// outside the range enforced by `HnswParams::validate` (finite
     /// and `>= 1.0`). A corrupt alpha would silently degrade every future
     /// insert's neighbor selection.
     fn validate_graph_alpha(alpha: f32) -> std::io::Result<()> {
@@ -809,8 +812,8 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
 
     /// Validates the graph file version is supported, returning it.
     ///
-    /// v1 (pre-alpha persistence) and v2 are both accepted; the caller uses
-    /// the version to decide whether an alpha field follows the header.
+    /// Every version up to the current one is accepted; the caller uses it to
+    /// decide what the header's end holds.
     fn validate_graph_version(reader: &mut BufReader<File>) -> std::io::Result<u32> {
         let mut buf4 = [0u8; 4];
         reader.read_exact(&mut buf4)?;
@@ -828,9 +831,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
     ///
     /// `count` is the trusted vector count from the `.vectors` file; the
     /// header's own `count_check` field must match it, otherwise the two
-    /// files are inconsistent (corruption / mismatched pair). v2 headers
-    /// carry the VAMANA alpha after `count_check`; v1 files load with
-    /// [`DEFAULT_ALPHA`].
+    /// files are inconsistent (corruption / mismatched pair).
     fn read_graph_header_fields(
         reader: &mut BufReader<File>,
         count: usize,
@@ -848,7 +849,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
     }
 
     /// Reads the six fixed HNSW param fields of the graph header (the
-    /// fields preceding `count_check`, common to v1 and v2).
+    /// fields preceding `count_check`, common to every version).
     fn read_graph_header_params(reader: &mut BufReader<File>) -> std::io::Result<LoadedGraph> {
         let num_layers = read_u32_field(reader)?;
         let max_connections = read_u32_field(reader)?;
@@ -865,18 +866,17 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
             ef_construction,
             entry_point,
             max_layer,
-            alpha: DEFAULT_ALPHA, // overwritten by caller for v2 headers
+            alpha: DEFAULT_ALPHA, // overwritten by the caller
         })
     }
 
-    /// Reads the trailing VAMANA alpha for v2 headers; v1 files predate the
-    /// field and load with [`DEFAULT_ALPHA`].
+    /// Reads the alpha at the header's end, see [`GRAPH_FORMAT_VERSION`].
     fn read_graph_header_alpha(reader: &mut BufReader<File>, version: u32) -> std::io::Result<f32> {
-        if version >= 2 {
-            read_f32_field(reader)
-        } else {
-            Ok(DEFAULT_ALPHA)
+        if version == 1 {
+            return Ok(DEFAULT_ALPHA);
         }
+        let alpha = read_f32_field(reader)?;
+        Ok(if version == 2 { DEFAULT_ALPHA } else { alpha })
     }
 
     /// Reads `num_layers` layers from the graph file, validating every node

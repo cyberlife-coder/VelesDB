@@ -1895,7 +1895,7 @@ uses to attempt a load at all.
 | File | Contents | Format |
 |------|----------|--------|
 | `native_hnsw.vectors` | Vector data in `NodeId` order | Custom binary via `file_dump` |
-| `native_hnsw.graph` | Graph structure (layers, neighbors) + params incl. `alpha` (header v2) | Custom binary via `file_dump` |
+| `native_hnsw.graph` | Graph structure (layers, neighbors) + params incl. `alpha` (header v3) | Custom binary via `file_dump` |
 | `native_hnsw.gen` | Graph generation marker | postcard-serialized `u64` |
 | `native_mappings.bin` | `id_to_idx`, `idx_to_id`, `next_idx`, generation | postcard-serialized HashMaps |
 | `native_vectors.bin` (legacy, pre-PERF1) | `Vec<(internal_idx, Vec<f32>)>`, generation | Read for the generation check only, payload discarded; deleted on the next save |

@@ -18,16 +18,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were rows beside many copies of others. Now one rule chooses the links, for
   a new node and for a full list that a new node links back to: a candidate is
   left out when a link kept before it is nearer to it than the node is, or is
-  a copy of it. The slots this leaves empty stay empty. Under `dot`, half of a
-  node's links are chosen so by Euclidean distance, the other half are its best
-  inner products, and a search enters the graph by several rows. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default,
-  is HNSW's own, and a larger value keeps more links, where it used to keep
-  fewer. `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0, and the
-  trait `DistanceEngine` there has a new method, `apart`: an engine of your
-  own for `dot` returns the Euclidean distance from it. Migration: a saved
-  graph keeps its links until a vacuum builds it again, by the new rule and
-  with the `alpha` it was saved with, 1.2 when none was named. To have the
-  new `alpha` too, create the collection again and insert its rows.
+  a copy of it. The slots this leaves empty stay empty. Under `dot`, three
+  quarters of a node's links are chosen so by Euclidean distance, the others are
+  its best inner products, and a search enters the base layer by several rows
+  (by one on a GPU). At the same `ef_search`, a search measures more rows than
+  before. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default, is
+  HNSW's own, and a larger value keeps more links, where it used to make
+  the rule stricter.
+  `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0, and the trait
+  `DistanceEngine` there has a new method, `apart`: an engine of your own for
+  `dot` returns the Euclidean distance from it. Migration: a saved
+  graph keeps its links until a vacuum builds it again, and takes the new
+  rule and `alpha` 1.0 for the rows inserted from then on. An `alpha` saved by an
+  earlier version is not read, since a larger one meant a stricter rule; to set
+  another, create the collection again. A graph file written by this version is
+  of format 3, which 8.x refuses.
+
+- **A `rabitq` collection finds more of the best rows** (core, every surface
+  over it, 2026-12-28). Under `dot`, its search ranked candidates by Euclidean
+  distance: with vectors of positive coordinates it often missed most of the
+  best rows. It ranks them by inner product now. Under every metric the query
+  keeps four bits a coordinate instead of one, as in
+  [the RaBitQ paper](https://arxiv.org/abs/2405.12497), and candidates are
+  ranked closer to their real order. A code takes four bytes more in memory, and
+  a saved collection needs nothing: its codes are computed again when it opens.
+  `velesdb_core::quantization::RaBitQIndex::distance` and `batch_distance`
+  give the new estimate, and the trait `TraversalCodec` has a new method with a
+  default, `new_store_for`.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not

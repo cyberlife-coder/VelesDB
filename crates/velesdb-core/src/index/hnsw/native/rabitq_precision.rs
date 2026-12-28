@@ -4,12 +4,13 @@
 //! and float32 exact distances for final re-ranking. The concurrent state
 //! machine and the traversal loop live in the codec-generic
 //! [`QuantizedPrecisionHnsw`]; this module supplies the `RaBitQ` codec
-//! (rotation + centroid quantizer, bit store, XOR + popcount distance).
+//! (rotation + centroid quantizer, one bit a coordinate for a row, four for the
+//! query).
 //!
 //! # Performance
 //!
 //! - **32x memory bandwidth reduction** during traversal (vs 4x less bandwidth for SQ8)
-//! - **XOR + popcount** distance: cheaper per candidate than f32
+//! - **XOR + popcount** estimate, once per bit of the query's coordinates
 //! - **Query preparation overhead**: one query rotation (amortized over hundreds
 //!   of distance evaluations per search)
 
@@ -17,6 +18,7 @@ use super::distance::DistanceEngine;
 use super::layer::NodeId;
 use super::ordered_float::OrderedFloat;
 use super::quantized_precision::{QuantizedPrecisionHnsw, TraversalCodec};
+use crate::distance::DistanceMetric;
 use crate::quantization::{PreparedQuery, RaBitQIndex, RaBitQVectorStore};
 use std::sync::Arc;
 
@@ -44,8 +46,8 @@ impl Default for RaBitQPrecisionConfig {
     }
 }
 
-/// `RaBitQ` traversal codec: binary bits + affine correction per vector,
-/// XOR + popcount distance with a per-query rotation.
+/// `RaBitQ` traversal codec: one bit a coordinate and three terms per vector,
+/// XOR + popcount estimate with a per-query rotation.
 pub struct RaBitQCodec;
 
 impl TraversalCodec for RaBitQCodec {
@@ -67,10 +69,11 @@ impl TraversalCodec for RaBitQCodec {
     /// `rabitq.idx`), so this alignment has no on-disk compatibility cost.
     const ENCODES_PREPARED: bool = true;
 
-    fn supports_metric(_metric: crate::DistanceMetric) -> bool {
-        // The estimator approximates the engine's own distance via the
-        // trained rotation; every metric ran through this backend before the
-        // codec split, so the accepted set is unchanged.
+    fn supports_metric(_metric: DistanceMetric) -> bool {
+        // The store ranks by inner product under DotProduct and by L2 distance
+        // otherwise. L2 gives the order of Cosine, whose rows have a norm of
+        // one, and of Hamming over 0/1 rows. It only comes near that of
+        // Jaccard, which the oversampling and the exact re-ranking make up for.
         true
     }
 
@@ -95,12 +98,22 @@ impl TraversalCodec for RaBitQCodec {
         ))
     }
 
+    /// A store that ranks by L2 distance.
     fn new_store(
         _quantizer: &Arc<Self::Quantizer>,
         dimension: usize,
         capacity: usize,
     ) -> Self::Store {
-        RaBitQVectorStore::new(dimension, capacity)
+        RaBitQVectorStore::new(DistanceMetric::Euclidean, dimension, capacity)
+    }
+
+    fn new_store_for(
+        metric: DistanceMetric,
+        _quantizer: &Arc<Self::Quantizer>,
+        dimension: usize,
+        capacity: usize,
+    ) -> Self::Store {
+        RaBitQVectorStore::new(metric, dimension, capacity)
     }
 
     fn encode_push(
@@ -108,9 +121,7 @@ impl TraversalCodec for RaBitQCodec {
         vector: &[f32],
         store: &mut Self::Store,
     ) -> crate::error::Result<()> {
-        let encoded = quantizer.encode(vector)?;
-        store.push(&encoded.bits, encoded.correction);
-        Ok(())
+        store.push(quantizer, vector)
     }
 
     fn prepare(
@@ -124,16 +135,12 @@ impl TraversalCodec for RaBitQCodec {
     }
 
     fn distance(
-        quantizer: &Self::Quantizer,
+        _quantizer: &Self::Quantizer,
         store: &Self::Store,
         prepared: &Self::Prepared,
         node: NodeId,
     ) -> Option<Self::Dist> {
-        let bits = store.get_bits_slice(node)?;
-        let correction = *store.get_correction(node)?;
-        Some(OrderedFloat(
-            quantizer.distance_from_prepared_slice(prepared, bits, correction),
-        ))
+        store.rank(prepared, node).map(OrderedFloat)
     }
 }
 

@@ -1,36 +1,42 @@
 //! Where a search enters the base layer: the walk down the upper ones, and the
-//! random probes added to what it finds.
+//! nodes added to what it finds.
 //!
-//! One node is taken down from layer to layer, the nearest to the query. Under
-//! `DotProduct` that walk stops at a long row whose links lead to nothing better,
-//! in whichever direction it points: each layer is searched
-//! [`DESCENT_WIDTH`] wide instead, and the best [`DESCENT_ENTRIES`] rows found
-//! are where the next layer is entered.
+//! One node is taken down from layer to layer, the nearest to the query.
+//!
+//! Under `DotProduct` that walk stops at a long row whose links lead to nothing
+//! better: each layer is searched [`WALK_WIDTH`] wide instead, and the best
+//! [`WALK_ENTRIES`] rows found are where the next layer is entered. It also says
+//! nothing of a group at right angles to the rows it stands on: all their
+//! products with a query of that group are zero, and no step is a better one. So
+//! a second walk, as wide, goes down by nearness in space through the base layer
+//! too, and the rows it ends at enter that layer with the others. Walks of an
+//! inner-product graph by both measures are those of ip-NSW+ (Liu et al., 2019).
 
-use super::super::distance::DistanceEngine;
+use super::super::distance::{DistanceEngine, InSpace};
 use super::super::layer::NodeId;
+use super::search_state::LayerWalk;
 use super::{NativeHnsw, NO_ENTRY_POINT};
 use crate::distance::DistanceMetric;
 use smallvec::{smallvec, SmallVec};
 use std::sync::atomic::Ordering;
 
-/// How many nodes the search of an upper layer keeps under `DotProduct`.
-const DESCENT_WIDTH: usize = 64;
+/// How many nodes a walk under `DotProduct` keeps in each layer.
+const WALK_WIDTH: usize = 16;
 
 /// How many of them the next layer is entered by.
-const DESCENT_ENTRIES: usize = 8;
+const WALK_ENTRIES: usize = 4;
 
 /// The most random probes a search adds.
 const MAX_PROBES: usize = 3;
 
-/// The nodes a layer is entered by, the best first.
-pub(in crate::index::hnsw::native::graph) type EntryPoints =
-    SmallVec<[NodeId; DESCENT_ENTRIES + MAX_PROBES]>;
+/// The nodes a layer is entered by.
+pub(in crate::index::hnsw::native) type EntryPoints =
+    SmallVec<[NodeId; 2 * WALK_ENTRIES + MAX_PROBES]>;
 
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// The nodes the base layer is entered by for `query`, `num_probes` - 1 of
     /// them random, or `None` when the graph holds no node.
-    pub(in crate::index::hnsw::native::graph) fn base_entry_points(
+    pub(in crate::index::hnsw::native) fn base_entry_points(
         &self,
         query: &[f32],
         num_probes: usize,
@@ -41,26 +47,61 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             return None;
         }
         let mut entries = self.descend(query, entry);
+        if self.distance.metric() == DistanceMetric::DotProduct {
+            let near = self.walk_wide(&InSpace(&self.distance), query, entry, 0);
+            let met: EntryPoints = near.into_iter().filter(|n| !entries.contains(n)).collect();
+            entries.extend(met);
+        }
         add_probes::<D>(&mut entries, count, num_probes);
         Some(entries)
     }
 
-    /// The nodes of the base layer the walk down from `entry` reaches.
+    /// The nodes the walk down from `entry` enters the base layer by, the best
+    /// first.
     pub(in crate::index::hnsw::native::graph) fn descend(
         &self,
         query: &[f32],
         entry: NodeId,
     ) -> EntryPoints {
-        let upper = (1..=self.max_layer.load(Ordering::Relaxed)).rev();
         if self.distance.metric() != DistanceMetric::DotProduct {
-            return smallvec![upper.fold(entry, |at, layer| {
-                self.search_layer_single(query, at, layer)
-            })];
+            return smallvec![self.walk_down(&self.distance, query, entry, 0)];
         }
-        upper.fold(smallvec![entry], |entries: EntryPoints, layer| {
-            let best = Some(DESCENT_ENTRIES);
-            let found = self.search_layer(query, &entries, DESCENT_WIDTH, layer, 0, best);
+        self.walk_wide(&self.distance, query, entry, 1)
+    }
+
+    /// The nodes a walk by `by`, [`WALK_WIDTH`] wide, ends at in the layer
+    /// `lowest`, the best first.
+    fn walk_wide<E: DistanceEngine>(
+        &self,
+        by: &E,
+        query: &[f32],
+        entry: NodeId,
+        lowest: usize,
+    ) -> EntryPoints {
+        let layers = (lowest..=self.max_layer.load(Ordering::Relaxed)).rev();
+        layers.fold(smallvec![entry], |entries: EntryPoints, layer| {
+            let walk = LayerWalk {
+                layer,
+                ef: WALK_WIDTH,
+                stagnation_limit: 0,
+            };
+            let found = self.search_layer(by, query, &entries, walk, Some(WALK_ENTRIES));
             found.into_iter().map(|(node, _)| node).collect()
+        })
+    }
+
+    /// The node a greedy walk by `by` goes down to through the layers above
+    /// `layer`.
+    pub(in crate::index::hnsw::native::graph) fn walk_down<E: DistanceEngine>(
+        &self,
+        by: &E,
+        query: &[f32],
+        entry: NodeId,
+        layer: usize,
+    ) -> NodeId {
+        let above = layer + 1..=self.max_layer.load(Ordering::Relaxed);
+        above.rev().fold(entry, |at, layer| {
+            self.search_layer_single(by, query, at, layer)
         })
     }
 }
@@ -79,3 +120,7 @@ fn add_probes<D: DistanceEngine>(entries: &mut EntryPoints, count: usize, num_pr
         }
     }
 }
+
+#[cfg(test)]
+#[path = "descent_tests.rs"]
+pub(in crate::index::hnsw::native) mod tests;
