@@ -125,7 +125,7 @@ describe('search', () => {
     expect(body.sparse_vector).toBeDefined();
   });
 
-  it('forwards sparseIndexName as sparse_index', async () => {
+  it.each(['splade_v2', ''])('forwards sparseIndexName %j as sparse_index', async (sparseIndexName) => {
     const transport = buildTransport();
     (transport.requestJson as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       data: { results: [] },
@@ -133,12 +133,12 @@ describe('search', () => {
 
     await search(transport, 'docs', [0.1], {
       sparseVector: { 1: 0.9 },
-      sparseIndexName: 'splade_v2',
+      sparseIndexName,
     });
 
     const body = (transport.requestJson as ReturnType<typeof vi.fn>).mock
       .calls[0]![2] as Record<string, unknown>;
-    expect(body.sparse_index).toBe('splade_v2');
+    expect(body.sparse_index).toBe(sparseIndexName);
   });
 
   it('omits sparse_index when sparseIndexName is not set', async () => {

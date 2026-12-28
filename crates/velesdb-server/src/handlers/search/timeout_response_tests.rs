@@ -24,15 +24,16 @@ async fn body(response: axum::response::Response) -> serde_json::Value {
 async fn test_a_client_budget_timeout_is_a_408_the_breaker_does_not_count() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let docs = docs(&dir);
-    let threshold = docs.guard_rails().limits().circuit_failure_threshold;
+    let limits = docs.guard_rails().limits();
 
-    for _ in 0..threshold {
-        let response = search_timeout_response(&docs, "docs", 250);
+    for _ in 0..limits.circuit_failure_threshold {
+        let response = search_timeout_response(&docs, &limits, "docs", 250);
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
         let json = body(response).await;
         assert_eq!(json["code"], "VELES-027");
+        let said = json["error"].as_str().unwrap_or_default();
         assert!(
-            json["error"].as_str().unwrap_or_default().contains("250ms"),
+            said.contains("after 250ms, what the request's 'timeout_ms' left it."),
             "{json}"
         );
     }
@@ -49,9 +50,15 @@ async fn test_a_budget_not_tighter_than_the_limit_is_a_503_the_breaker_counts() 
     let limits = docs.guard_rails().limits();
 
     for _ in 0..limits.circuit_failure_threshold {
-        let response = search_timeout_response(&docs, "docs", limits.timeout_ms);
+        let response = search_timeout_response(&docs, &limits, "docs", limits.timeout_ms);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body(response).await["code"], "VELES-027");
+        let json = body(response).await;
+        assert_eq!(json["code"], "VELES-027");
+        let said = json["error"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("after 30000ms, the server's 'timeout_ms' limit."),
+            "{json}"
+        );
     }
     assert!(docs.guard_rails().circuit_breaker.check().is_err());
 }

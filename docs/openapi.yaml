@@ -4428,7 +4428,7 @@ components:
           - integer
           - "null"
           format: int64
-          description: "Time budget in milliseconds, for the access gate's answer and the\nsearch together. The search never runs longer than the server's\n`timeout_ms` limit, whatever is asked; `0` sets no budget and leaves the\nsearch that limit. A search stopped before it ran that long, or a gate\nthat did not answer in time, is a `408`; a search that ran as long as\nthe server's limit is a `503`. A batch entry's is not applied."
+          description: "Time budget in milliseconds, for the access gate's answer and the search\ntogether. It can shorten the server's `timeout_ms` limit for the search,\nnever lengthen it; `0` sets no budget and gives the search that limit. Left\nout, the search runs to its end. A search stopped before it ran that long,\nor a gate that did not answer in time, is a `408`; a search that ran as\nlong as the server's limit is a `503`. A batch entry's is not applied."
           example: 30000
           minimum: 0
         top_k:

@@ -66,7 +66,7 @@ function addSparseFields(
     }
     body.sparse_vectors = named;
   }
-  if (options?.sparseIndexName) {
+  if (options?.sparseIndexName !== undefined) {
     body.sparse_index = options.sparseIndexName;
   }
 }

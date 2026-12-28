@@ -11,6 +11,7 @@
 use axum::{response::IntoResponse, Json};
 use velesdb_core::collection::VectorCollection;
 use velesdb_core::error::TimeoutBudget;
+use velesdb_core::QueryLimits;
 
 use crate::handlers::error_hint::search_hint;
 use crate::handlers::helpers::{http_status_for_error, record_query_timing};
@@ -168,20 +169,22 @@ pub(crate) fn finish_search_ids_with_cb(
     finish_search_ids(state, name, start, search_result)
 }
 
-/// Handles a search its timer stopped after `timer_ms`.
+/// Handles a search its timer stopped after `timer_ms`, a time given it under
+/// `limits`.
 ///
 /// Whose timeout it is comes from core's one classification,
-/// [`QueryLimits::timeout_budget`](velesdb_core::QueryLimits::timeout_budget),
+/// [`QueryLimits::timeout_budget`],
 /// the one `VelesQL` `WITH (timeout_ms)` uses: the client's when the search
 /// had less time than the server's `timeout_ms` limit gives it (`408`, not
 /// counted by the breaker), the engine's when it ran that long (`503`,
 /// counted).
 pub(crate) fn search_timeout_response(
     collection: &VectorCollection,
+    limits: &QueryLimits,
     collection_name: &str,
     timer_ms: u64,
 ) -> axum::response::Response {
-    let budget = collection.guard_rails().limits().timeout_budget(timer_ms);
+    let budget = limits.timeout_budget(timer_ms);
     let whose = match budget {
         TimeoutBudget::Client => "what the request's 'timeout_ms' left it",
         _ => "the server's 'timeout_ms' limit",

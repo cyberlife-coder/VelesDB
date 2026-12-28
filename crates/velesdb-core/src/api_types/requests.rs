@@ -359,12 +359,12 @@ pub struct SearchRequest {
         schema(example = 128, minimum = 16, maximum = 4096)
     )]
     pub ef_search: Option<usize>,
-    /// Time budget in milliseconds, for the access gate's answer and the
-    /// search together. The search never runs longer than the server's
-    /// `timeout_ms` limit, whatever is asked; `0` sets no budget and leaves the
-    /// search that limit. A search stopped before it ran that long, or a gate
-    /// that did not answer in time, is a `408`; a search that ran as long as
-    /// the server's limit is a `503`. A batch entry's is not applied.
+    /// Time budget in milliseconds, for the access gate's answer and the search
+    /// together. It can shorten the server's `timeout_ms` limit for the search,
+    /// never lengthen it; `0` sets no budget and gives the search that limit. Left
+    /// out, the search runs to its end. A search stopped before it ran that long,
+    /// or a gate that did not answer in time, is a `408`; a search that ran as
+    /// long as the server's limit is a `503`. A batch entry's is not applied.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 30000))]
     pub timeout_ms: Option<u64>,

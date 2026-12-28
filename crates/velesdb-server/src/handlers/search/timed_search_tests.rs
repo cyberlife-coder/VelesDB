@@ -39,10 +39,9 @@ fn slow_search(
     super::execute_search_request(state, grant, docs, req, quality)
 }
 
-/// The status of a search slower than the server's limit, behind a gate that
-/// takes `gate_ms`, and whether the breaker is still closed after it. One
-/// failure opens it. `None` is a search that came back.
-async fn stopped(gate_ms: u64, timeout_ms: u64) -> (Option<StatusCode>, bool) {
+/// A server with one collection, `docs`, whose limit is [`LIMIT_MS`] and whose
+/// breaker one failure opens, behind a gate that takes `gate_ms`.
+fn server(gate_ms: u64) -> (VectorCollection, Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("test: dir");
     let gate = Arc::new(SlowGate(Duration::from_millis(gate_ms)));
     let db = Database::open_with_observer(dir.path(), gate).expect("test: open");
@@ -59,12 +58,25 @@ async fn stopped(gate_ms: u64, timeout_ms: u64) -> (Option<StatusCode>, bool) {
         operational_metrics: velesdb_core::metrics::OperationalMetrics::new_arc(),
         query_duration_histogram: Arc::new(velesdb_core::metrics::DurationHistogram::new()),
     });
+    (docs, state, dir)
+}
+
+/// The status of a search slower than the server's limit; `None` when it came
+/// back.
+async fn searched(state: &Arc<AppState>, timeout_ms: u64) -> Option<StatusCode> {
     let body = serde_json::json!({"vector": [1.0, 0.0], "timeout_ms": timeout_ms});
     let req: SearchRequest = serde_json::from_value(body).expect("test: a body");
     let read = SearchRead::of(&req);
     let headers = HeaderMap::new();
-    let run = super::run_search_body(&state, &headers, "docs", &read, req, slow_search);
-    let status = run.await.err().map(|refusal| refusal.status());
+    let run = super::run_search_body(state, &headers, "docs", &read, req, slow_search);
+    run.await.err().map(|refusal| refusal.status())
+}
+
+/// What a search answers behind a gate that takes `gate_ms`, and whether the
+/// breaker is still closed after it.
+async fn stopped(gate_ms: u64, timeout_ms: u64) -> (Option<StatusCode>, bool) {
+    let (docs, state, _dir) = server(gate_ms);
+    let status = searched(&state, timeout_ms).await;
     (status, docs.guard_rails().circuit_breaker.check().is_ok())
 }
 
@@ -92,6 +104,23 @@ async fn a_search_as_long_as_the_limit_opens_the_breaker() {
             "{gate_ms} {timeout_ms}"
         );
     }
+}
+
+/// The limit a search is stopped under is the one it began with, whatever an
+/// operator sets while it runs.
+#[tokio::test]
+async fn a_limit_changed_while_a_search_runs_is_not_the_one_that_stops_it() {
+    let (docs, state, _dir) = server(0);
+    let raised = docs.guard_rails().limits().with_timeout_ms(60_000);
+    let raise = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(LIMIT_MS / 2)).await;
+        docs.guard_rails().update_limits(&raised);
+    });
+
+    let refusal = searched(&state, 0).await.expect("stopped");
+
+    raise.await.expect("test: raised");
+    assert_eq!(refusal, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// `0` sets no budget: a gate slower than the server's limit is waited for,

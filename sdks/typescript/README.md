@@ -445,10 +445,10 @@ Vector similarity search.
 | `filter` | `Filter` | - | Payload filter, core-shaped (`{ condition: ... }`); see [Filters](#filters) |
 | `sparseVector` | `Record<number, number>` | - | Sparse vector for hybrid sparse+dense search (default sparse index) |
 | `sparseIndexName` | `string` | - | Named sparse index to combine with the dense query (REST only) |
-| `sparseVectors` | `Record<string, SparseVector>` | - | Named sparse vectors map, one per sparse index (REST only) |
+| `sparseVectors` | `Record<string, SparseVector>` | - | Sparse vectors by index name (REST only). One is searched: the one `sparseIndexName` names, or the only one. The server refuses several without a name, and `sparseVector` beside them |
 | `quality` | `SearchQuality` | - | Search quality mode (e.g., `'fast'`, `'balanced'`, `'custom:256'`, `'adaptive:32:512'`) |
 | `efSearch` | `number` | - | HNSW `ef_search` in `[16, 4096]`; wins over `quality` for a dense unfiltered search (REST only) |
-| `timeoutMs` | `number` | - | Per-request server timeout budget in ms; can only shorten the server limit, `0` keeps it (REST only) |
+| `timeoutMs` | `number` | - | Per-request server timeout budget in ms; can only shorten the server limit, `0` keeps it; left out, the search runs to its end (REST only) |
 | `fusion` | `SearchFusionOptions` | - | Fusion config sent as `fusion` on `/search`: `{ strategy, k, avgWeight, maxWeight, hitWeight, denseWeight, sparseWeight }` (REST only) |
 
 > **WASM backend:** `filter` applies to dense search only (filtered results need the fix shipped in velesdb-wasm 8.0.0, see [Binding version](#wasm-backend-browser--nodejs)). Combined with `sparseVector` it is refused with `NOT_SUPPORTED`, and so is `sparseIndexName`; neither is silently ignored. `quality` goes to velesdb-wasm's own parser, so a preset it cannot read (`fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>`) is refused with `BAD_REQUEST` instead of being accepted and dropped — and `searchBatch` refuses in its pre-loop, before any entry searches. A preset it can read has nothing to tune, since WASM search scans every stored vector; as core states of the same field on REST, it "applies only to a dense search with neither a `filter` nor `ef_search`", so a filtered or sparse-only search validates the preset without applying it. `k` must be an integer from 0 to 2^32 - 1: non-negative as core's is, and at most 2^32 - 1 because velesdb-wasm's `usize` is 32-bit (`BAD_REQUEST` otherwise, a value that is not a number included); 0 returns nothing. `db.capabilities()` reports each case (`filteredSearch`, `namedSparseIndexes`).
@@ -488,8 +488,8 @@ Execute multiple dense search queries in parallel. The wire accepts a full
 `SearchRequest` per entry, but the server's batch kernel applies only each
 entry's `vector`, `k` and `filter` — the other fields (`quality`, `efSearch`,
 `timeoutMs`, `sparseVector`, `sparseVectors`, `sparseIndexName`, `fusion`) are
-validated then ignored, so the client refuses them with `NOT_SUPPORTED` rather
-than return dense-only rankings that imply otherwise. Use `search()` for
+refused by the server or have no effect there, so the client refuses them all
+with `NOT_SUPPORTED`. Use `search()` for
 entries that need them.
 
 ```typescript

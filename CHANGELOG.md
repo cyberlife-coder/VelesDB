@@ -23,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when both `sparse_vector` and `sparse_vectors` are sent. A single entry of
   `sparse_vectors` sent without `sparse_index` is searched in the index of its
   name, where it was searched in the default one. `/search/batch`, which
-  searches with `vector` alone, refuses an entry with a sparse field.
+  searches with `vector` alone, refuses an entry with a sparse field. A caller
+  sends one sparse vector, names its index in `sparse_index` when it is not the
+  default one, and sends a sparse search to `/search`, not in a batch.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not
@@ -4229,20 +4231,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The REST server asks the read gate before it says anything of a
-  collection** (core, REST server, 2026-12-28). Under an observer that denies a
-  caller every read, 8.2.0 still answered `404` for a collection that does not
-  exist, and `/search`, `/search/ids`, `/search/hybrid`, `/search/batch` and
-  `/search/multi` answered a query of the wrong dimension with the
-  collection's: the caller learned both. `GET /collections/{name}/indexes` did
-  not ask the gate at all. After: every read route asks first, once a
-  request, and a refused caller gets the same answer whatever it names. A
-  denied search no longer counts against the collection's rate limit. It is
-  still an `error` of `velesdb_queries_total`. `timeout_ms` covers the gate's
-  answer and the search together: a gate that does not answer in time is a
-  `408`, and so is a search it left less than the server's limit. A caller
-  allowed only within a scope is refused the index list with `VELES-009`, as the
-  other metadata reads are. New in core: `Database::admit_read` and `ReadGrant`,
+- **The REST server asks the read gate before it says anything of a collection**
+  (core, REST server, 2026-12-28). Under an observer that denies a caller every
+  read, 8.2.0 still answered `404` for a collection that does not exist, and
+  `/search`, `/search/ids`, `/search/hybrid`, `/search/batch` and
+  `/search/multi` answered a query of the wrong dimension with the collection's:
+  the caller learned both. `GET /collections/{name}/indexes` did not ask the
+  gate at all. After: every read of a collection asks first, once a request, and
+  a refused caller gets the same answer whatever it names. A denied search no
+  longer counts against the collection's rate limit. It is still an `error` of
+  `velesdb_queries_total`. `timeout_ms` covers the gate's answer and the search
+  together: a gate that does not answer in time is a `408`, and so is a search
+  it left less than the server's limit. That limit bounds the search alone: with
+  a `timeout_ms` of `0`, a slow gate is waited for. A caller allowed only within
+  a scope is refused the index list with `VELES-009`, as the other metadata
+  reads are. New in core: `Database::admit_read` and `ReadGrant`,
   `GatedRead::run_on`, `Database::has_observer`.
 
 - **BREAKING (core, every surface): a graph predicate of a `WHERE` asks the

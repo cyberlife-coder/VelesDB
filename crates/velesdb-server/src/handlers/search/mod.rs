@@ -152,7 +152,10 @@ async fn run_search_body(
     let (grant, collection) = admit_search_within(&mut budget, state, headers, name, read).await?;
     let quality_mode = parse_search_tuning(state, &req)?;
 
-    let timer_ms = budget.search_timer_ms(&collection.guard_rails().limits());
+    // Read once: a limit changed while the search runs is not the one that
+    // stopped it.
+    let limits = collection.guard_rails().limits();
+    let timer_ms = budget.search_timer_ms(&limits);
     let (state_for_work, collection_for_work) = (Arc::clone(state), collection.clone());
     let work = move || {
         let state = &state_for_work;
@@ -162,7 +165,7 @@ async fn run_search_body(
         .await
         .unwrap_or_else(|workers::TimeoutElapsed| {
             let ran_for = timer_ms.unwrap_or_default();
-            Err(search_timeout_response(&collection, name, ran_for))
+            Err(search_timeout_response(&collection, &limits, name, ran_for))
         });
     match outcome {
         Ok(result) => Ok((collection, result)),
