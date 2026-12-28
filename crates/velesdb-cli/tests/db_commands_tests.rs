@@ -175,3 +175,30 @@ fn snapshot_and_restore_refuse_unsafe_shapes() {
         .failure()
         .stderr(predicate::str::contains("not a velesdb snapshot"));
 }
+
+/// A collection another process has open is neither copied while it is written,
+/// nor left out in silence, nor said to be missing.
+#[test]
+fn a_collection_another_process_has_stops_the_commands_that_need_it() {
+    let dir = TempDir::new().unwrap();
+    let db = make_db(dir.path());
+    let lock = fs::File::create(db.join("docs").join("collection.lock")).unwrap();
+    lock.lock().unwrap();
+    let snap = dir.path().join("snap");
+
+    let (db, snap) = (db.to_str().unwrap(), snap.to_str().unwrap());
+    let commands: [&[&str]; 4] = [
+        &["db", "snapshot", db, "-o", snap],
+        &["db", "vacuum", db],
+        &["db", "vacuum", db, "--collection", "docs"],
+        &["data", "export", db, "docs", "-o", snap],
+    ];
+    for command in commands {
+        let refused = predicate::str::contains("VELES-041");
+        velesdb().args(command).assert().failure().stderr(refused);
+        assert!(!Path::new(snap).exists(), "{command:?}");
+    }
+
+    drop(lock);
+    velesdb().args(commands[0]).assert().success();
+}

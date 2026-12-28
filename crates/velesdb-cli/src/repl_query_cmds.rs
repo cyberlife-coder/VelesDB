@@ -283,7 +283,11 @@ pub(crate) fn cmd_indexes(db: &Database, parts: &[&str]) -> CommandResult {
             }
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue
@@ -317,7 +321,11 @@ pub(crate) fn cmd_delete(db: &Database, parts: &[&str]) -> CommandResult {
             Err(e) => return CommandResult::Error(format!("Delete error: {e}")),
         },
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue
@@ -342,7 +350,11 @@ pub(crate) fn cmd_flush(db: &Database, parts: &[&str]) -> CommandResult {
             Err(e) => return CommandResult::Error(format!("Flush error: {e}")),
         },
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue
@@ -378,7 +390,11 @@ pub(crate) fn cmd_create_index(db: &Database, parts: &[&str]) -> CommandResult {
             }
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue
@@ -415,7 +431,11 @@ pub(crate) fn cmd_drop_index(db: &Database, parts: &[&str]) -> CommandResult {
             Err(e) => return CommandResult::Error(format!("Drop index error: {e}")),
         },
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue

@@ -50,7 +50,7 @@ mod gate;
 #[cfg(all(test, loom))]
 mod gate_loom_tests;
 
-pub(crate) use claim::{check_free_of_others, claim, Claim, Found};
+pub(crate) use claim::{ask_for, claim, registered, Claim, Found};
 pub(crate) use gate::{Alive, DirLife, Ending};
 
 /// What the gate waits with, and tells its threads apart by.
@@ -68,7 +68,7 @@ struct Known {
     claimed: bool,
     /// The lock of the one that is, against other processes.
     lock: Option<File>,
-    /// The database it is of, while that one is open.
+    /// The database that claimed it, while that one is open.
     owner: Weak<()>,
 }
 
@@ -178,22 +178,6 @@ pub(crate) fn life_for(dir: &Path) -> Arc<DirLife> {
     let life = Arc::clone(&known.life);
     drop(lives);
     life
-}
-
-/// The lives registered for the canonical directory `dir`, of those
-/// something holds: the one of its path, and the one it had under another
-/// name if it was renamed since.
-#[must_use]
-pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
-    let id = identity(dir);
-    let lives = LIVES.lock();
-    let of_dir = lives
-        .iter()
-        .filter(|(path, known)| *path == dir || id.is_some() && known.id == id)
-        .map(|(_, known)| Arc::clone(&known.life))
-        .collect();
-    drop(lives);
-    of_dir
 }
 
 /// The lives, of those something holds, whose path leads now to another

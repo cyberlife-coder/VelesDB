@@ -86,8 +86,8 @@ pub(crate) fn appender_for(dir: &Path, kind: WalKind) -> Arc<WalAppender> {
 /// in through it end before this returns. `dir` is canonicalized as
 /// [`appender_for`] does it, so any spelling of it forgets the one entry.
 pub(crate) fn forget_dir(dir: &Path) {
-    // Nothing is taken away: the step cannot fail.
-    let _ = forget_dir_after(dir, || Ok(()));
+    // Nothing is taken away, and from nobody: neither can fail.
+    let _ = forget_dir_after(dir, None, || Ok(()));
 }
 
 /// [`forget_dir`] around `step`, the move that takes the directory `dir`
@@ -97,18 +97,24 @@ pub(crate) fn forget_dir(dir: &Path) {
 /// it succeeds the directory is forgotten, and every handle kept on it is
 /// refused from then on.
 ///
+/// `owner` stands for the database that does it, if one does: a collection of
+/// another database open in the process is left to it, and `step` not run.
+///
 /// # Errors
 ///
-/// The error of `step`.
+/// [`Error::CollectionInUse`](crate::Error::CollectionInUse) in that case; the
+/// error of `step`.
 pub(crate) fn forget_dir_after<T>(
     dir: &Path,
+    owner: Option<&Arc<()>>,
     step: impl FnOnce() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    let dir = dir_life::canonical(dir);
-    let lives = dir_life::registered(&dir);
+) -> Result<T> {
+    // Looked at and taken in one step: a collection claimed in it after that
+    // has a life of its own, which goes on.
+    let lives = dir_life::registered(&dir_life::canonical(dir), owner)?;
     let ending = lives.iter().map(|life| life.end()).collect();
     let done = step()?;
-    forget_ended(&lives, ending, |held| held == dir);
+    forget_ended(&lives, ending);
     Ok(done)
 }
 
@@ -119,12 +125,13 @@ pub(crate) fn forget_dir_after<T>(
 pub(crate) fn forget_led_elsewhere() {
     let lives = dir_life::led_elsewhere();
     let ending = lives.iter().map(|life| life.end()).collect();
-    forget_ended(&lives, ending, |_| false);
+    forget_ended(&lives, ending);
 }
 
 /// Claims the directory `dir` for the collection `load` opens or makes in it
 /// ([`dir_life::claim`], [`Claim::load`]), against every handle and every
-/// process. What the process remembers of another directory that was at its
+/// process, for the database `owner` stands for if one does it. What the
+/// process remembers of another directory that was at its
 /// path, or of the collection that was there before one is made, ends as in
 /// [`forget_dir`].
 ///
@@ -135,25 +142,22 @@ pub(crate) fn forget_led_elsewhere() {
 pub(crate) fn in_claimed_dir<T>(
     dir: &Path,
     found: Found,
+    owner: Option<&Arc<()>>,
     load: impl FnOnce(Claim) -> Result<T>,
 ) -> Result<T> {
-    let (claim, past) = dir_life::claim(dir, found)?;
+    let (claim, past) = dir_life::claim(dir, found, owner)?;
     let ending = past.lives.iter().map(|life| life.end()).collect();
-    forget_ended(&past.lives, ending, |_| false);
+    forget_ended(&past.lives, ending);
     drop(past);
     claim.load(load)
 }
 
-/// Forgets `lives`, which are `ending`, and their appenders, with those of
-/// the directories `also` knows.
-fn forget_ended(lives: &[Arc<DirLife>], ending: Vec<Ending>, also: impl Fn(&Path) -> bool) {
+/// Forgets `lives`, which are `ending`, and their appenders.
+fn forget_ended(lives: &[Arc<DirLife>], ending: Vec<Ending>) {
     // In one step for [`appender_for`]: no new appender takes an ended life.
     let mut registry = REGISTRY.lock();
     let locks = dir_life::forget(lives);
-    // An appender is filed under the name its directory had.
-    registry.retain(|(held, _), appender| {
-        !also(held) && !lives.iter().any(|ended| appender.is_of(ended))
-    });
+    registry.retain(|_, appender| !lives.iter().any(|ended| appender.is_of(ended)));
     drop(registry);
     ending.into_iter().for_each(Ending::confirm);
     drop(locks);

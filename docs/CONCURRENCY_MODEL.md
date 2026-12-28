@@ -53,7 +53,10 @@ If single-writer-at-open is ever relaxed, those tests fail first, and every
 is not stopped by it), and its semantics on network filesystems (NFS, some
 FUSE mounts) are weaker than on local disks — the same caveat any
 flock-based scheme carries. Deleting `velesdb.lock` while a holder is live
-breaks the exclusion for *future* openers; nothing in-tree does this.
+breaks the exclusion for *future* openers; nothing in-tree does this. The same
+goes for the `collection.lock` of a collection that is open: whoever opens it
+next takes it, and the handle that had it is refused, or, its directory renamed
+too, writes beside the new one.
 
 ## Collection Names: Create, Delete, Lazy Open, Load
 
@@ -1131,15 +1134,22 @@ open or a create that finds the directory claimed fails with
 `Error::CollectionInUse` (`VELES-041`), and the handle that has it goes on.
 The collection is loaded, or made, with the life entered (`Claim::load`): its
 stores all take the same life, and a database that ends it waits until the last
-one is open (`a_directory_is_taken_over_once_its_collection_is_loaded`).
+one is open (`a_directory_is_taken_over_once_its_collection_is_loaded`). When
+another directory was put at the path meanwhile, some of the stores may be open
+in that one: the open is refused, and what it opened closed before anyone else
+goes on (`a_collection_moved_while_it_is_loaded_is_not_opened`).
 Only a `Database` takes a directory over, from a handle kept in its own
-process: ending the life drops the claim. It leaves a collection to another
+process: ending the life drops the claim. The claim says from its first moment
+which database it is of, and the look at it and the choice of the lives to end
+are one step (`dir_life::registered`), so of two databases that open at once one
+has the collection. It leaves a collection to another
 process, and to another database of its process that is open, whose data
 directory a link leads to: it opens without the collection, refuses what needs
 it with the same error, a delete and a create of its name included
 (`Database::missing_collection`), and opens it at the first request that finds
 it free. The lock of another process is waited for at most 250 ms, by the first
-who ask: a process being started keeps a copy of a lock just closed that long
+who ask, and once for all the collections a database finds held as it opens: a
+process being started keeps a copy of a lock just closed that long
 (`storage/dir_lock.rs`).
 
 **The end of a stream.** The points of a stream wait in a queue

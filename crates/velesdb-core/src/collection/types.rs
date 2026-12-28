@@ -615,17 +615,10 @@ pub(crate) struct Collection {
     /// The collection's directory, claimed by this handle and its clones.
     /// The last field: the directory is given back once every store in it is
     /// closed.
-    pub(super) claim: Arc<crate::index::dir_life::Claim>,
+    pub(super) _claim: Arc<crate::index::dir_life::Claim>,
 }
 
 impl Collection {
-    /// The collection is one of the database `owner` stands for
-    /// (`index::dir_life`).
-    #[cfg(feature = "persistence")]
-    pub(crate) fn belongs_to(&self, owner: &Arc<()>) {
-        self.claim.belongs_to(owner);
-    }
-
     /// Returns a reference to the named sparse indexes lock (EPIC-062 sparse integration).
     #[cfg(test)]
     pub(crate) fn sparse_indexes(&self) -> &Arc<RwLock<BTreeMap<String, SparseInvertedIndex>>> {

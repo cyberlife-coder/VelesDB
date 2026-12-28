@@ -57,7 +57,7 @@ pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {
             println!();
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -103,7 +103,7 @@ pub(crate) fn cmd_describe(db: &Database, parts: &[&str]) -> CommandResult {
             print_metadata_detail("Collection Details", type_label, &col.name(), col.len());
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -129,7 +129,7 @@ pub(crate) fn cmd_count(db: &Database, parts: &[&str]) -> CommandResult {
             println!("Count: {} items\n", count.to_string().green());
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -189,7 +189,7 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
             print_sample_rows(&rows, name, " (Metadata)");
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -251,7 +251,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
             );
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -272,7 +272,9 @@ pub(crate) fn cmd_nodes(db: &Database, parts: &[&str]) -> CommandResult {
 
     let col = match db.get_graph_collection(name) {
         Some(c) => c,
-        None => return CommandResult::Error(format!("Graph collection '{name}' not found")),
+        None => {
+            return CommandResult::Error(collection_helpers::missing(db, name, "Graph collection"))
+        }
     };
 
     let node_page = match graph_display::paginate_graph_nodes(&col, page, page_size) {
@@ -332,7 +334,7 @@ pub(crate) fn cmd_stats(db: &Database, parts: &[&str]) -> CommandResult {
             print_metadata_detail("Collection Statistics", "Metadata", &col.name(), col.len());
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue
@@ -346,7 +348,7 @@ pub(crate) fn cmd_diagnostics(db: &Database, parts: &[&str]) -> CommandResult {
     let name = parts[1];
     let diag = match db.collection_diagnostics(name) {
         Ok(d) => d,
-        Err(_) => return CommandResult::Error(format!("Collection '{name}' not found")),
+        Err(error) => return CommandResult::Error(error.to_string()),
     };
     let (health, detail) = index_health_label(&diag.index_health);
 
@@ -416,7 +418,7 @@ pub(crate) fn cmd_scroll(db: &Database, parts: &[&str]) -> CommandResult {
 
     let col = match db.get_vector_collection(name) {
         Some(c) => c,
-        None => return CommandResult::Error(format!("Collection '{name}' not found")),
+        None => return CommandResult::Error(collection_helpers::missing(db, name, "Collection")),
     };
 
     match col.scroll_batch(cursor, helpers::scroll_page(db, batch_size), None) {

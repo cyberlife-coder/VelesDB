@@ -58,7 +58,7 @@ fn describe(db: &Database, name: &str) -> Result<String, String> {
         return Err("describe needs a collection name".to_string());
     }
     if !db.list_collections().iter().any(|n| n == name) {
-        return Err(format!("collection '{name}' not found"));
+        return Err(crate::collection_helpers::missing(db, name, "collection"));
     }
     let kind = if db.get_graph_collection(name).is_some() {
         "graph"
@@ -145,7 +145,7 @@ fn graph(db: &Database, a: &[&str]) -> Result<String, String> {
         .map_err(|_| format!("graph node '{node}' is not a u64"))?;
     let col = db
         .get_graph_collection(name)
-        .ok_or_else(|| format!("graph '{name}' not found"))?;
+        .ok_or_else(|| crate::collection_helpers::missing(db, name, "graph"))?;
     let cfg = TraversalConfig {
         min_depth: 1,
         max_depth: 2,

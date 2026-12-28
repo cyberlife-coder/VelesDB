@@ -73,7 +73,8 @@ async fn every_route_says_that_another_process_has_the_collection() {
     for request in requests() {
         let route = format!("{} {}", request.0, request.1);
         let (status, body) = call(&app, request).await;
-        if status != StatusCode::SERVICE_UNAVAILABLE || !body.contains("VELES-041") {
+        let told_where = body.contains(&dir.path().display().to_string());
+        if status != StatusCode::SERVICE_UNAVAILABLE || !body.contains("VELES-041") || told_where {
             wrong.push(format!("{route}: {status} {body}"));
         }
     }

@@ -151,7 +151,7 @@ fn a_directory_has_one_life_until_it_is_forgotten() {
     let canonical = canonical(dir.path());
     // A test beside this one may still have the life of a directory that was
     // removed, whose identity this one was given.
-    let known = registered(&canonical);
+    let known = registered(&canonical, None).expect("test: asked by no database");
     assert!(known.iter().any(|life| Arc::ptr_eq(life, &first)));
 
     first.end().confirm();

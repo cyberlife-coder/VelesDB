@@ -18,11 +18,11 @@ use crate::{
 
 const LOCK: &str = "collection.lock";
 
-fn point(id: u64) -> Point {
+pub(crate) fn point(id: u64) -> Point {
     Point::without_payload(id, vec![1.0, 0.0])
 }
 
-fn made(dir: &Path) -> VectorCollection {
+pub(crate) fn made(dir: &Path) -> VectorCollection {
     create(dir).expect("test: collection")
 }
 
@@ -31,18 +31,18 @@ fn create(dir: &Path) -> crate::Result<VectorCollection> {
     VectorCollection::create(dir.to_path_buf(), "v", 2, metric, mode)
 }
 
-fn open(dir: &Path) -> crate::Result<VectorCollection> {
+pub(crate) fn open(dir: &Path) -> crate::Result<VectorCollection> {
     VectorCollection::open(dir.to_path_buf())
 }
 
-fn ids(of: &VectorCollection) -> Vec<u64> {
+pub(crate) fn ids(of: &VectorCollection) -> Vec<u64> {
     let mut ids = of.all_ids();
     ids.sort_unstable();
     ids
 }
 
 /// The lock of the collection in `dir`, taken as another process takes it.
-fn held_by_another_process(dir: &Path) -> std::fs::File {
+pub(crate) fn held_by_another_process(dir: &Path) -> std::fs::File {
     let theirs = std::fs::File::create(dir.join(LOCK)).expect("test: lock file");
     fs2::FileExt::lock_exclusive(&theirs).expect("test: lock");
     theirs
@@ -54,7 +54,7 @@ fn is_locked(dir: &Path) -> bool {
 }
 
 /// What is in each file of `dir` but the lock, which Windows does not read.
-fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let entries = std::fs::read_dir(dir).expect("test: directory");
     let paths = entries.map(|entry| entry.expect("test: entry").path());
     paths
@@ -67,7 +67,7 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[track_caller]
-fn wait_until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
     let asked = Instant::now();
     while !done() {
         assert!(asked.elapsed() < Duration::from_secs(60), "{what}");
@@ -76,7 +76,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 }
 
 #[track_caller]
-fn assert_in_use<T>(outcome: crate::Result<T>) {
+pub(crate) fn assert_in_use<T>(outcome: crate::Result<T>) {
     let Err(error) = outcome else {
         panic!("a second handle on the directory");
     };
@@ -328,7 +328,7 @@ fn a_directory_is_taken_over_once_its_collection_is_loaded() {
     let v = dir.path().join("v");
     drop(made(&v));
 
-    let (life, taking_over) = in_claimed_dir(&v, Found::Collection, |claim| {
+    let (life, taking_over) = in_claimed_dir(&v, Found::Collection, None, |claim| {
         let life = life_for(&v);
         let path = v.clone();
         let taking_over = std::thread::spawn(move || forget_dir(&path));
@@ -366,7 +366,7 @@ fn a_directory_taken_over_stays_locked_until_its_stores_are_closed() {
             }
             drop(store);
         });
-        forget_dir_after(&v, || {
+        forget_dir_after(&v, None, || {
             closing.wait();
             go.wait();
             Ok(())
@@ -408,16 +408,15 @@ fn a_dropped_collection_stays_locked_until_it_is_closed() {
 
 /// Emptied, the directory keeps its identity, as a new one often gets that of
 /// the one removed: the lock file is what tells that the collection is gone.
+// Windows removes no file that is open.
+#[cfg(unix)]
 #[test]
 fn a_directory_emptied_by_hand_is_free() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let v = dir.path().join("v");
     let kept = made(&v);
     for entry in std::fs::read_dir(&v).expect("test: directory") {
-        // Windows keeps the files that are open.
-        if std::fs::remove_file(entry.expect("test: entry").path()).is_err() {
-            return;
-        }
+        std::fs::remove_file(entry.expect("test: entry").path()).expect("test: emptied");
     }
 
     let again = made(&v);
@@ -427,83 +426,6 @@ fn a_directory_emptied_by_hand_is_free() {
         .upsert([point(2)])
         .expect("the collection made after it");
     assert_eq!(ids(&again), [2]);
-}
-
-/// Deleted, the collection would go on being written under another name, and
-/// by its path in the next one made.
-#[test]
-fn a_collection_another_process_has_is_neither_deleted_nor_made_again() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let v = dir.path().join("v");
-    let made = made(&v);
-    made.upsert([point(1)]).expect("test: write");
-    drop(made);
-    let theirs = held_by_another_process(&v);
-    let db = Database::open(dir.path()).expect("opened without it");
-    let before = files(&v);
-
-    assert_in_use(db.delete_collection("v"));
-    assert_in_use(db.create_vector_collection("v", 2, DistanceMetric::Cosine));
-    // Damaged since, it is not opened, and is theirs all the same.
-    std::fs::write(v.join("config.json"), b"{").expect("test: damage");
-    assert_in_use(db.delete_collection("v"));
-
-    std::fs::write(
-        v.join("config.json"),
-        &before[&v.join("config.json").display().to_string()],
-    )
-    .expect("test: repair");
-    assert_eq!(files(&v), before);
-    drop(theirs);
-    let own = db.get_vector_collection("v").expect("free, and opened");
-    assert_eq!(ids(&own), [1]);
-    drop(own);
-    db.delete_collection("v").expect("free, and deleted");
-    assert!(!v.exists());
-}
-
-/// A read and a write of it say why, and a drop `IF EXISTS` does not pass over
-/// it; a name that is not there is not found.
-#[test]
-fn a_statement_on_a_collection_another_process_has_says_so() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let v = dir.path().join("v");
-    drop(made(&v));
-    let theirs = held_by_another_process(&v);
-    let db = Database::open(dir.path()).expect("opened without it");
-    let none = std::collections::HashMap::new();
-    let run = |statement: &str| {
-        let parsed = crate::velesql::Parser::parse(statement).expect(statement);
-        db.execute_query(&parsed, &none).map(|_| ())
-    };
-
-    let codes: Vec<_> = [
-        "SELECT * FROM v LIMIT 1",
-        "SELECT * FROM nowhere LIMIT 1",
-        "UPDATE v SET a = 1 WHERE id = 1",
-        "DELETE FROM v WHERE id = 1",
-        "DESCRIBE COLLECTION v",
-        "FLUSH v",
-        "DROP COLLECTION IF EXISTS v",
-        "DROP COLLECTION IF EXISTS nowhere",
-    ]
-    .map(|statement| (statement, run(statement).map_err(|e| e.code()).err()))
-    .into();
-
-    assert_eq!(
-        codes,
-        [
-            ("SELECT * FROM v LIMIT 1", Some("VELES-041")),
-            ("SELECT * FROM nowhere LIMIT 1", Some("VELES-002")),
-            ("UPDATE v SET a = 1 WHERE id = 1", Some("VELES-041")),
-            ("DELETE FROM v WHERE id = 1", Some("VELES-041")),
-            ("DESCRIBE COLLECTION v", Some("VELES-041")),
-            ("FLUSH v", Some("VELES-041")),
-            ("DROP COLLECTION IF EXISTS v", Some("VELES-041")),
-            ("DROP COLLECTION IF EXISTS nowhere", None),
-        ]
-    );
-    drop(theirs);
 }
 
 /// A lock about to be closed is waited for by the first who ask, and not by
@@ -523,31 +445,91 @@ fn a_collection_another_process_has_is_waited_for_once() {
     assert!(asked.elapsed() < 20 * STARTING, "{:?}", asked.elapsed());
 
     drop(theirs);
-    open(&v).expect("free");
+    drop(open(&v).expect("free"));
+    let theirs = held_by_another_process(&v);
+    let asked = Instant::now();
+    assert_in_use(open(&v));
+    assert!(asked.elapsed() >= STARTING, "held again, waited for again");
+    drop(theirs);
 }
 
-/// A link in a data directory leads to a collection of another open database:
-/// it stays that one's, as it would if the other were another process.
+/// Moved while it is loaded, a directory leaves its path to another one: the
+/// stores opened after that are in the other, and what was loaded is of neither.
 #[cfg(unix)]
 #[test]
-fn a_database_does_not_take_a_collection_of_another_one() {
-    let (one, two) = (
-        tempfile::tempdir().expect("test: tempdir"),
-        tempfile::tempdir().expect("test: tempdir"),
-    );
-    let db = Database::open(one.path()).expect("test: database");
-    db.create_vector_collection("v", 2, DistanceMetric::Euclidean)
-        .expect("test: collection");
-    let own = db.get_vector_collection("v").expect("test: v");
-    std::os::unix::fs::symlink(one.path().join("v"), two.path().join("v")).expect("test: link");
+fn a_collection_moved_while_it_is_loaded_is_not_opened() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let v = dir.path().join("v");
+    let restored = dir.path().join("restored");
+    let one = made(&v);
+    one.upsert([point(1)]).expect("test: write");
+    drop(one);
+    drop(made(&restored));
+    let life = life_for(&v);
 
-    let other = Database::open(two.path()).expect("opened without it");
+    let (loaded, second) = std::thread::scope(|scope| {
+        let mut second = None;
+        let loaded = in_claimed_dir(&v, Found::Collection, None, |claim| {
+            std::fs::rename(&v, dir.path().join("old")).expect("test: moved");
+            std::fs::rename(&restored, &v).expect("test: restored");
+            second = Some(scope.spawn(|| open(&v)));
+            wait_until("the second open waits", || life.is_ending());
+            Ok(claim)
+        });
+        (loaded, second.expect("test: started").join())
+    });
 
-    assert!(other.get_vector_collection("v").is_none());
-    assert_in_use(Err::<(), _>(other.missing_collection("v")));
-    assert_in_use(other.delete_collection("v"));
-    own.upsert([point(1)]).expect("the first goes on");
-    drop((own, db));
-    let theirs = other.get_vector_collection("v").expect("free, and opened");
-    assert_eq!(ids(&theirs), [1]);
+    assert_in_use(loaded);
+    let second = second.expect("test: opened").expect("alone in it");
+    second.upsert([point(2)]).expect("its own directory");
+    assert_eq!(ids(&second), [2]);
+    drop(second);
+    let old = open(&dir.path().join("old")).expect("whole");
+    assert_eq!(ids(&old), [1]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_collection_moved_while_it_is_loaded_is_refused_though_nobody_took_its_place() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let v = dir.path().join("v");
+    drop(made(&v));
+
+    let loaded = in_claimed_dir(&v, Found::Collection, None, |claim| {
+        std::fs::rename(&v, dir.path().join("old")).expect("test: moved");
+        std::fs::create_dir(&v).expect("test: another");
+        Ok(claim)
+    });
+
+    assert_in_use(loaded);
+}
+
+/// The lock of a directory that was here goes once no store is closed in it.
+#[cfg(unix)]
+#[test]
+fn a_directory_replaced_stays_locked_until_its_stores_are_closed() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let (v, old) = (dir.path().join("v"), dir.path().join("old"));
+    let kept = made(&v);
+    let life = life_for(&v);
+    std::fs::rename(&v, &old).expect("test: moved");
+    let entered = std::sync::Barrier::new(2);
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let store = life.enter_to_close().expect("not ended yet");
+            entered.wait();
+            wait_until("the next one is claimed", || life.is_ending());
+            let seen = Instant::now();
+            while seen.elapsed() < Duration::from_millis(50) {
+                assert!(is_locked(&old), "a store is still closing");
+            }
+            drop(store);
+        });
+        entered.wait();
+        drop(made(&v));
+    });
+
+    assert!(!is_locked(&old));
+    drop(kept);
 }

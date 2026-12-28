@@ -127,7 +127,7 @@ impl Collection {
                 auto_reindex: Arc::new(RwLock::new(None)),
             },
             runtime: crate::collection::types::RuntimeGuards::default(),
-            claim: Arc::new(claim),
+            _claim: Arc::new(claim),
         }
     }
 
@@ -382,11 +382,18 @@ impl Collection {
     ///    incremented (never reset), so a cache key built with generation N
     ///    will never be reused once the generation advances past N.
     pub fn open(path: PathBuf) -> Result<Self> {
+        Self::open_for(path, None)
+    }
+
+    /// [`Self::open`] by the database `owner` stands for, if one does it: no
+    /// other takes the collection over, from here on and while that one is open
+    /// (`index::dir_life`).
+    pub(crate) fn open_for(path: PathBuf, owner: Option<&Arc<()>>) -> Result<Self> {
         // The collection writes in the directory `path` leads to now,
         // whatever a link on the way leads to later.
         let path = crate::index::dir_life::resolved(path)?;
         super::recovery::expect_config(&path)?;
-        in_claimed_dir(&path, Found::Collection, |claim| {
+        in_claimed_dir(&path, Found::Collection, owner, |claim| {
             super::replaced_files::sweep_temporaries(&path);
             Self::assemble(Self::load_parts(path.clone())?, claim).restored_from_config()
         })

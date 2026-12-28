@@ -97,7 +97,7 @@ mod e2e_integration_tests;
 mod set_operations_execution_tests;
 
 #[cfg(all(test, feature = "persistence"))]
-mod one_open_tests;
+pub(crate) mod one_open_tests;
 
 #[cfg(all(test, feature = "persistence"))]
 mod stale_handle_tests;

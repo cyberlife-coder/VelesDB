@@ -319,13 +319,22 @@ pub enum Error {
     /// process: a second one would write the same files from its own offsets.
     /// Use that handle or a clone of it, or drop them all first.
     #[error(
-        "[VELES-041] The collection in '{0}' is open already, through another handle or in \
+        "[VELES-041] The collection '{0}' is open already, through another handle or in \
          another process; use that handle, or drop it first"
     )]
     CollectionInUse(String),
 }
 
 impl Error {
+    /// This error of the collection `name` of a database, whose callers know it
+    /// by that name: [`Error::CollectionInUse`] gives it, not the directory.
+    pub(crate) fn of_collection(self, name: &str) -> Self {
+        match self {
+            Self::CollectionInUse(_) => Self::CollectionInUse(name.to_string()),
+            other => other,
+        }
+    }
+
     /// [`Error::QueryParameter`] for a `$name` the caller bound nothing to.
     /// Another engine binds through `velesql`'s binders, which raise it.
     #[must_use]

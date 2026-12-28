@@ -66,7 +66,11 @@ pub(crate) fn cmd_sparse_search(db: &Database, parts: &[&str]) -> CommandResult 
             Err(e) => return CommandResult::Error(format!("Sparse search error: {e}")),
         },
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue
@@ -132,7 +136,11 @@ pub(crate) fn cmd_hybrid_sparse(db: &Database, parts: &[&str]) -> CommandResult 
             }
         }
         None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(crate::collection_helpers::missing(
+                db,
+                name,
+                "Collection",
+            ));
         }
     }
     CommandResult::Continue

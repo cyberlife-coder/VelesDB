@@ -66,9 +66,8 @@ fn dir_id(dir: &Path) -> std::io::Result<DirId> {
 /// Why the collection in a directory could not be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unopened {
-    /// Another process has it open, or another database of this one. The path
-    /// is the one [`Error::CollectionInUse`] gives.
-    InUse(String),
+    /// Another process has it open, or another database of this one.
+    InUse,
     /// It cannot be read, for this reason.
     Damaged(String),
 }
@@ -76,7 +75,7 @@ pub(super) enum Unopened {
 impl From<&Error> for Unopened {
     fn from(error: &Error) -> Self {
         match error {
-            Error::CollectionInUse(dir) => Self::InUse(dir.clone()),
+            Error::CollectionInUse(_) => Self::InUse,
             error => Self::Damaged(error.to_string()),
         }
     }
@@ -258,14 +257,13 @@ impl OpenDirs {
         news
     }
 
-    /// The refusal of whatever needs the collection in `dir`, when its last
-    /// open found it in use.
-    pub(super) fn in_use(&self, dir: &Path) -> Option<Error> {
-        let id = dir_id(dir).ok()?;
-        match &self.failed.lock().get(&id)?.why {
-            Unopened::InUse(dir) => Some(Error::CollectionInUse(dir.clone())),
-            Unopened::Damaged(_) => None,
-        }
+    /// Whether the last open of the collection in `dir` found it in use.
+    pub(super) fn is_in_use(&self, dir: &Path) -> bool {
+        let failed = self.failed.lock();
+        dir_id(dir).is_ok_and(|id| {
+            let last = failed.get(&id);
+            last.is_some_and(|last| last.why == Unopened::InUse)
+        })
     }
 
     /// The failure remembered for `dir`, if its last open failed and

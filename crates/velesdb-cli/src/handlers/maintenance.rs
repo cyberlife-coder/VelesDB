@@ -153,9 +153,10 @@ fn vacuum_targets(db: &Database, only: Option<&str>) -> Result<Vec<(String, Vect
             Some(_) => {
                 bail!("collection '{name}' has no HNSW index to vacuum (not a vector collection)")
             }
-            None => bail!("collection '{name}' not found"),
+            None => bail!(collection_helpers::missing(db, name, "collection")),
         };
     }
+    collection_helpers::refuse_if_one_is_in_use(db)?;
     Ok(db
         .list_collections()
         .into_iter()

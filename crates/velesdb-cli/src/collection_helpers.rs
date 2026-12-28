@@ -34,6 +34,29 @@ pub fn resolve_collection(db: &Database, name: &str) -> Option<TypedCollection> 
     }
 }
 
+/// Why the collection `name`, a `kind` of one, was not given by a getter: it is
+/// not there, or another process has it open.
+#[must_use]
+pub fn missing(db: &Database, name: &str, kind: &str) -> String {
+    match db.missing_collection(name) {
+        velesdb_core::Error::CollectionNotFound(_) => format!("{kind} '{name}' not found"),
+        in_use => in_use.to_string(),
+    }
+}
+
+/// Refuses what works on every collection of the database while another process
+/// has one open: that one would be left out, or read while it is written.
+///
+/// # Errors
+///
+/// `VELES-041`, naming the first; the error of the look at the data directory.
+pub fn refuse_if_one_is_in_use(db: &Database) -> anyhow::Result<()> {
+    match db.collections_in_use()?.into_iter().next() {
+        Some(name) => Err(velesdb_core::Error::CollectionInUse(name).into()),
+        None => Ok(()),
+    }
+}
+
 /// Returns a human-readable label for the collection type.
 ///
 /// Falls back to `"unknown"` if the collection is not found in any typed registry.

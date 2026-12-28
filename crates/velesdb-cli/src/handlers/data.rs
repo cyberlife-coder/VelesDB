@@ -21,10 +21,8 @@ pub fn handle_export(
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
     let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Vector collection '{}' not found. Export requires a vector collection.",
-            collection
-        )
+        let missing = crate::collection_helpers::missing(&db, collection, "vector collection");
+        anyhow::anyhow!("Cannot export: {missing}")
     })?;
 
     let format = format.unwrap_or_else(|| infer_export_format(output.as_deref()));

@@ -79,7 +79,7 @@ impl Collection {
         // link on the way leads to later.
         let path = crate::index::dir_life::made(path)?;
 
-        in_claimed_dir(&path, Found::Nothing, |claim| {
+        in_claimed_dir(&path, Found::Nothing, None, |claim| {
             let parts = Self::init_collection_parts(path.clone(), config, hnsw_params)?;
             let collection = Self::assemble(parts, claim);
             collection.save_config()?;

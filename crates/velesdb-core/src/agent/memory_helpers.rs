@@ -94,9 +94,12 @@ pub(super) fn open_collection(
         }
         existing_dim
     } else if on_missing == OnMissing::Refuse {
-        return Err(AgentMemoryError::NotFound(format!(
-            "memory collection '{collection_name}'"
-        )));
+        return Err(match db.missing_collection(collection_name) {
+            Error::CollectionNotFound(name) => {
+                AgentMemoryError::NotFound(format!("memory collection '{name}'"))
+            }
+            in_use => in_use.into(),
+        });
     } else {
         db.create_collection(collection_name, dimension, DistanceMetric::Cosine)?;
         dimension

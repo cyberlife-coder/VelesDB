@@ -152,7 +152,7 @@ pub(crate) fn cmd_use(db: &Database, config: &mut ReplConfig, parts: &[&str]) ->
                 collection_helpers::collection_type_label(db, name).cyan()
             );
         } else {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
+            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
         }
     }
     CommandResult::Continue

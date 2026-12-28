@@ -6,25 +6,6 @@ use crate::Result;
 use super::registration::OnDisk;
 use super::Database;
 
-/// What the database `owner` stands for does of the collection directory
-/// `dir` before it opens the collection there: it holds `velesdb.lock`, and no
-/// handle on it.
-///
-/// The directory's life ends (`index::dir_life`): a handle opened by the path,
-/// or kept from a database closed since, writes nothing more: every write
-/// through it is refused from here on, its drop leaves the files as they are,
-/// and the directory is free for the open that follows.
-///
-/// # Errors
-///
-/// [`Error::CollectionInUse`](crate::Error::CollectionInUse) when the
-/// collection is another open database's, which a link leads to.
-pub(super) fn take_over(dir: &std::path::Path, owner: &std::sync::Arc<()>) -> Result<()> {
-    crate::index::dir_life::check_free_of_others(dir, owner)?;
-    crate::index::wal_appender::forget_dir(dir);
-    Ok(())
-}
-
 impl Database {
     /// Loads existing collections from disk.
     ///
@@ -45,11 +26,15 @@ impl Database {
     pub fn load_collections(&self) -> Result<()> {
         let mut loaded_count: usize = 0;
 
-        for entry in self.data_dir_entries()? {
-            if let Some(name) = Self::loadable_collection_name(&entry) {
-                if self.load_collection(&name) {
-                    loaded_count += 1;
-                }
+        let names = self.collection_names_on_disk()?;
+        // The ones other processes have are waited for together.
+        let dirs = names
+            .iter()
+            .filter_map(|name| self.collection_dir(name).ok());
+        crate::index::dir_life::ask_for(dirs);
+        for name in names {
+            if self.load_collection(&name) {
+                loaded_count += 1;
             }
         }
 
@@ -65,6 +50,14 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// The names of the collections in the data directory, in the order they
+    /// are loaded.
+    pub(super) fn collection_names_on_disk(&self) -> Result<Vec<String>> {
+        let entries = self.data_dir_entries()?;
+        let names = entries.iter().filter_map(Self::loadable_collection_name);
+        Ok(names.collect())
     }
 
     /// The entries of the data directory in the order they are loaded:
