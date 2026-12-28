@@ -117,8 +117,14 @@ fn answers(collection: &Collection) -> Vec<String> {
 }
 
 fn reopened(collection: &Collection) -> (tempfile::TempDir, Collection) {
+    opened_copy(&collection.storage.path)
+}
+
+/// A copy of the collection in `dir`, open: what a process started after a
+/// crash of the one that holds `dir` finds.
+fn opened_copy(dir: &Path) -> (tempfile::TempDir, Collection) {
     let copy = tempfile::tempdir().expect("test: tempdir");
-    for entry in std::fs::read_dir(&collection.storage.path).expect("test: read dir") {
+    for entry in std::fs::read_dir(dir).expect("test: read dir") {
         let entry = entry.expect("test: entry");
         if entry.file_type().expect("test: type").is_file() {
             std::fs::copy(entry.path(), copy.path().join(entry.file_name())).expect("test: copy");
@@ -388,7 +394,7 @@ fn what_a_full_disk_leaves_of_a_refused_write_is_undone_once_there_is_room() {
                 .expect_err("test: still full");
             drop(full);
             then(collection);
-            let opened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+            let (_copy, opened) = opened_copy(dir.path());
             assert_eq!(answers(&opened)[1..], live[1..], "{what}, {ids:?}");
         }
     }

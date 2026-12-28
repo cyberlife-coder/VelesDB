@@ -243,6 +243,7 @@ mod tests {
                 .expect("Upsert failed");
         }
         collection.flush().expect("Flush failed");
+        drop(collection);
 
         // Validate
         let validator = IntegrityValidator::new(temp.path().to_path_buf());
@@ -268,6 +269,7 @@ mod tests {
         )
         .expect("Create failed");
         collection.flush().expect("Flush failed");
+        drop(collection);
 
         // Validate
         let validator = IntegrityValidator::new(temp.path().to_path_buf());

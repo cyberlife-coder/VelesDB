@@ -312,6 +312,17 @@ pub enum Error {
          handle takes no write; get the collection again from the database"
     )]
     CollectionDropped(String),
+
+    /// The collection's directory is open already (VELES-041).
+    ///
+    /// Another handle has it, one of an open `Database` included, or another
+    /// process: a second one would write the same files from its own offsets.
+    /// Use that handle or a clone of it, or drop them all first.
+    #[error(
+        "[VELES-041] The collection in '{0}' is open already, through another handle or in \
+         another process; use that handle, or drop it first"
+    )]
+    CollectionInUse(String),
 }
 
 impl Error {
@@ -507,6 +518,7 @@ impl Error {
             Self::QueryParameter { .. } => "VELES-038",
             Self::CollectionUnopenable { .. } => "VELES-039",
             Self::CollectionDropped(_) => "VELES-040",
+            Self::CollectionInUse(_) => "VELES-041",
         }
     }
 
@@ -587,6 +599,7 @@ impl Error {
             | Self::TrainingFailed(_)
             | Self::SparseIndexError(_)
             | Self::DatabaseLocked(_)
+            | Self::CollectionInUse(_)
             | Self::AllocationFailed(_)
             | Self::SnapshotBuildFailed(_)
             | Self::IncompatibleSchemaVersion { .. } => false,

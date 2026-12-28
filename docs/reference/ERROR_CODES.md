@@ -407,7 +407,15 @@ version incompatibility, or internal bugs:
 - **Resolution**: Get the collection from the database again (`Database::get_*_collection`, or the binding's getter) and write through the new handle.
 - **Surfaces**: REST `409 Conflict` (a request that raced the delete of its collection); Python `CollectionDroppedError`, a `VelesDBError` subclass; TypeScript SDK `CollectionDroppedError`; Node, mobile (`VelesError.Database`) and Tauri (`CommandError.code`) carry `VELES-040`; the CLI prints the message.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
-- **Not covered**: a handle kept after its `Database` was dropped still writes while no other database is open on the directory, and one in another process that opens it then is not known to the handle. Drop the handles with their database.
+
+### VELES-041: CollectionInUse
+
+- **Variant**: `CollectionInUse(String)` -- the collection's directory
+- **Message**: `The collection in '{directory}' is open already, through another handle or in another process; use that handle, or drop it first`
+- **Cause**: `VectorCollection::open`, `GraphCollection::open`, `MetadataCollection::open` or a `create` by path, in the directory of a collection that is open: through another handle, one of an open `Database` included, or in another process. A `Database` that finds a collection open in another process opens without it, logs this error, and tries again at the next request for the collection.
+- **Resolution**: Use the handle that is open, or a clone of it, or drop every handle on the collection first. Beside an open `Database`, get the collection from it.
+- **Surfaces**: Rust. A `Database` in the bindings, the server and the CLI gives it as the reason of a `VELES-039`; where it answers this error itself, REST gives `503 Service Unavailable`, Python `VelesDBError` and the TypeScript SDK `CollectionInUseError`.
+- **Recoverable**: Yes (once the other handle is dropped)
 
 ---
 
@@ -502,6 +510,7 @@ try {
 | VELES-038 | `QueryParameter` | Yes | VelesQL |
 | VELES-039 | `CollectionUnopenable` | Yes | Database |
 | VELES-040 | `CollectionDropped` | Yes | Database |
+| VELES-041 | `CollectionInUse` | Yes | Database |
 
 ## Python SDK Exception Hierarchy
 

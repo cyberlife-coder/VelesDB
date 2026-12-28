@@ -139,12 +139,15 @@ pub(crate) fn http_status_for_error(e: &velesdb_core::Error) -> StatusCode {
     if e.is_caller_error() {
         return StatusCode::BAD_REQUEST;
     }
-    // 503 Service Unavailable — a locked database, an open breaker, and load
+    // 503 Service Unavailable — a database or a collection another
+    // process holds, an open breaker, and load
     // the engine could not carry (the server's own time limit, the memory
     // budget); 500 Internal Server Error — everything else
     if matches!(
         e,
-        velesdb_core::Error::DatabaseLocked(_) | velesdb_core::Error::GuardRail { .. }
+        velesdb_core::Error::DatabaseLocked(_)
+            | velesdb_core::Error::CollectionInUse(_)
+            | velesdb_core::Error::GuardRail { .. }
     ) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {

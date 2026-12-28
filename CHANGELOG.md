@@ -381,6 +381,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Qdrant, Pinecone, Weaviate, Milvus, ChromaDB, Supabase and Elasticsearch
   connectors return a `Result`. Before: a client with no time limit was used,
   or the program panicked. Migration: add `?`.
+- **BREAKING (core, Rust API): a collection is open through one handle at a
+  time** (2026-12-28). In 8.2.0 `VectorCollection::open`, or the `open` of a
+  graph or metadata collection, gave a second handle on a collection that was
+  open already, through a `Database` or by its path. Once both had written,
+  one returned its rows with the vectors of the other's, and the other its
+  rows with the payloads of the first's; neither saw the rows of the other.
+  After: a second `open`, or a `create` in the same directory, fails with the
+  new `Error::CollectionInUse` (`VELES-041`), in the same process or another
+  one, until every clone of the first handle is dropped. Migration: beside an
+  open `Database`, take the collection from it; elsewhere, clone the handle.
+  An open makes the empty file `collection.lock` in the collection's directory
+  and locks it. A `Database` that finds a collection open in another process
+  opens without it, and opens it once it is free.
+
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
   (core, 2026-12-24). Before: a collection handle outlives its `Database`,

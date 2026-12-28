@@ -26,7 +26,6 @@ pub(crate) type StrategyProbeSlot = std::sync::Arc<crate::guardrails::ExecutedSt
 mod admin_executor;
 mod collection_ops;
 mod ddl_executor;
-mod dir_lock;
 mod dir_moves;
 mod dml_executor;
 mod gated_search;
@@ -82,6 +81,8 @@ mod guardrails_wiring_tests;
 mod hnsw_config_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod kept_life_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod lock_file_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod metrics_wiring_tests;
 #[cfg(all(test, feature = "persistence"))]
@@ -325,8 +326,9 @@ impl Database {
         let lock_path = data_dir.join("velesdb.lock");
         let lock_file = std::fs::File::create(&lock_path)
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", lock_path.display())))?;
-        dir_lock::acquire(&lock_file)
-            .map_err(|_| Error::DatabaseLocked(path.as_ref().display().to_string()))?;
+        if !crate::storage::dir_lock::acquire(&lock_file)? {
+            return Err(Error::DatabaseLocked(path.as_ref().display().to_string()));
+        }
 
         // Before a link led its path here, a handle kept was elsewhere.
         crate::index::wal_appender::forget_led_elsewhere();

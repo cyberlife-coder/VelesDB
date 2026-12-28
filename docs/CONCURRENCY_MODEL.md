@@ -1118,9 +1118,21 @@ so in that other one. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path
-ends no life: it holds no lock that says it is alone. And a life is known in
-its process only: a database that another process opens while a handle is
-kept after its `Database` was dropped is written through that handle.
+ends no life of a collection in use: it is refused.
+
+**One handle on a directory.** A handle writes from the offsets and the maps
+it keeps of the files, so two of them opened on one directory write over each
+other. Each handle and its clones share a claim on the directory
+(`index/dir_life/claim.rs`), taken before anything in it is read and given
+back once every store in it is closed: a flag beside the life for the handles
+of the process, which knows the directory by its device and inode, and a lock
+on the file `collection.lock` in the directory for the other processes. An
+open or a create that finds the directory claimed fails with
+`Error::CollectionInUse` (`VELES-041`), and the handle that has it goes on.
+Only a `Database` takes a directory over, from a handle kept in its own
+process: ending the life drops the claim. One kept in another process keeps
+its collection: the database opens without it, and opens it at the first
+request that finds it free.
 
 **The end of a stream.** The points of a stream wait in a queue
 (`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the

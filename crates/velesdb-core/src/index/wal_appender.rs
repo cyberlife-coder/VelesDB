@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::dir_life::{self, Alive, DirLife, Ending};
+use super::dir_life::{self, Alive, Claim, DirLife, Ending, Found};
 use crate::error::Result;
 use crate::lock_audit::{Mutex, MutexGuard};
 
@@ -122,18 +122,37 @@ pub(crate) fn forget_led_elsewhere() {
     forget_ended(&lives, ending, |_| false);
 }
 
+/// Claims the directory `dir` for the collection about to be opened or made
+/// in it ([`dir_life::claim`]), against every handle and every process. What
+/// the process remembers of another directory that was at its path, or of the
+/// collection that was there before one is made, ends as in [`forget_dir`].
+///
+/// # Errors
+///
+/// [`Error::CollectionInUse`](crate::Error::CollectionInUse) when a collection
+/// is open in it; the I/O error of the lock file.
+pub(crate) fn claim_dir(dir: &Path, found: Found) -> Result<Claim> {
+    let (claim, past) = dir_life::claim(dir, found)?;
+    let ending = past.lives.iter().map(|life| life.end()).collect();
+    forget_ended(&past.lives, ending, |_| false);
+    drop(past);
+    claim.lock()?;
+    Ok(claim)
+}
+
 /// Forgets `lives`, which are `ending`, and their appenders, with those of
 /// the directories `also` knows.
 fn forget_ended(lives: &[Arc<DirLife>], ending: Vec<Ending>, also: impl Fn(&Path) -> bool) {
     // In one step for [`appender_for`]: no new appender takes an ended life.
     let mut registry = REGISTRY.lock();
-    dir_life::forget(lives);
+    let locks = dir_life::forget(lives);
     // An appender is filed under the name its directory had.
     registry.retain(|(held, _), appender| {
         !also(held) && !lives.iter().any(|ended| appender.is_of(ended))
     });
     drop(registry);
     ending.into_iter().for_each(Ending::confirm);
+    drop(locks);
 }
 
 /// The number of appenders registered for the canonical directory `dir`.

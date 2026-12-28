@@ -111,6 +111,10 @@ fn status_cases() -> Vec<(velesdb_core::Error, StatusCode)> {
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (
+            Error::CollectionInUse("dir".into()),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
             Error::Storage("short write".into()),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),

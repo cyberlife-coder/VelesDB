@@ -20,6 +20,7 @@ pub mod async_ops;
 pub(crate) mod atomic_write;
 mod change_log;
 mod compaction;
+pub(crate) mod dir_lock;
 mod guard;
 mod histogram;
 pub(crate) mod index_recheck;

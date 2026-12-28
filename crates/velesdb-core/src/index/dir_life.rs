@@ -39,15 +39,18 @@
 //! collection: the writes that are in finish, and the delete goes on.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::storage::atomic_write::parent_directory;
 
+mod claim;
 mod gate;
 #[cfg(all(test, loom))]
 mod gate_loom_tests;
 
+pub(crate) use claim::{claim, Claim, Found};
 pub(crate) use gate::{Alive, DirLife, Ending};
 
 /// What the gate waits with, and tells its threads apart by.
@@ -56,9 +59,28 @@ mod sync {
     pub(super) use std::thread::{current, ThreadId};
 }
 
-/// A directory's life, and what tells the directory once it was renamed
-/// ([`identity`]).
-type Known = (Arc<DirLife>, Option<(u64, u64)>);
+/// A directory's life, and who has it open.
+struct Known {
+    life: Arc<DirLife>,
+    /// What tells the directory once it was renamed ([`identity`]).
+    id: Option<(u64, u64)>,
+    /// Whether a collection is open in it ([`claim()`]).
+    claimed: bool,
+    /// The lock of the one that is, against other processes.
+    lock: Option<File>,
+}
+
+impl Known {
+    /// The directory `dir`, open to nobody yet.
+    fn new(dir: &Path) -> Self {
+        Self {
+            life: Arc::new(DirLife::new(name_of(dir))),
+            id: identity(dir),
+            claimed: false,
+            lock: None,
+        }
+    }
+}
 
 /// The life of every canonical directory in use. An entry goes once
 /// nothing holds its life but this map ([`life_for`]), or its directory is
@@ -127,11 +149,9 @@ pub(crate) fn made(dir: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 pub(crate) fn life_for(dir: &Path) -> Arc<DirLife> {
     let dir = canonical(dir);
     let mut lives = LIVES.lock();
-    lives.retain(|_, (life, _)| Arc::strong_count(life) > 1);
-    let (life, _) = lives
-        .entry(dir)
-        .or_insert_with_key(|dir| (Arc::new(DirLife::new(name_of(dir))), identity(dir)));
-    let life = Arc::clone(life);
+    lives.retain(|_, known| Arc::strong_count(&known.life) > 1);
+    let known = lives.entry(dir).or_insert_with_key(|dir| Known::new(dir));
+    let life = Arc::clone(&known.life);
     drop(lives);
     life
 }
@@ -145,8 +165,8 @@ pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
     let lives = LIVES.lock();
     let of_dir = lives
         .iter()
-        .filter(|(path, (_, known))| *path == dir || id.is_some() && *known == id)
-        .map(|(_, (life, _))| Arc::clone(life))
+        .filter(|(path, known)| *path == dir || id.is_some() && known.id == id)
+        .map(|(_, known)| Arc::clone(&known.life))
         .collect();
     drop(lives);
     of_dir
@@ -159,22 +179,35 @@ pub(crate) fn registered(dir: &Path) -> Vec<Arc<DirLife>> {
 /// nothing is not one: the directory may be on its way there.
 #[must_use]
 pub(crate) fn led_elsewhere() -> Vec<Arc<DirLife>> {
-    let elsewhere = |path: &Path, known| identity(path) != known && canonical(path) != *path;
-    let lives = LIVES.lock().clone();
-    lives
+    let elsewhere = |path: &Path, id| identity(path) != id && canonical(path) != *path;
+    let lives = LIVES.lock();
+    let known: Vec<_> = lives
+        .iter()
+        .map(|(path, known)| (path.clone(), known.id, Arc::clone(&known.life)))
+        .collect();
+    drop(lives);
+    known
         .into_iter()
-        .filter(|(path, (_, known))| elsewhere(path, *known))
-        .map(|(_, (life, _))| life)
+        .filter(|(path, id, _)| elsewhere(path, *id))
+        .map(|(_, _, life)| life)
         .collect()
 }
 
 /// Forgets `ended`, lives [`registered`] or [`led_elsewhere`] gave: the next
 /// writer of their directory gets a new one. They are ended by the caller
-/// ([`DirLife::end`]).
-pub(crate) fn forget(ended: &[Arc<DirLife>]) {
-    LIVES
-        .lock()
-        .retain(|_, (life, _)| !ended.iter().any(|ended| Arc::ptr_eq(ended, life)));
+/// ([`DirLife::end`]), who drops the locks this returns once they are: until
+/// then a store is still closed in the directory.
+#[must_use = "another process has the directory once its lock is dropped"]
+pub(crate) fn forget(ended: &[Arc<DirLife>]) -> Vec<File> {
+    let mut locks = Vec::new();
+    LIVES.lock().retain(|_, known| {
+        let kept = !ended.iter().any(|ended| Arc::ptr_eq(ended, &known.life));
+        if !kept {
+            locks.extend(known.lock.take());
+        }
+        kept
+    });
+    locks
 }
 
 /// The name a refusal gives a collection: its directory's.

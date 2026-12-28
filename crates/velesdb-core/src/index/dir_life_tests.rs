@@ -153,7 +153,7 @@ fn a_directory_has_one_life_until_it_is_forgotten() {
     assert!(matches!(&known[..], [life] if Arc::ptr_eq(life, &first)));
 
     first.end().confirm();
-    forget(&known);
+    drop(forget(&known));
 
     let next = life_for(dir.path());
     assert!(!Arc::ptr_eq(&first, &next));

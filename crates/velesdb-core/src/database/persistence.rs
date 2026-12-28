@@ -11,11 +11,10 @@ use super::Database;
 ///
 /// The directory's life ends (`index::dir_life`): a handle kept from a
 /// database closed since writes nothing more: every write through it is
-/// refused from here on, and its drop leaves the files as they are. Nothing is writing there then, and what a crash
-/// left of a file being replaced is removed.
+/// refused from here on, its drop leaves the files as they are, and the
+/// directory is free for the open that follows.
 pub(super) fn take_over(dir: &std::path::Path) {
     crate::index::wal_appender::forget_dir(dir);
-    crate::collection::sweep_temporaries(dir);
 }
 
 impl Database {

@@ -17,6 +17,7 @@ VelesDB persists data in a binary format optimized for:
 ```
 collection_directory/
 ├── config.json          # Collection configuration (JSON)
+├── collection.lock      # Empty: locked by the process that has the collection open
 ├── vectors.dat          # Memory-mapped vector data
 ├── vectors.idx          # Vector ID → offset index
 ├── vectors.wal          # Vector WAL for durability

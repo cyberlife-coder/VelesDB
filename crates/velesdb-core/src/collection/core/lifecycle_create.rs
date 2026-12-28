@@ -6,6 +6,8 @@
 use crate::collection::types::{Collection, CollectionConfig, CURRENT_SCHEMA_VERSION};
 use crate::distance::DistanceMetric;
 use crate::error::Result;
+use crate::index::dir_life::Found;
+use crate::index::wal_appender::claim_dir;
 use crate::quantization::StorageMode;
 use crate::validation::validate_dimension;
 
@@ -72,17 +74,14 @@ impl Collection {
         config: CollectionConfig,
         hnsw_params: Option<crate::index::hnsw::HnswParams>,
     ) -> Result<Self> {
-        // dimension=0 is valid for metadata-only and graph-without-embedding
-        let skip_dimension_check = config.metadata_only
-            || (config.graph_schema.is_some() && config.embedding_dimension.is_none());
-        if !skip_dimension_check {
-            validate_dimension(config.dimension)?;
-        }
+        check_dimension(&config)?;
         // As an open does: the directory stays the collection's whatever a
         // link on the way leads to later.
         let path = crate::index::dir_life::made(path)?;
 
-        let collection = Self::assemble(Self::init_collection_parts(path, config, hnsw_params)?);
+        let claim = claim_dir(&path, Found::Nothing)?;
+        let parts = Self::init_collection_parts(path, config, hnsw_params)?;
+        let collection = Self::assemble(parts, claim);
         collection.save_config()?;
         Ok(collection)
     }
@@ -305,4 +304,15 @@ impl Collection {
         };
         Self::create_from_config(path, config, hnsw_params)
     }
+}
+
+/// Refuses a vector dimension out of range, where `config` stores vectors: a
+/// metadata collection and a graph without embeddings have dimension 0.
+fn check_dimension(config: &CollectionConfig) -> Result<()> {
+    let stores_no_vector = config.metadata_only
+        || (config.graph_schema.is_some() && config.embedding_dimension.is_none());
+    if stores_no_vector {
+        return Ok(());
+    }
+    validate_dimension(config.dimension)
 }
