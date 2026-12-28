@@ -301,14 +301,17 @@ fn a_large_write_beside_another_leaves_the_rows_of_both_waiting() {
 /// A copy of the files of `collection` as they are now, opened: what an open
 /// finds after the process stopped here.
 pub(super) fn opened_after_a_stop(collection: &Collection, copy: &tempfile::TempDir) -> Collection {
-    for entry in std::fs::read_dir(&collection.storage.path).expect("test: files") {
+    copy_files(&collection.storage.path, copy.path());
+    Collection::open(copy.path().to_path_buf()).expect("test: open")
+}
+
+pub(super) fn copy_files(from: &std::path::Path, to: &std::path::Path) {
+    for entry in std::fs::read_dir(from).expect("test: files") {
         let entry = entry.expect("test: file");
         if entry.file_type().expect("test: kind").is_file() {
-            let to = copy.path().join(entry.file_name());
-            std::fs::copy(entry.path(), to).expect("test: copy");
+            std::fs::copy(entry.path(), to.join(entry.file_name())).expect("test: copy");
         }
     }
-    Collection::open(copy.path().to_path_buf()).expect("test: open")
 }
 
 /// Compaction empties the vector log while a row waits to be indexed.

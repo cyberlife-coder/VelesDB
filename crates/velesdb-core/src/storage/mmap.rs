@@ -235,12 +235,8 @@ impl MmapStorage {
 
     /// Withdraws the request the replay of the log made
     /// ([`Self::take_unverified_ids`]): the index saved holds what is stored.
-    ///
-    /// # Errors
-    ///
-    /// The I/O error that kept the request.
-    pub(crate) fn index_verified(&self) -> io::Result<()> {
-        self.recheck.answered(&self.recheck.last())
+    pub(crate) fn index_verified(&self) {
+        self.recheck.answered(&self.recheck.last());
     }
 
     /// The request to compare every row with the saved index at the next

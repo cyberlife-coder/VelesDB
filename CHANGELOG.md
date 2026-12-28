@@ -4447,10 +4447,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searches scored that row on its old vector, or on the one of a refused
   write, until its next write. It took a crash during or after a compaction
   of the vectors, during an open, or after the index was saved beside a write
-  that was then refused; or a damaged log. After: the engine writes the empty
-  file `index.recheck` in the collection's directory before it empties the
-  log or saves the index, and removes it once the index is saved with no
-  write running. An open that finds the file, or a damaged vector log,
+  that was then refused; or a damaged log. A crash or a full disk during
+  `ANALYZE` left most rows of a collection of 1,000 or more on other rows'
+  vectors. After: the engine writes the empty file `index.recheck` in the
+  collection's directory before it empties the log, reorders the index or
+  saves it, and removes it once the index is saved with no write running. An open that finds the file, or a damaged vector log,
   compares every row.
 
 - **A row added is found after a crash though another was deleted** (core,

@@ -825,6 +825,10 @@ impl Collection {
     /// `hnsw-{token}.arena`, so no such window existed and no save was needed
     /// here.
     ///
+    /// A stop or a refused write between the permutation and the end of the
+    /// save still leaves the files apart. The next open is asked beforehand to
+    /// compare every row, and mends them (`storage::index_recheck`).
+    ///
     /// # Errors
     ///
     /// Returns an error if vector storage reordering fails, or if the
@@ -836,7 +840,6 @@ impl Collection {
         // `compact_vector_storage`); draining first also lets the renumbering
         // cover them.
         self.drain_async_index_builder()?;
-        self.storage.index.reorder_for_locality()?;
-        self.save_hnsw()
+        self.save_changed_hnsw(|| self.storage.index.reorder_for_locality())
     }
 }

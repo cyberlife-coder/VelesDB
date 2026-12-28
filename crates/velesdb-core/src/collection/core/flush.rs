@@ -272,24 +272,36 @@ impl Collection {
     }
 
     /// Saves the HNSW index in the collection's directory, which is not made
-    /// again if it is gone, and resets the insert counter: the one way a
-    /// collection that is open saves it.
+    /// again if it is gone, and resets the insert counter.
+    ///
+    /// LOCK ORDER: `vector_storage`(2, read), released; then the index
+    /// saves(0b), held as in [`Self::save_changed_hnsw`].
+    pub(super) fn save_hnsw(&self) -> Result<()> {
+        self.save_changed_hnsw(|| Ok(()))
+    }
+
+    /// Runs `change`, which may change the index's files, then saves the
+    /// index: the one way a collection that is open does either.
     ///
     /// A save beside a write may hold a vector that is not the stored one,
-    /// of a row the vector log stops naming. So the next open is asked to
-    /// compare every row (`storage::index_recheck`) before the save, and no
-    /// longer once one is done that no write ran beside.
+    /// of a row the vector log stops naming; and until the last file is
+    /// written, they do not go together. So the next open is asked to compare
+    /// every row (`storage::index_recheck`) before, and no longer once a save
+    /// is done that no write ran beside.
     ///
-    /// LOCK ORDER: `vector_storage`(2, read), released; then as
-    /// [`Self::all_indexed`]; then the HNSW index (internal).
-    pub(super) fn save_hnsw(&self) -> Result<()> {
+    /// LOCK ORDER: `vector_storage`(2, read), released; then the index
+    /// saves(0b) → as [`Self::all_indexed`], released → the HNSW index
+    /// (internal).
+    pub(super) fn save_changed_hnsw(&self, change: impl FnOnce() -> Result<()>) -> Result<()> {
         let recheck = Arc::clone(self.storage.vector_storage.read().recheck());
-        let request = recheck.ask()?;
+        let save = recheck.begin_save()?;
+        change()?;
         let idle = self.all_indexed();
         self.storage.index.save_in(&self.storage.path)?;
         if idle.is_some_and(|idle| self.storage.storing.idle_since(idle)) {
-            recheck.answered(&request)?;
+            save.holds_what_is_stored();
         }
+        drop(save);
         self.generations
             .inserts_since_last_hnsw_save
             .store(0, std::sync::atomic::Ordering::Relaxed);

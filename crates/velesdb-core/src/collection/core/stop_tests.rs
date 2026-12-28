@@ -4,13 +4,15 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use super::storing_tests::{
-    differences, indexing, opened_after_a_stop, row, rows, sparse_row, write_refused, Indexing,
-    EVERY_INDEXING, SPARSE_WAL,
+    copy_files, differences, indexing, opened_after_a_stop, row, rows, sparse_row, write_refused,
+    Indexing, EVERY_INDEXING, SPARSE_WAL,
 };
 use crate::collection::core::write_hooks::{pause_after_row_write, pause_between_row_stores};
 use crate::collection::search::pending::merge_hooks;
 use crate::collection::types::Collection;
+use crate::index::hnsw::persistence::save_window;
 use crate::index::wal_framing::fault;
+use crate::storage::atomic_write::{AtomicWriteBoundary, FaultGuard};
 use crate::storage::MmapStorage;
 
 /// Forty-nine rows, all indexed and saved, and a hole to compact.
@@ -166,6 +168,52 @@ fn flip_byte(path: &std::path::Path, at: u64) {
     file.read_exact(&mut byte).expect("test: read");
     file.seek(SeekFrom::Start(at)).expect("test: seek");
     file.write_all(&[byte[0] ^ 0x40]).expect("test: write");
+}
+
+/// A reorder renumbers the vectors in the index's own file. A file it cannot
+/// write next, on a full disk, ends it there.
+#[test]
+fn a_reorder_that_cannot_be_saved_leaves_every_row_on_its_vector() {
+    for written in 0..3 {
+        let dir = tempfile::tempdir().expect("test: directory");
+        let collection = indexing(&dir, Indexing::AtOnce);
+        collection.upsert_bulk(&rows(1..1_201)).expect("test: rows");
+        collection.flush_full().expect("test: flush");
+        drop(collection);
+        // Opened again, the graph reads that file in place.
+        let path = dir.path().join("c");
+        drop(Collection::open(path.clone()).expect("test: open"));
+        let collection = Collection::open(path).expect("test: open");
+        let refusal = FaultGuard::inject_after(AtomicWriteBoundary::TemporaryFileSync, written);
+        collection
+            .reorder_for_locality()
+            .expect_err("test: a refused file");
+        drop(refusal);
+
+        assert_right_after_a_stop(&collection, &format!("{written} files written"));
+    }
+}
+
+/// The index's file is damaged: the open builds it again, and stops in the
+/// save, the graph written and the generation that goes with it not.
+#[test]
+fn a_stop_in_the_save_of_an_index_built_again_leaves_every_row_on_its_vector() {
+    let dir = tempfile::tempdir().expect("test: directory");
+    drop(saved(&dir, Indexing::AtOnce));
+    let path = std::fs::canonicalize(dir.path().join("c")).expect("test: path");
+    drop(Collection::open(path.clone()).expect("test: the log emptied"));
+    let vectors = path.join("native_hnsw.vectors");
+    let file = std::fs::OpenOptions::new().write(true).open(vectors);
+    file.and_then(|file| file.set_len(100)).expect("test: cut");
+
+    let copy = tempfile::tempdir().expect("test: directory");
+    let (from, to) = (path.clone(), copy.path().to_path_buf());
+    let window = save_window::install(&path, move || copy_files(&from, &to));
+    drop(Collection::open(path).expect("test: open"));
+    drop(window);
+
+    let opened = Collection::open(copy.path().to_path_buf()).expect("test: open");
+    assert_right_after_a_stop(&opened, "saving");
 }
 
 /// As many rows stored as indexed, and not the same ones.

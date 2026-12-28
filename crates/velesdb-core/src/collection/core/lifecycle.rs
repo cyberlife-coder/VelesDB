@@ -499,9 +499,9 @@ impl Collection {
     /// sized collection.
     ///
     /// When the reconciliation mutated the index, it is re-saved before the
-    /// open completes, and only then is the comparison of every row the replay
-    /// asked for withdrawn (`storage::index_recheck`): the replay emptied the
-    /// vector log, which names the reconciled rows no longer.
+    /// open completes, and only then is the comparison of every row withdrawn
+    /// (`storage::index_recheck`), which the replay asked for when it emptied
+    /// the vector log, and this asks for before the save.
     ///
     /// Returns the index to assemble (a fresh one when the loaded index could
     /// not be verified — see [`Self::rebuild_if_unverifiable`]).
@@ -517,21 +517,25 @@ impl Collection {
         super::quantizer_restore::preinstall_persisted(path, config.dimension, &index)?;
         let reconciled =
             super::recovery::run_crash_recovery(config, vector_storage, &index, &unverified)?;
-        if rebuilt || reconciled.changed {
-            index.save(path)?;
+        let changed = rebuilt || reconciled.changed;
+        Self::save_recovered(path, &index, changed, &vector_storage.read())?;
+        // A row the graph refused has the next open compare every row again.
+        if reconciled.refused == 0 {
+            vector_storage.read().index_verified();
         }
-        Self::note_index_verified(vector_storage, &reconciled)?;
         Ok(index)
     }
 
-    /// Notes that the saved index holds what is stored, unless the graph
-    /// refused a row: the next open then compares every row again.
-    fn note_index_verified(
-        vector_storage: &RwLock<MmapStorage>,
-        reconciled: &super::recovery::Reconciled,
+    /// Saves the index an open changed; one it left as it was is on disk.
+    fn save_recovered(
+        path: &std::path::Path,
+        index: &HnswIndex,
+        changed: bool,
+        vectors: &MmapStorage,
     ) -> Result<()> {
-        if reconciled.refused == 0 {
-            vector_storage.read().index_verified()?;
+        if changed {
+            let _save = vectors.recheck().begin_save()?;
+            index.save(path)?;
         }
         Ok(())
     }
