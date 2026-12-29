@@ -116,3 +116,9 @@ crates/velesdb-core/src/collection/search/query/pushdown.rs struct PushdownAnaly
 # rows of a MATCH become search results under the guards that read them
 # (`hydrate_match_rows`). It was unreachable from the published crate.
 crates/velesdb-core/src/collection/search/query/match_exec/similarity.rs fn match_results_to_search_results
+# Moved to velesdb-core/src/quantization/rabitq_estimate.rs and re-exported
+# from `quantization` as before: the public path is unchanged, not a removal.
+crates/velesdb-core/src/quantization/rabitq.rs struct PreparedQuery
+# A method of `RaBitQVectorStore`, which is `pub(crate)`: unreachable from the
+# published crate. A row's terms are read with its bits by `rank`.
+crates/velesdb-core/src/quantization/rabitq_store.rs fn get_correction
