@@ -22,7 +22,7 @@ Short answer: **partially yes**.
    - Fused cosine variants are present for large vectors.
 
 3. **HNSW search-side optimizations**
-   - Top-down descent, greedy but under `dot`, then the bottom-layer ef search.
+   - Top-down descent, each layer searched several rows wide, then the bottom-layer ef search.
    - Multi-entry probing is implemented for harder queries.
    - Software prefetch is used during neighbor expansion for larger dimensions.
 

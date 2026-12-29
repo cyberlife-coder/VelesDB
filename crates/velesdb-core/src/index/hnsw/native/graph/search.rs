@@ -8,7 +8,6 @@ use super::search_state::{
     gather_unvisited_neighbors, process_batch_results, LayerWalk, SearchState,
 };
 use super::NativeHnsw;
-use crate::index::hnsw::native::csr_adjacency::NeighborSlice;
 use crate::perf_optimizations::ContiguousVectors;
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -249,129 +248,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         self.continue_layer_search(&prepared_query, &mut state, self.base_walk(ef_search));
         Self::recycle_cow(prepared_query);
         state.into_sorted_results(Some(k))
-    }
-
-    /// F-04 optimization: acquires both vectors and layers read locks once
-    /// before the greedy descent loop, avoiding repeated lock cycles per hop.
-    ///
-    /// Includes software prefetch hints for upcoming neighbor vectors to
-    /// reduce memory latency in upper HNSW layers (mirrors `search_layer`).
-    #[inline]
-    pub(in crate::index::hnsw::native::graph) fn search_layer_single<E: DistanceEngine>(
-        &self,
-        by: &E,
-        query: &[f32],
-        entry: NodeId,
-        layer: usize,
-    ) -> NodeId {
-        self.with_vectors_and_layers_read(|vectors, layers| {
-            let dimension = vectors.dimension();
-            let prefetch_dist = crate::simd_native::calculate_prefetch_distance(dimension);
-            let mut best = entry;
-            debug_assert!(
-                entry < vectors.len(),
-                "entry {entry} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: `get_unchecked` dereferences `entry` without bounds checks.
-            // - Condition 1: `entry < vectors.len()` verified by `debug_assert!` above.
-            //   Persisted entry points / neighbor IDs are validated `< count`
-            //   once at load time (`graph_io::validate_graph_header`,
-            //   `read_node_neighbors`), so this holds in release too.
-            // SAFETY: Skipping the bounds check avoids a branch in the HNSW hot path.
-            let entry_vec = unsafe { vectors.get_unchecked(entry) };
-            let mut best_dist = by.distance(query, entry_vec);
-
-            let csr0 = layers[layer].csr_snapshot();
-            loop {
-                let improved = layers[layer]
-                    .with_neighbors_resolved(best, csr0.as_deref(), |neighbors| {
-                        Self::greedy_scan_with_prefetch(
-                            by,
-                            query,
-                            neighbors,
-                            vectors,
-                            dimension,
-                            prefetch_dist,
-                            &mut best,
-                            &mut best_dist,
-                        )
-                    })
-                    .unwrap_or(false);
-
-                if !improved {
-                    break;
-                }
-            }
-
-            best
-        })
-    }
-
-    /// Prefetch neighbor vectors into CPU cache ahead of access.
-    #[inline]
-    fn prefetch_neighbors(
-        neighbors: NeighborSlice<'_>,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        start: usize,
-        count: usize,
-    ) {
-        for neighbor_id in neighbors.iter().skip(start).take(count) {
-            if neighbor_id < vectors.len() {
-                vectors.prefetch(neighbor_id);
-            }
-        }
-    }
-
-    /// Scans a neighbor list with software prefetch, updating best node/dist.
-    ///
-    /// Returns `true` if a closer neighbor was found during the scan.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn greedy_scan_with_prefetch<E: DistanceEngine>(
-        by: &E,
-        query: &[f32],
-        neighbors: NeighborSlice<'_>,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        dimension: usize,
-        prefetch_dist: usize,
-        best: &mut NodeId,
-        best_dist: &mut f32,
-    ) -> bool {
-        let use_prefetch = should_prefetch(dimension);
-
-        // Prefetch the first batch of neighbor vectors into cache.
-        if use_prefetch && neighbors.len() > prefetch_dist {
-            Self::prefetch_neighbors(neighbors, vectors, 0, prefetch_dist);
-        }
-
-        let mut improved = false;
-        for (i, neighbor) in neighbors.iter().enumerate() {
-            // Prefetch upcoming neighbor vectors while processing the current one.
-            if use_prefetch && i + prefetch_dist < neighbors.len() {
-                Self::prefetch_neighbors(neighbors, vectors, i + prefetch_dist, 1);
-            }
-
-            debug_assert!(
-                neighbor < vectors.len(),
-                "neighbor {neighbor} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: `get_unchecked` dereferences `neighbor` without bounds checks.
-            // - Condition 1: `neighbor < vectors.len()` verified by `debug_assert!` above.
-            //   Persisted neighbor IDs are validated `< count` once at load
-            //   time (`graph_io::read_node_neighbors`), so this holds in release.
-            // SAFETY: Skipping the bounds check avoids a branch in the HNSW hot path.
-            let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
-            let dist = by.distance(query, neighbor_vec);
-            if dist < *best_dist {
-                *best = neighbor;
-                *best_dist = dist;
-                improved = true;
-            }
-        }
-
-        improved
     }
 
     /// The walk of the base layer for a search `ef_search` wide.

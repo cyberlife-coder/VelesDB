@@ -227,15 +227,6 @@ impl NeighborSlice<'_> {
         }
     }
 
-    /// Number of neighbors in the list.
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            Self::Csr(s) => s.len(),
-            Self::Live(s) => s.len(),
-        }
-    }
-
     /// Neighbor at `index`, converted to `NodeId`.
     #[inline]
     pub(crate) fn get(&self, index: usize) -> Option<NodeId> {

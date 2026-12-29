@@ -254,8 +254,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ///
     /// Between the `max_layer` store and the swap, a concurrent reader may see
     /// the new `max_layer` with the old `entry_point`. This is safe:
-    /// `search_layer_single` finds no neighbour of the old EP at a layer where
-    /// it has no edges, and returns it unchanged: a no-op greedy descent.
+    /// a walk finds no neighbour of the old EP at a layer where it has no edges,
+    /// and enters the next one by it.
     pub(in crate::index::hnsw::native) fn promote_entry_point(
         &self,
         node_id: NodeId,
@@ -454,21 +454,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         Ok(first)
     }
 
-    /// Where the layers a node of `node_layer` is linked in are entered from: the
-    /// nearest to it that a walk down the layers above finds.
-    pub(in crate::index::hnsw::native) fn entry_above(
-        &self,
-        query: &[f32],
-        node_layer: usize,
-        entry: NodeId,
-    ) -> NodeId {
-        if self.distance.metric() == DistanceMetric::DotProduct {
-            self.walk_down(&InSpace(&self.distance), query, entry, node_layer)
-        } else {
-            self.walk_down(&self.distance, query, entry, node_layer)
-        }
-    }
-
     /// Connects a node into the HNSW graph at layers 0..=`node_layer`.
     ///
     /// Searches for neighbors at each layer, selects the best candidates,
@@ -501,7 +486,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// The neighbours are searched from the top layer down — each layer's
     /// search starts from the nearest node the one above found — but the
     /// links are published from layer 0 up. A search runs concurrently with
-    /// this, under the same index read guard, and its greedy descent enters a
+    /// this, under the same index read guard, and its walk down enters a
     /// node through the back-edges published at an upper layer, then starts
     /// its layer-0 walk there. Published top-down, a node drawn to layer 1 or
     /// above was reachable there while it still had no layer-0 neighbour: a

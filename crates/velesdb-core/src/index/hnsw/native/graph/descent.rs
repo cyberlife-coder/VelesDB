@@ -1,15 +1,17 @@
 //! Where a search enters the base layer: the walk down the upper ones, and the
 //! nodes added to what it finds.
 //!
-//! One node is taken down from layer to layer, the nearest to the query.
+//! Each layer is searched several rows wide, and the best found are where the
+//! next is entered. A walk that keeps one row stops where no link leads nearer:
+//! when rows are inserted in the order they drift, that is often another region
+//! than the query's, and a node inserted there is linked to the wrong rows.
 //!
-//! Under `DotProduct` that walk stops at a long row whose links lead to nothing
-//! better: each layer is searched [`BY_PRODUCT`] wide instead, and the best rows
-//! found are where the next layer is entered. It also says nothing of a group at
-//! right angles to the rows it stands on: all their products with a query of that
-//! group are zero, and no step is a better one. So a second walk, narrower
-//! ([`IN_SPACE`]), goes down by nearness in space, and the rows it ends at enter
-//! the base layer with the others. Walks of an inner-product graph by both
+//! [`IN_SPACE`] is that width. Under `DotProduct` a walk stops besides at a long
+//! row whose links lead to nothing better, and goes wider ([`BY_PRODUCT`]). It
+//! also says nothing of a group at right angles to the rows it stands on: all
+//! their products with a query of that group are zero, and no step is a better
+//! one. So a second walk goes down by nearness in space, and the rows it ends at
+//! enter the base layer with the others. Walks of an inner-product graph by both
 //! measures are those of ip-NSW+ (Liu et al., 2019).
 
 use super::super::distance::{DistanceEngine, InSpace};
@@ -61,7 +63,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
         let mut entries = self.descend(query, entry);
         if self.distance.metric() == DistanceMetric::DotProduct {
-            let near = self.walk_wide(&InSpace(&self.distance), query, entry, &IN_SPACE);
+            let near = self.walk_down(&InSpace(&self.distance), query, entry, 0, &IN_SPACE);
             let met: EntryPoints = near.into_iter().filter(|n| !entries.contains(n)).collect();
             entries.extend(met);
         }
@@ -76,22 +78,39 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         query: &[f32],
         entry: NodeId,
     ) -> EntryPoints {
-        if self.distance.metric() != DistanceMetric::DotProduct {
-            return smallvec![self.walk_down(&self.distance, query, entry, 0)];
-        }
-        self.walk_wide(&self.distance, query, entry, &BY_PRODUCT)
+        let by_product = self.distance.metric() == DistanceMetric::DotProduct;
+        let breadth = if by_product { &BY_PRODUCT } else { &IN_SPACE };
+        self.walk_down(&self.distance, query, entry, 0, breadth)
     }
 
-    /// The nodes a walk by `by` ends at in the layer above the base one, the best
-    /// first.
-    fn walk_wide<E: DistanceEngine>(
+    /// Where the layers a node of `node_layer` is linked in are entered from: the
+    /// nearest to it that a walk down the layers above finds.
+    pub(in crate::index::hnsw::native) fn entry_above(
+        &self,
+        query: &[f32],
+        node_layer: usize,
+        entry: NodeId,
+    ) -> NodeId {
+        let found = if self.distance.metric() == DistanceMetric::DotProduct {
+            let in_space = InSpace(&self.distance);
+            self.walk_down(&in_space, query, entry, node_layer, &IN_SPACE)
+        } else {
+            self.walk_down(&self.distance, query, entry, node_layer, &IN_SPACE)
+        };
+        found.first().copied().unwrap_or(entry)
+    }
+
+    /// The nodes a walk by `by` ends at in the layer above `layer`, the best
+    /// first: `entry` when there is none.
+    fn walk_down<E: DistanceEngine>(
         &self,
         by: &E,
         query: &[f32],
         entry: NodeId,
+        layer: usize,
         breadth: &Breadth,
     ) -> EntryPoints {
-        let layers = (1..=self.max_layer.load(Ordering::Relaxed)).rev();
+        let layers = (layer + 1..=self.max_layer.load(Ordering::Relaxed)).rev();
         layers.fold(smallvec![entry], |entries: EntryPoints, layer| {
             let walk = LayerWalk {
                 layer,
@@ -100,21 +119,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
             };
             let found = self.search_layer(by, query, &entries, walk, Some(breadth.entries));
             found.into_iter().map(|(node, _)| node).collect()
-        })
-    }
-
-    /// The node a greedy walk by `by` goes down to through the layers above
-    /// `layer`.
-    pub(in crate::index::hnsw::native::graph) fn walk_down<E: DistanceEngine>(
-        &self,
-        by: &E,
-        query: &[f32],
-        entry: NodeId,
-        layer: usize,
-    ) -> NodeId {
-        let above = layer + 1..=self.max_layer.load(Ordering::Relaxed);
-        above.rev().fold(entry, |at, layer| {
-            self.search_layer_single(by, query, at, layer)
         })
     }
 }

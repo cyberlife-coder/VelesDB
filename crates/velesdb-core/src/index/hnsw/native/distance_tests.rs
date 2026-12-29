@@ -993,3 +993,19 @@ fn test_squared_l2_preserves_topk_ordering() {
         "recall@{k} should be >= 0.90, got {recall:.4}"
     );
 }
+
+/// Two rows are as far apart in space whatever their inner product, for each
+/// engine of the crate.
+#[test]
+fn an_engine_for_dot_tells_how_far_apart_two_rows_lie() {
+    fn check(engine: &impl DistanceEngine, [row, near, long]: [&[f32]; 3]) {
+        assert!(engine.distance(row, long) < engine.distance(row, near));
+        assert!(engine.apart(row, near) < engine.apart(row, long));
+    }
+    let rows: [&[f32]; 3] = [&[1.0, 0.0], &[1.0, 1.0], &[9.0, 0.0]];
+    check(&CpuDistance::new(DistanceMetric::DotProduct), rows);
+    check(
+        &CachedSimdDistance::new(DistanceMetric::DotProduct, 2),
+        rows,
+    );
+}

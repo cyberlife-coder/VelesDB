@@ -13,7 +13,7 @@
 //! drops its own anchor and takes the previous one into its subtree — so every
 //! anchored node is reachable from it over the base layer, along protected
 //! edges. Reachable is what the anchors guarantee; a search, which starts
-//! from where its greedy descent lands and stops on stagnation, still walks
+//! from where its walk down lands and stops on stagnation, still walks
 //! the graph approximately.
 
 use super::super::distance::DistanceEngine;

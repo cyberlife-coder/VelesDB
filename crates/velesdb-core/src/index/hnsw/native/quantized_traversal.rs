@@ -1,19 +1,16 @@
 //! Codec-generic graph traversal for [`QuantizedPrecisionHnsw`].
 //!
-//! Walks down the upper layers and searches layer 0 with the codec's compact
-//! distances (`RaBitQ` XOR + popcount, SQ8 int8 L2).
+//! Walks down the upper layers with the exact distances and searches layer 0 with
+//! the codec's compact ones (`RaBitQ` bits, SQ8 int8 L2).
 //!
 //! Separated from `quantized_precision.rs` to keep each file under 500 NLOC.
 
 use super::distance::DistanceEngine;
-use super::graph::{EntryPoints, PooledVisited, NO_ENTRY_POINT};
+use super::graph::PooledVisited;
 use super::layer::NodeId;
 use super::quantized_precision::{QuantizedPrecisionHnsw, TraversalCodec};
-use crate::distance::DistanceMetric;
-use smallvec::smallvec;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::Ordering;
 
 /// Ordered distance wrapper for the traversal heaps.
 ///
@@ -123,7 +120,8 @@ impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
 
 impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     /// The `k` best nodes for `query` by the codec's distances, the best first:
-    /// layer 0 is searched `ef_search` wide.
+    /// the base layer is searched `ef_search` wide, from where the exact search
+    /// enters it. The way down is short, and the codes lead it astray more often.
     pub(super) fn search_layer_quantized(
         &self,
         query: &[f32],
@@ -131,47 +129,19 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         k: usize,
         ef_search: usize,
     ) -> Vec<NodeId> {
-        let Some(entries) = self.entries(query, codes) else {
+        let Some(entries) = self.inner.base_entry_points(query, 1) else {
             return Vec::new();
         };
-        self.expand_layer(codes, &entries, 0, ef_search.max(k))
-            .best(k)
-    }
-
-    /// The nodes layer 0 is entered by, `None` when there is none. Under
-    /// `DotProduct` they are those of the exact search, since a code does not say
-    /// how near a row lies in space; under another metric the codes lead down.
-    fn entries(&self, query: &[f32], codes: &Codes<'_, C>) -> Option<EntryPoints> {
-        if self.inner.distance.metric() == DistanceMetric::DotProduct {
-            return self.inner.base_entry_points(query, 1);
-        }
-        let entry = self.inner.entry_point.load(Ordering::Acquire);
-        let upper = (1..=self.inner.max_layer.load(Ordering::Relaxed)).rev();
-        let nearest = |entries: EntryPoints, layer| {
-            let found = self.expand_layer(codes, &entries, layer, 1).best(1);
-            found.into_iter().collect()
-        };
-        (entry != NO_ENTRY_POINT).then(|| upper.fold(smallvec![entry], nearest))
-    }
-
-    /// Searches `layer` from `entries`, `width` wide.
-    fn expand_layer<'a>(
-        &self,
-        codes: &'a Codes<'a, C>,
-        entries: &[NodeId],
-        layer: usize,
-        width: usize,
-    ) -> LayerSearch<'a, C> {
-        let mut search = LayerSearch::new(codes, width, self.inner.len());
-        search.see(entries);
+        let mut search = LayerSearch::new(codes, ef_search.max(k), self.inner.len());
+        search.see(&entries);
         while let Some(node) = search.next() {
             // The guard is taken at every hop, so that a writer can land
             // between two of them.
             self.inner.with_layers_read(|layers| {
-                layers[layer].with_neighbors(node, |neighbors| search.see(neighbors))
+                layers[0].with_neighbors(node, |neighbors| search.see(neighbors))
             });
         }
-        search
+        search.best(k)
     }
 }
 

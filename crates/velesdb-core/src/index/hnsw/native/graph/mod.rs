@@ -16,7 +16,6 @@ mod anchors;
 mod descent;
 #[cfg(test)]
 pub(in crate::index::hnsw::native) use descent::tests as descent_tests;
-pub(in crate::index::hnsw::native) use descent::EntryPoints;
 mod insert;
 mod layers;
 pub(crate) mod locking;

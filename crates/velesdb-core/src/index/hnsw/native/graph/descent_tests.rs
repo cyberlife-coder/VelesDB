@@ -1,11 +1,14 @@
 //! What the walk down the upper layers reaches, on layers linked by hand.
 
-use super::super::super::distance::CachedSimdDistance;
+use super::super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::super::layer::{Layer, NodeId};
 use super::super::layers::Layers;
 use super::super::NativeHnsw;
-use super::{BY_PRODUCT, IN_SPACE};
+use super::{BY_PRODUCT, IN_SPACE, MAX_PROBES};
 use crate::distance::DistanceMetric;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 /// Layers over `count` nodes whose one upper layer links each node to the next.
@@ -73,11 +76,30 @@ fn an_inner_product_descent_ends_at_its_width() {
     assert_eq!(graph.descend(&[1.0], 0).as_slice(), expected);
 }
 
-/// Under a distance in space one node goes down, the nearest.
+/// Under a distance in space it passes farther rows too, a narrower walk of
+/// them, and an insertion goes down as a search does.
 #[test]
-fn another_descent_keeps_one_row() {
-    let graph = chained(DistanceMetric::Euclidean, &[5.0, 4.0, 3.0, 9.0, 1.0]);
-    assert_eq!(graph.descend(&[0.0], 0).as_slice(), [2]);
+fn a_descent_in_space_passes_farther_rows() {
+    for (farther, last_is_reached) in [(IN_SPACE.width - 1, true), (IN_SPACE.width + 1, false)] {
+        let going_away = (0..farther).map(|i| 2.0 + i as f32 * 0.01);
+        let rows: Vec<f32> = going_away.chain([1.0]).collect();
+        let graph = chained(DistanceMetric::Euclidean, &rows);
+
+        let entries = graph.descend(&[0.0], 0);
+
+        assert_eq!(entries.len(), IN_SPACE.entries);
+        assert_eq!(entries[0] == farther, last_is_reached, "{entries:?}");
+        assert_eq!(graph.entry_above(&[0.0], 0, 0), entries[0]);
+    }
+}
+
+/// Under `DotProduct` an insertion goes down by nearness in space, where a search
+/// goes by the products first.
+#[test]
+fn an_inner_product_insertion_goes_down_by_nearness_in_space() {
+    let graph = chained(DistanceMetric::DotProduct, &[5.0, 4.0, 3.0, 9.0, 1.0]);
+    assert_eq!(graph.descend(&[1.0], 0)[0], 3);
+    assert_eq!(graph.entry_above(&[1.0], 0, 0), 4);
 }
 
 /// Rows along one axis, whose product with a query along the other is zero, then
@@ -106,4 +128,85 @@ fn an_inner_product_search_enters_by_the_rows_near_the_query_too() {
     let entries = graph.base_entry_points(&query, 1).expect("not empty");
     let nearest: Vec<NodeId> = (0..IN_SPACE.entries).map(|i| last - i).collect();
     assert_eq!(entries[BY_PRODUCT.entries..], nearest);
+}
+
+/// A row at most half of `by` away from `at` along each axis.
+fn beside(draw: &mut StdRng, at: &[f32], by: f32) -> Vec<f32> {
+    let step = |x: &f32| x + by * (draw.random::<f32>() - 0.5);
+    at.iter().map(step).collect()
+}
+
+/// How many of 500 best rows searches miss, among 2,000 of `dimension`
+/// coordinates inserted in the order they drift, over the draws `seeds`.
+fn missed_among_drifting_rows(
+    metric: DistanceMetric,
+    dimension: usize,
+    links: usize,
+    seeds: Range<u64>,
+) -> Vec<usize> {
+    let missed = |seed| {
+        let mut draw = StdRng::seed_from_u64(seed);
+        let mut at = vec![0.0; dimension];
+        let mut row = || {
+            at = beside(&mut draw, &at, 0.6);
+            beside(&mut draw, &at, 1.0)
+        };
+        let rows: Vec<Vec<f32>> = (0..2_000).map(|_| row()).collect();
+        let graph = NativeHnsw::new(
+            CachedSimdDistance::new(metric, dimension),
+            links,
+            60,
+            rows.len(),
+        );
+        for row in &rows {
+            graph.insert(row).expect("test: inserted");
+        }
+        let missed = |row: &Vec<f32>| {
+            let query = beside(&mut draw, row, 1.0);
+            let mut all: Vec<NodeId> = (0..rows.len()).collect();
+            let distance = |&node: &NodeId| graph.distance.distance(&query, &rows[node]);
+            all.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            let found = graph.search(&query, 10, 60);
+            10 - found
+                .iter()
+                .filter(|(node, _)| all[..10].contains(node))
+                .count()
+        };
+        rows.iter().step_by(40).map(missed).sum()
+    };
+    seeds.map(missed).collect()
+}
+
+/// Rows inserted in the order they drift are found: a walk down that keeps one
+/// row stops in another region than theirs, at insertion or in a search.
+#[test]
+fn rows_inserted_in_the_order_they_drift_are_found() {
+    let missed = missed_among_drifting_rows(DistanceMetric::Euclidean, 16, 6, 0..8);
+    assert!(missed.iter().sum::<usize>() <= 20, "by draw: {missed:?}");
+}
+
+/// Under `DotProduct` they need the wide walk by the products, and the several
+/// rows it enters the next layer by.
+#[test]
+fn drifting_rows_are_found_by_an_inner_product_search() {
+    let missed = missed_among_drifting_rows(DistanceMetric::DotProduct, 32, 4, 0..10);
+    assert!(missed.iter().sum::<usize>() <= 90, "by draw: {missed:?}");
+}
+
+/// The probes a search asks for enter the base layer with the rows found.
+#[test]
+fn random_probes_enter_the_base_layer_too() {
+    let graph = chained(
+        DistanceMetric::Euclidean,
+        &worse_and_worse_then_the_best(400),
+    );
+    let entries = |probes| {
+        graph
+            .base_entry_points(&[5.0], probes)
+            .expect("not empty")
+            .len()
+    };
+    assert_eq!(entries(1), IN_SPACE.entries);
+    let most = (0..20).map(|_| entries(4)).max();
+    assert_eq!(most, Some(IN_SPACE.entries + MAX_PROBES));
 }

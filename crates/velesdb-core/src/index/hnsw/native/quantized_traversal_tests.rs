@@ -60,25 +60,19 @@ fn entered_by(graph: NativeHnsw<CachedSimdDistance>, codes: &[u32]) -> Vec<NodeI
     hnsw.search_layer_quantized(&[1.0], &codes, count, count)
 }
 
-/// Under `DotProduct` the base layer is entered where the exact search enters it,
-/// wherever the codes would lead.
+/// The base layer is entered where the exact search enters it, wherever the codes
+/// would lead.
 #[test]
-fn an_inner_product_search_enters_where_the_exact_one_does() {
-    let rows = worse_and_worse_then_the_best(10);
-    let graph = chained(DistanceMetric::DotProduct, &rows);
-    let exact = graph.base_entry_points(&[1.0], 1).expect("not empty");
-    let codes: Vec<u32> = (0..11).map(|node| 20 - node).collect();
+fn a_search_by_codes_enters_where_the_exact_one_does() {
+    for metric in [DistanceMetric::DotProduct, DistanceMetric::Euclidean] {
+        let graph = chained(metric, &worse_and_worse_then_the_best(10));
+        let exact = graph.base_entry_points(&[1.0], 1).expect("not empty");
+        let codes: Vec<u32> = (0..11).map(|node| 20 - node).collect();
 
-    let entered = entered_by(graph, &codes);
+        let entered = entered_by(graph, &codes);
 
-    let mut expected = exact.to_vec();
-    expected.sort_unstable_by(|a, b| b.cmp(a));
-    assert_eq!(entered, expected, "the best by its code first");
-}
-
-/// Under a distance in space the codes lead down, to the nearest.
-#[test]
-fn a_descent_in_space_goes_down_by_the_nearest_code() {
-    let graph = chained(DistanceMetric::Cosine, &[1.0; 5]);
-    assert_eq!(entered_by(graph, &[5, 4, 3, 9, 1]), [2]);
+        let mut expected = exact.to_vec();
+        expected.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(entered, expected, "{metric:?}: the best by its code first");
+    }
 }
