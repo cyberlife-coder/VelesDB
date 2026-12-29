@@ -24,7 +24,7 @@ use super::helpers::{
     path = "/collections",
     tag = "collections",
     responses(
-        (status = 200, description = "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened: the first request that names it opens it, or says why not", body = Object),
+        (status = 200, description = "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened. A request for one opens it, or answers 503 in the first case and 404 in the last", body = Object),
         (status = 500, description = "The data directory cannot be read", body = ErrorResponse)
     )
 )]
@@ -354,7 +354,7 @@ fn sanity_hints(
     responses(
         (status = 200, description = "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
+        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is open under another name, which the message gives, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
         (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
     )
 )]

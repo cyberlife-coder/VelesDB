@@ -377,8 +377,8 @@ fn the_list_given_to_the_model_leaves_no_collection_out_in_silence() {
 
     let list = tools::call(&db, "list", "").expect("list");
 
-    let expected = "1 collection(s): others. Not open, not shown: docs. Asked for by name, one is \
-                    opened, or the reason given";
+    let expected = "1 collection(s): others. Not shown: docs. Open in another process, not opened \
+                    yet, or damaged: ask for one by its name";
     assert_eq!(list, expected);
 }
 

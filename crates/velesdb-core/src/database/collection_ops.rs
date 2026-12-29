@@ -143,11 +143,12 @@ impl Database {
     /// Logs that `name` was not opened: `holder` has its directory open, or
     /// is the error of the look at it. Once for a name and what refused it:
     /// a getter asked again and again does not fill the log.
-    pub(super) fn log_refusal(&self, name: &str, holder: &str, why: impl FnOnce() -> String) {
+    pub(super) fn log_refusal(&self, name: &str, holder: &str, why: &str) {
         if self.open_dirs.refusal_is_news(name, holder) {
             #[cfg(test)]
             super::open_hooks::count(super::open_hooks::Counted::RefusalsLogged);
-            tracing::warn!(collection = name, "not opened: {}", why());
+            let path = self.data_dir.join(name);
+            tracing::error!(collection = name, path = %path.display(), "not opened: {why}");
         }
     }
 
@@ -434,12 +435,14 @@ impl Database {
     /// # Errors
     ///
     /// - [`Error::InvalidCollectionName`] if the name is invalid.
-    /// - [`Error::CollectionNotFound`] if no registry holds the name and no
-    ///   open of its directory failed. A directory copied in while the
-    ///   database runs, which no getter has asked for yet, is not found.
+    /// - [`Error::CollectionNotFound`] if there is no collection of that name,
+    ///   in the database or in its data directory.
+    /// - [`Error::CollectionInUse`] if another process, or another database of
+    ///   this one, has it open.
     /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
     ///   and its directory is a link: nothing is moved or removed, and the
-    ///   message says why the open failed. The same error if the name's
+    ///   message says why the open failed. The same error if its directory is
+    ///   open under another name, which the message gives, and if the name's
     ///   directory is no collection — no `config.json`:
     ///   it is left as it is, and the message names it.
     /// - [`Error::Io`] if neither the collection's directory nor its

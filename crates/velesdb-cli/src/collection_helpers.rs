@@ -87,7 +87,8 @@ pub fn note_of_those_not_open(names: &CollectionNames) -> Option<String> {
     let not_open = names.not_open.join(", ");
     (!not_open.is_empty()).then(|| {
         format!(
-            "Not open, not shown: {not_open}. Asked for by name, one is opened, or the reason given"
+            "Not shown: {not_open}. Open in another process, not opened yet, or damaged: ask for \
+             one by its name"
         )
     })
 }

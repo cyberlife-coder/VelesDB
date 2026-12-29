@@ -343,7 +343,7 @@ impl Database {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Nothing,
             Err(e) => {
                 let reason = format!("its directory cannot be looked at: {e}");
-                self.log_refusal(name, &e.to_string(), || reason.clone());
+                self.log_refusal(name, &e.to_string(), &reason);
                 return OnDisk::Unopenable(Unopened::Damaged(reason));
             }
         };
@@ -497,36 +497,29 @@ impl Database {
     /// `Ok(Dropped::OpensNow)` when that collection opens now and is
     /// registered — the delete goes on and removes it.
     ///
-    /// A delete answers from what the database has looked at. A directory
-    /// without `config.json` is not the database's, and the delete is
-    /// refused, naming it ([`is_foreign`]). Another directory no open
-    /// was tried on is not its to remove on a name alone, and the name is
-    /// not found. One whose open failed is known to hold a
-    /// collection this database cannot use: it is looked at again, since
-    /// it may have been repaired or removed by hand in between, and, if it
-    /// still cannot be opened, moved aside whole
+    /// A directory without `config.json` is not the database's, and the delete
+    /// is refused, naming it ([`is_foreign`]). Another is opened, whether an
+    /// open of it was tried before or not: the answer does not depend on who
+    /// asked for the collection first, and one repaired or removed by hand
+    /// since is seen as it is. If it cannot be opened, it is moved aside whole
     /// ([`Database::move_unopenable_aside`]). That is the way out that
     /// needs no hand on the files: the name is free again, and every byte
     /// is kept.
     ///
     /// # Errors
     ///
-    /// `Error::CollectionNotFound` when no open of the name's directory
-    /// failed, or the directory is gone or holds no collection any more, or
-    /// is what a delete left of one (`dir_moves::is_deleted`);
+    /// `Error::CollectionNotFound` when nothing is there, or what a delete left
+    /// of a collection (`dir_moves::is_deleted`);
     /// `Error::CollectionInUse` when the collection is open in another process
     /// or another database: nothing is moved;
     /// `Error::CollectionUnopenable` when the collection is behind a link
-    /// and cannot be opened, or the directory is not the database's; the
+    /// and cannot be opened, when its directory is open under another name, or
+    /// when the directory is not the database's; the
     /// I/O error of a move that failed.
     pub(super) fn drop_unregistered(&self, name: &str) -> Result<Dropped> {
-        let not_found = || Error::CollectionNotFound(name.to_string());
         let dir = self.collection_dir(name)?;
         if is_foreign(&dir)? {
             return Err(Error::delete_of_foreign(name, &dir));
-        }
-        if self.open_dirs.failure(&dir).is_none() {
-            return Err(not_found());
         }
         match self.open_any_from_disk(name) {
             OnDisk::Opened => Ok(Dropped::OpensNow),
@@ -534,7 +527,8 @@ impl Database {
                 self.move_unopenable_aside(name, &dir, why)?;
                 Ok(Dropped::MovedAside)
             }
-            OnDisk::Nothing | OnDisk::OpenAs(_) => Err(not_found()),
+            OnDisk::OpenAs(holder) => Err(Error::delete_of_second_name(name, &holder)),
+            OnDisk::Nothing => Err(Error::CollectionNotFound(name.to_string())),
         }
     }
 

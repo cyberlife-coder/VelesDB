@@ -417,8 +417,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `Error::CollectionDropped`. One that finds a collection open in another
   process, or in another `Database` that a link leads to, opens without it, and
   opens it once it is free. Until then a statement that names the collection
-  fails with `VELES-041` too (REST `503`), and so do a create and a delete of a
-  collection the database found in use. The getters return `None`; the new
+  fails with `VELES-041` too (REST `503`), and so do a delete of it and, once
+  the database has found it in use, a create of its name. The getters return `None`; the new
   `Database::find_collection`, `find_vector_collection`,
   `find_graph_collection`, `find_metadata_collection` and
   `find_collection_view` return the reason: `VELES-041`, or `VELES-002` when
@@ -625,12 +625,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the directory again first. A collection repaired in between is opened
   and registered — the create then answers `CollectionExists`, the delete
   removes it — and a directory removed in between is forgotten: the
-  delete answers `CollectionNotFound`, the create creates. A directory
-  holding `config.json` that no open was ever tried on — copied in while
-  the database runs and never asked for — is not touched by a delete,
-  which answers `CollectionNotFound` (one without `config.json` is not
-  the database's, and the delete is refused naming it: see the entry
-  above).
+  delete answers `CollectionNotFound`, the create creates. A delete does
+  so for a collection put in the data directory while the database runs, too,
+  whether something asked for it before or not. (A directory without
+  `config.json` is not the database's, and the delete is refused naming it:
+  see the entry above.) A delete by a second name, a link to a directory open
+  as another collection, is refused with `VELES-039` naming that collection,
+  where it answered `CollectionNotFound`.
   Migration: a client that took 404 on the delete of such a name for the
   final answer now gets 200 (409, `VELES-039`, for a link), and the
   create's 409 carries `VELES-039` where it carried `VELES-001`; to use

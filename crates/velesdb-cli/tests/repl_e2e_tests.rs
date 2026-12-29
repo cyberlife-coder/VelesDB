@@ -715,7 +715,7 @@ fn the_lists_of_the_repl_leave_no_collection_out_in_silence() {
 
         assert!(!held.contains(open), "{held}");
         assert!(free.contains(open), "{free}");
-        let note = "Not open, not shown: docs";
+        let note = "Not shown: docs";
         assert_eq!(named.matches(note).count(), 1, "{named}");
     }
 }

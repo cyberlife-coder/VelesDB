@@ -219,7 +219,7 @@ fn a_list_names_the_collection_another_process_has() {
         &["info", db],
         &["db", "stats", db],
     ];
-    let named = "Not open, not shown: docs";
+    let named = "Not shown: docs";
     for command in commands {
         let listed = velesdb().args(command).assert().success();
         listed

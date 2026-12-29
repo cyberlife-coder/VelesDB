@@ -27,7 +27,7 @@ impl Database {
         let mut loaded_count: usize = 0;
 
         let mut names = self.names_on_disk(|_| true)?;
-        names.retain(|name| is_valid_or_said(name));
+        names.retain(|name| self.is_valid_or_said(name));
         // The ones other processes have are waited for together.
         let dirs = names
             .iter()
@@ -62,6 +62,17 @@ impl Database {
             entries.filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry)));
         let held = named.filter(|(name, entry)| wanted(name) && may_hold_a_collection(entry));
         Ok(held.map(|(name, _)| name).collect())
+    }
+
+    /// Whether `name` is one a collection can have; the log says that the
+    /// directory of another is skipped.
+    fn is_valid_or_said(&self, name: &str) -> bool {
+        let valid = crate::validation::validate_collection_name(name).is_ok();
+        if !valid {
+            let path = self.data_dir.join(name);
+            tracing::warn!(name, path = %path.display(), "Skipping directory with invalid collection name");
+        }
+        valid
     }
 
     /// The entries of the data directory in the order they are loaded:
@@ -167,14 +178,4 @@ fn may_hold_a_collection(entry: &std::fs::DirEntry) -> bool {
     !moved_aside
         && is_directory().unwrap_or(true)
         && is_there(&path.join("config.json")).unwrap_or(true)
-}
-
-/// Whether `name` is one a collection can have; the log says that the directory
-/// of another is skipped.
-fn is_valid_or_said(name: &str) -> bool {
-    let valid = crate::validation::validate_collection_name(name).is_ok();
-    if !valid {
-        tracing::warn!(name, "Skipping directory with invalid collection name");
-    }
-    valid
 }

@@ -113,9 +113,8 @@ async fn a_collection_in_use_is_named_beside_the_open_ones() {
 
 /// The process that has it may be ending, and is waited for a moment. This test
 /// has one thread for every request: a lookup that waited on it would answer
-/// `503` within its first poll, and hold the others until then. The create and
-/// the delete look for no collection that nothing has asked for yet, and wait
-/// for none.
+/// `503` within its first poll, and hold the others until then. The create waits
+/// for none: the name is taken, whoever has the collection.
 #[tokio::test]
 async fn the_wait_for_a_collection_in_use_holds_no_other_request() {
     let mut holding = Vec::new();

@@ -56,7 +56,7 @@ fn a_getter_of_a_link_to_an_open_collection_is_refused_and_logged_once() {
     assert_eq!(
         counted(Counted::RefusalsLogged),
         1,
-        "one warning for the name and its holder"
+        "once for the name and its holder"
     );
 }
 
@@ -115,6 +115,22 @@ fn a_create_over_a_link_finds_the_name_taken() {
         matches!(&created, Err(Error::CollectionExists(_))),
         "{created:?}"
     );
+}
+
+/// Deleted by its second name, the collection would go from under the first.
+#[test]
+fn a_delete_of_a_link_to_an_open_collection_is_refused_naming_it() {
+    let dir = data_with_docs_and_alias();
+    let db = Database::open(dir.path()).expect("test: database");
+
+    let refused = db.delete_collection("alias").expect_err("refused");
+
+    assert!(
+        matches!(&refused, Error::CollectionUnopenable { reason, .. } if reason.contains("'docs'")),
+        "{refused:?}"
+    );
+    assert!(std::fs::symlink_metadata(dir.path().join("alias")).is_ok());
+    assert!(db.get_vector_collection("docs").is_some(), "still open");
 }
 
 /// A collection whose directory is a link — to another disk — is deleted

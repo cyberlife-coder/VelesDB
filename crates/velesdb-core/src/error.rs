@@ -421,6 +421,21 @@ impl Error {
         }
     }
 
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, a second name of
+    /// the directory that is open as the collection `holder`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn delete_of_second_name(name: &str, holder: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: format!("its directory is open as collection '{holder}'"),
+            refused: format!(
+                "the delete is refused, and nothing was changed. Delete '{holder}', or remove \
+                 the link by hand"
+            ),
+        }
+    }
+
     /// [`Error::CollectionUnopenable`] for a create of `name`, whose
     /// directory `dir` holds no collection and is not the database's.
     #[must_use]

@@ -69,6 +69,21 @@ fn a_collection_another_process_has_is_neither_deleted_nor_made_again() {
     assert!(!v.exists());
 }
 
+/// Put there while the database runs, and asked for by nothing before, it is no
+/// more passed over.
+#[test]
+fn a_delete_of_a_collection_in_use_that_nothing_has_asked_for_says_so() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = database(dir.path());
+    drop(made(&dir.path().join("v")));
+    let _theirs = held_by_another_process(&dir.path().join("v"));
+
+    let refused = db.delete_collection("v").expect_err("not deleted");
+
+    assert_named_v(&refused);
+    assert!(dir.path().join("v").exists());
+}
+
 /// A read and a write of it say why, and a drop `IF EXISTS` does not pass over
 /// it; a name that is not there is not found.
 #[test]

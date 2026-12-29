@@ -92,9 +92,9 @@ that. Use `/health` for liveness and `/ready` for load-balancer readiness gates.
 ### GET /collections
 
 List all collections: in `collections`, those the server has open, and in
-`not_open`, the others of its data directory. The first request that names one of
-these opens it, or says why not: `503` (`VELES-041`) while another process has it
-open, `404` when its files cannot be opened, which the log explains. To bring a
+`not_open`, the others of its data directory. A request for one of these opens it,
+or answers `503` (`VELES-041`) while another process has it open, and `404` when
+its files cannot be opened, which the log explains. To bring a
 collection into the data directory of a running server, copy it next to that
 directory and move it in whole: a request that names it opens the files it finds.
 
@@ -255,7 +255,9 @@ Get collection details.
 
 ### DELETE /collections/:name
 
-Delete a collection and all its data.
+Delete a collection and all its data, whether the server has it open or only
+finds it in its data directory. One whose files cannot be opened is moved aside
+whole, and one another process has open is refused with `503` (`VELES-041`).
 
 **Response:**
 ```json
