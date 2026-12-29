@@ -364,7 +364,8 @@ fn demo_db_held() -> (TempDir, Database, std::fs::File) {
     db.create_collection("others", 4, velesdb_core::DistanceMetric::Cosine)
         .expect("create others");
     drop(db);
-    let lock = std::fs::File::create(dir.path().join("docs/collection.lock")).expect("lock file");
+    let lock =
+        std::fs::File::create(dir.path().join("docs").join("collection.lock")).expect("lock file");
     lock.lock().expect("lock");
     let db = Database::open(dir.path()).expect("open");
     (dir, db, lock)

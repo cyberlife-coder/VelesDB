@@ -185,7 +185,7 @@ fn a_link_to_a_collection_that_cannot_be_opened_is_its_second_name_still() {
 
     assert_second_name_of(&db.delete_collection("alias").expect_err("refused"), "docs");
 
-    assert!(dir.path().join("docs/config.json").exists());
+    assert!(dir.path().join("docs").join("config.json").exists());
 }
 
 /// Of two links to one directory elsewhere, the first by name is the
@@ -301,7 +301,7 @@ fn a_delete_of_a_link_led_to_another_collection_since_it_was_opened_is_refused()
 
     assert_second_name_of(&refused, "next");
     assert!(dir.path().join("next/config.json").exists());
-    assert!(elsewhere.path().join("docs/config.json").exists());
+    assert!(elsewhere.path().join("docs").join("config.json").exists());
     assert!(db.get_any_collection("current").is_some(), "still open");
 }
 
@@ -477,7 +477,7 @@ fn a_delete_by_a_link_led_to_an_open_collection_is_refused_though_its_name_is_go
     let refused = db.delete_collection("far").expect_err("refused");
 
     assert_second_name_of(&refused, "near");
-    assert!(elsewhere.path().join("docs/config.json").exists());
+    assert!(elsewhere.path().join("docs").join("config.json").exists());
     for name in ["near", "far"] {
         db.delete_collection(name).expect("deleted");
     }

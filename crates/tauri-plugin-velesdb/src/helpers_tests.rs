@@ -330,7 +330,7 @@ fn test_every_lookup_says_that_another_process_has_the_collection() {
     let open = || velesdb_core::Database::open(tmp.path()).expect("test: open db");
     let created = open().create_collection("docs", 2, velesdb_core::DistanceMetric::Cosine);
     created.expect("test: create");
-    let lock = std::fs::File::create(tmp.path().join("docs/collection.lock"));
+    let lock = std::fs::File::create(tmp.path().join("docs").join("collection.lock"));
     let lock = lock.expect("test: lock file");
     lock.lock().expect("test: lock");
     let db = open();

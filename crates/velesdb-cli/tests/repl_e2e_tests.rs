@@ -704,7 +704,7 @@ fn the_lists_of_the_repl_leave_no_collection_out_in_silence() {
         (".info\n.use\n", "No active collection", "Collections: 1"),
     ] {
         let (db_path, _temp) = setup_vector("docs", 4);
-        let lock = std::fs::File::create(db_path.join("docs/collection.lock")).unwrap();
+        let lock = std::fs::File::create(db_path.join("docs").join("collection.lock")).unwrap();
         lock.lock().unwrap();
         let mut repl = LiveRepl::on(&db_path);
 
