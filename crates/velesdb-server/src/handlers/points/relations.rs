@@ -141,7 +141,7 @@ pub async fn relate_points(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RelateRequest>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -239,7 +239,7 @@ pub async fn unrelate_points(
     Path((name, edge_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -278,7 +278,7 @@ pub async fn get_point_relations(
     {
         return auto_core_error_response(&refusal);
     }
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -332,7 +332,7 @@ pub async fn set_point_ttl(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SetTtlRequest>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };

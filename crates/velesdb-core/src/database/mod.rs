@@ -34,6 +34,7 @@ mod graph_ops;
 mod handle_read;
 mod introspection_executor;
 mod join_pushdown;
+mod lookup;
 mod match_query;
 mod metadata_ops;
 mod name_locks;
@@ -125,6 +126,7 @@ mod whole_delete_tests;
 
 pub use gated_search::{GatedRead, ReadGrant};
 pub use handle_read::HandleRead;
+pub use lookup::CollectionNames;
 pub use match_query::MatchScoring;
 pub use vector_options::VectorSettings;
 

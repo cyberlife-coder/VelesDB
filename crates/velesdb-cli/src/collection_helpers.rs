@@ -5,8 +5,11 @@
 //! type-specific details and call the correct APIs.
 
 use velesdb_core::{
-    AnyCollection, Database, GraphCollection, MetadataCollection, VectorCollection,
+    AnyCollection, CollectionNames, Database, Error, GraphCollection, MetadataCollection,
+    VectorCollection,
 };
+
+use crate::repl_commands::CommandResult;
 
 /// A typed handle to one of the three collection kinds.
 pub enum TypedCollection {
@@ -15,33 +18,43 @@ pub enum TypedCollection {
     Metadata(MetadataCollection),
 }
 
-/// Resolves a collection name to its typed variant.
+/// The collection `name`, as its typed variant.
 ///
-/// Delegates to core's [`Database::get_any_collection`], the one registry
-/// walk (Vector → Graph → Metadata) every surface shares. `AnyCollection` is
-/// `#[non_exhaustive]`: a variant core adds later maps to `None` here —
-/// matching the prior behaviour for a kind the CLI cannot dispatch — rather
-/// than being silently reachable.
+/// Delegates to core's [`Database::find_collection`], the one lookup every
+/// surface shares. `AnyCollection` is `#[non_exhaustive]`: a kind core adds
+/// later is one the CLI cannot show, and is not found.
 ///
-/// Returns `None` if the collection does not exist in any registry.
-#[must_use]
-pub fn resolve_collection(db: &Database, name: &str) -> Option<TypedCollection> {
-    match db.get_any_collection(name)? {
-        AnyCollection::Vector(c) => Some(TypedCollection::Vector(c)),
-        AnyCollection::Graph(c) => Some(TypedCollection::Graph(c)),
-        AnyCollection::Metadata(c) => Some(TypedCollection::Metadata(c)),
-        _ => None,
+/// # Errors
+///
+/// `VELES-002` when there is none, `VELES-041` when another process has it open.
+pub fn find_collection(db: &Database, name: &str) -> Result<TypedCollection, Error> {
+    match db.find_collection(name)? {
+        AnyCollection::Vector(c) => Ok(TypedCollection::Vector(c)),
+        AnyCollection::Graph(c) => Ok(TypedCollection::Graph(c)),
+        AnyCollection::Metadata(c) => Ok(TypedCollection::Metadata(c)),
+        _ => Err(Error::CollectionNotFound(name.to_string())),
     }
 }
 
-/// Why the collection `name`, a `kind` of one, was not given by a getter: it is
-/// not there, or another process has it open.
+/// [`find_collection`] without the reason.
 #[must_use]
-pub fn missing(db: &Database, name: &str, kind: &str) -> String {
-    match db.missing_collection(name) {
-        velesdb_core::Error::CollectionNotFound(_) => format!("{kind} '{name}' not found"),
+pub fn resolve_collection(db: &Database, name: &str) -> Option<TypedCollection> {
+    find_collection(db, name).ok()
+}
+
+/// Why a lookup of a collection, a `kind` of one, gave none: it is not there, or
+/// another process has it open.
+#[must_use]
+pub fn why_not_given(error: &Error, kind: &str) -> String {
+    match error {
+        Error::CollectionNotFound(name) => format!("{kind} '{name}' not found"),
         in_use => in_use.to_string(),
     }
+}
+
+/// [`why_not_given`], as a REPL command answers it.
+pub(crate) fn refused(error: &Error, kind: &str) -> CommandResult {
+    CommandResult::Error(why_not_given(error, kind))
 }
 
 /// Refuses what works on every collection of the database while another process
@@ -51,30 +64,25 @@ pub fn missing(db: &Database, name: &str, kind: &str) -> String {
 ///
 /// `VELES-041`, naming the first; the error of the look at the data directory.
 pub fn refuse_if_one_is_in_use(db: &Database) -> anyhow::Result<()> {
-    match db.collections_in_use()?.into_iter().next() {
-        Some(name) => Err(velesdb_core::Error::CollectionInUse(name).into()),
+    match db.collection_names()?.in_use.into_iter().next() {
+        Some(name) => Err(Error::CollectionInUse(name).into()),
         None => Ok(()),
     }
 }
 
-/// Says on stderr, whatever the output format, which collections a list of the
-/// database leaves out because another process has them open.
-///
-/// # Errors
-///
-/// The error of the look at the data directory.
-pub fn name_those_in_use(db: &Database) -> anyhow::Result<()> {
-    if let Some(note) = note_of_those_in_use(&db.collections_in_use()?) {
+/// Says on stderr, whatever the output format, which collections a list of
+/// `names` leaves out because another process has them open.
+pub fn name_those_in_use(names: &CollectionNames) {
+    if let Some(note) = note_of_those_in_use(names) {
         eprintln!("{note}");
     }
-    Ok(())
 }
 
-/// The sentence that names `in_use`, `None` when there is none.
+/// The sentence that names the collections in use, `None` when there is none.
 #[must_use]
-pub fn note_of_those_in_use(in_use: &[String]) -> Option<String> {
-    let names = in_use.join(", ");
-    (!in_use.is_empty()).then(|| format!("Open in another process, not shown: {names}"))
+pub fn note_of_those_in_use(names: &CollectionNames) -> Option<String> {
+    let in_use = names.in_use.join(", ");
+    (!in_use.is_empty()).then(|| format!("Open in another process, not shown: {in_use}"))
 }
 
 /// Returns a human-readable label for the collection type.

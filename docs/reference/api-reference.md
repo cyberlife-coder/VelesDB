@@ -91,12 +91,15 @@ that. Use `/health` for liveness and `/ready` for load-balancer readiness gates.
 
 ### GET /collections
 
-List all collections.
+List all collections: in `collections`, those the server has open, and in
+`in_use`, those another process has open, which answer `503` (`VELES-041`) until
+it lets them go.
 
 **Response:**
 ```json
 {
-  "collections": ["documents", "products", "images"]
+  "collections": ["documents", "products", "images"],
+  "in_use": []
 }
 ```
 

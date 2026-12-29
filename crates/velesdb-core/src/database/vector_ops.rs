@@ -331,26 +331,4 @@ impl Database {
             }
         })
     }
-
-    /// Returns a `VectorCollection` by name.
-    ///
-    /// A name its registry does not hold is looked for on disk, under the
-    /// name's lock: a collection directory put there while the database
-    /// runs is opened once, registered, and returned from the registry
-    /// afterwards. `None` when there is no such collection, when the one
-    /// on disk is of another kind or cannot be opened (logged once as an
-    /// error, and remembered: see [`Database::delete_collection`]), or
-    /// when its directory is open under another name.
-    #[must_use]
-    pub fn get_vector_collection(&self, name: &str) -> Option<VectorCollection> {
-        // Bound before the `if let`: the guard would otherwise stay alive for
-        // the whole expression, and the disk fallback below takes `vector_colls`
-        // for WRITE — one refactor away from a self-deadlock on a non-reentrant
-        // `parking_lot` lock. A registered name is returned without its lock.
-        let cached = self.vector_colls.read().get(name).cloned();
-        if let Some(c) = cached {
-            return Some(c);
-        }
-        self.open_from_disk(name)
-    }
 }

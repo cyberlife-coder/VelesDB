@@ -306,7 +306,7 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::CollectionNotFound`](crate::Error::CollectionNotFound) if the collection does not exist,
+    /// Returns [`Error::CollectionNotFound`] if the collection does not exist,
     /// the observer's `Deny` error when access is refused, or any error from the
     /// underlying search leaf.
     pub fn gated_search(
@@ -367,8 +367,7 @@ impl Database {
             principal,
             tenant_hint,
             |scope_filter| {
-                self.get_collection_view(collection)
-                    .ok_or_else(|| self.missing_collection(collection))
+                self.find_collection_view(collection)
                     .and_then(|coll| read.run_on(&coll, scope_filter, rrf_k))
             },
         )

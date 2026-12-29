@@ -28,8 +28,8 @@ pub(crate) fn cmd_bench(
         .max(1);
     let k: usize = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
 
-    match db.get_vector_collection(name) {
-        Some(col) => {
+    match db.find_vector_collection(name) {
+        Ok(col) => {
             let cfg = col.config();
             println!(
                 "\nBenchmarking {} ({} points, {}D)...\n",
@@ -77,9 +77,7 @@ pub(crate) fn cmd_bench(
             println!("  {} {} results", "Total Results:".cyan(), total_results);
             println!();
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -114,8 +112,8 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
         .get(2)
         .map_or_else(|| format!("{name}.json"), std::string::ToString::to_string);
 
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let all_ids = col.all_ids();
             let total = all_ids.len();
             println!("Exporting {} records from {}...", total, name.green());
@@ -126,7 +124,7 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
                 Err(msg) => return CommandResult::Error(msg),
             }
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             let all_ids = col.all_ids();
             let total = all_ids.len();
             println!(
@@ -141,14 +139,12 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
                 Err(msg) => return CommandResult::Error(msg),
             }
         }
-        Some(collection_helpers::TypedCollection::Graph(_)) => {
+        Ok(collection_helpers::TypedCollection::Graph(_)) => {
             return CommandResult::Error(
                 "Export is not supported for Graph collections. Use 'velesdb graph get-edges' instead.".to_string()
             );
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -238,8 +234,8 @@ pub(crate) fn cmd_upsert(db: &Database, parts: &[&str]) -> CommandResult {
         None
     };
 
-    match db.get_vector_collection(name) {
-        Some(col) => {
+    match db.find_vector_collection(name) {
+        Ok(col) => {
             let expected_dim = col.config().dimension;
             if vector.len() != expected_dim {
                 return CommandResult::Error(format!(
@@ -267,13 +263,7 @@ pub(crate) fn cmd_upsert(db: &Database, parts: &[&str]) -> CommandResult {
                 Err(e) => return CommandResult::Error(format!("Upsert error: {e}")),
             }
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(
-                db,
-                name,
-                "Vector collection",
-            ));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Vector collection"),
     }
     CommandResult::Continue
 }

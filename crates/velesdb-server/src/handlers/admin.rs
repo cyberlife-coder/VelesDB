@@ -47,7 +47,7 @@ pub async fn get_collection_config(
     {
         return auto_core_error_response(&refusal);
     }
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -120,7 +120,7 @@ pub async fn rebuild_index(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -167,7 +167,7 @@ pub async fn vacuum_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -211,7 +211,7 @@ pub async fn compact_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -257,7 +257,7 @@ pub async fn reorder_for_locality(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -339,7 +339,7 @@ pub async fn get_collection_stats(
     {
         return auto_core_error_response(&refusal);
     }
-    if let Err(missing) = get_collection_or_404(&state, &name) {
+    if let Err(missing) = get_collection_or_404(&state, &name).await {
         return missing;
     }
     match state.db.get_collection_stats(&name) {

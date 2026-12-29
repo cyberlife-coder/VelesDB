@@ -108,8 +108,10 @@ impl AgentMemory {
             ProceduralMemory::COLLECTION_NAME,
         ];
         let absent = |name: &&str| {
-            db.get_vector_collection(name).is_none()
-                && matches!(db.missing_collection(name), Error::CollectionNotFound(_))
+            matches!(
+                db.find_vector_collection(name),
+                Err(Error::CollectionNotFound(_))
+            )
         };
         if names.iter().all(absent) {
             return Ok(None);

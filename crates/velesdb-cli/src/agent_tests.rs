@@ -357,3 +357,24 @@ fn concurrent_runs_each_use_their_own_endpoint() {
         }
     }
 }
+
+/// The model takes the list for whole: it is told what is left out, and a
+/// collection let go is in the first list that follows.
+#[test]
+fn the_list_given_to_the_model_leaves_no_collection_out_in_silence() {
+    let (dir, db) = demo_db();
+    drop(db);
+    let lock = std::fs::File::create(dir.path().join("docs/collection.lock")).expect("lock file");
+    lock.lock().expect("lock");
+    let db = Database::open(dir.path()).expect("open");
+
+    let held = tools::call(&db, "list", "").expect("list");
+    drop(lock);
+    let free = tools::call(&db, "list", "").expect("list");
+
+    assert_eq!(
+        held,
+        "no collections. Open in another process, not shown: docs"
+    );
+    assert_eq!(free, "1 collection(s): docs");
+}

@@ -2931,7 +2931,9 @@ Content-Type: application/json
 
 ### SHOW COLLECTIONS
 
-Lists all collections in the database with their names and types.
+Lists the collections the database has open, with their names and types. One
+that another process has open is not among them; `GET /collections` and the CLI
+lists name it.
 
 ```sql
 -- List all collections

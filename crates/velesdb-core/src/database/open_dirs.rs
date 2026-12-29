@@ -257,12 +257,13 @@ impl OpenDirs {
         news
     }
 
-    /// Whether the last open of the collection in `dir` found it in use.
-    pub(super) fn is_in_use(&self, dir: &Path) -> bool {
+    /// Whether the last open of the collection in `dir` failed for what is in
+    /// its files.
+    pub(super) fn is_damaged(&self, dir: &Path) -> bool {
         let failed = self.failed.lock();
         dir_id(dir).is_ok_and(|id| {
             let last = failed.get(&id);
-            last.is_some_and(|last| last.why == Unopened::InUse)
+            last.is_some_and(|last| matches!(last.why, Unopened::Damaged(_)))
         })
     }
 

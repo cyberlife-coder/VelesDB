@@ -1,6 +1,6 @@
 //! Graph HTTP handlers for VelesDB REST API.
 //!
-//! All graph operations are routed through `AppState.db.get_graph_collection()`.
+//! Every handler takes its collection from `AppState.db`.
 //! No separate GraphService state — graph data persists via GraphCollection/GraphEngine.
 //!
 //! Extended handlers (parity endpoints) live in [`super::handlers_extended`].
@@ -17,8 +17,8 @@ use velesdb_core::collection::graph::{GraphEdge, TraversalConfig};
 use velesdb_core::observer::QueryOperationKind;
 
 use crate::handlers::helpers::{
-    authorize_unscoped_read, auto_core_error_response, core_error_body, run_blocking,
-    run_blocking_typed,
+    authorize_unscoped_read, auto_core_error_response, core_error_body, find_off_the_runtime,
+    run_blocking, run_blocking_typed,
 };
 use crate::types::ErrorResponse;
 use crate::AppState;
@@ -30,13 +30,12 @@ use super::types::{
 
 /// Counts the graph request, then resolves its collection. A read asks the
 /// gate first, through [`graph_read_preamble`].
-#[allow(clippy::result_large_err)]
-pub(super) fn graph_preamble(
-    state: &AppState,
+pub(super) async fn graph_preamble(
+    state: &Arc<AppState>,
     name: &str,
 ) -> Result<velesdb_core::GraphCollection, (StatusCode, Json<ErrorResponse>)> {
     state.onboarding_metrics.record_graph_request();
-    get_graph_collection_or_404(state, name)
+    get_graph_collection_or_404(state, name).await
 }
 
 /// Resolves a `GraphCollection` by name.
@@ -55,19 +54,14 @@ pub(super) fn graph_preamble(
 /// collection now yields a 404 response instead of being created
 /// silently. Callers must issue `POST /collections` with
 /// `collection_type = "graph"` before targeting graph endpoints.
-pub(super) fn get_graph_collection_or_404(
-    state: &AppState,
+pub(super) async fn get_graph_collection_or_404(
+    state: &Arc<AppState>,
     name: &str,
 ) -> Result<velesdb_core::GraphCollection, (StatusCode, Json<ErrorResponse>)> {
-    if let Some(c) = state.db.get_graph_collection(name) {
-        return Ok(c);
-    }
-
-    // Check if a non-graph collection exists with this name (type mismatch → 409).
-    if state.db.get_vector_collection(name).is_some()
-        || state.db.get_metadata_collection(name).is_some()
-    {
-        return Err((
+    let find = velesdb_core::Database::find_collection;
+    match find_off_the_runtime(state, name, find).await {
+        Ok(velesdb_core::AnyCollection::Graph(graph)) => Ok(graph),
+        Ok(_) => Err((
             StatusCode::CONFLICT,
             Json(ErrorResponse {
                 error: format!(
@@ -76,27 +70,19 @@ pub(super) fn get_graph_collection_or_404(
                 ),
                 code: None,
             }),
-        ));
+        )),
+        Err(missing @ velesdb_core::Error::CollectionNotFound(_)) => Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: format!(
+                    "{missing}. Create it first with \
+                     POST /collections and collection_type = \"graph\".",
+                ),
+                code: Some(missing.code().to_string()),
+            }),
+        )),
+        Err(error) => Err(core_error_body(&error)),
     }
-
-    // PR #586 Devin fix: propagate `VELES-002 CollectionNotFound` so
-    // typed-error clients surface `CollectionNotFoundError` instead of
-    // a status-derived `'NOT_FOUND'` string. The "create it first"
-    // hint stays in the message for human operators.
-    let err = state.db.missing_collection(name);
-    if !matches!(err, velesdb_core::Error::CollectionNotFound(_)) {
-        return Err(core_error_body(&err));
-    }
-    Err((
-        StatusCode::NOT_FOUND,
-        Json(ErrorResponse {
-            error: format!(
-                "{err}. Create it first with \
-                 POST /collections and collection_type = \"graph\".",
-            ),
-            code: Some(err.code().to_string()),
-        }),
-    ))
 }
 
 /// Shared graph preamble for **read** operations: asks the read gate, then
@@ -114,7 +100,7 @@ pub(super) async fn graph_read_preamble(
     authorize_unscoped_read(state, name, operation, what)
         .await
         .map_err(|refusal| core_error_body(&refusal))?;
-    get_graph_collection_or_404(state, name)
+    get_graph_collection_or_404(state, name).await
 }
 
 /// Get edges from a collection's graph filtered by label.
@@ -213,7 +199,7 @@ pub async fn add_edge(
         Err(resp) => return resp.into_response(),
     };
 
-    let coll = match graph_preamble(&state, &name) {
+    let coll = match graph_preamble(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
@@ -282,7 +268,7 @@ pub async fn add_edges_batch(
         Err(resp) => return resp.into_response(),
     };
 
-    let coll = match graph_preamble(&state, &name) {
+    let coll = match graph_preamble(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };

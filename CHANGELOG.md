@@ -416,12 +416,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handle its own process opened by the path: writes through that handle fail
   with `Error::CollectionDropped`. One that finds a collection open in another
   process, or in another `Database` that a link leads to, opens without it, and
-  opens it once it is free. Until then a statement, a create or a delete that
-  names the collection fails with `VELES-041` too (REST `503`), and the getters
-  return `None`; `Database::missing_collection` says which of the two it is, and
-  `Database::collections_in_use` lists them. `velesdb db snapshot` fails then
-  instead of copying files that are being written, and so does `db vacuum`. The
-  CLI commands that list collections name those on stderr.
+  opens it once it is free. Until then a statement that names the collection
+  fails with `VELES-041` too (REST `503`), and so do a create and a delete of a
+  collection the database found in use. The getters return `None`; the new
+  `Database::find_collection`, `find_vector_collection`,
+  `find_graph_collection`, `find_metadata_collection` and
+  `find_collection_view` return the reason: `VELES-041`, or `VELES-002` when
+  there is no such collection. `Database::collection_names` gives the names of
+  the collections it has open and of those in use, `GET /collections` too, in
+  the new field `in_use`, and `Database::collection_if_open` gives a collection
+  without a look at the disk. `velesdb db snapshot` fails then instead of
+  copying files that are being written, and so does `db vacuum`. The CLI
+  commands that list collections name those on stderr.
 
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**

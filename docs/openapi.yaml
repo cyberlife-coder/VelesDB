@@ -71,11 +71,17 @@ paths:
       operationId: list_collections
       responses:
         "200":
-          description: List of collections
+          description: "`collections`: the names of the collections the server has open. `in_use`: those another process has open, which answer `503` (`VELES-041`) until it lets them go"
           content:
             application/json:
               schema:
                 type: object
+        "500":
+          description: The data directory cannot be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     post:
       tags:
       - collections
@@ -108,6 +114,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           $ref: "#/components/responses/MalformedBody"
+        "503":
+          description: "Another process has the collection open (VELES-041): try again later"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   "/collections/{name}":
     get:
       tags:

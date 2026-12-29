@@ -136,7 +136,7 @@ pub async fn stream_upsert_points(
     line_limit: Option<Extension<NdjsonLineLimit>>,
     body: Body,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -267,7 +267,7 @@ pub async fn stream_insert(
     Path(name): Path<String>,
     Json(req): Json<StreamInsertRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -352,7 +352,7 @@ pub async fn enable_streaming(
     Path(name): Path<String>,
     Json(req): Json<EnableStreamingRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

@@ -3,6 +3,7 @@
 //! Handles SHOW COLLECTIONS, DESCRIBE COLLECTION, and EXPLAIN by
 //! delegating to existing [`Database`] APIs.
 
+use crate::collection::AnyCollection;
 use crate::velesql::IntrospectionStatement;
 use crate::{Result, SearchResult};
 
@@ -41,31 +42,14 @@ impl Database {
     /// Executes `SHOW COLLECTIONS` -- lists all collections with their types
     /// ([`crate::velesql::show_collections_rows`]).
     fn show_collections(&self) -> Vec<SearchResult> {
-        let held = self.list_collections().into_iter().map(|name| {
-            let kind = self.resolve_collection_type(&name).unwrap_or("unknown");
-            (name, kind)
+        let held = self.list_collections().into_iter().filter_map(|name| {
+            let kind = kind_of(&self.collection_if_open(&name)?);
+            Some((name, kind))
         });
         crate::velesql::show_collections_rows(held)
             .into_iter()
             .map(|(id, row)| SearchResult::new(crate::Point::metadata_only(id, row), 0.0))
             .collect()
-    }
-
-    /// Determines the type string for a named collection.
-    ///
-    /// Returns `None` if the collection does not exist in any registry.
-    /// Checks registries in order: graph → metadata → vector.
-    fn resolve_collection_type(&self, name: &str) -> Option<&'static str> {
-        if self.get_graph_collection(name).is_some() {
-            return Some("graph");
-        }
-        if self.get_metadata_collection(name).is_some() {
-            return Some("metadata");
-        }
-        if self.get_vector_collection(name).is_some() {
-            return Some("vector");
-        }
-        None
     }
 
     /// Executes `DESCRIBE COLLECTION <name>` -- returns collection metadata.
@@ -74,11 +58,7 @@ impl Database {
     ///
     /// Returns `CollectionNotFound` if the collection does not exist.
     fn execute_describe_collection(&self, name: &str) -> Result<Vec<SearchResult>> {
-        let coll_type = self
-            .resolve_collection_type(name)
-            .ok_or_else(|| self.missing_collection(name))?;
-
-        let payload = build_describe_payload(self, name, coll_type);
+        let payload = build_describe_payload(name, &self.find_collection(name)?);
         let result = SearchResult::new(crate::Point::metadata_only(0, payload), 0.0);
         Ok(vec![result])
     }
@@ -114,66 +94,23 @@ impl Database {
     }
 }
 
-/// Builds the describe payload for a collection, including type-specific metadata.
-fn build_describe_payload(db: &Database, name: &str, coll_type: &str) -> serde_json::Value {
-    let mut payload = serde_json::Map::new();
-    payload.insert("name".to_string(), serde_json::json!(name));
-    payload.insert("type".to_string(), serde_json::json!(coll_type));
-
-    add_type_specific_metadata(db, name, coll_type, &mut payload);
-
-    serde_json::Value::Object(payload)
-}
-
-/// Adds type-specific fields (dimension, metric, `point_count`) to the payload.
-fn add_type_specific_metadata(
-    db: &Database,
-    name: &str,
-    coll_type: &str,
-    payload: &mut serde_json::Map<String, serde_json::Value>,
-) {
-    match coll_type {
-        "vector" => add_vector_metadata(db, name, payload),
-        "graph" => add_graph_metadata(db, name, payload),
-        "metadata" => add_metadata_metadata(db, name, payload),
-        _ => {}
+/// The type of a collection as `SHOW COLLECTIONS` and `DESCRIBE` name it.
+fn kind_of(collection: &AnyCollection) -> &'static str {
+    match collection {
+        AnyCollection::Vector(_) => "vector",
+        AnyCollection::Graph(_) => "graph",
+        AnyCollection::Metadata(_) => "metadata",
     }
 }
 
-/// Adds vector collection metadata (dimension, metric, `point_count`).
-fn add_vector_metadata(
-    db: &Database,
-    name: &str,
-    payload: &mut serde_json::Map<String, serde_json::Value>,
-) {
-    if let Some(vc) = db.get_vector_collection(name) {
-        payload.insert("dimension".to_string(), serde_json::json!(vc.dimension()));
-        payload.insert(
-            "metric".to_string(),
-            serde_json::json!(format!("{:?}", vc.metric())),
-        );
-        payload.insert("point_count".to_string(), serde_json::json!(vc.len()));
+/// The row `DESCRIBE` answers for `collection`: its name, its type, its number
+/// of points, and the dimension and metric of a vector one.
+fn build_describe_payload(name: &str, collection: &AnyCollection) -> serde_json::Value {
+    let mut payload = serde_json::json!({ "name": name, "type": kind_of(collection) });
+    if let AnyCollection::Vector(vector) = collection {
+        payload["dimension"] = vector.dimension().into();
+        payload["metric"] = format!("{:?}", vector.metric()).into();
     }
-}
-
-/// Adds graph collection metadata (`point_count`).
-fn add_graph_metadata(
-    db: &Database,
-    name: &str,
-    payload: &mut serde_json::Map<String, serde_json::Value>,
-) {
-    if let Some(gc) = db.get_graph_collection(name) {
-        payload.insert("point_count".to_string(), serde_json::json!(gc.len()));
-    }
-}
-
-/// Adds metadata collection metadata (`point_count`).
-fn add_metadata_metadata(
-    db: &Database,
-    name: &str,
-    payload: &mut serde_json::Map<String, serde_json::Value>,
-) {
-    if let Some(mc) = db.get_metadata_collection(name) {
-        payload.insert("point_count".to_string(), serde_json::json!(mc.len()));
-    }
+    payload["point_count"] = collection.point_count().into();
+    payload
 }

@@ -12,10 +12,12 @@ pub fn handle_info(path: &Path) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
     println!("VelesDB Database: {}", path.display());
     println!("Collections:");
-    for name in db.list_collections() {
-        print_collection_summary(&db, &name);
+    let names = db.collection_names()?;
+    for name in &names.open {
+        print_collection_summary(&db, name);
     }
-    collection_helpers::name_those_in_use(&db)
+    collection_helpers::name_those_in_use(&names);
+    Ok(())
 }
 
 /// Prints a single line summary for a collection in the `info` command.
@@ -45,14 +47,15 @@ fn print_collection_summary(db: &velesdb_core::Database, name: &str) {
 /// Handles the `list` subcommand: lists all collections.
 pub fn handle_list(path: &Path, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let collections = db.list_collections();
+    let names = db.collection_names()?;
 
     if crate::output::is_machine(format) {
-        print_list_json(&db, &collections, format)?;
+        print_list_json(&db, &names.open, format)?;
     } else {
-        print_list_table(&db, &collections);
+        print_list_table(&db, &names.open);
     }
-    collection_helpers::name_those_in_use(&db)
+    collection_helpers::name_those_in_use(&names);
+    Ok(())
 }
 
 /// Prints collection list as a machine format (json, jsonl, csv).
@@ -168,8 +171,7 @@ fn print_collection_row(db: &velesdb_core::Database, name: &str) {
 /// Handles the `show` subcommand: shows detailed info about one collection.
 pub fn handle_show(path: &Path, collection: &str, samples: usize, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let typed = collection_helpers::resolve_collection(&db, collection)
-        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))?;
+    let typed = collection_helpers::find_collection(&db, collection)?;
     let type_label = collection_helpers::collection_type_label(&db, collection);
 
     match typed {

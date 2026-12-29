@@ -649,3 +649,73 @@ fn test_repl_detach_active_is_refused() {
         "Cannot detach the active database",
     ));
 }
+
+// ============================================================================
+// Collections another process has open
+// ============================================================================
+
+/// A REPL that is written to and read from as it runs.
+struct LiveRepl {
+    process: std::process::Child,
+    said: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl LiveRepl {
+    fn on(db_path: &std::path::Path) -> Self {
+        let mut process = common::velesdb_process()
+            .arg("repl")
+            .arg(db_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = std::io::BufReader::new(process.stdout.take().unwrap());
+        Self { process, said }
+    }
+
+    /// Runs `commands`, and returns what is said up to the line holding `last`.
+    fn run(&mut self, commands: &str, last: &str) -> String {
+        use std::io::{BufRead, Write};
+        let input = self.process.stdin.as_mut().unwrap();
+        input.write_all(commands.as_bytes()).unwrap();
+        let mut said = String::new();
+        while !said.contains(last) {
+            let read = self.said.read_line(&mut said).unwrap();
+            assert!(read > 0, "ended before '{last}': {said}");
+        }
+        said
+    }
+
+    /// Ends the REPL, and returns what it wrote on stderr.
+    fn quit(mut self) -> String {
+        self.run(".quit\n", "");
+        let ended = self.process.wait_with_output().unwrap();
+        String::from_utf8_lossy(&ended.stderr).into_owned()
+    }
+}
+
+/// `.collections` and `.info` name on stderr what they leave out, and show a
+/// collection the first time they are asked once it is let go.
+#[test]
+fn the_lists_of_the_repl_leave_no_collection_out_in_silence() {
+    for (command, last, open) in [
+        (".collections\n.use\n", "No active collection", "- docs"),
+        (".info\n.use\n", "No active collection", "Collections: 1"),
+    ] {
+        let (db_path, _temp) = setup_vector("docs", 4);
+        let lock = std::fs::File::create(db_path.join("docs/collection.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut repl = LiveRepl::on(&db_path);
+
+        let held = repl.run(command, last);
+        drop(lock);
+        let free = repl.run(command, last);
+        let named = repl.quit();
+
+        assert!(!held.contains(open), "{held}");
+        assert!(free.contains(open), "{free}");
+        let note = "Open in another process, not shown: docs";
+        assert_eq!(named.matches(note).count(), 1, "{named}");
+    }
+}

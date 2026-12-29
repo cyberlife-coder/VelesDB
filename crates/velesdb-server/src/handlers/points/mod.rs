@@ -133,7 +133,7 @@ pub async fn upsert_points(
         );
     }
 
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -261,7 +261,7 @@ pub async fn delete_point(
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, u64)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -348,7 +348,7 @@ async fn admit_rows_read(
     let grant = admit_read(state, name, QueryOperationKind::Select)
         .await
         .map_err(|refusal| auto_core_error_response(&refusal))?;
-    let collection = get_vector_collection_or_404(state, name)?;
+    let collection = get_vector_collection_or_404(state, name).await?;
     Ok((grant.into_scope(), collection))
 }
 
@@ -459,7 +459,7 @@ pub async fn bulk_delete_points(
         );
     }
 
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

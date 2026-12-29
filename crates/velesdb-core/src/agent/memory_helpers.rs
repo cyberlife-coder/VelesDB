@@ -84,27 +84,25 @@ pub(super) fn open_collection(
     dimension: usize,
     on_missing: OnMissing,
 ) -> Result<usize, AgentMemoryError> {
-    let actual_dimension = if let Some(collection) = db.get_vector_collection(collection_name) {
-        let existing_dim = collection.config().dimension;
-        if existing_dim != dimension {
-            return Err(AgentMemoryError::DimensionMismatch {
-                expected: existing_dim,
-                actual: dimension,
-            });
-        }
-        existing_dim
-    } else if on_missing == OnMissing::Refuse {
-        return Err(match db.missing_collection(collection_name) {
-            Error::CollectionNotFound(name) => {
-                AgentMemoryError::NotFound(format!("memory collection '{name}'"))
+    match (db.find_vector_collection(collection_name), on_missing) {
+        (Ok(collection), _) => {
+            let expected = collection.config().dimension;
+            if expected == dimension {
+                return Ok(dimension);
             }
-            in_use => in_use.into(),
-        });
-    } else {
-        db.create_collection(collection_name, dimension, DistanceMetric::Cosine)?;
-        dimension
-    };
-    Ok(actual_dimension)
+            let actual = dimension;
+            Err(AgentMemoryError::DimensionMismatch { expected, actual })
+        }
+        (Err(Error::CollectionNotFound(_)), OnMissing::Create) => {
+            db.create_collection(collection_name, dimension, DistanceMetric::Cosine)?;
+            Ok(dimension)
+        }
+        (Err(Error::CollectionNotFound(name)), OnMissing::Refuse) => {
+            let absent = format!("memory collection '{name}'");
+            Err(AgentMemoryError::NotFound(absent))
+        }
+        (Err(in_use), _) => Err(in_use.into()),
+    }
 }
 
 /// Loads all IDs from an existing collection into a `HashSet`.

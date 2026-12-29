@@ -57,16 +57,23 @@ fn requests() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-#[tokio::test]
-async fn every_route_says_that_another_process_has_the_collection() {
-    let dir = TempDir::new().expect("test: tempdir");
+/// Makes the collection `v` in the data directory `dir`, and locks it as the
+/// process that has it open does.
+fn held(dir: &TempDir) -> std::fs::File {
     let v = dir.path().join("v");
     let metric = velesdb_core::DistanceMetric::Cosine;
     let mode = velesdb_core::StorageMode::Full;
     let created = velesdb_core::VectorCollection::create(v.clone(), "v", 2, metric, mode);
     drop(created.expect("test: collection"));
-    let theirs = std::fs::File::create(v.join("collection.lock")).expect("test: lock file");
-    theirs.lock().expect("test: lock");
+    let lock = std::fs::File::create(v.join("collection.lock")).expect("test: lock file");
+    lock.lock().expect("test: lock");
+    lock
+}
+
+#[tokio::test]
+async fn every_route_says_that_another_process_has_the_collection() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let theirs = held(&dir);
     let app = create_test_app(&dir);
 
     let mut wrong = Vec::new();
@@ -83,4 +90,40 @@ async fn every_route_says_that_another_process_has_the_collection() {
     drop(theirs);
     let (status, body) = call(&app, ("GET", "/collections/v", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_collection_in_use_is_named_and_listed_once_it_is_let_go() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let theirs = held(&dir);
+    let app = create_test_app(&dir);
+
+    let (_, held) = call(&app, ("GET", "/collections", Value::Null)).await;
+    drop(theirs);
+    let (_, free) = call(&app, ("GET", "/collections", Value::Null)).await;
+
+    let names = |said: &str| serde_json::from_str::<Value>(said).expect("test: json");
+    assert_eq!(names(&held), json!({ "collections": [], "in_use": ["v"] }));
+    assert_eq!(names(&free), json!({ "collections": ["v"], "in_use": [] }));
+}
+
+/// The process that has it may be ending, and is waited for a moment. This test
+/// has one thread for every request: a lookup that waited on it would answer
+/// `503` within its first poll, and hold the others until then. The create and
+/// the delete look for no collection that nothing has asked for yet, and wait
+/// for none.
+#[tokio::test]
+async fn the_wait_for_a_collection_in_use_holds_no_other_request() {
+    let mut holding = Vec::new();
+    for request in requests() {
+        let dir = TempDir::new().expect("test: tempdir");
+        let app = create_test_app(&dir);
+        let _theirs = held(&dir);
+        let route = format!("{} {}", request.0, request.1);
+        let first_poll = tokio::time::timeout(std::time::Duration::ZERO, call(&app, request));
+        if let Ok((StatusCode::SERVICE_UNAVAILABLE, body)) = first_poll.await {
+            holding.push(format!("{route}: {body}"));
+        }
+    }
+    assert!(holding.is_empty(), "{}", holding.join("\n"));
 }

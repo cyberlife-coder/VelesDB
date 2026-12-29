@@ -1,20 +1,21 @@
 //! The answer every operation on one collection can give: another process has
 //! the collection open.
 
+use utoipa::openapi::path::Operation;
 use utoipa::openapi::{Content, OpenApi, Ref, Response, ResponseBuilder};
 
+const COLLECTIONS: &str = "/collections";
 const ONE_COLLECTION: &str = "/collections/{name}";
 const IN_USE: &str = "another process has the collection open (VELES-041): try again later";
 
-/// Documents the `503` of a collection in use on the operations of the paths of
-/// one collection, beside what an operation says of its own `503`.
+/// Documents the `503` of a collection in use on the creation of one and on the
+/// operations of the paths of one collection, beside what an operation says of
+/// its own `503`.
 pub(crate) struct InUseAddon;
 
 impl utoipa::Modify for InUseAddon {
     fn modify(&self, openapi: &mut OpenApi) {
-        let paths = openapi.paths.paths.iter_mut();
-        let of_one = paths.filter(|(path, _)| path.starts_with(ONE_COLLECTION));
-        for (_, item) in of_one {
+        for (path, item) in &mut openapi.paths.paths {
             let operations = [
                 &mut item.get,
                 &mut item.put,
@@ -22,14 +23,20 @@ impl utoipa::Modify for InUseAddon {
                 &mut item.delete,
                 &mut item.patch,
             ];
-            for operation in operations.into_iter().flatten() {
-                let own = operation.responses.responses.remove("503");
-                let documented = in_use_beside(own.as_ref().and_then(described));
-                let responses = &mut operation.responses.responses;
-                responses.insert("503".to_string(), documented.into());
+            if path == COLLECTIONS {
+                item.post.iter_mut().for_each(document);
+            } else if path.starts_with(ONE_COLLECTION) {
+                operations.into_iter().flatten().for_each(document);
             }
         }
     }
+}
+
+fn document(operation: &mut Operation) {
+    let responses = &mut operation.responses.responses;
+    let own = responses.remove("503");
+    let documented = in_use_beside(own.as_ref().and_then(described));
+    responses.insert("503".to_string(), documented.into());
 }
 
 fn described(own: &utoipa::openapi::RefOr<Response>) -> Option<&str> {

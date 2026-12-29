@@ -29,8 +29,7 @@ pub fn handle_multi_search(
 /// Opens a database and returns the named vector collection.
 fn open_vector_collection(path: &Path, collection: &str) -> Result<velesdb_core::VectorCollection> {
     let db = crate::helpers::open_database(path)?;
-    db.get_vector_collection(collection)
-        .ok_or_else(|| anyhow::Error::new(db.missing_collection(collection)))
+    Ok(db.find_vector_collection(collection)?)
 }
 
 /// Parses and validates the query vectors JSON.

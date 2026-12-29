@@ -33,9 +33,10 @@ struct CollectionStatsRow {
 /// same reason `collection analyze` reads it directly.
 pub fn handle_db_stats(path: &Path, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
+    let names = db.collection_names()?;
     let mut rows = Vec::new();
-    for name in db.list_collections() {
-        rows.push(stats_row(&db, &name)?);
+    for name in &names.open {
+        rows.push(stats_row(&db, name)?);
     }
     let total_bytes = dir_size(db.data_dir())?;
     if format == "json" {
@@ -48,7 +49,8 @@ pub fn handle_db_stats(path: &Path, format: &str) -> Result<()> {
     } else {
         print_stats_table(path, &rows, total_bytes);
     }
-    collection_helpers::name_those_in_use(&db)
+    collection_helpers::name_those_in_use(&names);
+    Ok(())
 }
 
 fn stats_row(db: &Database, name: &str) -> Result<CollectionStatsRow> {
@@ -148,12 +150,12 @@ pub fn handle_db_vacuum(path: &Path, collection: Option<&str>, compact: bool) ->
 
 fn vacuum_targets(db: &Database, only: Option<&str>) -> Result<Vec<(String, VectorCollection)>> {
     if let Some(name) = only {
-        return match collection_helpers::resolve_collection(db, name) {
-            Some(TypedCollection::Vector(c)) => Ok(vec![(name.to_owned(), c)]),
-            Some(_) => {
+        return match collection_helpers::find_collection(db, name) {
+            Ok(TypedCollection::Vector(c)) => Ok(vec![(name.to_owned(), c)]),
+            Ok(_) => {
                 bail!("collection '{name}' has no HNSW index to vacuum (not a vector collection)")
             }
-            None => bail!(collection_helpers::missing(db, name, "collection")),
+            Err(error) => bail!(collection_helpers::why_not_given(&error, "collection")),
         };
     }
     collection_helpers::refuse_if_one_is_in_use(db)?;

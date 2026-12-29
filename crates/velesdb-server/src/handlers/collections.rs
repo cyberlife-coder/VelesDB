@@ -24,12 +24,19 @@ use super::helpers::{
     path = "/collections",
     tag = "collections",
     responses(
-        (status = 200, description = "List of collections", body = Object)
+        (status = 200, description = "`collections`: the names of the collections the server has open. `in_use`: those another process has open, which answer `503` (`VELES-041`) until it lets them go", body = Object),
+        (status = 500, description = "The data directory cannot be read", body = ErrorResponse)
     )
 )]
 pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let collections = state.db.list_collections();
-    Json(serde_json::json!({ "collections": collections }))
+    match run_blocking(move || state.db.collection_names()).await {
+        Ok(Ok(names)) => {
+            Json(serde_json::json!({ "collections": names.open, "in_use": names.in_use }))
+                .into_response()
+        }
+        Ok(Err(error)) => auto_core_error_response(&error),
+        Err(failed) => failed,
+    }
 }
 
 /// Create a new collection.
@@ -228,7 +235,7 @@ pub async fn get_collection(
     {
         return auto_core_error_response(&refusal);
     }
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -271,7 +278,7 @@ pub async fn collection_sanity(
     {
         return auto_core_error_response(&refusal);
     }
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -397,7 +404,7 @@ pub async fn is_empty(
     {
         return auto_core_error_response(&refusal);
     }
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -427,7 +434,7 @@ pub async fn flush_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

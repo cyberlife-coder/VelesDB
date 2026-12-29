@@ -144,29 +144,32 @@ pub(crate) fn cmd_use(db: &Database, config: &mut ReplConfig, parts: &[&str]) ->
         }
     } else {
         let name = parts[1];
-        if collection_helpers::resolve_collection(db, name).is_some() {
-            config.session.use_collection(Some(name.to_string()));
-            println!(
-                "Using collection: {} [{}]\n",
-                name.green(),
-                collection_helpers::collection_type_label(db, name).cyan()
-            );
-        } else {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
+        if let Err(error) = db.find_collection(name) {
+            return collection_helpers::refused(&error, "Collection");
         }
+        config.session.use_collection(Some(name.to_string()));
+        println!(
+            "Using collection: {} [{}]\n",
+            name.green(),
+            collection_helpers::collection_type_label(db, name).cyan()
+        );
     }
     CommandResult::Continue
 }
 
 pub(crate) fn cmd_info(db: &Database, config: &ReplConfig) -> CommandResult {
+    let names = match db.collection_names() {
+        Ok(names) => names,
+        Err(error) => return CommandResult::Error(error.to_string()),
+    };
     println!("\n{}", "VelesDB Information".bold().underline());
     println!("  {} {}", "Version:".cyan(), VERSION.green());
     println!("  {} {}", "Database:".cyan(), "active".green());
 
-    let collections = db.list_collections();
-    println!("  {} {}", "Collections:".cyan(), collections.len());
+    println!("  {} {}", "Collections:".cyan(), names.open.len());
 
-    let total_points: usize = collections
+    let total_points: usize = names
+        .open
         .iter()
         .filter_map(|name| db.get_vector_collection(name))
         .map(|col| col.config().point_count)
@@ -177,7 +180,8 @@ pub(crate) fn cmd_info(db: &Database, config: &ReplConfig) -> CommandResult {
         println!("  {} {}", "Active Collection:".cyan(), col_name.green());
     }
     println!();
-    crate::repl_collection_cmds::said_all(crate::collection_helpers::name_those_in_use(db))
+    collection_helpers::name_those_in_use(&names);
+    CommandResult::Continue
 }
 
 #[cfg(test)]

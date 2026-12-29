@@ -16,6 +16,11 @@ fn database(dir: &std::path::Path) -> Database {
     Database::open(dir).expect("test: database")
 }
 
+fn not_given(db: &Database) -> Error {
+    let found = db.find_vector_collection("v").map(drop);
+    found.expect_err("not given")
+}
+
 #[track_caller]
 fn assert_named_v(error: &Error) {
     assert!(
@@ -42,7 +47,7 @@ fn a_collection_another_process_has_is_neither_deleted_nor_made_again() {
         [
             created.expect_err("not made again"),
             db.delete_collection("v").expect_err("not deleted"),
-            db.missing_collection("v"),
+            not_given(&db),
         ]
     };
     refused().iter().for_each(assert_named_v);
@@ -71,7 +76,7 @@ fn a_statement_on_a_collection_another_process_has_says_so() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let v = dir.path().join("v");
     drop(made(&v));
-    let theirs = held_by_another_process(&v);
+    let _theirs = held_by_another_process(&v);
     let db = Database::open(dir.path()).expect("opened without it");
     let none = std::collections::HashMap::new();
     let run = |statement: &str| {
@@ -114,23 +119,6 @@ fn a_statement_on_a_collection_another_process_has_says_so() {
     };
     let searched = db.gated_search("v", None, None, read);
     assert_named_v(&searched.expect_err("not open"));
-    assert_eq!(db.collections_in_use().expect("test: list"), ["v"]);
-    drop(theirs);
-    assert!(db.collections_in_use().expect("test: list").is_empty());
-}
-
-/// An open one is not looked at on disk: opened again, it would be taken from
-/// the handles that have it.
-#[test]
-fn a_look_for_those_in_use_leaves_the_open_ones_alone() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    drop(made(&dir.path().join("v")));
-    let db = database(dir.path());
-    let own = db.get_vector_collection("v").expect("test: v");
-
-    assert!(db.collections_in_use().expect("test: list").is_empty());
-
-    own.upsert([point(1)]).expect("the handle goes on");
 }
 
 /// One found in use may be free since, and of another kind than the one asked
@@ -149,17 +137,12 @@ fn a_collection_free_again_is_not_said_to_be_in_use() {
     drop(made.expect("test: graph"));
     let theirs = held_by_another_process(&g);
     let db = database(dir.path());
-    assert!(db.get_vector_collection("g").is_none());
-    assert_in_use(Err::<(), _>(db.missing_collection("g")));
+    assert_in_use(db.find_vector_collection("g").map(drop));
     drop(theirs);
 
-    // It was in use when the getter looked: said once more, and opened.
-    assert!(db.get_vector_collection("g").is_none());
-    assert_in_use(Err::<(), _>(db.missing_collection("g")));
-
-    assert!(db.get_vector_collection("g").is_none());
-    let missing = db.missing_collection("g");
-    assert_eq!(missing.code(), "VELES-002", "{missing}");
+    let other_kind = db.find_vector_collection("g").map(drop);
+    assert_eq!(other_kind.expect_err("a graph").code(), "VELES-002");
+    assert!(db.find_graph_collection("g").is_ok());
 }
 
 /// The locks a process being started keeps go together: one wait is enough.
@@ -203,7 +186,7 @@ fn a_collection_taken_as_it_is_made_is_in_use() {
 
     drop(armed);
     assert_named_v(&made.expect_err("they have it"));
-    assert_named_v(&db.missing_collection("v"));
+    assert_named_v(&not_given(&db));
     drop(theirs);
     assert!(db.get_vector_collection("v").is_some(), "whole, and free");
 }
@@ -244,7 +227,7 @@ mod linked {
             let other = database(two.path());
 
             assert!(other.get_vector_collection("v").is_none());
-            assert_named_v(&other.missing_collection("v"));
+            assert_named_v(&not_given(&other));
             assert_in_use(other.delete_collection("v"));
             own.upsert([point(1)]).expect("the first goes on");
             drop((own, db));
@@ -266,7 +249,7 @@ mod linked {
             let two = two.path().to_path_buf();
             std::thread::spawn(move || {
                 let other = database(&two);
-                let _ = tell.send(other.missing_collection("v"));
+                let _ = tell.send(not_given(&other));
             });
             let missing = told
                 .recv_timeout(Duration::from_secs(60))
@@ -308,9 +291,6 @@ mod linked {
 
         assert!(other.get_vector_collection("v").is_some());
         assert!(!kept.is_alive());
-        assert_named_v({
-            assert!(db.get_vector_collection("v").is_none());
-            &db.missing_collection("v")
-        });
+        assert_named_v(&not_given(&db));
     }
 }

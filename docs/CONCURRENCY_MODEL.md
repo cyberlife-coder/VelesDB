@@ -1154,9 +1154,12 @@ are one step (`dir_life::registered`), so of two databases that open at once one
 has the collection. It leaves a collection to another
 process, and to another database of its process that is open, whose data
 directory a link leads to: it opens without the collection, refuses what needs
-it with the same error, a delete and a create of its name included
-(`Database::missing_collection`), and opens it at the first request that finds
-it free. The lock of another process is waited for at most 250 ms, by the first
+it with the same error, a delete and a create of its name included, and opens it
+at the first request that finds it free. A lookup answers in one step, under the
+name's lock, that it is given, in use or not there (`database/lookup.rs`): asked
+why a getter gave none, a database that opened the collection in between would
+answer that it is not there
+(`a_collection_let_go_while_many_ask_for_it_is_never_said_to_be_missing`). The lock of another process is waited for at most 250 ms, by the first
 who ask, and once for all the collections a database finds held as it opens: a
 process being started keeps a copy of a lock just closed that long
 (`storage/dir_lock.rs`).

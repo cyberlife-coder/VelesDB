@@ -44,7 +44,7 @@ pub async fn remove_edge(
     Path((name, edge_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(&state, &name)?;
+    let coll = graph_preamble(&state, &name).await?;
     // Edge removal takes write locks and persists — run it on the blocking pool.
     let removed = run_blocking_typed(move || coll.try_remove_edge(edge_id)).await?;
     edge_removal_answer(removed, edge_id, &name)
@@ -224,7 +224,7 @@ pub async fn upsert_node_payload(
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpsertNodePayloadRequest>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(&state, &name)?;
+    let coll = graph_preamble(&state, &name).await?;
     // Payload upsert takes write locks and persists — run it on the blocking pool.
     run_blocking_typed(move || coll.upsert_node_payload(node_id, &request.payload))
         .await?

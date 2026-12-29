@@ -229,44 +229,49 @@ pub(crate) fn auto_core_error_response(error: &velesdb_core::Error) -> axum::res
     core_error_body(error).into_response()
 }
 
-/// Look up a type-erased collection by name, returning a 404 response on miss,
-/// or a 503 (`VELES-041`) when another process has it open.
+/// Looks up the collection `name` with `find`, one of core's `find_*`.
 ///
-/// Emits `VELES-002 CollectionNotFound` with its code so that
-/// SDK clients (TS, Python, …) can surface a typed
-/// `CollectionNotFoundError` via `instanceof`. Fixes PR #586 Devin
-/// finding #1: the prior `error_response` call set `code: None`, which
-/// serde skipped from the JSON body. Clients then fell back to a
-/// status-derived `'NOT_FOUND'` string and could not discriminate
-/// collection-not-found from point/edge/node-not-found.
-#[allow(clippy::result_large_err)]
-pub(crate) fn get_collection_or_404(
-    state: &AppState,
+/// One the database has open is given at once. Another is looked for on the
+/// blocking pool: it may have to be opened, or the process that has it waited
+/// for, and the requests of the other collections go on meanwhile.
+///
+/// # Errors
+///
+/// What `find` answers; [`worker_failure`] if it does not come back.
+pub(crate) async fn find_off_the_runtime<C: Send + 'static>(
+    state: &Arc<AppState>,
     name: &str,
-) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
-    state
-        .db
-        .get_any_collection(name)
-        .ok_or_else(|| auto_core_error_response(&state.db.missing_collection(name)))
+    find: fn(&velesdb_core::Database, &str) -> velesdb_core::Result<C>,
+) -> velesdb_core::Result<C> {
+    if state.db.collection_if_open(name).is_some() {
+        return find(&state.db, name);
+    }
+    let (state, name) = (Arc::clone(state), name.to_string());
+    tokio::task::spawn_blocking(move || find(&state.db, &name))
+        .await
+        .unwrap_or_else(|error| Err(worker_failure("lookup", &error)))
 }
 
-/// Look up a vector collection by name, returning a 404 response on miss, or a
-/// 503 (`VELES-041`) when another process has it open.
-///
-/// Emits `VELES-002 CollectionNotFound` (same typed-error rationale as
-/// [`get_collection_or_404`]). The "or is not a vector collection"
-/// disambiguation lives in the response body message — the code field
-/// stays VELES-002 so typed-error clients can still narrow on
-/// `CollectionNotFoundError`.
-#[allow(clippy::result_large_err)]
-pub(crate) fn get_vector_collection_or_404(
-    state: &AppState,
+/// Looks up a collection by name, whatever its kind: `404` with `VELES-002`
+/// when there is none, `503` with `VELES-041` when another process has it open.
+pub(crate) async fn get_collection_or_404(
+    state: &Arc<AppState>,
+    name: &str,
+) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
+    find_off_the_runtime(state, name, velesdb_core::Database::find_collection)
+        .await
+        .map_err(|error| auto_core_error_response(&error))
+}
+
+/// Looks up a vector collection by name, answering as [`get_collection_or_404`];
+/// a collection of another kind is a `404` too.
+pub(crate) async fn get_vector_collection_or_404(
+    state: &Arc<AppState>,
     name: &str,
 ) -> Result<velesdb_core::collection::VectorCollection, axum::response::Response> {
-    state
-        .db
-        .get_vector_collection(name)
-        .ok_or_else(|| auto_core_error_response(&state.db.missing_collection(name)))
+    find_off_the_runtime(state, name, velesdb_core::Database::find_vector_collection)
+        .await
+        .map_err(|error| auto_core_error_response(&error))
 }
 
 /// Extract client identifier from request headers.

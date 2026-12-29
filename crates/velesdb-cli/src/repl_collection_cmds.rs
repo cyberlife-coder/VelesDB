@@ -13,26 +13,21 @@ use crate::helpers;
 use crate::repl_commands::CommandResult;
 
 pub(crate) fn cmd_collections(db: &Database) -> CommandResult {
-    let collections = db.list_collections();
-    if collections.is_empty() {
+    let names = match db.collection_names() {
+        Ok(names) => names,
+        Err(error) => return CommandResult::Error(error.to_string()),
+    };
+    if names.open.is_empty() {
         println!("No collections found.\n");
     } else {
         println!("{}", "Collections:".bold());
-        for name in collections {
+        for name in &names.open {
             println!("  - {}", name.green());
         }
         println!();
     }
-    said_all(collection_helpers::name_those_in_use(db))
-}
-
-/// What a command that shows every collection answers once it has named those it
-/// left out.
-pub(crate) fn said_all(named: anyhow::Result<()>) -> CommandResult {
-    match named {
-        Ok(()) => CommandResult::Continue,
-        Err(error) => CommandResult::Error(error.to_string()),
-    }
+    collection_helpers::name_those_in_use(&names);
+    CommandResult::Continue
 }
 
 pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {
@@ -41,8 +36,8 @@ pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {
         return CommandResult::Continue;
     }
     let name = parts[1];
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let cfg = col.config();
             println!("{} {}", "Collection:".bold(), cfg.name.green());
             println!("  Type:      Vector");
@@ -51,7 +46,7 @@ pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {
             println!("  Points:    {}", cfg.point_count);
             println!();
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let edge_count = col.get_edges(None).len();
             println!("{} {}", "Collection:".bold(), col.name().green());
             println!("  Type:      Graph");
@@ -59,15 +54,13 @@ pub(crate) fn cmd_schema(db: &Database, parts: &[&str]) -> CommandResult {
             println!("  Embeddings: {}", col.has_embeddings());
             println!();
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             println!("{} {}", "Collection:".bold(), col.name().green());
             println!("  Type:      Metadata");
             println!("  Items:     {}", col.len());
             println!();
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -79,8 +72,8 @@ pub(crate) fn cmd_describe(db: &Database, parts: &[&str]) -> CommandResult {
     }
     let name = parts[1];
     let type_label = collection_helpers::collection_type_label(db, name);
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let cfg = col.config();
             println!("\n{}", "Collection Details".bold().underline());
             println!("  {} {}", "Name:".cyan(), cfg.name.green());
@@ -98,7 +91,7 @@ pub(crate) fn cmd_describe(db: &Database, parts: &[&str]) -> CommandResult {
             );
             println!();
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let edge_count = col.get_edges(None).len();
             println!("\n{}", "Collection Details".bold().underline());
             println!("  {} {}", "Name:".cyan(), col.name().green());
@@ -108,12 +101,10 @@ pub(crate) fn cmd_describe(db: &Database, parts: &[&str]) -> CommandResult {
             println!("  {} {:?}", "Schema:".cyan(), col.schema());
             println!();
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             print_metadata_detail("Collection Details", type_label, &col.name(), col.len());
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -124,22 +115,20 @@ pub(crate) fn cmd_count(db: &Database, parts: &[&str]) -> CommandResult {
         return CommandResult::Continue;
     }
     let name = parts[1];
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let count = col.len();
             println!("Count: {} records\n", count.to_string().green());
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let count = col.get_edges(None).len();
             println!("Count: {} edges\n", count.to_string().green());
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             let count = col.len();
             println!("Count: {} items\n", count.to_string().green());
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -152,8 +141,8 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
     let name = parts[1];
     let count: usize = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
 
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let all_ids = col.all_ids();
             let sample_ids: Vec<u64> = all_ids.into_iter().take(count).collect();
             let points = col.get(&sample_ids);
@@ -170,7 +159,7 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
 
             print_sample_rows(&rows, name, "");
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let edges = col.get_edges(None);
             let unique_ids = graph_display::unique_node_ids(&edges);
             let sample_ids: Vec<u64> = unique_ids.into_iter().take(count).collect();
@@ -183,7 +172,7 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
 
             print_sample_rows(&rows, name, " (Graph)");
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             let all_ids = col.all_ids();
             let sample_ids: Vec<u64> = all_ids.into_iter().take(count).collect();
             let points = col.get(&sample_ids);
@@ -197,9 +186,7 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
 
             print_sample_rows(&rows, name, " (Metadata)");
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -219,8 +206,8 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
     let page_size = 10;
     let offset = (page - 1) * page_size;
 
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             browse_id_based(
                 col.all_ids(),
                 |ids| col.get(ids),
@@ -231,7 +218,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
                 offset,
             );
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let node_page = match graph_display::paginate_graph_nodes(&col, page, page_size) {
                 Ok(p) => p,
                 Err(e) => return CommandResult::Error(format!("{e}")),
@@ -248,7 +235,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
 
             print_node_page_body(&node_page.entries, name, ".browse", page);
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             browse_id_based(
                 col.all_ids(),
                 |ids| col.get(ids),
@@ -259,9 +246,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
                 offset,
             );
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -279,11 +264,9 @@ pub(crate) fn cmd_nodes(db: &Database, parts: &[&str]) -> CommandResult {
         .max(1);
     let page_size = 10;
 
-    let col = match db.get_graph_collection(name) {
-        Some(c) => c,
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Graph collection"))
-        }
+    let col = match db.find_graph_collection(name) {
+        Ok(c) => c,
+        Err(error) => return collection_helpers::refused(&error, "Graph collection"),
     };
 
     let node_page = match graph_display::paginate_graph_nodes(&col, page, page_size) {
@@ -312,8 +295,8 @@ pub(crate) fn cmd_stats(db: &Database, parts: &[&str]) -> CommandResult {
         return CommandResult::Continue;
     }
     let name = parts[1];
-    match collection_helpers::resolve_collection(db, name) {
-        Some(collection_helpers::TypedCollection::Vector(col)) => {
+    match collection_helpers::find_collection(db, name) {
+        Ok(collection_helpers::TypedCollection::Vector(col)) => {
             let cfg = col.config();
             println!("\n{}", "Collection Statistics".bold().underline());
             println!("  {} {}", "Name:".cyan(), cfg.name.green());
@@ -330,7 +313,7 @@ pub(crate) fn cmd_stats(db: &Database, parts: &[&str]) -> CommandResult {
             println!("  {} {:.2} MB", "Est. Memory:".cyan(), total_mb);
             println!();
         }
-        Some(collection_helpers::TypedCollection::Graph(col)) => {
+        Ok(collection_helpers::TypedCollection::Graph(col)) => {
             let edge_count = col.get_edges(None).len();
             println!("\n{}", "Collection Statistics".bold().underline());
             println!("  {} {}", "Name:".cyan(), col.name().green());
@@ -339,12 +322,10 @@ pub(crate) fn cmd_stats(db: &Database, parts: &[&str]) -> CommandResult {
             println!("  {} {}", "Embeddings:".cyan(), col.has_embeddings());
             println!();
         }
-        Some(collection_helpers::TypedCollection::Metadata(col)) => {
+        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
             print_metadata_detail("Collection Statistics", "Metadata", &col.name(), col.len());
         }
-        None => {
-            return CommandResult::Error(collection_helpers::missing(db, name, "Collection"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -425,9 +406,9 @@ pub(crate) fn cmd_scroll(db: &Database, parts: &[&str]) -> CommandResult {
         None => None,
     };
 
-    let col = match db.get_vector_collection(name) {
-        Some(c) => c,
-        None => return CommandResult::Error(collection_helpers::missing(db, name, "Collection")),
+    let col = match db.find_vector_collection(name) {
+        Ok(c) => c,
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     };
 
     match col.scroll_batch(cursor, helpers::scroll_page(db, batch_size), None) {

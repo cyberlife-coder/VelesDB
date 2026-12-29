@@ -5,7 +5,7 @@
 //! limit.  DDL operations (CREATE/DROP/ALTER/ANALYZE/TRUNCATE) remain in
 //! `ddl_executor.rs`.
 
-use crate::collection::UnreadRow;
+use crate::collection::{AnyCollection, UnreadRow};
 use crate::{Error, Result, SearchResult};
 
 use super::read_authorization::GateDecisions;
@@ -182,15 +182,10 @@ impl Database {
     /// name, and `GraphNotSupported` if one exists but is not a graph
     /// collection — so the error names the real reason.
     fn resolve_graph_collection(&self, name: &str) -> Result<crate::collection::GraphCollection> {
-        if let Some(graph) = self.get_graph_collection(name) {
-            return Ok(graph);
-        }
-        let kind = match self.get_any_collection(name) {
-            Some(crate::collection::AnyCollection::Vector(_)) => "vector",
-            Some(crate::collection::AnyCollection::Metadata(_)) => "metadata",
-            Some(crate::collection::AnyCollection::Graph(_)) | None => {
-                return Err(self.missing_collection(name));
-            }
+        let kind = match self.find_collection(name)? {
+            AnyCollection::Graph(graph) => return Ok(graph),
+            AnyCollection::Vector(_) => "vector",
+            AnyCollection::Metadata(_) => "metadata",
         };
         Err(Error::GraphNotSupported(format!(
             "'{name}' is a {kind} collection; this statement needs a graph collection"

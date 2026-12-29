@@ -107,7 +107,7 @@ pub(super) async fn admit_search_within(
             state.operational_metrics.inc_errors();
             read_refused(&refusal)
         })?;
-    let collection = get_vector_collection_or_404(state, name)?;
+    let collection = get_vector_collection_or_404(state, name).await?;
     (read.count)(&state.operational_metrics);
     apply_pre_check(collection.guard_rails(), &extract_client_id(headers))
         .inspect_err(|_| state.operational_metrics.inc_rate_limited())?;

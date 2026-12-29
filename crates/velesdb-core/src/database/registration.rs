@@ -329,29 +329,6 @@ impl Database {
         Ok(())
     }
 
-    /// The disk fallback of a getter of kind `C` ([`Database::open_once`]):
-    /// opens the collection `name` if its `config.json` is of that kind,
-    /// and admits it into the registry.
-    ///
-    /// An open that fails — a `config.json` that cannot be read or parsed
-    /// included — is logged and remembered for the directory
-    /// ([`Database::open_failed`]); the getter answers `None`, as for a
-    /// name that is not there, and the next getter tries again.
-    pub(super) fn open_from_disk<C: Kind>(&self, name: &str) -> Option<C> {
-        self.open_once(
-            name,
-            || C::registry(self).read().get(name).cloned(),
-            || {
-                let path = self.collection_dir(name).ok()?;
-                let config = self.config_of(name, &path).ok()??;
-                if !C::stored_as(&config) {
-                    return None;
-                }
-                self.open_and_admit::<C>(name, &path).ok()
-            },
-        )
-    }
-
     /// Opens the collection in the directory of `name`, whatever its kind,
     /// and registers it. For a caller that holds the name's lock and found
     /// the name in no registry: the start-up load, and a create or a
@@ -366,6 +343,7 @@ impl Database {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Nothing,
             Err(e) => {
                 let reason = format!("its directory cannot be looked at: {e}");
+                self.log_refusal(name, &e.to_string(), || reason.clone());
                 return OnDisk::Unopenable(Unopened::Damaged(reason));
             }
         };
@@ -511,48 +489,6 @@ impl Database {
                 "collection on disk could not be opened: {reason}"
             ),
         }
-    }
-
-    /// Why the collection `name`, which no getter gave, is missing:
-    /// [`Error::CollectionInUse`] when it is on disk and another process, or
-    /// another database of this one, has it open; else
-    /// [`Error::CollectionNotFound`]. A collection that could not be opened for
-    /// what is in its files is not found, as the log says.
-    ///
-    /// The getters answer `None` for both. One that was in use at the last look
-    /// is looked at again, and is in use for this answer even when it opens now:
-    /// the getter asked before this has not seen it, the next one will.
-    #[must_use]
-    pub fn missing_collection(&self, name: &str) -> Error {
-        let dir = self.collection_dir(name);
-        if !dir.is_ok_and(|dir| self.open_dirs.is_in_use(&dir)) {
-            return Error::CollectionNotFound(name.to_string());
-        }
-        let _looking = self.names.lock(name);
-        if !self.collection_exists_in_registry(name) {
-            self.open_any_from_disk(name);
-        }
-        Error::CollectionInUse(name.to_string())
-    }
-
-    /// The collections of the data directory, by name, that another process or
-    /// another database of this one has open now. The others are open here, or
-    /// cannot be opened at all.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the data directory cannot be read.
-    pub fn collections_in_use(&self) -> Result<Vec<String>> {
-        let names = self.collection_names_on_disk()?;
-        let in_use = |name: &String| {
-            let _looking = self.names.lock(name);
-            !self.collection_exists_in_registry(name)
-                && matches!(
-                    self.open_any_from_disk(name),
-                    OnDisk::Unopenable(Unopened::InUse)
-                )
-        };
-        Ok(names.into_iter().filter(in_use).collect())
     }
 
     /// What a delete does with `name`, which no registry holds, under the

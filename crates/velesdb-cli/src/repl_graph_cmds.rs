@@ -55,13 +55,8 @@ fn resolve_graph_collection(
         Some(n) => *n,
         None => return Err(CommandResult::Error("Missing collection name.".to_string())),
     };
-    db.get_graph_collection(name).ok_or_else(|| {
-        CommandResult::Error(crate::collection_helpers::missing(
-            db,
-            name,
-            "Graph collection",
-        ))
-    })
+    db.find_graph_collection(name)
+        .map_err(|error| crate::collection_helpers::refused(&error, "Graph collection"))
 }
 
 /// Resolves the `<collection> <node_id>` argument prefix shared by node-scoped
