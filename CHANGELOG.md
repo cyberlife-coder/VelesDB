@@ -20,11 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left out when a link kept before it is nearer to it than the node is, or is
   a copy of it. The slots this leaves empty stay empty. Under `dot`, three
   quarters of a node's links are chosen so by Euclidean distance, the others are
-  its best inner products, and a search enters the base layer by several rows
-  (by one on a GPU). At the same `ef_search`, a search measures more rows than
-  before. `alpha` (`hnsw_alpha`) widens the rule: 1.0, the new default, is
-  HNSW's own, and a larger value keeps more links, where it used to make
-  the rule stricter.
+  its best inner products. An insertion and a search went down the upper layers
+  by one row, which could stop in another region than theirs: of rows that drift
+  as they are inserted, some were missed at any `ef_search`. They follow several
+  rows now, and a search enters the base layer by them (by one on a GPU). At the
+  same `ef_search`, a search measures more rows than before. `alpha`
+  (`hnsw_alpha`) widens the rule: 1.0, the new default, is HNSW's own, and a
+  larger value keeps more links, where it used to make the rule stricter.
   `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0, and the trait
   `DistanceEngine` there has a new method, `apart`: an engine of your own for
   `dot` returns the Euclidean distance from it. Migration: a saved
@@ -32,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule and `alpha` 1.0 for the rows inserted from then on. An `alpha` saved by an
   earlier version is not read, since a larger one meant a stricter rule; to set
   another, create the collection again. A graph file written by this version is
-  of format 3, which 8.x refuses.
+  of format 3, which 8.x does not read: it builds the graph again from the rows
+  when it opens the collection.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   `ef_search` you set is the one the search uses** (2026-12-29). Above 10,000
@@ -40,10 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search asked for 160 cost one of 320. `ef_search`, the mode `custom:<ef>`,
   `SearchQuality::Custom` and the `ef_search` of a configuration are now kept at
   any size, and `adaptive:<min>:<max>` stays under its `max` in the searches
-  that run one pass. The named modes are still widened. Migration: over 10,000
-  rows, a search that sets its `ef_search` is faster and may find fewer of the
-  best rows; to have the previous ones, multiply it by the square root of the
-  number of rows over 10,000, by 2 at most.
+  that run one pass. The named modes are still widened. The two calls that set one
+  for you change too: `search_with_ef` in Python (128) and
+  `similarity_search_with_ef` in LangChain (64). Migration: over 10,000 rows, a
+  search that sets its `ef_search` measures fewer rows and may find fewer of the
+  best ones; to walk as wide as before, multiply it by the square root of the
+  number of rows over 10,000, by 2 at most. 4,096 remains the largest accepted: a
+  search that asked for more than 2,048 on 40,000 rows walked wider than that, and
+  `perfect` is the mode for it. With a filter that few of the nearest rows pass, a
+  narrow search is run a second time, twice as wide, and costs more than one that
+  starts wider.
 
 - **A `rabitq` collection finds more of the best rows** (core, every surface
   over it, 2026-12-28). Under `dot`, its search ranked candidates by Euclidean
@@ -55,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a saved collection needs nothing: its codes are computed again when it opens.
   `velesdb_core::quantization::RaBitQIndex::distance` and `batch_distance`
   give the new estimate, and the trait `TraversalCodec` has a new method with a
-  default, `new_store_for`.
+  default, `new_store_for`. A `rabitq` or `sq8` search goes down the upper layers
+  by the vectors themselves and uses the codes in the base layer only.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not
