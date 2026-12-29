@@ -447,7 +447,15 @@ fn a_delete_of_a_directory_another_open_name_leads_to_is_refused() {
 
     assert_second_name_of(&refused, "alias");
     assert!(docs.join("config.json").exists());
-    std::fs::remove_file(dir.path().join("alias")).expect("test: the link");
+    let alias = dir.path().join("alias");
+    std::fs::remove_file(&alias).expect("test: the link");
+    symlink(&alias, &alias).expect("test: a link to itself");
+    let refused = db
+        .delete_collection("docs")
+        .expect_err("'alias' may lead there");
+    assert!(matches!(refused, Error::Io(_)), "{refused:?}");
+    assert!(docs.join("config.json").exists());
+    std::fs::remove_file(&alias).expect("test: the link");
     db.delete_collection("docs").expect("deleted");
     assert!(!docs.exists());
 }

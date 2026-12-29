@@ -562,7 +562,7 @@ impl Database {
             })
         };
         look()
-            .map_err(|error| not_looked_at(name, &error))?
+            .map_err(|error| not_told(name, &error))?
             .map_err(|other| Error::delete_of_second_name(name, &other))
     }
 
@@ -682,10 +682,11 @@ pub(super) fn is_link(path: &Path) -> std::io::Result<bool> {
     Ok(found.is_some_and(|found| found.file_type().is_symlink()))
 }
 
-/// The error of a delete of `name`, whose directory cannot be looked at:
-/// `error`, with what it is about.
-fn not_looked_at(name: &str, error: &std::io::Error) -> std::io::Error {
-    let message = format!("the directory of collection '{name}' cannot be looked at: {error}");
+/// The error of a delete of `name` when `error` hides whose directory is there.
+fn not_told(name: &str, error: &std::io::Error) -> std::io::Error {
+    let message = format!(
+        "collection '{name}' is not deleted: it cannot be told whose directory is there: {error}"
+    );
     std::io::Error::new(error.kind(), message)
 }
 
