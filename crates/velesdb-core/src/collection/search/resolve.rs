@@ -125,6 +125,58 @@ pub(crate) fn sort_scored_by_metric(results: &mut [ScoredResult], higher_is_bett
     results.sort_unstable_by(|a, b| a.rank(b, higher_is_better));
 }
 
+/// Scored rows handed over best first, in the order of
+/// [`sort_scored_by_metric`]. They are sorted a stretch at a time: a read
+/// that takes ten of ten thousand does not sort the rest.
+pub(crate) struct BestFirst {
+    rows: Vec<ScoredResult>,
+    /// How many of `rows` were handed over, and how many are in their place.
+    given: usize,
+    sorted: usize,
+    /// How many rows the next stretch sorts; each is twice the one before.
+    stretch: usize,
+    higher_is_better: bool,
+}
+
+impl BestFirst {
+    /// `rows`, of which the caller expects to take about `expected`.
+    pub(crate) fn new(rows: Vec<ScoredResult>, expected: usize, higher_is_better: bool) -> Self {
+        Self {
+            rows,
+            given: 0,
+            sorted: 0,
+            stretch: expected.max(1),
+            higher_is_better,
+        }
+    }
+
+    /// Puts the next stretch of rows in its place.
+    fn sort_more(&mut self) {
+        let rest = &mut self.rows[self.sorted..];
+        let stretch = self.stretch.min(rest.len());
+        if stretch < rest.len() {
+            let higher_is_better = self.higher_is_better;
+            rest.select_nth_unstable_by(stretch, |a, b| a.rank(b, higher_is_better));
+        }
+        sort_scored_by_metric(&mut rest[..stretch], self.higher_is_better);
+        self.sorted += stretch;
+        self.stretch = self.stretch.saturating_mul(2);
+    }
+}
+
+impl Iterator for BestFirst {
+    type Item = ScoredResult;
+
+    fn next(&mut self) -> Option<ScoredResult> {
+        if self.given == self.sorted {
+            self.sort_more();
+        }
+        let row = self.rows.get(self.given).copied()?;
+        self.given += 1;
+        Some(row)
+    }
+}
+
 #[cfg(test)]
 #[path = "resolve_tests.rs"]
 mod tests;

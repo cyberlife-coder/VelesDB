@@ -196,3 +196,34 @@ fn hydrate_accepted_admits_the_rows_of_its_universe() {
         vec![(0, 1), (1, 0), (2, 1), (3, 0)]
     );
 }
+
+/// Rows are handed over in the order a full sort gives, however few the
+/// first stretch holds and however many rows are taken.
+#[test]
+fn best_first_is_the_order_of_a_full_sort() {
+    let rows: Vec<ScoredResult> = (0..100_u16)
+        .map(|n| ScoredResult::new(u64::from(n), f32::from(n * 37 % 50)))
+        .collect();
+    for higher_is_better in [true, false] {
+        let mut sorted = rows.clone();
+        sort_scored_by_metric(&mut sorted, higher_is_better);
+        for expected in [0, 1, 7, 99, 100, 500] {
+            let given: Vec<_> = BestFirst::new(rows.clone(), expected, higher_is_better).collect();
+            assert_eq!(given, sorted, "{expected}");
+        }
+    }
+    assert_eq!(BestFirst::new(Vec::new(), 10, true).next(), None);
+}
+
+/// A read that takes a few rows sorts a stretch of them, not all.
+#[test]
+fn best_first_sorts_no_more_than_it_is_asked_for() {
+    let rows = (0..1_000).map(|id| ScoredResult::new(id, 0.5)).collect();
+    let mut best = BestFirst::new(rows, 10, true);
+
+    let ids: Vec<u64> = best.by_ref().take(10).map(|row| row.id).collect();
+    assert_eq!((ids, best.sorted), ((0..10).collect(), 10));
+
+    best.next();
+    assert_eq!(best.sorted, 30);
+}

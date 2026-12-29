@@ -501,7 +501,7 @@ fn the_index_and_its_graph_keep_one_stored_form() {
     ] {
         for index in [index(metric), fast_insert_index(metric)] {
             let graph_form = index.inner.read().scoring_graph().stores_unit_norm();
-            assert_eq!(index.stores_unit_norm(), graph_form, "{metric:?}");
+            assert_eq!(metric.prenormalizes(), graph_form, "{metric:?}");
             assert_eq!(graph_form, metric == DistanceMetric::Cosine, "{metric:?}");
         }
     }

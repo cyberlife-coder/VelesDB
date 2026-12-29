@@ -20,6 +20,7 @@ collection_directory/
 ├── vectors.dat          # Memory-mapped vector data
 ├── vectors.idx          # Vector ID → offset index
 ├── vectors.wal          # Vector WAL for durability
+├── index.recheck        # Empty: the next open compares every vector with the HNSW index (transient)
 ├── payloads.log         # Append-only payload WAL
 ├── payloads.snapshot    # Payload index snapshot (optional)
 ├── native_meta.bin      # HNSW metadata sidecar (dimension, metric, generation)
@@ -86,20 +87,23 @@ directory by hand.
 
 ### Files replaced whole
 
-`config.json`, `collection.stats.json`, `vectors.idx`,
+`config.json`, `collection.stats.json`, `vectors.idx`, `index.recheck`,
 `payloads.snapshot`, the `native_*`, `rabitq.idx`, `sq8.idx`,
 `codebook.pq`, `rotation.opq`, `edge_store.bin`, `property_index.bin`,
 `range_index.bin`, `bm25.snapshot`, `bm25.coverage` and the sparse
-snapshots are never written in place, nor is a WAL that is cut down:
-the new content goes to `<file>.tmp.<6 letters or digits>` beside the file,
-is synced, and is renamed over it. A file has the mode and the group
-of the one it replaces — where the process may not give it that group, the
-group it has gets no right that others have not — and `0666` less the umask
-when it replaces none; an access control list is not kept. A link is
-replaced by a file, and what it led to is left. A temporary file a crash
-left is never read, and the next open of the collection by its database,
-which holds `velesdb.lock`, removes it: one whose name is that of a file
-above, no other.
+snapshots are never written in place, nor is a WAL that is cut down, with
+one exception: `native_hnsw.vectors`, which the graph reads through a memory
+map, also takes new vectors at its end; a save rewrites its header, and a
+reorder of the index moves the vectors it holds, `index.recheck` written
+before either. Otherwise the new content goes to
+`<file>.tmp.<6 letters or digits>` beside the file, is synced, and is renamed
+over it. A file has the mode and the group of the one it replaces — where the
+process may not give it that group, the group it has gets no right that others
+have not — and `0666` less the umask when it replaces none; an access control
+list is not kept. A link is replaced by a file, and what it led to is left. A
+temporary file a crash left is never read, and the next open of the collection
+by its database, which holds `velesdb.lock`, removes it: one whose name is that
+of a file above, no other.
 
 ## Configuration File (config.json)
 
@@ -561,11 +565,12 @@ All multi-byte integers are stored in **little-endian** format.
 │  5. Create HNSW index (see note below)                           │
 │     │                                                            │
 │     ▼                                                            │
-│  6. Gap detection: compare storage IDs vs HNSW IDs               │
+│  6. Reconcile the HNSW index with storage                        │
 │     │                                                            │
-│     ├─── Counts match ──► No gap (O(1) fast path)                │
+│     ├─── Id missing on one side ──► Index it, or remove it       │
 │     │                                                            │
-│     └─── Gap found ────► Re-index missing vectors into HNSW      │
+│     └─── Id named by vectors.wal ─► Compare its vector (every    │
+│                                     id if index.recheck exists)  │
 │                                                                  │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -588,7 +593,11 @@ crash mid-recovery:
 2. **`mmap.flush()`** — make the recovered vector bytes durable.
 3. **Persist `vectors.idx`** — write the rebuilt index so recovered state
    survives even if the mmap flush is later lost.
-4. **Only then truncate the WAL** (`set_len(0)` + `fsync`).
+4. **Write `index.recheck`** — from the next step until the HNSW index is
+   saved, the log no longer names the rows that index may hold stale
+   ([CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md), "When every row is
+   compared").
+5. **Only then truncate the WAL** (`set_len(0)` + `fsync`).
 
 Truncating the WAL before the mmap and index are durable would lose the
 replayed writes on a crash in the window, so the order is strict.
@@ -705,8 +714,10 @@ WAL truncation:
    `vectors.dat.tmp` atomically replaces `vectors.dat`.
 3. The staged sidecar is promoted onto `vectors.idx` and the directory is
    fsynced (POSIX) so the renames are durable.
-4. The WAL is flushed and **truncated** (`set_len(0)` + fsync) — compaction
-   renders all prior WAL entries obsolete.
+4. The WAL is flushed, `index.recheck` is written, and the WAL is
+   **truncated** (`set_len(0)` + fsync) — compaction renders all prior WAL
+   entries obsolete. The collection then saves the HNSW index, which removes
+   `index.recheck` unless a write ran beside the save.
 
 The promoted `vectors.idx` is the final on-disk index of the compaction:
 no rewrite of it follows the commit. Outside compaction, every

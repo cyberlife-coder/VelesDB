@@ -1,35 +1,37 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-type Hook = Box<dyn Fn() + Send + Sync>;
+type Hook = Arc<dyn Fn() + Send + Sync>;
 
-static INSTALLED: Mutex<Option<(PathBuf, Hook)>> = Mutex::new(None);
+static INSTALLED: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
 
-/// Clears the installed window when dropped, including on a panic.
-pub(crate) struct Installed;
+fn installed() -> MutexGuard<'static, Vec<(PathBuf, Hook)>> {
+    INSTALLED.lock().expect("the save window is never poisoned")
+}
+
+/// Clears its window when dropped, including on a panic.
+pub(crate) struct Installed(PathBuf);
 
 impl Drop for Installed {
     fn drop(&mut self) {
-        *INSTALLED.lock().expect("the save window is never poisoned") = None;
+        installed().retain(|(path, _)| *path != self.0);
     }
 }
 
 /// Runs `hook` in the window of every save into `path` until the returned
-/// guard is dropped.
+/// guard is dropped. Tests run side by side, each on its own directory.
 pub(crate) fn install(path: &Path, hook: impl Fn() + Send + Sync + 'static) -> Installed {
-    *INSTALLED.lock().expect("the save window is never poisoned") =
-        Some((path.to_path_buf(), Box::new(hook)));
-    Installed
+    installed().push((path.to_path_buf(), Arc::new(hook)));
+    Installed(path.to_path_buf())
 }
 
-/// Runs the installed hook if it was installed for `path`.
+/// Runs the hook installed for `path`, if there is one.
 pub(crate) fn pause(path: &Path) {
-    // The hook is called under the lock: it never installs another, and
-    // holding it keeps `Installed::drop` from freeing it mid-call.
-    let installed = INSTALLED.lock().expect("the save window is never poisoned");
-    if let Some((wanted, hook)) = installed.as_ref() {
-        if wanted == path {
-            hook();
-        }
+    let hook = installed()
+        .iter()
+        .find(|(wanted, _)| wanted == path)
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = hook {
+        hook();
     }
 }

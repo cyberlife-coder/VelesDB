@@ -18,7 +18,7 @@
 //! frame's own length: a file in which it reaches no CRC-valid record is
 //! treated as legacy and replay is skipped (the persisted index is
 //! authoritative for legacy data). Such a file is emptied at open (see
-//! [`discard_unreplayable_wal`]): the writer appends CRC frames to whatever
+//! [`Replayed::nothing_of`]): the writer appends CRC frames to whatever
 //! the file holds, and a frame appended behind bytes replay cannot read is
 //! itself unreadable on the next open. Keying detection off the FIRST record alone
 //! used to discard the ENTIRE WAL when only that record was corrupt — losing
@@ -129,6 +129,33 @@ pub(crate) struct Replayed {
     pub(crate) unreadable: Vec<Range<u64>>,
 }
 
+impl Replayed {
+    /// Whether the WAL held anything, entries or bytes that are none.
+    pub(crate) fn read_something(&self) -> bool {
+        self.entries > 0 || !self.unreadable.is_empty()
+    }
+
+    /// What is read of a WAL in which the format scan reaches no CRC-valid
+    /// record: no entry, all its bytes unreadable; nothing of an empty one.
+    ///
+    /// It is a pre-#317 legacy WAL, or the remains of a record torn by a
+    /// crash, and the persisted index is the recovered state. Leaving the
+    /// bytes in place would lose the next session's writes (#2754): the
+    /// writer appends CRC frames behind them, and the next open's format scan
+    /// ([`is_crc_framed_wal`]) starts at offset 0, reads the old bytes as a
+    /// CRC frame, lands inside the appended one and classifies the whole file
+    /// as legacy again. A legacy frame and a torn CRC frame are
+    /// indistinguishable byte for byte (`[2][id]` is both a legacy delete and
+    /// a delete torn before its CRC), so no prefix can be kept safely.
+    fn nothing_of(wal_path: &Path) -> io::Result<Self> {
+        let len = len_of(wal_path)?.unwrap_or(0);
+        Ok(Self {
+            entries: 0,
+            unreadable: (len > 0).then_some(0..len).into_iter().collect(),
+        })
+    }
+}
+
 /// Grows the mmap during replay (mirroring the live `ensure_capacity` path) so
 /// recovered vectors that extend past the last flushed size are not dropped.
 struct ReplayTarget<'a> {
@@ -165,7 +192,7 @@ impl ReplayTarget<'_> {
 /// must first flush the recovered mmap and persist the index, then call
 /// [`truncate_wal`]. Truncating before the mmap is durable would open a
 /// data-loss window (#898). A legacy (non-CRC) WAL holds none: it is skipped
-/// and emptied on the spot ([`discard_unreplayable_wal`]).
+/// ([`Replayed::nothing_of`]).
 ///
 /// Every id touched by an applied store or delete entry is appended to
 /// `touched_ids` (duplicates included) BEFORE the caller truncates the WAL,
@@ -187,13 +214,7 @@ pub(crate) fn replay_wal_to_index(
     touched_ids: &mut Vec<u64>,
 ) -> io::Result<Replayed> {
     let Some(mut log) = open_crc_wal(wal_path)? else {
-        // Not CRC-framed: the format scan, which starts at offset 0 and
-        // stops at the first byte that begins no record, reached no record
-        // that validates, so replay reads nothing from the file. Empty it,
-        // so later appends start at a frame boundary instead of landing
-        // behind bytes the next open cannot read past (#2754).
-        discard_unreplayable_wal(wal_path)?;
-        return Ok(Replayed::default());
+        return Replayed::nothing_of(wal_path);
     };
 
     let vector_size = dimension * std::mem::size_of::<f32>();
@@ -238,28 +259,6 @@ pub(crate) fn keep_unreadable(wal_path: &Path, parts: &[Range<u64>]) -> io::Resu
         "vector WAL: what replay could not read was moved beside it"
     );
     Ok(())
-}
-
-/// Empties a WAL in which the format scan reaches no CRC-valid record, its
-/// bytes kept beside it.
-///
-/// Replay reads nothing from such a file — a pre-#317 legacy WAL, or the
-/// remains of a record torn by a crash — and the persisted index is the
-/// recovered state, already durable when this runs. Leaving the bytes in place
-/// would lose the next session's writes: the writer appends CRC frames behind
-/// them, and the next open's format scan ([`is_crc_framed_wal`]) starts at
-/// offset 0, reads the old bytes as a CRC frame, lands inside the appended
-/// one and classifies the whole file as legacy again. A legacy frame and a
-/// torn CRC frame are indistinguishable byte for byte (`[2][id]` is both a
-/// legacy delete and a delete torn before its CRC), so no prefix can be kept
-/// safely.
-fn discard_unreplayable_wal(wal_path: &Path) -> io::Result<()> {
-    let len = len_of(wal_path)?.unwrap_or(0);
-    if len == 0 {
-        return Ok(());
-    }
-    keep_unreadable(wal_path, std::slice::from_ref(&(0..len)))?;
-    truncate_wal(wal_path)
 }
 
 /// Opens the WAL file and validates it uses CRC32-framed format.

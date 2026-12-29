@@ -29,6 +29,7 @@
 //! Position 11 (after `sparse_indexes` at 9). Neither queue's lock (`buffer`,
 //! `placed`) may be held while acquiring any lock at position ≤ 10.
 
+use crate::collection::core::{Storing, StoringRows};
 use crate::index::hnsw::HnswIndex;
 use crate::lock_audit::Mutex;
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,10 @@ pub struct AsyncIndexBuilder {
     /// the graph's arena and mapped, from [`Self::enqueue_placed`]: a flush
     /// links them where they are, so no vector is placed twice (#2264).
     placed: Mutex<Vec<u64>>,
+    /// Ids `upsert_bulk` is placing in the graph's arena, a list per write
+    /// ([`Self::placing`]): searched as the queued ones are, and left alone
+    /// by a flush, which would find them half placed.
+    placing: StoringRows,
     /// Configuration.
     config: AsyncIndexBuilderConfig,
     /// Whether a flush is in progress: it makes the flush the queues' only
@@ -128,6 +133,7 @@ impl AsyncIndexBuilder {
         Self {
             buffer: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
+            placing: StoringRows::default(),
             config,
             building: AtomicBool::new(false),
         }
@@ -163,22 +169,32 @@ impl AsyncIndexBuilder {
         placed.len() >= self.config.merge_threshold
     }
 
+    /// Names `ids` among [`Self::pending_ids`] until what this returns is
+    /// dropped: from before their vectors are placed and mapped until they
+    /// are queued ([`Self::enqueue_placed`]). In between a walk finds neither
+    /// their old node, which names them no more, nor the new one, not linked.
+    pub(crate) fn placing(&self, ids: impl Iterator<Item = u64>) -> Storing<'_> {
+        self.placing.begin(ids)
+    }
+
     /// The number of vectors and placed ids still waiting to be indexed.
     #[cfg(test)]
     pub(crate) fn pending_len(&self) -> usize {
         self.buffer.lock().len() + self.placed.lock().len()
     }
 
-    /// The ids still waiting to be indexed, placed or buffered, each once,
-    /// sorted. Copied out under each queue's lock in turn, so no lock is held
-    /// while a search scores them.
+    /// The ids still waiting to be indexed, being placed, placed or buffered,
+    /// each once, sorted. Copied out under each lock in turn, so none is held
+    /// while a search scores them. Those being placed come first: one queued
+    /// meanwhile is then found in its queue.
     ///
     /// The queues keep an id written twice twice, which a flush indexes once;
     /// deduplicating here rather than at enqueue keeps a second write that
     /// lands while a flush is linking the first from being dropped unlinked.
     #[must_use]
     pub(crate) fn pending_ids(&self) -> Vec<u64> {
-        let mut ids = self.placed.lock().clone();
+        let mut ids = self.placing.now().concat();
+        ids.extend(self.placed.lock().iter().copied());
         ids.extend(self.buffer.lock().iter().copied());
         ids.sort_unstable();
         ids.dedup();

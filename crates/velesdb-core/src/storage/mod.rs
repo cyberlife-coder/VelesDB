@@ -22,6 +22,7 @@ mod change_log;
 mod compaction;
 mod guard;
 mod histogram;
+pub(crate) mod index_recheck;
 #[cfg(test)]
 mod kept_tail_tests;
 mod log_payload;

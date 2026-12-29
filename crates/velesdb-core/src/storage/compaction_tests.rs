@@ -7,6 +7,7 @@
 
 use super::append_log::{AppendLog, VECTOR_LOG};
 use super::compaction::{punch_hole, settle_index_before_staging, CompactionContext};
+use super::index_recheck::IndexRecheck;
 use super::sharded_index::ShardedIndex;
 use super::traits::VectorStorage;
 use super::wal_cursor::WalWatermarkRegistry;
@@ -648,6 +649,7 @@ fn test_context_compact_updates_index_offsets() {
     index.remove(3);
 
     let watermarks = WalWatermarkRegistry::new();
+    let recheck = IndexRecheck::of(dir.path()).expect("recheck");
     let ctx = CompactionContext {
         path: dir.path(),
         dimension: dim,
@@ -657,6 +659,7 @@ fn test_context_compact_updates_index_offsets() {
         wal: &wal,
         initial_size: 4096,
         watermarks: &watermarks,
+        recheck: &recheck,
     };
 
     let reclaimed = ctx.compact(&mut None).expect("compact");
@@ -690,6 +693,7 @@ fn test_context_fragmentation_ratio_precise() {
     index.remove(8);
 
     let watermarks = WalWatermarkRegistry::new();
+    let recheck = IndexRecheck::of(dir.path()).expect("recheck");
     let ctx = CompactionContext {
         path: dir.path(),
         dimension: dim,
@@ -699,6 +703,7 @@ fn test_context_fragmentation_ratio_precise() {
         wal: &wal,
         initial_size: 4096,
         watermarks: &watermarks,
+        recheck: &recheck,
     };
 
     // active_size = 7 * 16 = 112, current_offset = 10 * 16 = 160

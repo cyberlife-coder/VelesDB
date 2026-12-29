@@ -32,6 +32,7 @@ mod ranked_hooks;
 #[cfg(test)]
 mod ranked_race_tests;
 pub(crate) mod resolve;
+mod rewritten;
 #[cfg(test)]
 mod similarity_exec_tests;
 mod sparse;

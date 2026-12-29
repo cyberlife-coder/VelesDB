@@ -456,6 +456,8 @@ taken with no other collection lock held).
 | before 0 | `StreamQueue::collection` (`collection/streaming/ingester.rs`) | Held for a whole write of a stream's batch, taken in no life and under no other lock. See "The end of a stream" |
 | 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
 | 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
+| 0b | the index's `maintenance` lock (`HnswIndex`) | One vacuum or reorder at a time, for the whole of it. A reorder saves under it (`Collection::reorder_for_locality`), so takes 0c, 2 and 11 while holding it; a thread that holds one of those never starts either. A plain mutex |
+| 0c | the index saves (`IndexRecheck::saves`) | One change of the HNSW index's files at a time, from the request that the next open compares every row to its answer. Held while the ids that still wait to be indexed are read, which takes 11 and 2, while a reorder renumbers the vectors, and while the index is written (`Collection::save_changed_hnsw`). A reorder takes 0b first, so no flush waits for a vacuum. A plain mutex |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
@@ -475,12 +477,12 @@ taken with no other collection lock held).
 | 11 | `deferred_indexer` / `async_index_builder` | Their internal locks |
 | 12 | `stats_io_mutex` | Disk I/O only, no other lock held |
 
-The HNSW index's own locks (`HnswIndex::publishing`, then `inner`, then the
+The HNSW index's other locks (`HnswIndex::publishing`, then `inner`, then the
 graph's) come after `vector_storage` (2): a delete removes from the index
 while holding the storage write guard, and a merge into the index
 (`Collection::index_current`) inserts each chunk while holding the storage
 read guard, so a writer waits for one chunk's read and insert. No path
-takes `vector_storage` while holding an index lock. No rayon job takes a
+takes `vector_storage` while holding one of them. No rayon job takes a
 collection lock, and no thread holding one waits on the global pool
 ("Collection locks and rayon").
 
@@ -915,7 +917,9 @@ indexer's buffer, all at position 11) are taken on the search path as well
 as the write path: every vector search merges the points they hold but the
 index does not yet reach with the index's results
 (`collection/search/pending.rs`), so a point is found from the moment its
-write returns. A search takes each lock only to copy the ids out, with no
+write returns. The ids `upsert_bulk` is placing in the graph's arena are read
+with them (`AsyncIndexBuilder::placing`): a placement moves an id to a node no
+walk reaches before the id is queued. A search takes each lock only to copy the ids out, with no
 other lock held. It then scores each id on what vector storage holds for it
 now — read under the `vector_storage` (2) read guard 256 ids at a time, the
 guard released between chunks and before the merge, no position-11 lock
@@ -945,16 +949,59 @@ only after indexing it — insert, then remove:
   drops only the ids it settled, or links its placed ids and drops them
   once linked (only a flush removes from its queues, and one flush runs at
   a time);
-- the deferred indexer copies its entries, has the merge below index their
-  ids, then retires only the copied entries of the ids it settled, so an
-  entry written again meanwhile, or whose insert failed, stays for the next
-  merge.
+- the deferred indexer copies its entries — an id and the number of its
+  write, no vector — has the merge below index their ids, then retires only
+  the copied entries of the ids it settled, so an id written again meanwhile,
+  or whose insert failed, stays for the next merge.
 
 Every point the walk can miss is therefore in the copy: if a source's drop
 came before the copy, the insert came before the walk, and the walk can
 reach the point; otherwise the copy holds it. Copied after the walk
 instead, a source could have lost a point the walk had already missed. A
 point found both ways is returned once, scored from storage.
+
+**Rows written during a search.** The index and the stores are read one after
+the other, so a row can be written in between, and a write stores a row before
+it indexes it. Three things tell a search which rows that concerns, read
+before the pending ids (`Collection::writes_seen`,
+`collection/search/rewritten.rs`):
+
+- the revision of the vector store's `ChangeLog`, recorded under its write
+  guard;
+- the revision of the index's own `ChangeLog` of the ids moved from one node
+  to another (`ShardedMappings::moved`), a mutex taken under the id's shard
+  lock and held across the move, so a search sees a move done or finds it in
+  the log after;
+- the ids of the writes and deletes running, from before their stores until
+  the index follows (`StoringRows`, `collection/core/storing.rs`), a mutex.
+
+Both mutexes are leaves: a search takes them one at a time, and no collection
+lock is taken under them. Under the storage guards the search takes its rows
+from, a row the index found that was stored since, or that a write was still
+storing, is scored on what storage holds, and an id moved since is added,
+scored the same way. A log keeps a bounded number of changes. A search during
+which more rows were stored scores on storage every row it found. One during
+which the index moved more rows asks it again, twice at most, then scans the
+rows. A row stored by a write that has not indexed it yet is
+found where the index has it, if it does: at its new place once the write
+returns. An exact scan scores its rows, a chunk per hold, before it judges
+them. When a row it kept was stored in between, it scores them again, then
+takes the storage guards once: under them it scores the rows stored since,
+ranks and judges (`Collection::rank_under_one_hold`). A log that no longer
+names those rows makes it start again, twice at most, then score every row
+under that one hold, which a writer waits for.
+
+**Two writes of one row** store it one after the other under its node lock
+(1c), released before they index it: they can reach the index in the other
+order, and so can a write and a delete. `StoringRows` notes, as a write or a
+delete begins, the ids it shares with those already running, on both sides. A
+write ends by handing the ids it shared to `Collection::index_current`
+(`Collection::settle_index`), so the index ends with what storage holds
+whichever write reaches it last. A write that defers its rows does not: the
+merge reads storage. A delete does not either: it changes the index and the
+deferred buffer under the storage guards. A write that a log refuses puts the
+stores back, then brings the index to them for those of its ids the index
+holds, since another write or a merge may have indexed what it had stored.
 
 **The merge into the index** (`Collection::index_current`) reads the ids'
 vectors from storage and inserts them 256 at a time, holding the
@@ -981,7 +1028,7 @@ merge inserts under the read guard, and no path takes `vector_storage`
 while holding an index lock. An id the graph already holds as storage
 does (compared in the form the graph keeps it, `stores_unit_norm`) is not
 inserted again. The merge settles an id it inserted, found held already,
-found deleted, or found holding a vector of the wrong dimension (logged and
+found deleted and took out of the index, or found holding a vector of the wrong dimension (logged and
 left out of the index: no merge could insert it). One it could not read or
 insert stays queued, for the next merge. A chunk the graph refuses (its
 insert is all-or-nothing) is retried one id at a time, each read and
@@ -1154,6 +1201,21 @@ says, must not call the database.
 `database/foreign_code_tests.rs` runs an observer that deletes, creates,
 reads, writes and flushes in each callback, by every way that reports a
 write, and the ring above, each under a timeout.
+
+### One read per MATCH
+
+`Collection::walk_then` takes the storage guards of a MATCH once and keeps
+them until its rows are built: the walk, the scores, `ORDER BY`, `LIMIT` and
+the vector and payload returned all read one state of the stores. A step
+handed to it takes no storage lock and no `config` lock: the metric and the
+payloads come with the guards (`MatchStorageGuards`). `VectorFirst` looks for
+its seeds before, and the walk judges each seed again.
+
+Two reads are outside that state. A text `MATCH` in the `WHERE` reads its hits
+from the text index before the guards, so a node rewritten in between comes
+back though its new text does not match. Edges are kept by the edge store,
+which has its own locks: an edge replaced during the walk can be returned with
+properties the `WHERE` did not read.
 
 ### Locks of two collections: a MATCH reading `@collection`
 
@@ -1573,7 +1635,8 @@ for neighbor in neighbors {
      dump like for any read guard
    - Saves of one index wait for each other on a lock of their own, never on
      the maintenance lock: two saves into one directory rewrote the same
-     files under one generation
+     files under one generation. In a collection, a flush also waits for a
+     reorder that renumbers and saves (position 0c), never for a vacuum
    - The swap holds the index write lock for the mapping rebuild only, never
      for a copy: a **publishing** lock, taken shared by every mapping
      publication and exclusively by the vacuum for its last catch-up, freezes
@@ -1681,7 +1744,8 @@ ensure no data is lost.
 │  1. MmapStorage::new()                                                 │
 │     ├─ Load vectors.idx (ID → offset mapping)                          │
 │     ├─ Replay vectors.wal → restore writes since last flush_index()    │
-│     ├─ Record WAL-touched ids (drained by step 7, pass 3)              │
+│     ├─ Record the ids it names, or every id when a comparison of all   │
+│     │  is asked for (index.recheck); used by step 7, pass 3            │
 │     └─ Truncate WAL after successful replay                            │
 │                                                                        │
 │  2. LogPayloadStorage::new()                                           │
@@ -1712,17 +1776,16 @@ ensure no data is lost.
 │                                                                        │
 │  7. recover_index_state() — reconciliation passes                      │
 │     ├─ Pass 1 (gap): recover_hnsw_gap                                  │
-│     │  ├─ Early exit: if storage.len() == hnsw.len() → no gap          │
 │     │  ├─ find_gap_ids: storage.ids() \ index.mappings                 │
 │     │  ├─ retrieve_valid_vectors: load from mmap, validate dimension   │
 │     │  └─ reindex_vectors: insert_batch_parallel into HNSW             │
 │     ├─ Pass 2 (orphans): ids in index.mappings \ storage → remove      │
-│     ├─ Pass 3 (stale): WAL-touched ids on both sides — re-upsert when  │
+│     ├─ Pass 3 (stale): recorded ids on both sides — re-upsert when     │
 │     │  the indexed vector ≠ storage (storage is the source of truth)   │
 │     ├─ Pass 4 (unlinked): mapped ids whose node has no layer-0 link    │
 │     │  (entry point exempt) — re-upsert onto a fresh, linked node      │
 │     └─ Any pass mutated the index → index.save() before open returns   │
-│        (the WAL was truncated; the delta has no other witness)         │
+│        and index.recheck is removed                                    │
 │                                                                        │
 │  8. restore_auto_reindex_from_config(),                                │
 │     restore_secondary_indexes_from_config()                            │
@@ -1775,21 +1838,17 @@ below against the storage state, in order:
 
 **Pass 1 — gap** (`recover_hnsw_gap`):
 
-1. **Early exit heuristic**: If `storage.len() == 0` or
-   `storage.len() == hnsw.len()`, returns 0 (no gap). This check is
-   O(1) and avoids a full scan in the common case.
-
-2. **Gap ID detection** (`find_gap_ids`): Iterates all IDs in
+1. **Gap ID detection** (`find_gap_ids`): Iterates all IDs in
    `storage.ids()` and filters those not present in
    `index.mappings.contains(id)`. This is O(storage_count) with O(1)
    per-ID lookup in the sharded mappings.
 
-3. **Vector retrieval** (`retrieve_valid_vectors`): Loads each gap
+2. **Vector retrieval** (`retrieve_valid_vectors`): Loads each gap
    vector from mmap storage, skipping entries with mismatched dimension
    (corruption) or missing data (concurrent deletion between `ids()` and
    `retrieve()` calls).
 
-4. **Re-indexing** (`reindex_vectors`): Batch-inserts all valid gap
+3. **Re-indexing** (`reindex_vectors`): Batch-inserts all valid gap
    vectors into the HNSW graph via `insert_batch_parallel`. The re-index
    uses the same parallel rayon-based insertion as normal upserts.
 
@@ -1798,14 +1857,15 @@ below against the storage state, in order:
 WAL but not the next HNSW save) are soft-deleted from the index so the
 tombstone cannot resurface in search results.
 
-**Pass 3 — stale** (`reindex_stale_wal_ids`): for every id touched by
-the Layer-1 WAL replay that is present on both sides, the indexed
-sidecar vector is compared against the storage bytes; on mismatch the
-storage value is re-upserted (an upsert landed in the WAL after the
-last HNSW save). An index loaded without sidecar vector storage cannot
-be compared — when WAL-touched ids overlap its mappings it is replaced
-by an empty index and fully rebuilt by pass 1
-(`rebuild_if_unverifiable`).
+**Pass 3 — stale** (`reindex_stale_ids`): for every id to verify that is
+present on both sides, the indexed sidecar vector is compared against the
+storage bytes; on mismatch the storage value is re-upserted. The ids to
+verify are those the Layer-1 replay read in the vector log (an upsert
+landed there after the last HNSW save), or every stored id when the log
+may not name them all (see "When every row is compared", below). An index
+loaded without sidecar vector storage cannot be compared — when ids to
+verify overlap its mappings it is replaced by an empty index and fully
+rebuilt by pass 1 (`rebuild_if_unverifiable`).
 
 **Pass 4 — unlinked** (`relink_unlinked_ids`): a mapping is not proof of
 graph membership. `upsert_bulk`'s V2 path places each vector, maps its id
@@ -1816,11 +1876,38 @@ excepted, since a graph's first node has nothing to link to — is
 re-upserted onto a fresh, linked node, and its old slot is left behind as
 a tombstone.
 
-When any pass mutated the index, `Collection::open()` re-saves it
-before returning: the vector WAL was truncated during replay, so
-without a fresh save the reconciled delta would be undetectable after
-the next crash. For the same reason, `compact_vector_storage()` (which
-also truncates the WAL) re-saves the HNSW index after compaction.
+When any pass mutated the index, `Collection::open()` re-saves it before
+returning.
+
+### When every row is compared
+
+Pass 3 repairs the rows the vector log names. A row the log does not name
+must therefore be in the saved index as it is stored. Four things break
+that:
+
+- the log is emptied, by a replay or a compaction, before the index that
+  follows it is saved;
+- the index is saved while a row is being written. It may hold the vector of
+  a write then refused, whose record leaves the log, or the older of two
+  writes of the row;
+- the index's files are changed one after the other, by a save, or by a
+  reorder, which renumbers the vectors in the file the graph reads: until the
+  last one is written, they do not go together;
+- records of the log cannot be read: the rows they were of are not known.
+
+The first three ask for a comparison of every row at the next open, before
+they happen: `storage::index_recheck` writes the empty file `index.recheck`
+durably. One change of the index's files runs at a time, from that request to
+its answer (`IndexRecheck::begin_save`, position 0c): beside another, the
+first to end would remove the file while the other still writes. The file goes
+once the index is saved with no write running beside the save, no row in a
+queue, and no request made since the save started. An open removes it once its
+passes are done and saved. If the process stops in between, the next open
+finds the file and pass 3 verifies every id. In the last case the open that
+reads the damaged log compares every row itself.
+
+A clean shutdown leaves no file, so the comparison costs an open nothing
+then. After a crash that left one, it reads every stored vector once.
 
 ### Gap Sources
 
@@ -1852,7 +1939,7 @@ what dominates at each size:
 
 | Gap Size | Dominant Cost |
 |----------|---------------|
-| 0 (no gap) | O(1) early exit heuristic |
+| 0 (no gap) | One lookup per stored id |
 | 1–100 vectors | Storage retrieval + HNSW insert |
 | 100–1 000 vectors | Parallel HNSW batch insert |
 | 1 000–10 000 vectors | Parallel HNSW batch insert (rayon) |

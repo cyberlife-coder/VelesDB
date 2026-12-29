@@ -113,13 +113,6 @@ pub struct HnswIndex {
     /// needs no part of it: it copies the mappings and dumps the graph under
     /// one read guard, which a renumber's write guard waits for.
     maintenance: Mutex<()>,
-    /// Serializes saves of this index (#2262). A save rewrites its vectors and
-    /// graph files in place and stamps every file with the generation after
-    /// the one it read from the directory, so two saves into one directory at
-    /// once stamped one generation, and the load took one save's mappings
-    /// beside the other's graph. Taken before `inner`, and never with
-    /// `maintenance`, so a save made during a vacuum's rebuild still saves the
-    /// old graph.
     /// Sealed by `vacuum` for its final settle, and held shared by every
     /// writer while it publishes a mapping (#2335).
     ///
@@ -136,6 +129,13 @@ pub struct HnswIndex {
     /// remainder cannot grow, so the last catch-up settles a frozen set
     /// outside the graph guard and the guard is held only for the swap.
     pub(in crate::index::hnsw) publishing: RwLock<()>,
+    /// Serializes saves of this index (#2262). A save rewrites its vectors and
+    /// graph files in place and stamps every file with the generation after
+    /// the one it read from the directory, so two saves into one directory at
+    /// once stamped one generation, and the load took one save's mappings
+    /// beside the other's graph. Taken before `inner`. No save takes
+    /// `maintenance`, so one made during a vacuum's rebuild still saves the old
+    /// graph; a collection's reorder holds it when it saves.
     saving: Mutex<()>,
     /// Whether exact-distance features are enabled: the automatic two-stage
     /// re-rank (`search_with_quality`, `search_batch_parallel`), the exact
@@ -240,6 +240,19 @@ impl HnswIndex {
         self.mappings.iter().all(|(id, _)| known(id))
     }
 
+    /// Where a search starts among the moves of ids from one node to another
+    /// ([`Self::moved_since`]).
+    pub(crate) fn moves(&self) -> u64 {
+        self.mappings.moves()
+    }
+
+    /// The ids another node names since `since` ([`Self::moves`]): a walk may
+    /// have passed the old node of one and met no other. `None` when they are
+    /// more than are kept.
+    pub(crate) fn moved_since(&self, since: u64) -> Option<Vec<u64>> {
+        self.mappings.moved_since(since)
+    }
+
     /// Returns the number of vector slots in the graph's `ContiguousVectors`
     /// (live vectors + tombstones).
     ///
@@ -277,14 +290,22 @@ impl HnswIndex {
     ///
     /// Returns an error if vector storage reordering fails.
     pub fn reorder_for_locality(&self) -> crate::error::Result<()> {
-        let _maintenance = self.maintenance.lock();
-        let guard = self.inner.write();
-        let reordered = guard.reorder_for_locality()?;
-        if let Some(old_to_new) = reordered {
-            self.mappings.remap_indices(&old_to_new);
+        self.renumbering().reorder()
+    }
+
+    /// Waits for the vacuum or the reorder under way, if there is one; none
+    /// begins until this is dropped.
+    pub(crate) fn renumbering(&self) -> Renumbering<'_> {
+        Renumbering {
+            index: self,
+            _maintenance: self.maintenance.lock(),
         }
-        drop(guard);
-        Ok(())
+    }
+
+    /// Whether a vacuum or a reorder holds the maintenance lock.
+    #[cfg(test)]
+    pub(crate) fn is_renumbering(&self) -> bool {
+        self.maintenance.is_locked()
     }
 
     /// Takes the maintenance lock, for the test that proves
@@ -296,6 +317,25 @@ impl HnswIndex {
     #[cfg(test)]
     pub(crate) fn lock_maintenance(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.maintenance.lock()
+    }
+}
+
+/// The right to renumber an index's slots, held under its maintenance lock.
+#[must_use = "a vacuum may begin once this is dropped"]
+pub(crate) struct Renumbering<'i> {
+    index: &'i HnswIndex,
+    _maintenance: parking_lot::MutexGuard<'i, ()>,
+}
+
+impl Renumbering<'_> {
+    /// [`HnswIndex::reorder_for_locality`], the maintenance lock held.
+    pub(crate) fn reorder(&self) -> crate::error::Result<()> {
+        let guard = self.index.inner.write();
+        if let Some(old_to_new) = guard.reorder_for_locality()? {
+            self.index.mappings.remap_indices(&old_to_new);
+        }
+        drop(guard);
+        Ok(())
     }
 }
 

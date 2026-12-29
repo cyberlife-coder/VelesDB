@@ -6,6 +6,7 @@
 //! refusal is reached here directly, through `apply_match_order_by`, and the
 //! two verdicts must agree for every form.
 
+use super::match_exec::{MatchCall, MatchSources, RowOrder, StartNodes};
 use crate::collection::types::Collection;
 use crate::velesql::{Parser, QueryValidator};
 use std::collections::HashMap;
@@ -41,12 +42,19 @@ fn validator_refuses_exactly_what_the_match_executor_refuses() {
         let query = Parser::parse(sql).unwrap_or_else(|e| panic!("{sql} must parse: {e}"));
         let clause = query.match_clause.expect("test: MATCH clause");
         let validator_refuses = QueryValidator::validate_match_clause(&clause).is_err();
-        let executor_refuses = match col.apply_match_order_by(
-            &mut [],
-            &clause,
-            &params,
-            &super::match_exec::MatchSources::default(),
-        ) {
+        let call = MatchCall {
+            clause: &clause,
+            params: &params,
+            ctx: None,
+            sources: &MatchSources::default(),
+        };
+        let ordered = col.walk_then(
+            &call,
+            StartNodes::Scan,
+            RowOrder::Clause,
+            |mut rows, reads| Collection::apply_match_order_by(&mut rows, &clause, &params, reads),
+        );
+        let executor_refuses = match ordered {
             Ok(()) => false,
             Err(e) if e.code() == "VELES-018" => true,
             Err(e) => panic!("{sql}: unexpected executor error {e}"),

@@ -2,12 +2,13 @@
 //! index updates, and `DedupMap`.
 
 use crate::collection::types::Collection;
+use crate::index::secondary::IdSet;
 use crate::index::{JsonValue, SecondaryIndex};
 use crate::lock_audit::WriteGuard as RwLockWriteGuard;
 use crate::point::Point;
 use crate::quantization::{PQVector, ProductQuantizer, StorageMode};
 use crate::velesql::json_path::payload_path;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const PQ_TRAINING_SAMPLES: usize = 128;
 
@@ -113,6 +114,10 @@ impl Collection {
     /// Updates all secondary indexes for one payload write: the old payload's
     /// values removed, the new one's inserted (`None` for a delete), each read
     /// at the indexed path as the WHERE reads it ([`payload_path`]).
+    ///
+    /// The caller holds the payload write guard, so what a reader takes from
+    /// several values or several indexes under the read guard is one version
+    /// of each row ([`Self::build_prefilter_bitmap`]).
     pub(crate) fn update_secondary_indexes_on_upsert(
         &self,
         id: u64,
@@ -120,52 +125,36 @@ impl Collection {
         new_payload: Option<&serde_json::Value>,
     ) {
         let indexes = self.query.secondary_indexes.read();
-        for (field, index) in indexes.iter() {
-            if let Some(old_value) = old_payload
-                .and_then(|p| payload_path(p, field))
-                .and_then(JsonValue::from_json)
-            {
-                self.remove_from_secondary_index(index, &old_value, id);
-            }
-            if let Some(new_value) = new_payload
-                .and_then(|p| payload_path(p, field))
-                .and_then(JsonValue::from_json)
-            {
-                self.insert_into_secondary_index(index, new_value, id);
+        for (field, SecondaryIndex::BTree(tree)) in indexes.iter() {
+            let key = |payload: Option<&serde_json::Value>| {
+                let value = payload_path(payload?, field)?;
+                JsonValue::from_json(value)
+            };
+            let (old, new) = (key(old_payload), key(new_payload));
+            if old.is_some() || new.is_some() {
+                move_id(&mut tree.write(), id, old.as_ref(), new);
             }
         }
     }
+}
 
-    // These methods take `&self` for consistency with the impl block calling convention,
-    // but the operations are logically index-directed and do not need instance state.
-    #[allow(clippy::unused_self)]
-    pub(crate) fn insert_into_secondary_index(
-        &self,
-        index: &SecondaryIndex,
-        key: JsonValue,
-        id: u64,
-    ) {
-        match index {
-            SecondaryIndex::BTree(tree) => {
-                let mut tree = tree.write();
-                // Set semantics: no O(k) contains() scan per insert.
-                tree.entry(key).or_default().insert(id);
+/// Moves `id` from the value `old` to the value `new`, under one hold of the
+/// index: a reader finds it under one of them.
+fn move_id(
+    tree: &mut BTreeMap<JsonValue, IdSet>,
+    id: u64,
+    old: Option<&JsonValue>,
+    new: Option<JsonValue>,
+) {
+    if let Some(old) = old {
+        if let Some(ids) = tree.get_mut(old) {
+            ids.remove(id);
+            if ids.is_empty() {
+                tree.remove(old);
             }
         }
     }
-
-    #[allow(clippy::unused_self)]
-    fn remove_from_secondary_index(&self, index: &SecondaryIndex, key: &JsonValue, id: u64) {
-        match index {
-            SecondaryIndex::BTree(tree) => {
-                let mut tree = tree.write();
-                if let Some(ids) = tree.get_mut(key) {
-                    ids.remove(id);
-                    if ids.is_empty() {
-                        tree.remove(key);
-                    }
-                }
-            }
-        }
+    if let Some(new) = new {
+        tree.entry(new).or_default().insert(id);
     }
 }

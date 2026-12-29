@@ -61,6 +61,8 @@ mod index_management;
 #[cfg(test)]
 mod index_management_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod index_moves_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod legacy_tear_tests;
 mod lifecycle;
 mod lifecycle_create;
@@ -109,6 +111,11 @@ mod sparse_lifecycle;
 #[cfg(all(test, feature = "persistence"))]
 mod sparse_open_tests;
 mod statistics;
+#[cfg(all(test, feature = "persistence"))]
+mod stop_tests;
+mod storing;
+#[cfg(all(test, feature = "persistence"))]
+mod storing_tests;
 #[cfg(feature = "persistence")]
 mod streaming_ops;
 #[cfg(all(test, feature = "persistence"))]
@@ -137,6 +144,7 @@ pub(crate) use config_file::ConfigFile;
 pub use index_management::IndexInfo;
 pub use scroll::ScrollBatch;
 pub(crate) use size::NodeLocks;
+pub(crate) use storing::{Idle, Storing, StoringRows};
 
 // All implementations are in submodules, no re-exports needed here
 // as they extend the Collection type defined in types.rs

@@ -95,3 +95,18 @@ fn reverse_mapping_is_inverse() {
     // new_order[4] = 2  => old_to_new[2] = 4
     assert_eq!(old_to_new, vec![3, 1, 4, 0, 2]);
 }
+
+/// A node placed and not linked yet, as a queued write leaves it: every node
+/// keeps its vector, and the placed one can still be linked.
+#[test]
+fn reorder_moves_the_nodes_not_linked_yet_too() {
+    let hnsw = build_test_index(1200, 4);
+    let waiting = [0.5, 1.5, 2.5, 3.5];
+    let placed = hnsw.allocate_batch(&[&waiting]).expect("test: place")[0].0;
+
+    let moved = hnsw.reorder_for_locality().expect("test: reorder");
+    let moved = moved.expect("test: large enough to be reordered");
+    assert_eq!(moved.len(), 1201);
+    let held = hnsw.with_vectors_read(|all| all.get(moved[placed]).map(<[f32]>::to_vec));
+    assert_eq!(held.as_deref(), Some(waiting.as_slice()));
+}

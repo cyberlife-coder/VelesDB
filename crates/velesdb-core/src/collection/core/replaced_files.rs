@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Every such file but those of the sparse indexes, whose names hold the
 /// index's (`index::sparse::persistence::is_index_file`).
-const REPLACED: [&str; 21] = [
+const REPLACED: [&str; 22] = [
     "bm25.coverage",
     "bm25.snapshot",
     "bm25.wal",
@@ -15,6 +15,7 @@ const REPLACED: [&str; 21] = [
     "config.json",
     "edge_store.bin",
     "edges.wal",
+    "index.recheck",
     "native_hnsw.gen",
     "native_hnsw.graph",
     "native_hnsw.vectors",

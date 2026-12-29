@@ -1,3 +1,4 @@
+use super::super::{MatchSources, RowOrder, StartNodes};
 use super::*;
 
 fn scored(node_id: u64, score: Option<f32>) -> MatchResult {
@@ -52,8 +53,21 @@ fn match_rows_tag_their_similarity_as_the_vector_score() {
     ])
     .expect("test: upsert");
 
+    let clause = crate::velesql::Parser::parse("MATCH (n) RETURN n")
+        .expect("test: parse")
+        .match_clause
+        .expect("test: a MATCH");
+    let call = MatchCall {
+        clause: &clause,
+        params: &HashMap::new(),
+        ctx: None,
+        sources: &MatchSources::default(),
+    };
     let rows = col
-        .match_results_to_search_results(vec![scored(1, Some(0.75)), scored(2, None)])
+        .walk_then(&call, StartNodes::Scan, RowOrder::Clause, |_, guards| {
+            let rows = vec![scored(1, Some(0.75)), scored(2, None)];
+            Collection::hydrate_match_rows(rows, None, guards)
+        })
         .expect("test: convert");
     assert!((rows[0].score - 0.75).abs() < f32::EPSILON);
     assert_eq!(

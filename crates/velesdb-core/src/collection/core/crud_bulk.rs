@@ -124,6 +124,8 @@ impl Collection {
         let sparse_batch = Self::collect_sparse_batch(points.iter().chain(beside))?;
         let entries = Self::payload_entries(points);
         let nodes = NodeRows::of(beside);
+        // Named until the index holds them, or a queue every search reads.
+        let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         let created =
             self.store_vectors_and_payloads(&vector_refs, &entries, &sparse_batch, &nodes)?;
 
@@ -140,9 +142,10 @@ impl Collection {
             .filter(|_| !self.storage.index.is_quantized_backend());
         let indexed = if let Some(aib) = builder {
             self.queue_bulk_rows(&aib, &vector_refs, points);
+            self.settle_index(storing);
             points.len()
         } else {
-            self.bulk_index_or_defer(&vector_refs)
+            self.bulk_index_or_defer(&vector_refs, storing)
         };
         self.note_written_rows(points, entries.len() == points.len());
         if !beside.is_empty() {
@@ -216,11 +219,16 @@ impl Collection {
         vector_refs: &[(u64, &[f32])],
         points: &[Point],
     ) -> (Result<()>, bool) {
+        // A placement moves an id to a node no walk reaches: the builder names
+        // the ids from before it until they are queued.
+        let _placing = aib.placing(vector_refs.iter().map(|&(id, _)| id));
         let place = || DirectVectorWriter::new(&self.storage.index).write_batch_direct(vector_refs);
         #[cfg(test)]
         let placed = super::write_hooks::placement(place);
         #[cfg(not(test))]
         let placed = place();
+        #[cfg(test)]
+        super::write_hooks::after_placement();
         let needs_flush = match &placed {
             Ok(Some(_)) => aib.enqueue_placed(vector_refs.iter().map(|&(id, _)| id)),
             Ok(None) | Err(_) => aib.enqueue(points.iter().map(|p| p.id)),

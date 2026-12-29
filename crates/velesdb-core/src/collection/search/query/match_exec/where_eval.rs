@@ -319,7 +319,7 @@ impl Collection {
     ) -> Result<Option<bool>> {
         // A text MATCH is bound to its hit set before the walk; lowered here
         // it would read TRUE. Defensive: the walk is reached only through
-        // `Collection::execute_match_from`, which binds the WHERE first
+        // `Collection::walk_then`, which binds the WHERE first
         // (`Collection::bind_match_statement_text`), and through
         // `Collection::execute_match_with_guards`, whose clause is built from
         // a graph predicate's pattern and holds no WHERE. Kept as an error,

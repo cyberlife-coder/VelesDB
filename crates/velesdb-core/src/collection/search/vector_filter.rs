@@ -330,10 +330,7 @@ impl Collection {
         opts: &crate::collection::search::query::QuerySearchOptions,
     ) -> Result<Merged> {
         let bitmap = search.members();
-        let restriction = match bitmap {
-            Some(bitmap) => PendingRestriction::within(bitmap).and_post_filtered(),
-            None => PendingRestriction::post_filtered(),
-        };
+        let restriction = bitmap.map_or(PendingRestriction::NONE, PendingRestriction::within);
         if bitmap.is_none() && !opts.has_quality_overrides() {
             let quality = self.runtime_search_quality();
             let source = opts.vector_score_source;

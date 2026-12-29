@@ -388,12 +388,8 @@ impl Collection {
         // one settles the read, however short, and an exact scan scores them
         // alone.
         let (want, pending) = match anchors.bitmap {
-            Some(bitmap) => (
-                want.within(bitmap),
-                PendingRestriction::within(bitmap)
-                    .post_filtered_if(filter.metadata.is_some() || filter.judge.is_some()),
-            ),
-            None => (want, PendingRestriction::post_filtered()),
+            Some(bitmap) => (want.within(bitmap), PendingRestriction::within(bitmap)),
+            None => (want, PendingRestriction::NONE),
         };
         self.nearest_live_where(&want, accept, |n| {
             self.search_merging_pending(vector, n, metric, pending, |m| {
@@ -416,6 +412,7 @@ impl Collection {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
 
+        let snapshot = self.snapshot_pending();
         let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
             for point in self.get(chunk).into_iter().flatten() {
@@ -434,7 +431,7 @@ impl Collection {
             }
         }
         if source == IndexRowScores::Graph {
-            self.score_rows_by_graph(query, &mut rows);
+            self.score_rows_by_graph(query, &mut rows, &snapshot);
         }
         let higher_is_better = self.storage.config.read().metric.higher_is_better();
         rows.sort_unstable_by(|a, b| {

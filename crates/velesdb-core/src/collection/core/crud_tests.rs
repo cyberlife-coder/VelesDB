@@ -1601,7 +1601,7 @@ fn person_order_by_age_clause(descending: bool, limit: Option<u64>) -> crate::ve
 /// Regression (parity backlog #1): the direct `execute_match` entry point — used
 /// by the graph REST `/match` endpoint and the Python/TS SDK bindings — must
 /// apply RETURN `ORDER BY`, not return raw traversal order. Before the fix only
-/// the SQL `/query` pipeline (`finalize_match_results`) ordered MATCH results,
+/// the SQL `/query` pipeline ordered MATCH results,
 /// so `/match` and the SDKs silently ignored the clause and returned traversal
 /// order. Ages are scrambled vs id order so any traversal order differs from the
 /// requested age-descending order.

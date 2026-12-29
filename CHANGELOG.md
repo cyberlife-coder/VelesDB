@@ -4434,6 +4434,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A search while rows are rewritten returns each row with the score of its
+  vector** (core, REST server, CLI, Tauri, Python, Node, mobile,
+  2026-12-27). A search reads the index, then the stored rows. In 8.2.0 a row
+  rewritten in between came back with its new vector and payload beside the
+  score and the rank of its old vector, or not at all when the index had moved
+  it to a new node during the walk. After, for a vector search and for a
+  `SELECT` with `NEAR` or `ORDER BY similarity()`: such a row is scored on the
+  vector returned with it and ranked by that score, and a row whose write has
+  returned is not missing for being written again. A row is found at its new
+  place once its write returns. The scores and ranks of a hybrid or fused
+  search are still those of its component searches.
+
+- **`NEAR` beside `similarity(field, $v)` on a named vector judges the row it
+  returns** (core, REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27).
+  In 8.2.0 the threshold was read on the payload stored at that moment: when
+  the row was written during the query, the row returned could fail the
+  `WHERE`, or be refused while it passed. After: it is read on the row
+  returned.
+
+- **Two writes of one point at the same time leave the index on the vector
+  stored last** (core, REST server, CLI, Tauri, Python, Node, mobile,
+  2026-12-27). In 8.2.0 the write that reached the index last won there,
+  whichever vector was stored: every later search scored the point on a vector
+  it no longer had, until its next write or a rebuild of the index. A point
+  deleted while it was being written could stay in the index the same way,
+  where searches skipped it. After: a write ends by bringing the index to
+  what is stored for the points another write shared with it, and a refused
+  write does so for its own.
+
+- **A row being rewritten stays in the indexed filter that matches it** (core,
+  REST server, CLI, Python, Node, mobile, Tauri, 2026-12-27). A write takes the
+  row out of a property index and puts it back. A search or a `SELECT` whose
+  filter reads that index in between did not return the row, though it
+  matched before the write and after it. After: a write moves the row in one
+  step, and a filter reads its values between two writes.
+
+- **A point stored again while its delete ends is indexed** (core, REST server,
+  Python, mobile, 2026-12-27). With `deferred_indexing`, in 8.2.0 the delete
+  took the point out of the waiting rows after it had released the stores: a
+  write of the same point in between was stored, and no vector search found it.
+  After: the delete takes it out while it holds them.
+
+- **After a crash, no row stays indexed on a vector it no longer has** (core,
+  REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27). An open brings
+  the saved index to what is stored for the rows the vector log names. In
+  8.2.0 the log could stop naming a row the saved index had wrong, and
+  searches scored that row on its old vector, or on the one of a refused
+  write, until its next write. It took a crash during or after a compaction
+  of the vectors, during an open, or after the index was saved beside a write
+  that was then refused; or a damaged log. A crash during `ANALYZE`, or after
+  an `ANALYZE` that a full disk had ended, left most rows of a collection of
+  1,000 rows or more on other rows' vectors. After: the engine writes the
+  empty file `index.recheck` in the collection's directory before it empties
+  the log, reorders the index or saves it, and removes it once the index is
+  saved with no write running. An open that finds the file, or a damaged
+  vector log, compares every row.
+
+- **A row added is found after a crash though another was deleted** (core,
+  REST server, CLI, Tauri, Python, Node, mobile, 2026-12-27). In 8.2.0 an
+  open looked for rows missing from the index only when it held fewer or more
+  rows than were stored. As many added as deleted since the last save, and
+  the added ones were not found until the next open. After: an open looks
+  every stored row up.
+
+- **`ANALYZE` works while written rows wait to be indexed** (core, REST
+  server, Python, mobile, 2026-12-27). With `async_index_builder`, in 8.2.0 it
+  could fail with "Reorder permutation length … != vector count …" beside a
+  bulk write, or at every call once the index had refused a bulk write. After:
+  the rows waiting are moved with the others.
+
+- **A point rewritten twice while deferred indexing merges it is indexed as it
+  was written last** (core, REST server, Python, mobile, 2026-12-27). A merge
+  told the writes of a point apart by their vectors, so A, then B, then A again
+  could leave B in the index. The buffer now numbers its writes, and no longer
+  keeps a second copy of each vector: the ones passed to
+  `DeferredIndexer::push` and `extend` are not kept.
+
+- **A MATCH ranked by a vector returns the rows it ranked** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a MATCH read
+  a node to score it, again to sort it, and again to return it. A node written
+  in between came back with the score of another vector, or out of order, and
+  one deleted in between with an empty vector. Now a node is scored, sorted
+  and returned from one read of the stores.
+
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With
   `deferred_indexing` or `async_index_builder`, a search scores the rows not

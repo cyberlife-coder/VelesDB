@@ -71,10 +71,8 @@ impl Collection {
         // The rows are gone, and every index followed them, whatever one of
         // them answered (`unindexed`). Everything that follows runs too: a
         // delete that stopped here would leave the rows removed behind
-        // caches, a deferred indexer and statistics that still hold them.
+        // caches and statistics that still hold them.
         // The first error is returned once it has all run.
-        self.delete_from_deferred_stores(ids);
-
         // Decrement histogram buckets BEFORE cache invalidation.
         self.update_histograms_on_delete(&old_payloads);
 
@@ -293,6 +291,9 @@ impl Collection {
         rows: RowUniverse,
         text_wal: &TextWalShared<'_>,
     ) -> Result<Deleted> {
+        // Named until the index follows: a write of one of them that indexes
+        // after this delete must take it out again.
+        let _storing = self.storage.storing.begin(ids.iter().copied());
         self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
@@ -325,6 +326,9 @@ impl Collection {
                 pq_cache.remove(&id);
             }
             drop(pq_cache);
+            // Under the guards: once they are released, another write may
+            // store an id again, and the entry would be its own.
+            self.delete_from_deferred_stores(ids);
             let unindexed = self.unindex_removed_rows(ids, &old_payloads, payloads, text_wal);
             Ok((removed, unindexed))
         })
@@ -372,8 +376,6 @@ impl Collection {
     /// Removes IDs from the deferred indexer (persistence feature).
     #[allow(unused_variables)] // `ids` unused when persistence feature is off.
     fn delete_from_deferred_stores(&self, ids: &[u64]) {
-        // Lock order: deferred_indexer(11) acquired after sparse_indexes(9)
-        // released.
         #[cfg(feature = "persistence")]
         if let Some(di) = self.streaming.deferred_indexer.load().as_ref() {
             for &id in ids {
