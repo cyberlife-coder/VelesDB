@@ -285,7 +285,7 @@
             }
           },
           "409": {
-            "description": "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is open under another name, which the message gives, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)",
+            "description": "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is another collection's, which the message names, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)",
             "content": {
               "application/json": {
                 "schema": {

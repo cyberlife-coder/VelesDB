@@ -276,7 +276,8 @@ pub enum Error {
     /// The name's directory holds a collection whose open failed, and that
     /// failed again when the request opened it once more: a create of the
     /// name is refused, and so is a delete of it when its directory is a
-    /// link, which the database does not rename. That open may have done
+    /// link, which the database does not rename. A delete by a second name of
+    /// another collection's directory is refused too. That open may have done
     /// what any open does — cut a torn WAL tail, kept beside the WAL, or
     /// moved a sparse index that does not decode aside — and nothing else
     /// was changed. Also the refusal of a create or a delete of a name
@@ -422,16 +423,17 @@ impl Error {
     }
 
     /// [`Error::CollectionUnopenable`] for a delete of `name`, a second name of
-    /// the directory that is open as the collection `holder`.
+    /// the directory of the collection `holder`.
     #[must_use]
     #[cfg(feature = "persistence")]
     pub(crate) fn delete_of_second_name(name: &str, holder: &str) -> Self {
         Self::CollectionUnopenable {
             name: name.to_string(),
-            reason: format!("its directory is open as collection '{holder}'"),
+            reason: format!("its directory is that of collection '{holder}'"),
             refused: format!(
-                "the delete is refused, and nothing was changed. Delete '{holder}', or remove \
-                 the link by hand"
+                "the delete is refused, and nothing was changed. To delete the collection, \
+                 delete '{holder}'. If '{name}' is a link, remove it by hand to drop that name \
+                 alone"
             ),
         }
     }

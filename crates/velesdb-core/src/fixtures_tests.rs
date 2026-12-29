@@ -75,7 +75,7 @@ impl tracing::Subscriber for WarnCapture {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
-        let mut line = String::new();
+        let mut line = format!("level={} ", event.metadata().level());
         event.record(&mut FlattenVisitor(&mut line));
         self.sink
             .events

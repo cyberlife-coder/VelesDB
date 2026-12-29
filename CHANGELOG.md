@@ -629,9 +629,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so for a collection put in the data directory while the database runs, too,
   whether something asked for it before or not. (A directory without
   `config.json` is not the database's, and the delete is refused naming it:
-  see the entry above.) A delete by a second name, a link to a directory open
-  as another collection, is refused with `VELES-039` naming that collection,
-  where it answered `CollectionNotFound`.
+  see the entry above.) A delete by a second name, a link to another
+  collection's directory, is refused with `VELES-039` naming that collection,
+  where it answered `CollectionNotFound`. The first name is the one the
+  directory has in the data directory; for a directory elsewhere, the first of
+  the links to it by name.
   Migration: a client that took 404 on the delete of such a name for the
   final answer now gets 200 (409, `VELES-039`, for a link), and the
   create's 409 carries `VELES-039` where it carried `VELES-001`; to use

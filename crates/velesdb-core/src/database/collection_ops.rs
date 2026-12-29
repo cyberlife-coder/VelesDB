@@ -442,7 +442,7 @@ impl Database {
     /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
     ///   and its directory is a link: nothing is moved or removed, and the
     ///   message says why the open failed. The same error if its directory is
-    ///   open under another name, which the message gives, and if the name's
+    ///   another collection's, which the message names, and if the name's
     ///   directory is no collection — no `config.json`:
     ///   it is left as it is, and the message names it.
     /// - [`Error::Io`] if neither the collection's directory nor its

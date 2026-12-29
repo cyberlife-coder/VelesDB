@@ -51,7 +51,7 @@ pub(crate) enum Counted {
     ConfigReads,
     /// A failed open logged at error level.
     FailuresLogged,
-    /// A lookup refused because its directory is open under another name, or
+    /// A lookup refused because its directory is another collection's, or
     /// cannot be looked at, logged.
     RefusalsLogged,
     /// A directory whose name no collection can have, logged as skipped.

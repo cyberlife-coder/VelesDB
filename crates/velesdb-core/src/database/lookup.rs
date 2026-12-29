@@ -25,7 +25,7 @@ pub struct CollectionNames {
     /// Those the database has open.
     pub open: Vec<String>,
     /// The others of its data directory: another process has it open, nothing
-    /// has asked for it yet, it is open under another name, or its files cannot
+    /// has asked for it yet, its directory is another collection's, or its files cannot
     /// be opened. [`Database::find_collection`] opens it, or says why not.
     pub not_open: Vec<String>,
 }
@@ -45,7 +45,7 @@ impl Database {
     ///
     /// [`Error::CollectionInUse`] when another process, or another database of
     /// this one, has it open; [`Error::CollectionNotFound`] when there is none,
-    /// when its directory is open under another name, or when what is in its
+    /// when its directory is another collection's, or when what is in its
     /// files cannot be opened, which is logged once and remembered
     /// ([`Database::delete_collection`]).
     pub fn find_collection(&self, name: &str) -> Result<AnyCollection> {
@@ -229,7 +229,7 @@ impl Database {
             OnDisk::Opened => Ok(()),
             OnDisk::Unopenable(Unopened::InUse) => Err(Error::CollectionInUse(name.to_string())),
             OnDisk::OpenAs(holder) => {
-                let reason = format!("its directory is open as collection '{holder}'");
+                let reason = format!("its directory is that of collection '{holder}'");
                 self.log_refusal(name, &holder, &reason);
                 Err(not_found())
             }

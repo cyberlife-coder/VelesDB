@@ -1,5 +1,7 @@
 //! Collection loading from disk at database startup.
 
+use std::path::Path;
+
 use crate::storage::presence::{is_there, present};
 use crate::Result;
 
@@ -67,7 +69,7 @@ impl Database {
     /// Whether `name` is one a collection can have; the log says that the
     /// directory of another is skipped.
     fn is_valid_or_said(&self, name: &str) -> bool {
-        let valid = crate::validation::validate_collection_name(name).is_ok();
+        let valid = is_valid(name);
         if !valid {
             #[cfg(test)]
             super::open_hooks::count(super::open_hooks::Counted::NamesSkipped);
@@ -94,6 +96,44 @@ impl Database {
         Ok(entries)
     }
 
+    /// The first name of the directory `dir` of `name`, unless that is `name`:
+    /// the one it has in the data directory, or, for a directory elsewhere,
+    /// the first of the links to it, by name. The others are second names, a
+    /// link or another spelling where the file system folds case. A
+    /// directory opened under one would be deleted under it, from under the
+    /// first.
+    ///
+    /// `None` also for a directory that cannot be looked at: its claim says why.
+    ///
+    /// Costs one path resolution for a directory of the data directory, and one
+    /// for each link of the data directory for one elsewhere.
+    pub(super) fn first_name(&self, name: &str, dir: &Path) -> Option<String> {
+        let target = std::fs::canonicalize(dir).ok()?;
+        let own = target
+            .file_name()
+            .filter(|_| target.parent() == Some(&self.data_dir));
+        let first = match own.and_then(std::ffi::OsStr::to_str) {
+            Some(own) if is_valid(own) => own.to_string(),
+            _ => self.first_link_to(&target)?,
+        };
+        (first != name).then_some(first)
+    }
+
+    /// The first link to `target` in the data directory, by name.
+    fn first_link_to(&self, target: &Path) -> Option<String> {
+        let entries = self.data_dir_entries().ok()?.into_iter();
+        let mut links = entries.filter(|entry| entry.file_type().is_ok_and(|t| t.is_symlink()));
+        links.find_map(|link| {
+            let name = link
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|name| is_valid(name))?;
+            let leads_there = std::fs::canonicalize(link.path()).is_ok_and(|to| to == target);
+            leads_there.then_some(name)
+        })
+    }
+
     /// Loads the collection in the directory of `name`, under the name's
     /// lock, unless a registry holds the name; `true` when it was opened
     /// and registered.
@@ -113,7 +153,7 @@ impl Database {
             OnDisk::OpenAs(holder) => {
                 tracing::error!(
                     name,
-                    "Not loaded: its directory is open as collection '{holder}'"
+                    "Not loaded: its directory is that of collection '{holder}'"
                 );
                 false
             }
@@ -162,6 +202,11 @@ impl Database {
         }
         failures
     }
+}
+
+/// Whether a collection can be called `name`.
+fn is_valid(name: &str) -> bool {
+    crate::validation::validate_collection_name(name).is_ok()
 }
 
 /// Whether `entry` may hold a collection to load: a directory, or a link to

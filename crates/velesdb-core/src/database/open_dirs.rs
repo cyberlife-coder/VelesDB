@@ -10,8 +10,7 @@
 //! refused.
 //!
 //! The same identity keys what is remembered of a directory whose open
-//! failed: why, for a create of its name to say, and so that a delete of
-//! the name knows the directory holds a collection (`registration`).
+//! failed: why, for a create of its name to say (`registration`).
 //!
 //! # One lock for the look and the claim
 //!

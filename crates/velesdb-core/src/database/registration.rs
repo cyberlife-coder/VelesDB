@@ -331,12 +331,18 @@ impl Database {
 
     /// Opens the collection in the directory of `name`, whatever its kind,
     /// and registers it. For a caller that holds the name's lock and found
-    /// the name in no registry: the start-up load, and a create or a
-    /// delete that looks again at a directory whose open failed.
+    /// the name in no registry: the start-up load, a lookup, and a create or
+    /// a delete that looks again at a directory whose open failed.
+    ///
+    /// A directory is opened under its first name only
+    /// ([`Self::first_name`]), whichever was asked for before.
     pub(super) fn open_any_from_disk(&self, name: &str) -> OnDisk {
         let Ok(path) = self.collection_dir(name) else {
             return OnDisk::Nothing;
         };
+        if let Some(first) = self.first_name(name, &path) {
+            return OnDisk::OpenAs(first);
+        }
         let claim = match self.open_dirs.claim(name, &path) {
             Ok(Ok(claim)) => claim,
             Ok(Err(holder)) => return OnDisk::OpenAs(holder),
@@ -513,7 +519,7 @@ impl Database {
     /// `Error::CollectionInUse` when the collection is open in another process
     /// or another database: nothing is moved;
     /// `Error::CollectionUnopenable` when the collection is behind a link
-    /// and cannot be opened, when its directory is open under another name, or
+    /// and cannot be opened, when its directory is another collection's, or
     /// when the directory is not the database's; the
     /// I/O error of a move that failed.
     pub(super) fn drop_unregistered(&self, name: &str) -> Result<Dropped> {
@@ -610,7 +616,8 @@ pub(super) enum OnDisk {
     /// No directory, or one that holds no `config.json`: a directory that
     /// is not the database's, left as it is.
     Nothing,
-    /// The directory is open under this other name, which holds its claim.
+    /// The directory is the collection of this other name: its first one
+    /// ([`Database::first_name`]), or the one that has it open.
     OpenAs(String),
     /// A collection that cannot be opened, and why: logged and remembered.
     Unopenable(Unopened),

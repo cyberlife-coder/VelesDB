@@ -133,6 +133,132 @@ fn a_delete_of_a_link_to_an_open_collection_is_refused_naming_it() {
     assert!(db.get_vector_collection("docs").is_some(), "still open");
 }
 
+/// A database open over an empty data directory in which `docs`, a
+/// collection, and the link `alias` to it are put afterwards.
+fn docs_and_alias_put_in_a_running_database() -> (tempfile::TempDir, Database) {
+    let made = data_with_docs_and_alias();
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    std::fs::rename(made.path().join("docs"), dir.path().join("docs")).expect("test: move");
+    symlink(dir.path().join("docs"), dir.path().join("alias")).expect("test: link");
+    (dir, db)
+}
+
+fn assert_second_name_of(refused: &Error, first: &str) {
+    let named = format!("that of collection '{first}'");
+    assert!(
+        matches!(refused, Error::CollectionUnopenable { reason, .. } if reason.contains(&named)),
+        "{refused:?}"
+    );
+}
+
+/// Whoever asked for what before, `alias` is a second name: deleted by it, a
+/// collection nobody had asked for yet would go from under its first.
+#[test]
+fn a_delete_of_a_link_to_a_collection_never_asked_for_is_refused_naming_it() {
+    let (dir, db) = docs_and_alias_put_in_a_running_database();
+
+    let refused = db.delete_collection("alias").expect_err("refused");
+
+    assert_second_name_of(&refused, "docs");
+    assert!(std::fs::symlink_metadata(dir.path().join("alias")).is_ok());
+    assert!(db.get_vector_collection("docs").is_some(), "still there");
+}
+
+/// Asked for first, a second name does not become the collection's: the
+/// first name would be refused from then on.
+#[test]
+fn a_getter_of_a_link_does_not_take_the_collection_from_its_first_name() {
+    let (_dir, db) = docs_and_alias_put_in_a_running_database();
+
+    assert!(db.get_any_collection("alias").is_none());
+
+    assert!(db.get_any_collection("docs").is_some());
+    db.delete_collection("docs").expect("deleted by its name");
+}
+
+/// A collection that does not open is not another one by its second name.
+#[test]
+fn a_link_to_a_collection_that_cannot_be_opened_is_its_second_name_still() {
+    let (dir, db) = docs_and_alias_put_in_a_running_database();
+    super::failed_open_tests::break_the_collection(&dir.path().join("docs"));
+
+    assert_second_name_of(&db.delete_collection("alias").expect_err("refused"), "docs");
+
+    assert!(dir.path().join("docs/config.json").exists());
+}
+
+/// Of two links to one directory elsewhere, the first by name is the
+/// collection.
+#[test]
+fn of_two_links_to_a_directory_elsewhere_the_first_by_name_is_the_collection() {
+    let (made, dir) = (
+        data_with_docs_and_alias(),
+        tempfile::tempdir().expect("test: tempdir"),
+    );
+    let db = Database::open(dir.path()).expect("test: database");
+    for name in ["b", "a"] {
+        symlink(made.path().join("docs"), dir.path().join(name)).expect("test: link");
+    }
+
+    assert_second_name_of(&db.delete_collection("b").expect_err("refused"), "a");
+
+    assert!(made.path().join("docs").exists(), "nothing removed");
+    db.delete_collection("a")
+        .expect("deleted by its first name");
+}
+
+/// A directory whose own name no collection can have is known by the link to
+/// it, though both are in the data directory.
+#[test]
+fn a_link_to_a_directory_of_an_invalid_name_is_the_collection() {
+    let made = data_with_docs_and_alias();
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    std::fs::rename(made.path().join("docs"), dir.path().join("my docs")).expect("test: move");
+    symlink(dir.path().join("my docs"), dir.path().join("docs")).expect("test: link");
+
+    assert!(db.get_any_collection("docs").is_some());
+}
+
+/// A directory renamed by hand while its collection is open is no link: what
+/// the refusal advises must not lose it.
+#[test]
+fn the_refusal_does_not_call_a_directory_renamed_by_hand_a_link() {
+    let dir = data_with_docs_and_alias();
+    let db = Database::open(dir.path()).expect("test: database");
+    std::fs::rename(dir.path().join("docs"), dir.path().join("moved")).expect("test: rename");
+
+    let refused = db.delete_collection("moved").expect_err("refused");
+
+    assert_second_name_of(&refused, "docs");
+    assert!(
+        refused.to_string().contains("If 'moved' is a link"),
+        "{refused}"
+    );
+    assert!(dir.path().join("moved/config.json").exists());
+}
+
+/// The log is where a getter's `None` is explained: at error level, with the
+/// path.
+#[test]
+fn a_refused_getter_logs_an_error_naming_the_path() {
+    let (dir, db) = docs_and_alias_put_in_a_running_database();
+
+    let (found, logged) =
+        crate::test_fixtures::fixtures::capture_warns(|| db.get_any_collection("alias"));
+
+    assert!(found.is_none());
+    let path = db.data_dir().join("alias").display().to_string();
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("level=ERROR") && line.contains(&path)),
+        "{logged:?} in {}",
+        dir.path().display()
+    );
+}
+
 /// A collection whose directory is a link — to another disk — is deleted
 /// like any other: the directory the link leads to, then the link.
 #[test]

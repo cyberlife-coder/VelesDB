@@ -1343,7 +1343,8 @@ where the call expects it, or is held, the first two with `409` over REST and
 the third with `503`:
 
 - `CollectionUnopenableError` (`VELES-039`): a create or a delete is refused,
-  because what is on disk under the name cannot be opened, or is no collection.
+  because what is on disk under the name cannot be opened, is no collection, or
+  is another collection's.
   The message names the directory and what to do. Repeating the call without
   doing it gives the same error.
 - `CollectionDroppedError` (`VELES-040`): the collection was deleted while the
