@@ -263,3 +263,20 @@ fn a_first_name_is_looked_for_with_the_claims_unlocked() {
 
     assert!(claimed.unwrap().is_ok());
 }
+
+/// A name that claims the directory while its first name is looked for holds
+/// it: two claims would open the collection twice.
+#[test]
+fn a_directory_claimed_while_its_first_name_is_looked_for_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = OpenDirs::default();
+
+    let claimed = dirs.claim("alias", tmp.path(), |_| {
+        dirs.claim("docs", tmp.path(), |_| Ok(None))?
+            .expect("free")
+            .keep();
+        Ok(None)
+    });
+
+    assert_eq!(claimed.unwrap().unwrap_err(), "docs");
+}

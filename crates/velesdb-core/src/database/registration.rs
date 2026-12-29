@@ -43,7 +43,7 @@ use crate::storage::presence::present;
 use crate::{CollectionType, Error, Result};
 
 use super::name_locks::NameLock;
-use super::open_dirs::{DirClaim, DirId, Unopened};
+use super::open_dirs::{dir_id, DirClaim, DirId, Unopened};
 use super::Database;
 
 /// One of the three kinds of collection, each with its own registry.
@@ -545,24 +545,31 @@ impl Database {
         }
     }
 
-    /// Refuses the delete of the registered collection `name` when `dir`, its
-    /// path, is a link that leads to another collection's directory now: it was
-    /// given another target by hand, and the delete would remove that one. Else
-    /// claims for the delete the directory the link leads to.
-    ///
-    /// A directory that is no link is that of its name, whichever name had it
-    /// open before it was moved there by hand: `None`, as when nothing is there.
+    /// Refuses the delete of the registered collection `name` when its path
+    /// `dir` leads to another collection's directory now, which the delete would
+    /// remove: a link was given another target by hand, another directory
+    /// mounted there, or a name of another case took its place. Else claims the
+    /// directory for the delete; `None` when nothing is there, or when it is one
+    /// moved there by hand from under the name that has it open.
     pub(super) fn claim_to_delete(&self, name: &str, dir: &Path) -> Result<Option<DirClaim<'_>>> {
-        if !is_link(dir)? {
-            return Ok(None);
-        }
         let first_name = |id: &DirId| self.first_name(name, id);
-        let claimed = present(self.open_dirs.claim(name, dir, first_name));
-        match claimed.map_err(|error| not_looked_at(name, &error))? {
-            Some(Err(other)) => Err(Error::delete_of_second_name(name, &other)),
-            Some(Ok(claim)) => Ok(Some(claim)),
-            None => Ok(None),
-        }
+        let look = || {
+            let claimed = present(self.open_dirs.claim(name, dir, first_name))?;
+            std::io::Result::Ok(match claimed {
+                Some(Err(other)) if is_link(dir)? || self.leads_to(&other, dir)? => Err(other),
+                Some(Err(_)) | None => Ok(None),
+                Some(Ok(claim)) => Ok(Some(claim)),
+            })
+        };
+        look()
+            .map_err(|error| not_looked_at(name, &error))?
+            .map_err(|other| Error::delete_of_second_name(name, &other))
+    }
+
+    /// Whether `name` leads to the directory `dir` leads to.
+    fn leads_to(&self, name: &str, dir: &Path) -> std::io::Result<bool> {
+        let there = present(dir_id(&self.data_dir.join(name)))?;
+        Ok(there.is_some() && there == present(dir_id(dir))?)
     }
 
     /// Moves the directory `dir` of the collection `name`, which cannot be
@@ -671,8 +678,8 @@ pub(super) fn is_link(path: &Path) -> std::io::Result<bool> {
     Ok(found.is_some_and(|found| found.file_type().is_symlink()))
 }
 
-/// The error of a delete of `name`, whose link cannot be followed: `error`,
-/// with what it is about.
+/// The error of a delete of `name`, whose directory cannot be looked at:
+/// `error`, with what it is about.
 fn not_looked_at(name: &str, error: &std::io::Error) -> std::io::Error {
     let message = format!("the directory of collection '{name}' cannot be looked at: {error}");
     std::io::Error::new(error.kind(), message)

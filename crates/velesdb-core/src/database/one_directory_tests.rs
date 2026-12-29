@@ -431,6 +431,50 @@ fn collections_exchanged_by_hand_are_deleted_by_the_name_they_are_under() {
     assert!(!at("green").exists());
 }
 
+/// A directory that is no link can be another collection's: a mount of it, or
+/// a name of another case. Here the claim is given to a link, which leads
+/// there as they would: the delete is refused for as long as it does.
+#[test]
+fn a_delete_of_a_directory_another_open_name_leads_to_is_refused() {
+    let (dir, db) = docs_and_alias_put_in_a_running_database();
+    assert!(db.get_any_collection("docs").is_some());
+    let docs = dir.path().join("docs");
+    db.open_dirs.release("docs");
+    let alias = db.open_dirs.claim("alias", &docs, |_| Ok(None));
+    alias.expect("test: a look").expect("test: free").keep();
+
+    let refused = db.delete_collection("docs").expect_err("refused");
+
+    assert_second_name_of(&refused, "alias");
+    assert!(docs.join("config.json").exists());
+    std::fs::remove_file(dir.path().join("alias")).expect("test: the link");
+    db.delete_collection("docs").expect("deleted");
+    assert!(!docs.exists());
+}
+
+/// A link given the directory of an open collection whose own link is gone
+/// since: the collection is still open, and its rows are there only. Deleted
+/// by its own name, it lets the other go.
+#[test]
+fn a_delete_by_a_link_led_to_an_open_collection_is_refused_though_its_name_is_gone() {
+    let elsewhere = data_with_docs_and_alias();
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let (near, far) = (dir.path().join("near"), dir.path().join("far"));
+    symlink(elsewhere.path().join("docs"), &near).expect("test: link");
+    let db = Database::open(dir.path()).expect("test: database");
+    create(&db, "far").expect("test: collection");
+    std::fs::remove_dir_all(&far).expect("test: far");
+    std::fs::rename(&near, &far).expect("test: the link moved");
+
+    let refused = db.delete_collection("far").expect_err("refused");
+
+    assert_second_name_of(&refused, "near");
+    assert!(elsewhere.path().join("docs/config.json").exists());
+    for name in ["near", "far"] {
+        db.delete_collection(name).expect("deleted");
+    }
+}
+
 /// Nothing is left to refuse a delete for once the directory is gone.
 #[test]
 fn a_collection_whose_directory_is_gone_is_deleted() {
@@ -495,4 +539,23 @@ fn a_directory_is_that_of_its_name_when_the_data_directory_cannot_be_read() {
     std::fs::rename(&data, root.path().join("away")).expect("test: move");
 
     assert_eq!(db.first_name("docs", &id).expect("no error"), None);
+}
+
+/// A link is not known to be the first name of a directory when the data
+/// directory cannot be listed. Root lists it whatever its mode: nothing is
+/// shown then.
+#[test]
+fn a_link_has_no_first_name_when_the_data_directory_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, db) = docs_and_alias_put_in_a_running_database();
+    let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+    let id = super::open_dirs::dir_id(&dir.path().join("docs")).expect("test: identity");
+    mode(0o300).expect("test: mode");
+    let as_root = std::fs::read_dir(dir.path()).is_ok();
+
+    let (alias, docs) = (db.first_name("alias", &id), db.first_name("docs", &id));
+
+    mode(0o700).expect("test: mode");
+    assert!(as_root || alias.is_err(), "{alias:?}");
+    assert_eq!(docs.expect("the name of a directory"), None);
 }

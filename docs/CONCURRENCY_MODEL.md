@@ -103,9 +103,8 @@ reentrant. Under it:
   under it `creating`, and under that its registry's write lock — the
   create's place under `limits.max_collections` moves from `creating` to
   the registry in one step;
-- a delete takes `open_dirs` when no registry holds the name (was an open
-  of this directory tried, and did it fail?) or when its directory is a link
-  (does it lead to another collection's by now?), then, one at a time, the
+- a delete takes `open_dirs` (was an open of this directory tried, and did
+  it fail? is it another collection's by now?), then, one at a time, the
   write locks of the three registries, `collection_stats` and
   `join_store_cache`, and `open_dirs` again to give the claim back; what
   the collection held of the caller's — the callback of its auto-reindex
@@ -132,11 +131,13 @@ never finds the directory there and unclaimed; a getter whose directory is
 claimed by another name is refused — it answers `None` — and the refusal
 is logged once per name. A directory nobody has claimed is claimed under its
 first name only (`Database::first_name`): the one it has in the data
-directory, or the first link to it by name. It is looked for before the lock
-is taken, since a link of the data directory can lead to a slow disk, and
-again when the directory is no longer the same under the lock. A delete asks
-the same of an open name that is a link, which may lead elsewhere since. A
-claim is given back by the delete of the name that holds it, or by the
+directory, or the first link to it by name. It is looked for with the claims
+unlocked, since a link of the data directory can lead to a slow disk, and
+again when the directory is claimed or replaced meanwhile. A delete asks the
+same of an open name, whose path may lead to another collection by then: a
+link given another target, another directory mounted there. It is refused,
+unless the path is a directory moved there by hand, which the name that has it
+open leads to no more. A claim is given back by the delete of the name that holds it, or by the
 operation that took it when its open fails.
 
 **Accepted limit.** A directory's identity is read once, when it is
@@ -144,7 +145,12 @@ claimed. A file system that gives a new directory the inode number of a
 removed one (synthetic inodes, some network and FUSE mounts) can make a
 directory made later look claimed; the getter of that name is then
 refused until the holder's collection is deleted or the database is
-reopened. Nothing is opened twice.
+reopened. Nothing is opened twice. The look that ends in a claim is made with
+the claims locked: a getter of a link to a disk that does not answer makes the
+creates and the other opens wait. Directories moved by hand under an open
+database stay open under their former names: after two are exchanged and one
+is deleted, the other name answers from the files deleted, and refuses writes,
+until it is deleted or the database is reopened.
 
 **A collection that cannot be opened** is in no registry. Its failed
 open — at start-up or on a getter's path, a `config.json` that cannot be
