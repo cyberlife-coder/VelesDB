@@ -329,6 +329,7 @@ pub enum Error {
 impl Error {
     /// This error of the collection `name` of a database, whose callers know it
     /// by that name: [`Error::CollectionInUse`] gives it, not the directory.
+    #[cfg(feature = "persistence")]
     pub(crate) fn of_collection(self, name: &str) -> Self {
         match self {
             Self::CollectionInUse(_) => Self::CollectionInUse(name.to_string()),
