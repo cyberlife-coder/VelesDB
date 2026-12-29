@@ -422,6 +422,12 @@ impl Error {
         }
     }
 
+    /// Why a second name of the directory of the collection `holder` is refused.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn second_name_reason(holder: &str) -> String {
+        format!("its directory is that of collection '{holder}'")
+    }
+
     /// [`Error::CollectionUnopenable`] for a delete of `name`, a second name of
     /// the directory of the collection `holder`.
     #[must_use]
@@ -429,7 +435,7 @@ impl Error {
     pub(crate) fn delete_of_second_name(name: &str, holder: &str) -> Self {
         Self::CollectionUnopenable {
             name: name.to_string(),
-            reason: format!("its directory is that of collection '{holder}'"),
+            reason: Self::second_name_reason(holder),
             refused: format!(
                 "the delete is refused, and nothing was changed. To delete the collection, \
                  delete '{holder}'. If '{name}' is a link, remove it by hand to drop that name \

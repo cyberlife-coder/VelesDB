@@ -129,8 +129,12 @@ on Unix, the canonical path elsewhere). A create makes its directory and
 claims it in one step under the claims' lock, so a getter of another name
 never finds the directory there and unclaimed; a getter whose directory is
 claimed by another name is refused — it answers `None` — and the refusal
-is logged once per name. A claim is given back by the delete of the name
-that holds it, or by the operation that took it when its open fails.
+is logged once per name. A directory nobody has claimed is claimed under its
+first name only (`Database::first_name`), looked for under the same lock: the
+one it has in the data directory, or the first link to it by name. A delete
+asks the same of a name that is open, whose link may lead elsewhere since. A
+claim is given back by the delete of the name that holds it, or by the
+operation that took it when its open fails.
 
 **Accepted limit.** A directory's identity is read once, when it is
 claimed. A file system that gives a new directory the inode number of a

@@ -1,10 +1,11 @@
 //! Collection loading from disk at database startup.
 
-use std::path::Path;
+use std::collections::HashMap;
 
 use crate::storage::presence::{is_there, present};
 use crate::Result;
 
+use super::open_dirs::{dir_id, DirId};
 use super::registration::OnDisk;
 use super::Database;
 
@@ -30,13 +31,14 @@ impl Database {
 
         let mut names = self.names_on_disk(|_| true)?;
         names.retain(|name| self.is_valid_or_said(name));
+        let first_names = self.first_names(&names);
         // The ones other processes have are waited for together.
         let dirs = names
             .iter()
             .filter_map(|name| self.collection_dir(name).ok());
         crate::index::dir_life::ask_for(dirs);
         for name in names {
-            if self.load_collection(&name) {
+            if self.load_collection(&name, &first_names) {
                 loaded_count += 1;
             }
         }
@@ -86,7 +88,7 @@ impl Database {
     /// it. It is loaded once, under the first that claims it
     /// (the `open_dirs` field): the directory's own name, whatever order
     /// the file system lists them in.
-    fn data_dir_entries(&self) -> Result<Vec<std::fs::DirEntry>> {
+    fn data_dir_entries(&self) -> std::io::Result<Vec<std::fs::DirEntry>> {
         let mut entries =
             std::fs::read_dir(&self.data_dir)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_cached_key(|entry| {
@@ -96,42 +98,39 @@ impl Database {
         Ok(entries)
     }
 
-    /// The first name of the directory `dir` of `name`, unless that is `name`:
-    /// the one it has in the data directory, or, for a directory elsewhere,
-    /// the first of the links to it, by name. The others are second names, a
-    /// link or another spelling where the file system folds case. A
-    /// directory opened under one would be deleted under it, from under the
-    /// first.
+    /// The first name of the directory `dir`, which `name` leads to, unless
+    /// that is `name`: the first entry of the data directory, in the order they
+    /// are loaded, that a collection can be called and that leads to it. The
+    /// others are second names: a link, a second mount, another spelling where
+    /// the file system folds case. A directory opened under one would be deleted
+    /// under it, from under the first.
     ///
-    /// `None` also for a directory that cannot be looked at: its claim says why.
+    /// Costs a look at each entry of the data directory, up to that one: the
+    /// start-up load, which goes through all of them, looks at each once
+    /// ([`Self::first_names`]).
     ///
-    /// Costs one path resolution for a directory of the data directory, and one
-    /// for each link of the data directory for one elsewhere.
-    pub(super) fn first_name(&self, name: &str, dir: &Path) -> Option<String> {
-        let target = std::fs::canonicalize(dir).ok()?;
-        let own = target
-            .file_name()
-            .filter(|_| target.parent() == Some(&self.data_dir));
-        let first = match own.and_then(std::ffi::OsStr::to_str) {
-            Some(own) if is_valid(own) => own.to_string(),
-            _ => self.first_link_to(&target)?,
-        };
-        (first != name).then_some(first)
+    /// # Errors
+    ///
+    /// The I/O error of a data directory that cannot be read.
+    pub(super) fn first_name(&self, name: &str, dir: &DirId) -> std::io::Result<Option<String>> {
+        let entries = self.data_dir_entries()?.into_iter();
+        let mut names = entries
+            .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
+            .filter(|(name, _)| is_valid(name));
+        let first = names.find(|(_, path)| dir_id(path).is_ok_and(|id| id == *dir));
+        Ok(first.map(|(first, _)| first).filter(|first| first != name))
     }
 
-    /// The first link to `target` in the data directory, by name.
-    fn first_link_to(&self, target: &Path) -> Option<String> {
-        let entries = self.data_dir_entries().ok()?.into_iter();
-        let mut links = entries.filter(|entry| entry.file_type().is_ok_and(|t| t.is_symlink()));
-        links.find_map(|link| {
-            let name = link
-                .file_name()
-                .into_string()
-                .ok()
-                .filter(|name| is_valid(name))?;
-            let leads_there = std::fs::canonicalize(link.path()).is_ok_and(|to| to == target);
-            leads_there.then_some(name)
-        })
+    /// The first name ([`Self::first_name`]) of each directory that `names`,
+    /// given in the order they are loaded, lead to.
+    fn first_names(&self, names: &[String]) -> HashMap<DirId, String> {
+        let mut first_names = HashMap::with_capacity(names.len());
+        for name in names {
+            if let Ok(id) = dir_id(&self.data_dir.join(name)) {
+                first_names.entry(id).or_insert_with(|| name.clone());
+            }
+        }
+        first_names
     }
 
     /// Loads the collection in the directory of `name`, under the name's
@@ -139,22 +138,27 @@ impl Database {
     /// and registered.
     ///
     /// The open is the one a create or a delete runs when it looks again
-    /// at a directory (`Database::open_any_from_disk`): a directory open
+    /// at a directory (`Database::open_unless_second`): a directory open
     /// under another name already is left to that name, and a collection
     /// that cannot be opened — its `config.json` included — is logged as
     /// an error and remembered for a later delete or create of the name.
-    fn load_collection(&self, name: &str) -> bool {
+    ///
+    /// A directory that `first_names` does not hold was put in place since
+    /// they were read: its first name is looked for.
+    fn load_collection(&self, name: &str, first_names: &HashMap<DirId, String>) -> bool {
         let _loading = self.names.lock(name);
         if self.collection_exists_in_registry(name) {
             return false;
         }
-        match self.open_any_from_disk(name) {
+        let first_name = |id: &DirId| match first_names.get(id) {
+            Some(first) => Ok((first != name).then(|| first.clone())),
+            None => self.first_name(name, id),
+        };
+        match self.open_unless_second(name, first_name) {
             OnDisk::Opened => true,
             OnDisk::OpenAs(holder) => {
-                tracing::error!(
-                    name,
-                    "Not loaded: its directory is that of collection '{holder}'"
-                );
+                let reason = crate::Error::second_name_reason(&holder);
+                tracing::error!(name, "Not loaded: {reason}");
                 false
             }
             OnDisk::Nothing | OnDisk::Unopenable(_) => false,

@@ -229,7 +229,7 @@ impl Database {
             OnDisk::Opened => Ok(()),
             OnDisk::Unopenable(Unopened::InUse) => Err(Error::CollectionInUse(name.to_string())),
             OnDisk::OpenAs(holder) => {
-                let reason = format!("its directory is that of collection '{holder}'");
+                let reason = Error::second_name_reason(&holder);
                 self.log_refusal(name, &holder, &reason);
                 Err(not_found())
             }

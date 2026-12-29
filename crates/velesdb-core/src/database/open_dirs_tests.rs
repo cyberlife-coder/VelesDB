@@ -15,16 +15,23 @@ fn a_claim_dropped_gives_the_directory_back_and_one_kept_holds_it() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
 
-    drop(dirs.claim("docs", tmp.path()).unwrap().unwrap());
-    let again = dirs.claim("other", tmp.path()).unwrap();
+    drop(
+        dirs.claim("docs", tmp.path(), |_| Ok(None))
+            .unwrap()
+            .unwrap(),
+    );
+    let again = dirs.claim("other", tmp.path(), |_| Ok(None)).unwrap();
     assert!(again.is_ok(), "a dropped claim leaves the directory free");
 
     again.unwrap().keep();
-    let refused = dirs.claim("docs", tmp.path()).unwrap();
+    let refused = dirs.claim("docs", tmp.path(), |_| Ok(None)).unwrap();
     assert_eq!(refused.unwrap_err(), "other");
 
     dirs.release("other");
-    assert!(dirs.claim("docs", tmp.path()).unwrap().is_ok());
+    assert!(dirs
+        .claim("docs", tmp.path(), |_| Ok(None))
+        .unwrap()
+        .is_ok());
 }
 
 /// The name that holds a directory claims it again without taking it from
@@ -33,11 +40,18 @@ fn a_claim_dropped_gives_the_directory_back_and_one_kept_holds_it() {
 fn a_claim_by_the_holder_does_not_give_the_directory_back() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
-    dirs.claim("docs", tmp.path()).unwrap().unwrap().keep();
+    dirs.claim("docs", tmp.path(), |_| Ok(None))
+        .unwrap()
+        .unwrap()
+        .keep();
 
-    drop(dirs.claim("docs", tmp.path()).unwrap().unwrap());
+    drop(
+        dirs.claim("docs", tmp.path(), |_| Ok(None))
+            .unwrap()
+            .unwrap(),
+    );
 
-    let refused = dirs.claim("other", tmp.path()).unwrap();
+    let refused = dirs.claim("other", tmp.path(), |_| Ok(None)).unwrap();
     assert_eq!(refused.unwrap_err(), "docs");
 }
 
@@ -48,14 +62,17 @@ fn a_claim_by_the_holder_does_not_give_the_directory_back() {
 fn a_claim_dropped_leaves_an_entry_that_was_replaced() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
-    let of_the_getter = dirs.claim("alias", tmp.path()).unwrap().unwrap();
+    let of_the_getter = dirs
+        .claim("alias", tmp.path(), |_| Ok(None))
+        .unwrap()
+        .unwrap();
     dirs.by_dir
         .lock()
         .insert(dir_id(tmp.path()).unwrap(), "docs".to_string());
 
     drop(of_the_getter);
 
-    let refused = dirs.claim("alias", tmp.path()).unwrap();
+    let refused = dirs.claim("alias", tmp.path(), |_| Ok(None)).unwrap();
     assert_eq!(
         refused.unwrap_err(),
         "docs",
@@ -76,7 +93,7 @@ fn a_directory_that_exists_is_not_made_and_not_claimed() {
 
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert!(
-        dirs.claim("other", &dir).unwrap().is_ok(),
+        dirs.claim("other", &dir, |_| Ok(None)).unwrap().is_ok(),
         "a create that made nothing claimed the directory"
     );
 }
@@ -92,10 +109,15 @@ fn a_directory_made_is_claimed_for_the_name_that_made_it() {
     let made = dirs.make_and_claim("docs", &dir).unwrap();
 
     assert!(dir.is_dir());
-    assert_eq!(dirs.claim("alias", &dir).unwrap().unwrap_err(), "docs");
+    assert_eq!(
+        dirs.claim("alias", &dir, |_| Ok(None))
+            .unwrap()
+            .unwrap_err(),
+        "docs"
+    );
     drop(made);
     assert!(
-        dirs.claim("alias", &dir).unwrap().is_ok(),
+        dirs.claim("alias", &dir, |_| Ok(None)).unwrap().is_ok(),
         "a create that failed gives its directory back"
     );
 }
@@ -107,7 +129,9 @@ fn a_directory_that_is_not_there_is_not_claimed() {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = OpenDirs::default();
 
-    let error = dirs.claim("docs", &tmp.path().join("docs")).unwrap_err();
+    let error = dirs
+        .claim("docs", &tmp.path().join("docs"), |_| Ok(None))
+        .unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
 }
@@ -166,7 +190,10 @@ fn a_kept_claim_forgets_the_failed_open_of_its_directory() {
     let dirs = OpenDirs::default();
     dirs.open_failed(tmp.path(), &damaged("bad header"));
 
-    dirs.claim("docs", tmp.path()).unwrap().unwrap().keep();
+    dirs.claim("docs", tmp.path(), |_| Ok(None))
+        .unwrap()
+        .unwrap()
+        .keep();
 
     assert!(dirs.failure(tmp.path()).is_none());
 }

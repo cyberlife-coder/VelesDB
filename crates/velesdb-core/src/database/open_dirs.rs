@@ -7,7 +7,9 @@
 //! over one set of files, each appending to the same WALs from its own
 //! offsets. A directory is therefore claimed, by its identity, for the
 //! name that opens it, and a getter of another name that leads to it is
-//! refused.
+//! refused. Only its first name can claim it (`Database::first_name`):
+//! claimed by whichever is asked for first, a link would take a collection
+//! from its own name, and its delete remove it.
 //!
 //! The same identity keys what is remembered of a directory whose open
 //! failed: why, for a create of its name to say (`registration`).
@@ -50,15 +52,16 @@ pub(super) struct DirId((u64, u64));
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct DirId(PathBuf);
 
+/// The identity of the directory `dir` leads to.
 #[cfg(unix)]
-fn dir_id(dir: &Path) -> std::io::Result<DirId> {
+pub(super) fn dir_id(dir: &Path) -> std::io::Result<DirId> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(dir)?;
     Ok(DirId((meta.dev(), meta.ino())))
 }
 
 #[cfg(not(unix))]
-fn dir_id(dir: &Path) -> std::io::Result<DirId> {
+pub(super) fn dir_id(dir: &Path) -> std::io::Result<DirId> {
     std::fs::canonicalize(dir).map(DirId)
 }
 
@@ -117,17 +120,20 @@ pub(super) struct Remembered<'a> {
 }
 
 impl OpenDirs {
-    /// Claims `dir` for `name`: `Ok(Err(holder))` when another name holds
-    /// it, an I/O error when the directory cannot be looked at — `NotFound`
+    /// Claims `dir` for `name`: `Ok(Err(other))` when another name holds it,
+    /// or when `first_name` gives another for a directory nobody holds; an
+    /// I/O error when the directory cannot be looked at — `NotFound`
     /// when it is not there. A directory `name` holds already is claimed
     /// again, and stays held whatever becomes of the claim.
     ///
-    /// The directory is looked at under the lock of the claims (module
-    /// documentation).
+    /// The directory is looked at, and `first_name` asked, under the lock of
+    /// the claims (module documentation): a directory put in place meanwhile
+    /// is not claimed for a second name of it.
     pub(super) fn claim<'a>(
         &'a self,
         name: &str,
         dir: &Path,
+        first_name: impl FnOnce(&DirId) -> std::io::Result<Option<String>>,
     ) -> std::io::Result<Result<DirClaim<'a>, String>> {
         let mut by_dir = self.by_dir.lock();
         let id = dir_id(dir)?;
@@ -135,6 +141,9 @@ impl OpenDirs {
             Some(holder) if holder != name => return Ok(Err(holder.clone())),
             Some(_) => false,
             None => {
+                if let Some(first) = first_name(&id)? {
+                    return Ok(Err(first));
+                }
                 by_dir.insert(id.clone(), name.to_string());
                 true
             }

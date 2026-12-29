@@ -633,7 +633,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection's directory, is refused with `VELES-039` naming that collection,
   where it answered `CollectionNotFound`. The first name is the one the
   directory has in the data directory; for a directory elsewhere, the first of
-  the links to it by name.
+  the links to it by name. The same goes for a link that was open and was
+  given another collection's directory as its target since: the delete
+  removed that collection.
   Migration: a client that took 404 on the delete of such a name for the
   final answer now gets 200 (409, `VELES-039`, for a link), and the
   create's 409 carries `VELES-039` where it carried `VELES-001`; to use

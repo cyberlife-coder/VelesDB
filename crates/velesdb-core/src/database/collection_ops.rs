@@ -513,6 +513,7 @@ impl Database {
             return Ok(None);
         }
         let collection_path = self.collection_dir(name)?;
+        let _claim = self.claim_to_delete(name, &collection_path)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
         let deleted = crate::index::wal_appender::forget_dir_after(

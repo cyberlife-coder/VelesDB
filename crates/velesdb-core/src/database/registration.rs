@@ -43,7 +43,7 @@ use crate::storage::presence::present;
 use crate::{CollectionType, Error, Result};
 
 use super::name_locks::NameLock;
-use super::open_dirs::{DirClaim, Unopened};
+use super::open_dirs::{DirClaim, DirId, Unopened};
 use super::Database;
 
 /// One of the three kinds of collection, each with its own registry.
@@ -337,13 +337,20 @@ impl Database {
     /// A directory is opened under its first name only
     /// ([`Self::first_name`]), whichever was asked for before.
     pub(super) fn open_any_from_disk(&self, name: &str) -> OnDisk {
+        self.open_unless_second(name, |id| self.first_name(name, id))
+    }
+
+    /// [`Self::open_any_from_disk`], the first name of the directory given by
+    /// `first_name`.
+    pub(super) fn open_unless_second(
+        &self,
+        name: &str,
+        first_name: impl FnOnce(&DirId) -> std::io::Result<Option<String>>,
+    ) -> OnDisk {
         let Ok(path) = self.collection_dir(name) else {
             return OnDisk::Nothing;
         };
-        if let Some(first) = self.first_name(name, &path) {
-            return OnDisk::OpenAs(first);
-        }
-        let claim = match self.open_dirs.claim(name, &path) {
+        let claim = match self.open_dirs.claim(name, &path, first_name) {
             Ok(Ok(claim)) => claim,
             Ok(Err(holder)) => return OnDisk::OpenAs(holder),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OnDisk::Nothing,
@@ -535,6 +542,21 @@ impl Database {
             }
             OnDisk::OpenAs(holder) => Err(Error::delete_of_second_name(name, &holder)),
             OnDisk::Nothing => Err(Error::CollectionNotFound(name.to_string())),
+        }
+    }
+
+    /// Refuses the delete of the registered collection `name` when its path `dir`
+    /// leads to another collection's directory now, a link there having been
+    /// given another target by hand: the delete would remove that one. Else
+    /// claims the directory for the delete; `None` when nothing is there.
+    pub(super) fn claim_to_delete(&self, name: &str, dir: &Path) -> Result<Option<DirClaim<'_>>> {
+        let claimed = self
+            .open_dirs
+            .claim(name, dir, |id| self.first_name(name, id));
+        match present(claimed)? {
+            Some(Err(other)) => Err(Error::delete_of_second_name(name, &other)),
+            Some(Ok(claim)) => Ok(Some(claim)),
+            None => Ok(None),
         }
     }
 
