@@ -1,7 +1,7 @@
 //! HNSW insert operations.
 
 use super::super::distance::{DistanceEngine, InSpace};
-use super::super::layer::{Layer, NodeId};
+use super::super::layer::{Layer, Links, NodeId};
 use super::search_state::LayerWalk;
 use super::{NativeHnsw, NO_ENTRY_POINT};
 use crate::distance::DistanceMetric;
@@ -536,7 +536,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         entry_point: NodeId,
         effective_ef: usize,
         stagnation: usize,
-    ) -> SmallVec<[Vec<NodeId>; 4]> {
+    ) -> SmallVec<[Links; 4]> {
         let mut from = Reached {
             near: entry_point,
             best: entry_point,

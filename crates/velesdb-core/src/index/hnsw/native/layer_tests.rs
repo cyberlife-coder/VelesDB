@@ -1,6 +1,6 @@
 //! Tests for Layer module.
 
-use super::layer::{Layer, NodeId};
+use super::layer::{Layer, Links, NodeId};
 
 #[test]
 fn test_layer_new_empty() {
@@ -191,7 +191,7 @@ fn a_presized_load_stamps_only_the_nodes_it_fills() {
         };
         layer.set_neighbors(node, list);
     }
-    layer.update_neighbors(capacity - 1, |_| false);
+    layer.with_neighbors_mut(capacity - 1, |_| ((), false));
 
     let probe = layer.csr_probe();
     assert_eq!(probe.live, real, "empty slots became live");
@@ -206,12 +206,12 @@ fn a_write_that_leaves_a_list_unchanged_keeps_its_node_served() {
     let before = layer.csr_probe();
     // The same list set again, and an edge already present linked again.
     layer.set_neighbors(3, vec![4]);
-    layer.update_neighbors(5, |list| {
+    layer.with_neighbors_mut(5, |list| {
         if list.contains(&6) {
-            return false;
+            return ((), false);
         }
         list.push(6);
-        true
+        ((), true)
     });
 
     let after = layer.csr_probe();
@@ -228,4 +228,36 @@ fn a_write_that_leaves_a_list_unchanged_keeps_its_node_served() {
         nodes - 1,
         "a real write was not stamped"
     );
+}
+
+/// What a list knows of its entries holds until something else writes the
+/// list, and goes with a renumbering, which moves the lists.
+#[test]
+fn a_list_written_otherwise_forgets_what_was_chosen_together() {
+    let layer = Layer::new_base(2);
+    let links = Links {
+        nodes: vec![1],
+        agreed: 1,
+    };
+    let agreed = |layer: &Layer, node| {
+        let read = |_: &mut Vec<NodeId>, agreed: &mut usize| (*agreed, false);
+        layer.update_links(node, read).expect("test: list")
+    };
+    layer.set_links(0, links.clone());
+    layer.with_neighbors_mut(0, |_| ((), false));
+    assert_eq!(agreed(&layer, 0), 1, "a write that changed nothing");
+
+    layer.with_neighbors_mut(0, |list| (list.push(0), true));
+    assert_eq!(agreed(&layer, 0), 0, "a changed list");
+
+    layer.set_links(0, links.clone());
+    layer.set_neighbors(0, vec![1]);
+    assert_eq!(agreed(&layer, 0), 0, "a list set whole");
+
+    let mut layer = layer;
+    layer.set_links(0, links);
+    layer.remap_ids(&[1, 0]);
+    for node in [0, 1] {
+        assert_eq!(agreed(&layer, node), 0, "a renumbered layer, node {node}");
+    }
 }

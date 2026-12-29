@@ -3,7 +3,7 @@
 //! A single layer in the HNSW hierarchy containing node adjacency lists.
 
 use parking_lot::RwLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use super::csr_adjacency::{CsrAdjacency, CsrState, NeighborSlice};
@@ -15,11 +15,24 @@ pub type NodeId = usize;
 /// could not reach.
 const NO_ANCHOR: u32 = u32::MAX;
 
+/// The links chosen for a node.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Links {
+    pub(crate) nodes: Vec<NodeId>,
+    /// How many of `nodes`, from the first, were chosen together: none stands
+    /// for another, and a later choice among them need not compare them again.
+    pub(crate) agreed: usize,
+}
+
 /// A single layer in the HNSW hierarchy.
 #[derive(Debug)]
 pub struct Layer {
     /// Adjacency list: node_id -> list of neighbor node_ids
     pub(crate) neighbors: Vec<RwLock<Vec<NodeId>>>,
+    /// The [`Links::agreed`] of each list, written under the list's lock. Not
+    /// saved: 0, as for a list written whole, only has the next choice compare
+    /// every pair.
+    agreed: Vec<AtomicU16>,
     /// Base layer only: each node's anchor, the node whose list holds the one
     /// edge to it that eviction never removes (#2259). Four bytes a slot, the
     /// width node ids already have on disk. Empty in upper layers.
@@ -38,6 +51,7 @@ impl Layer {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             neighbors: (0..capacity).map(|_| RwLock::new(Vec::new())).collect(),
+            agreed: (0..capacity).map(|_| AtomicU16::new(0)).collect(),
             anchors: Vec::new(),
             base: false,
             csr: CsrState::with_nodes(0),
@@ -49,6 +63,7 @@ impl Layer {
     pub(crate) fn new_base(capacity: usize) -> Self {
         Self {
             neighbors: (0..capacity).map(|_| RwLock::new(Vec::new())).collect(),
+            agreed: (0..capacity).map(|_| AtomicU16::new(0)).collect(),
             anchors: (0..capacity).map(|_| AtomicU32::new(NO_ANCHOR)).collect(),
             base: true,
             csr: CsrState::with_nodes(capacity),
@@ -59,6 +74,7 @@ impl Layer {
     pub(crate) fn ensure_capacity(&mut self, node_id: NodeId) {
         while self.neighbors.len() <= node_id {
             self.neighbors.push(RwLock::new(Vec::new()));
+            self.agreed.push(AtomicU16::new(0));
         }
         if self.base {
             while self.anchors.len() <= node_id {
@@ -143,16 +159,25 @@ impl Layer {
         }
     }
 
-    /// Sets the neighbors for a node.
+    /// Sets the neighbors for a node, a list nothing is known of.
     #[inline]
     pub(crate) fn set_neighbors(&self, node_id: NodeId, neighbors: Vec<NodeId>) {
-        if node_id < self.neighbors.len() {
-            let mut guard = self.neighbors[node_id].write();
-            let changed = *guard != neighbors;
-            *guard = neighbors;
-            self.stamp_write(node_id, changed, &guard);
-            drop(guard);
-        }
+        let links = Links {
+            nodes: neighbors,
+            agreed: 0,
+        };
+        self.set_links(node_id, links);
+    }
+
+    /// Sets the links chosen for a node.
+    #[inline]
+    pub(crate) fn set_links(&self, node_id: NodeId, links: Links) {
+        self.update_links(node_id, |list, agreed| {
+            let changed = *list != links.nodes;
+            *list = links.nodes;
+            *agreed = links.agreed;
+            ((), changed)
+        });
     }
 
     /// Stamps a write to `node_id`'s list, now `list`, under its write
@@ -219,44 +244,46 @@ impl Layer {
     }
 
     /// Mutates the neighbors for a node in-place under a single write lock.
-    /// `f` returns its result and whether it changed the list: only a
-    /// change is stamped, so a write that kept the list keeps its node
-    /// served from the snapshot. Debug builds check the report.
+    /// `f` returns its result and whether it changed the list, which is then a
+    /// list nothing is known of ([`Links::agreed`]).
     #[inline]
     pub(crate) fn with_neighbors_mut<R>(
         &self,
         node_id: NodeId,
         f: impl FnOnce(&mut Vec<NodeId>) -> (R, bool),
     ) -> Option<R> {
-        if node_id < self.neighbors.len() {
-            let mut guard = self.neighbors[node_id].write();
-            #[cfg(debug_assertions)]
-            let before = guard.clone();
-            let (result, changed) = f(&mut guard);
-            #[cfg(debug_assertions)]
-            debug_assert!(changed || *guard == before, "an unreported change");
-            self.stamp_write(node_id, changed, &guard);
-            drop(guard);
-            Some(result)
-        } else {
-            None
-        }
+        self.update_links(node_id, |list, agreed| {
+            let (result, changed) = f(list);
+            if changed {
+                *agreed = 0;
+            }
+            (result, changed)
+        })
     }
 
-    /// [`Self::with_neighbors_mut`] for a writer whose only result is
-    /// whether it changed the list; returns that report (`false` for a node
-    /// out of range).
+    /// Mutates a node's list, and how many of its first entries were chosen
+    /// together ([`Links::agreed`]), under a single write lock. `f` returns its
+    /// result and whether it changed the list: only a change is stamped, so a
+    /// write that kept the list keeps its node served from the snapshot. Debug
+    /// builds check the report.
     #[inline]
-    pub(crate) fn update_neighbors(
+    pub(crate) fn update_links<R>(
         &self,
         node_id: NodeId,
-        f: impl FnOnce(&mut Vec<NodeId>) -> bool,
-    ) -> bool {
-        self.with_neighbors_mut(node_id, |list| {
-            let changed = f(list);
-            (changed, changed)
-        })
-        .unwrap_or(false)
+        f: impl FnOnce(&mut Vec<NodeId>, &mut usize) -> (R, bool),
+    ) -> Option<R> {
+        let (lock, known) = (self.neighbors.get(node_id)?, self.agreed.get(node_id)?);
+        let mut guard = lock.write();
+        #[cfg(debug_assertions)]
+        let before = guard.clone();
+        let mut agreed = usize::from(known.load(Ordering::Relaxed));
+        let (result, changed) = f(&mut guard, &mut agreed);
+        #[cfg(debug_assertions)]
+        debug_assert!(changed || *guard == before, "an unreported change");
+        known.store(u16::try_from(agreed).unwrap_or(0), Ordering::Relaxed);
+        self.stamp_write(node_id, changed, &guard);
+        drop(guard);
+        Some(result)
     }
 
     /// Remaps all neighbor IDs using the provided old-to-new mapping.
@@ -268,12 +295,20 @@ impl Layer {
     pub(crate) fn remap_ids(&mut self, old_to_new: &[usize]) {
         self.rename_neighbor_ids(old_to_new);
         self.permute_lists(old_to_new);
+        self.forget_agreed();
         self.remap_anchors(old_to_new);
         // Every list was rewritten without a stamp: the old snapshot's
         // numbering goes whether or not the rebuild succeeds, and the
         // epochs restart under this exclusive access, so a graph whose
         // epochs ran out builds again.
         self.restart_csr();
+    }
+
+    /// Has the next choice in each list compare every pair.
+    pub(crate) fn forget_agreed(&mut self) {
+        for agreed in &mut self.agreed {
+            *agreed.get_mut() = 0;
+        }
     }
 
     /// Restarts the CSR state (base layer only) over the nodes the lists

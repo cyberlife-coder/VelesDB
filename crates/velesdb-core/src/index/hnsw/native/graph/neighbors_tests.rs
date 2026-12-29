@@ -7,6 +7,7 @@ use super::stands_for;
 use crate::distance::DistanceMetric;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A `DotProduct` distance is below zero between vectors that agree: a node
 /// farther than every entry of a full list displaces none.
@@ -125,7 +126,7 @@ fn a_new_node_links_to_a_far_group_past_nearer_nodes_of_one_direction() {
         });
 
         assert_eq!(
-            g.select_neighbors(&[0.0, 0.0], &candidates, 4),
+            g.select_neighbors(&[0.0, 0.0], &candidates, 4).nodes,
             [group[0], far],
             "{alpha}"
         );
@@ -165,7 +166,7 @@ fn links_among(metric: DistanceMetric, rows: &[&[f32]], max: usize) -> Vec<usize
         .map(|i| (nodes[i], g.distance.distance(rows[0], rows[i])))
         .collect();
     candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let links = g.select_neighbors(rows[0], &candidates, max);
+    let links = g.select_neighbors(rows[0], &candidates, max).nodes;
     let row_of = |link: &NodeId| nodes.iter().position(|node| node == link);
     links.iter().filter_map(row_of).collect()
 }
@@ -234,7 +235,7 @@ fn copies_at_a_unit_norm_take_one_link() {
                 let candidates: Vec<(NodeId, f32)> = nodes
                     .map(|n| (n, g.distance.distance(owner, at(n))))
                     .collect();
-                g.select_neighbors(owner, &candidates, 48)
+                g.select_neighbors(owner, &candidates, 48).nodes
             });
             assert_eq!(links.len(), 1, "{dimension}: {links:?}");
         }
@@ -246,4 +247,107 @@ fn copies_at_a_unit_norm_take_one_link() {
 fn rows_at_no_distance_take_one_link() {
     let rows: [&[f32]; 4] = [&[0.6, 0.1], &[0.7, 0.2], &[0.8, 0.3], &[0.9, 0.4]];
     assert_eq!(links_among(DistanceMetric::Hamming, &rows, 3), [1]);
+}
+
+/// `count` rows of independent coordinates: hardly any stands for another.
+fn scattered(count: usize, dimension: usize) -> Vec<Vec<f32>> {
+    let mut draw = StdRng::seed_from_u64(11);
+    let mut row = || (0..dimension).map(|_| draw.random::<f32>() - 0.5).collect();
+    (0..count).map(|_| row()).collect()
+}
+
+/// Every list of a graph of `rows` inserted one by one; with `forgetful`, no
+/// list keeps from one insertion to the next what it chose together.
+fn lists(metric: DistanceMetric, rows: &[Vec<f32>], forgetful: bool) -> Vec<Vec<Vec<NodeId>>> {
+    let dimension = rows[0].len();
+    let engine = CachedSimdDistance::new_prenormalized(metric, dimension);
+    let g =
+        NativeHnsw::new_with_dimension(engine, 6, 40, rows.len(), dimension).expect("test: graph");
+    for row in rows {
+        g.insert(row).expect("test: insert");
+        if forgetful {
+            for layer in g.layers.write().iter_mut() {
+                layer.forget_agreed();
+            }
+        }
+    }
+    let layers = g.layers.read();
+    let of = |layer: &Layer| (0..rows.len()).map(|n| layer.get_neighbors(n)).collect();
+    layers.iter().map(of).collect()
+}
+
+/// What a list remembers of its last choice spares comparisons, and changes no
+/// link.
+#[test]
+fn the_links_are_those_of_a_choice_that_compares_every_pair() {
+    let near = |i: usize, row: Vec<f32>| -> Vec<f32> {
+        let group = if i % 7 < 3 { 2.0 } else { -1.0 };
+        row.iter().map(|x| group + x * 0.1).collect()
+    };
+    let scattered = scattered(600, 16);
+    let grouped: Vec<Vec<f32>> = scattered
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, row)| near(i, row))
+        .collect();
+    for metric in [
+        DistanceMetric::Euclidean,
+        DistanceMetric::Cosine,
+        DistanceMetric::DotProduct,
+    ] {
+        for rows in [&scattered, &grouped] {
+            assert!(
+                lists(metric, rows, false) == lists(metric, rows, true),
+                "{metric:?}"
+            );
+        }
+    }
+}
+
+/// An engine that counts the distances asked of it.
+struct Counting(CachedSimdDistance, AtomicUsize);
+
+impl DistanceEngine for Counting {
+    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.distance(a, b)
+    }
+
+    fn metric(&self) -> DistanceMetric {
+        self.0.metric()
+    }
+}
+
+/// A full list whose entries were chosen together compares the newcomer with
+/// each, not each with each: 48 entries make over 1,100 pairs.
+#[test]
+fn a_full_list_compares_a_new_node_with_its_entries_only() {
+    let (dimension, max) = (64, 48);
+    let mut rows = vec![vec![0.0; dimension]];
+    rows.extend(scattered(max + 1, dimension));
+    let rows: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+    let engine = CachedSimdDistance::new(DistanceMetric::Euclidean, dimension);
+    let engine = Counting(engine, AtomicUsize::new(0));
+    let g =
+        NativeHnsw::new_with_dimension(engine, max / 2, 100, 64, dimension).expect("test: graph");
+    let placed = g.allocate_batch(&rows).expect("test: place");
+    let (owner, new) = (placed[0].0, placed[max + 1].0);
+    let mut candidates: Vec<(NodeId, f32)> = (1..=max)
+        .map(|i| (placed[i].0, g.distance.distance(rows[0], rows[i])))
+        .collect();
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let links = g.select_neighbors(rows[0], &candidates, max);
+    assert_eq!(links.nodes.len(), max, "test: a full list");
+    let layers = [Layer::new_base(rows.len())];
+    layers[0].set_links(owner, links);
+    let guard = g.vectors.read();
+    let vectors = guard.as_ref().expect("test: arena");
+    g.distance.1.store(0, Ordering::Relaxed);
+
+    g.connect_back_with_pruning(new, owner, 0, max, vectors, &layers);
+
+    drop(guard);
+    let asked = g.distance.1.load(Ordering::Relaxed);
+    assert!(asked <= 2 * (max + 1), "{asked} distances");
 }

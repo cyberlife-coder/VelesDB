@@ -17,7 +17,7 @@
 //! the list holds.
 
 use super::super::distance::DistanceEngine;
-use super::super::layer::{Layer, NodeId};
+use super::super::layer::{Layer, Links, NodeId};
 use super::NativeHnsw;
 use crate::distance::DistanceMetric;
 use crate::perf_optimizations::ContiguousVectors;
@@ -33,39 +33,58 @@ fn stands_for(alpha: f32, to_owner: f32, to_kept: f32) -> bool {
     !kept_apart
 }
 
+/// A node a list may link to.
+#[derive(Clone, Copy)]
+struct Candidate {
+    node: NodeId,
+    /// Its distance to the list's owner.
+    to_owner: f32,
+    /// Whether it is one of those the list chose together ([`Links::agreed`]).
+    agreed: bool,
+}
+
 /// The nodes a list keeps, with their rows.
-type Kept<'a> = Vec<(NodeId, &'a [f32])>;
+type Kept<'a> = Vec<(Candidate, &'a [f32])>;
 
 impl<D: DistanceEngine> NativeHnsw<D> {
-    /// The nodes a new node holding `owner` links to among `candidates`, given
+    /// The links of a new node holding `owner` among `candidates`, given
     /// with their distance to it, nearest first: at most `max_neighbors`.
     pub(crate) fn select_neighbors(
         &self,
         owner: &[f32],
         candidates: &[(NodeId, f32)],
         max_neighbors: usize,
-    ) -> Vec<NodeId> {
+    ) -> Links {
+        let new = |&(node, to_owner)| Candidate {
+            node,
+            to_owner,
+            agreed: false,
+        };
+        let candidates: Vec<Candidate> = candidates.iter().map(new).collect();
         self.with_vectors_read(|vectors| {
-            self.choose_links(owner, candidates, max_neighbors, vectors)
+            self.choose_links(owner, &candidates, max_neighbors, vectors)
         })
     }
 
-    /// The links of `owner` among `candidates`, given with their distance to
-    /// it, nearest first: at most `max`.
+    /// The links of `owner` among `candidates`, nearest first: at most `max`.
     fn choose_links(
         &self,
         owner: &[f32],
-        candidates: &[(NodeId, f32)],
+        candidates: &[Candidate],
         max: usize,
         vectors: &ContiguousVectors,
-    ) -> Vec<NodeId> {
+    ) -> Links {
         let mut kept = Kept::with_capacity(max.min(candidates.len()));
-        if self.distance.metric() == DistanceMetric::DotProduct {
-            self.keep_by_inner_product(&mut kept, owner, candidates, max, vectors);
+        let agreed = if self.distance.metric() == DistanceMetric::DotProduct {
+            self.keep_by_inner_product(&mut kept, owner, candidates, max, vectors)
         } else {
             self.keep(&mut kept, candidates, max, vectors);
+            kept.len()
+        };
+        Links {
+            nodes: kept.into_iter().map(|(kept, _)| kept.node).collect(),
+            agreed,
         }
-        kept.into_iter().map(|(node, _)| node).collect()
     }
 
     /// Adds to `kept`, up to `max`, those of `candidates` that no node kept
@@ -73,16 +92,16 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     fn keep<'a>(
         &self,
         kept: &mut Kept<'a>,
-        candidates: &[(NodeId, f32)],
+        candidates: &[Candidate],
         max: usize,
         vectors: &'a ContiguousVectors,
     ) {
-        for &(candidate, to_owner) in candidates {
+        for &candidate in candidates {
             if kept.len() >= max {
                 break;
             }
-            if let Some(vector) = vectors.get(candidate) {
-                if !self.is_stood_for(vector, to_owner, kept) {
+            if let Some(vector) = vectors.get(candidate.node) {
+                if !self.is_stood_for(candidate, vector, kept) {
                     kept.push((candidate, vector));
                 }
             }
@@ -90,46 +109,57 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     }
 
     /// The choice under `DotProduct`: three quarters of `max` by nearness in
-    /// space, the rest by inner product, the order `candidates` come in.
+    /// space, the rest by inner product, the order `candidates` come in. Returns
+    /// how many the first part kept, those chosen by [`stands_for`].
     fn keep_by_inner_product<'a>(
         &self,
         kept: &mut Kept<'a>,
         owner: &[f32],
-        candidates: &[(NodeId, f32)],
+        candidates: &[Candidate],
         max: usize,
         vectors: &'a ContiguousVectors,
-    ) {
-        let mut nearest: Vec<(NodeId, f32)> = candidates
-            .iter()
-            .filter_map(|&(node, _)| Some((node, self.distance.apart(vectors.get(node)?, owner))))
-            .collect();
-        nearest.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ) -> usize {
+        let apart = |&candidate: &Candidate| {
+            let to_owner = self.distance.apart(vectors.get(candidate.node)?, owner);
+            Some(Candidate {
+                to_owner,
+                ..candidate
+            })
+        };
+        let mut nearest: Vec<Candidate> = candidates.iter().filter_map(apart).collect();
+        nearest.sort_by(|a, b| a.to_owner.total_cmp(&b.to_owner));
         let in_space = max * 3 / 4;
         self.keep(kept, &nearest, in_space, vectors);
 
-        let max = kept.len() + max - in_space;
-        for &(node, _) in candidates {
+        let agreed = kept.len();
+        let max = agreed + max - in_space;
+        for &candidate in candidates {
             if kept.len() >= max {
                 break;
             }
-            if let Some(vector) = vectors.get(node) {
-                if kept
-                    .iter()
-                    .all(|&(at, other)| at != node && other != vector)
-                {
-                    kept.push((node, vector));
+            if let Some(vector) = vectors.get(candidate.node) {
+                let mut others = kept.iter();
+                if others.all(|&(at, other)| at.node != candidate.node && other != vector) {
+                    kept.push((candidate, vector));
                 }
             }
         }
+        agreed
     }
 
-    /// Whether one of `kept` stands for `candidate`, at `to_owner` of the
-    /// list's owner. The equality is for the copy a unit norm rounds away
-    /// from itself.
-    fn is_stood_for(&self, candidate: &[f32], to_owner: f32, kept: &[(NodeId, &[f32])]) -> bool {
-        kept.iter().any(|&(_, other)| {
-            candidate == other
-                || stands_for(self.alpha, to_owner, self.distance.apart(candidate, other))
+    /// Whether one of `kept` stands for `candidate`, whose row is `vector`. Two
+    /// nodes the list chose together do not, and are not compared again. The
+    /// equality is for the copy a unit norm rounds away from itself.
+    fn is_stood_for(&self, candidate: Candidate, vector: &[f32], kept: &Kept<'_>) -> bool {
+        kept.iter().any(|&(at, other)| {
+            let chosen_together = at.agreed && candidate.agreed;
+            !chosen_together
+                && (vector == other
+                    || stands_for(
+                        self.alpha,
+                        candidate.to_owner,
+                        self.distance.apart(vector, other),
+                    ))
         })
     }
 
@@ -146,16 +176,16 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     pub(in crate::index::hnsw::native::graph) fn connect_neighbors_batch(
         &self,
         new_node: NodeId,
-        selected: &[NodeId],
+        selected: &Links,
         layer: usize,
         max_conn: usize,
     ) {
         self.with_vectors_and_layers_read(|vectors, layers| {
             // Forward: set the new node's neighbor list
-            layers[layer].set_neighbors(new_node, selected.to_vec());
+            layers[layer].set_links(new_node, selected.clone());
 
             // Backward: connect each neighbor back to the new node
-            for &neighbor in selected {
+            for &neighbor in &selected.nodes {
                 self.connect_back_with_pruning(
                     new_node, neighbor, layer, max_conn, vectors, layers,
                 );
@@ -184,52 +214,62 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ) {
         let base = (layer == 0).then(|| &layers[0]);
         let is_anchored = |n: NodeId| base.is_some_and(|b| b.anchor_of(n) == Some(neighbor));
-        layers[layer].update_neighbors(neighbor, |list| {
+        layers[layer].update_links(neighbor, |list, agreed| {
             if list.contains(&new_node) {
-                return false;
+                return ((), false);
             }
             if list.len() < max_conn {
                 list.push(new_node);
-                return true;
+                return ((), true);
             }
+            let known = (list.as_slice(), *agreed);
             let chosen =
-                self.choose_again(neighbor, list, new_node, max_conn, vectors, is_anchored);
-            if let Some(chosen) = chosen {
-                *list = chosen;
-                return true;
-            }
-            false
+                self.choose_again(neighbor, known, new_node, max_conn, vectors, is_anchored);
+            let Some(chosen) = chosen else {
+                return ((), false);
+            };
+            *list = chosen.nodes;
+            *agreed = chosen.agreed;
+            ((), true)
         });
     }
 
-    /// The entries `owner`'s full `list` holds once `new_node` is among the
-    /// candidates, or `None` when the rule leaves `new_node` out.
+    /// The links of `owner`, whose list is full, once `new_node` is among the
+    /// candidates, or `None` when the rule leaves `new_node` out. The first
+    /// `agreed` entries of `list` were chosen together.
+    ///
+    /// Costs a distance to the owner for each entry, and one for each pair but
+    /// those chosen together: with one entry added since the last choice, a
+    /// number of the order of the list's length, not of its square.
     fn choose_again(
         &self,
         owner: NodeId,
-        list: &[NodeId],
+        (list, agreed): (&[NodeId], usize),
         new_node: NodeId,
         max_conn: usize,
         vectors: &ContiguousVectors,
         is_anchored: impl Fn(NodeId) -> bool,
-    ) -> Option<Vec<NodeId>> {
+    ) -> Option<Links> {
         let owner_vector = vectors.get(owner)?;
-        let (mut chosen, free): (Vec<NodeId>, Vec<NodeId>) =
-            list.iter().copied().partition(|&n| is_anchored(n));
-        let to_owner = |n: NodeId| {
-            let vector = vectors.get(n)?;
-            Some((n, self.distance.distance(owner_vector, vector)))
-        };
-        let mut candidates: Vec<(NodeId, f32)> = free
-            .into_iter()
-            .chain([new_node])
-            .filter_map(to_owner)
-            .collect();
-        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let room = max_conn.saturating_sub(chosen.len());
-        let kept = self.choose_links(owner_vector, &candidates, room, vectors);
-        kept.contains(&new_node).then(|| {
-            chosen.extend(kept);
+        let entries = list.iter().chain([&new_node]).enumerate();
+        let mut anchored = Vec::new();
+        let mut candidates = Vec::with_capacity(list.len() + 1);
+        for (at, &node) in entries {
+            if node != new_node && is_anchored(node) {
+                anchored.push(node);
+            } else if let Some(vector) = vectors.get(node) {
+                candidates.push(Candidate {
+                    node,
+                    to_owner: self.distance.distance(owner_vector, vector),
+                    agreed: at < agreed,
+                });
+            }
+        }
+        candidates.sort_by(|a, b| a.to_owner.total_cmp(&b.to_owner));
+        let room = max_conn.saturating_sub(anchored.len());
+        let mut chosen = self.choose_links(owner_vector, &candidates, room, vectors);
+        chosen.nodes.contains(&new_node).then(|| {
+            chosen.nodes.extend(anchored);
             chosen
         })
     }
