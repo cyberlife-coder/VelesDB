@@ -8,8 +8,7 @@ use super::{BY_PRODUCT, IN_SPACE, MAX_PROBES};
 use crate::distance::DistanceMetric;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
-use std::ops::Range;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Layers over `count` nodes whose one upper layer links each node to the next.
 fn chain(count: usize) -> Layers {
@@ -136,52 +135,65 @@ fn beside(draw: &mut StdRng, at: &[f32], by: f32) -> Vec<f32> {
     at.iter().map(step).collect()
 }
 
-/// How many of 500 best rows searches miss, among 2,000 of `dimension`
-/// coordinates inserted in the order they drift, over the draws `seeds`.
-fn missed_among_drifting_rows(
-    metric: DistanceMetric,
-    dimension: usize,
-    links: usize,
-    seeds: Range<u64>,
-) -> Vec<usize> {
-    let missed = |seed| {
-        let mut draw = StdRng::seed_from_u64(seed);
-        let mut at = vec![0.0; dimension];
-        let mut row = || {
-            at = beside(&mut draw, &at, 0.6);
-            beside(&mut draw, &at, 1.0)
-        };
-        let rows: Vec<Vec<f32>> = (0..2_000).map(|_| row()).collect();
-        let graph = NativeHnsw::new(
-            CachedSimdDistance::new(metric, dimension),
-            links,
-            60,
-            rows.len(),
-        );
-        for row in &rows {
-            graph.insert(row).expect("test: inserted");
-        }
-        let missed = |row: &Vec<f32>| {
-            let query = beside(&mut draw, row, 1.0);
-            let mut all: Vec<NodeId> = (0..rows.len()).collect();
-            let distance = |&node: &NodeId| graph.distance.distance(&query, &rows[node]);
-            all.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-            let found = graph.search(&query, 10, 60);
-            10 - found
-                .iter()
-                .filter(|(node, _)| all[..10].contains(node))
-                .count()
-        };
-        rows.iter().step_by(40).map(missed).sum()
+/// 2,000 rows, each a step away from the one before.
+fn drifting(draw: &mut StdRng, dimension: usize) -> Vec<Vec<f32>> {
+    let mut at = vec![0.0; dimension];
+    let mut row = || {
+        at = beside(draw, &at, 0.6);
+        beside(draw, &at, 1.0)
     };
-    seeds.map(missed).collect()
+    (0..2_000).map(|_| row()).collect()
+}
+
+/// 3,000 rows that drift, the last seventh back where the first began.
+fn coming_back(draw: &mut StdRng) -> Vec<Vec<f32>> {
+    let mut at = beside(draw, &[0.0; 32], 4.0);
+    let mut step = || {
+        at = beside(draw, &at, 0.4);
+        at.clone()
+    };
+    let mut walked: Vec<Vec<f32>> = (0..3_000).map(|_| step()).collect();
+    walked.rotate_left(3_000 / 7);
+    walked.iter().map(|at| beside(draw, at, 1.0)).collect()
+}
+
+/// A graph of `rows`, inserted in their order.
+fn inserted<D: DistanceEngine>(engine: D, links: usize, rows: &[Vec<f32>]) -> NativeHnsw<D> {
+    let graph = NativeHnsw::new(engine, links, 60, rows.len());
+    for row in rows {
+        graph.insert(row).expect("test: inserted");
+    }
+    graph
+}
+
+/// How many of their 500 best rows 50 searches beside `rows` miss.
+fn missed(metric: DistanceMetric, links: usize, rows: &[Vec<f32>], draw: &mut StdRng) -> usize {
+    let graph = inserted(CachedSimdDistance::new(metric, rows[0].len()), links, rows);
+    let missed_beside = |row: &Vec<f32>| {
+        let query = beside(draw, row, 1.0);
+        let distances = rows.iter().map(|row| graph.distance.distance(&query, row));
+        let mut all: Vec<(f32, NodeId)> = distances.zip(0..).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let found = graph.search(&query, 10, 60);
+        let is_found = |best: &&(f32, NodeId)| found.iter().any(|(node, _)| *node == best.1);
+        10 - all[..10].iter().filter(is_found).count()
+    };
+    rows.iter()
+        .step_by(rows.len() / 50)
+        .map(missed_beside)
+        .sum()
 }
 
 /// Rows inserted in the order they drift are found: a walk down that keeps one
 /// row stops in another region than theirs, at insertion or in a search.
 #[test]
 fn rows_inserted_in_the_order_they_drift_are_found() {
-    let missed = missed_among_drifting_rows(DistanceMetric::Euclidean, 16, 6, 0..8);
+    let by_draw = (0..8).map(|seed| {
+        let mut draw = StdRng::seed_from_u64(seed);
+        let rows = drifting(&mut draw, 16);
+        missed(DistanceMetric::Euclidean, 6, &rows, &mut draw)
+    });
+    let missed: Vec<usize> = by_draw.collect();
     assert!(missed.iter().sum::<usize>() <= 20, "by draw: {missed:?}");
 }
 
@@ -189,8 +201,63 @@ fn rows_inserted_in_the_order_they_drift_are_found() {
 /// rows it enters the next layer by.
 #[test]
 fn drifting_rows_are_found_by_an_inner_product_search() {
-    let missed = missed_among_drifting_rows(DistanceMetric::DotProduct, 32, 4, 0..10);
+    let by_draw = (0..10).map(|seed| {
+        let mut draw = StdRng::seed_from_u64(seed);
+        let rows = drifting(&mut draw, 32);
+        missed(DistanceMetric::DotProduct, 4, &rows, &mut draw)
+    });
+    let missed: Vec<usize> = by_draw.collect();
     assert!(missed.iter().sum::<usize>() <= 90, "by draw: {missed:?}");
+}
+
+/// A small group that comes back after a larger one is found: a walk half as
+/// wide, or that enters the next layer by one row, misses more of these draws
+/// than the bound allows.
+#[test]
+fn rows_that_come_back_after_a_larger_group_are_found() {
+    let by_draw = (6..10).map(|seed| {
+        let mut draw = StdRng::seed_from_u64(seed);
+        let rows = coming_back(&mut draw);
+        missed(DistanceMetric::Cosine, 6, &rows, &mut draw)
+    });
+    let missed: Vec<usize> = by_draw.collect();
+    assert!(missed.iter().sum::<usize>() <= 14, "by draw: {missed:?}");
+}
+
+/// An engine that counts the distances it is asked.
+struct Counted {
+    engine: CachedSimdDistance,
+    asked: AtomicUsize,
+}
+
+impl DistanceEngine for Counted {
+    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        self.engine.distance(a, b)
+    }
+
+    fn metric(&self) -> DistanceMetric {
+        self.engine.metric()
+    }
+}
+
+/// What the way down costs a search, over a base layer of 2,000 rows.
+#[test]
+fn the_walk_down_measures_few_rows() {
+    let rows = drifting(&mut StdRng::seed_from_u64(0), 32);
+    let engine = Counted {
+        engine: CachedSimdDistance::new(DistanceMetric::Euclidean, 32),
+        asked: AtomicUsize::new(0),
+    };
+    let graph = inserted(engine, 16, &rows);
+    graph.distance.asked.store(0, Ordering::Relaxed);
+
+    for row in rows.iter().step_by(40) {
+        graph.base_entry_points(row, 1).expect("not empty");
+    }
+
+    let each = graph.distance.asked.load(Ordering::Relaxed) / 50;
+    assert!((1..=50).contains(&each), "{each} distances a search");
 }
 
 /// The probes a search asks for enter the base layer with the rows found.

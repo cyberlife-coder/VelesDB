@@ -35,9 +35,13 @@ const BY_PRODUCT: Breadth = Breadth {
     entries: 8,
 };
 
-/// The walk to the rows nearest in space.
+/// The walk to the rows nearest in space. The shape that needs it is a small
+/// group that comes back, after a larger one, to where the first rows began.
+/// Under Cosine a wider walk loses fewer queries of that shape: this width is a
+/// trade. The step up from eight costs a search less than the step to
+/// thirty-two, and saves more queries.
 const IN_SPACE: Breadth = Breadth {
-    width: 8,
+    width: 16,
     entries: 4,
 };
 
