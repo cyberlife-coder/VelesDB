@@ -24,14 +24,14 @@ use super::helpers::{
     path = "/collections",
     tag = "collections",
     responses(
-        (status = 200, description = "`collections`: the names of the collections the server has open. `in_use`: those another process has open, which answer `503` (`VELES-041`) until it lets them go", body = Object),
+        (status = 200, description = "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened: the first request that names it opens it, or says why not", body = Object),
         (status = 500, description = "The data directory cannot be read", body = ErrorResponse)
     )
 )]
 pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match run_blocking(move || state.db.collection_names()).await {
         Ok(Ok(names)) => {
-            Json(serde_json::json!({ "collections": names.open, "in_use": names.in_use }))
+            Json(serde_json::json!({ "collections": names.open, "not_open": names.not_open }))
                 .into_response()
         }
         Ok(Err(error)) => auto_core_error_response(&error),

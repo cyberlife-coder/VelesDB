@@ -4,7 +4,7 @@
 use velesdb_core::{collection::graph::TraversalConfig, Database};
 
 use crate::collection_helpers::{
-    find_collection, note_of_those_in_use, why_not_given, TypedCollection,
+    find_collection, note_of_those_not_open, why_not_given, TypedCollection,
 };
 
 /// The whitelist, in help order. Anything outside it is refused.
@@ -59,7 +59,7 @@ fn list(db: &Database) -> Result<String, String> {
             names.open.join(", ")
         )
     };
-    Ok(match note_of_those_in_use(&names) {
+    Ok(match note_of_those_not_open(&names) {
         Some(note) => format!("{open}. {note}"),
         None => open,
     })

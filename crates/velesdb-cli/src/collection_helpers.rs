@@ -64,25 +64,32 @@ pub(crate) fn refused(error: &Error, kind: &str) -> CommandResult {
 ///
 /// `VELES-041`, naming the first; the error of the look at the data directory.
 pub fn refuse_if_one_is_in_use(db: &Database) -> anyhow::Result<()> {
-    match db.collection_names()?.in_use.into_iter().next() {
-        Some(name) => Err(Error::CollectionInUse(name).into()),
-        None => Ok(()),
+    for name in db.collection_names()?.not_open {
+        if let Err(in_use @ Error::CollectionInUse(_)) = db.find_collection(&name) {
+            return Err(in_use.into());
+        }
     }
+    Ok(())
 }
 
 /// Says on stderr, whatever the output format, which collections a list of
-/// `names` leaves out because another process has them open.
-pub fn name_those_in_use(names: &CollectionNames) {
-    if let Some(note) = note_of_those_in_use(names) {
+/// `names` does not show.
+pub fn name_those_not_open(names: &CollectionNames) {
+    if let Some(note) = note_of_those_not_open(names) {
         eprintln!("{note}");
     }
 }
 
-/// The sentence that names the collections in use, `None` when there is none.
+/// The sentence that names the collections that are not open, `None` when there
+/// is none.
 #[must_use]
-pub fn note_of_those_in_use(names: &CollectionNames) -> Option<String> {
-    let in_use = names.in_use.join(", ");
-    (!in_use.is_empty()).then(|| format!("Open in another process, not shown: {in_use}"))
+pub fn note_of_those_not_open(names: &CollectionNames) -> Option<String> {
+    let not_open = names.not_open.join(", ");
+    (!not_open.is_empty()).then(|| {
+        format!(
+            "Not open, not shown: {not_open}. Asked for by name, one is opened, or the reason given"
+        )
+    })
 }
 
 /// Returns a human-readable label for the collection type.

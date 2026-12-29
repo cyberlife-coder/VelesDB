@@ -423,11 +423,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_graph_collection`, `find_metadata_collection` and
   `find_collection_view` return the reason: `VELES-041`, or `VELES-002` when
   there is no such collection. `Database::collection_names` gives the names of
-  the collections it has open and of those in use, `GET /collections` too, in
-  the new field `in_use`, and `Database::collection_if_open` gives a collection
-  without a look at the disk. `velesdb db snapshot` fails then instead of
-  copying files that are being written, and so does `db vacuum`. The CLI
-  commands that list collections name those on stderr.
+  the collections it has open, and of the others of its data directory, which
+  it neither opens nor waits for; `GET /collections` gives them in the new field
+  `not_open`. `Database::is_collection_open` says whether a lookup is answered
+  at once. `velesdb db snapshot` fails then instead of copying files that are
+  being written, and so does `db vacuum`. The CLI commands that list
+  collections name on stderr those that are not open.
 
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**

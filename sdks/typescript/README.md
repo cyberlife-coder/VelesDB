@@ -365,7 +365,8 @@ carries names only (`string[]`); the SDK hydrates each name into a rich
 `Collection` via `GET /collections/{name}` (same shape as `getCollection`).
 An entry that is not a name (nor an object with a `name`) is refused with a
 `VelesDBError` coded `INVALID_RESPONSE`, not dropped; a collection deleted
-between the two calls is left out, and so is one that another process has open.
+between the two calls is left out, and so is one
+that the server does not have open, because another process has it, for example.
 
 ---
 

@@ -205,7 +205,7 @@ export async function listCollections(
   // typed `GET /collections/{name}` endpoint so the REST backend returns the
   // same rich `Collection` shape as the WASM backend (which builds it from its
   // own registry). A collection deleted between the two calls is skipped. Those
-  // another process has open are in the answer's `in_use`, and not listed.
+  // the server does not have open are in the answer's `not_open`, and not listed.
   const response = await transport.requestJson<{ collections?: unknown[] }>(
     'GET',
     '/collections'

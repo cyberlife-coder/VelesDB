@@ -7,6 +7,8 @@
 //!
 //! The `get_*` functions are the `find_*` ones without the reason.
 
+use std::collections::HashSet;
+
 use crate::collection::{
     AnyCollection, Collection, GraphCollection, MetadataCollection, VectorCollection,
 };
@@ -22,9 +24,10 @@ use super::Database;
 pub struct CollectionNames {
     /// Those the database has open.
     pub open: Vec<String>,
-    /// Those it leaves to another process, or to another database of this one,
-    /// that has them open.
-    pub in_use: Vec<String>,
+    /// The others of its data directory: another process has it open, nothing
+    /// has asked for it yet, it is open under another name, or its files cannot
+    /// be opened. [`Database::find_collection`] opens it, or says why not.
+    pub not_open: Vec<String>,
 }
 
 impl Database {
@@ -35,7 +38,7 @@ impl Database {
     /// another process has let go, is opened once and registered.
     ///
     /// The lock of another process is waited for at most 250 ms, by the first
-    /// who asks: see [`collection_if_open`](Self::collection_if_open) for a caller
+    /// who asks: see [`is_collection_open`](Self::is_collection_open) for a caller
     /// that must not wait.
     ///
     /// # Errors
@@ -95,10 +98,15 @@ impl Database {
         })
     }
 
-    /// The collection `name` if the database has it open now. Neither the disk
-    /// nor another process is asked: it never waits.
+    /// Whether the database has the collection `name` open now, so that a lookup
+    /// of it gives it at once. Neither the disk nor another process is asked.
     #[must_use]
-    pub fn collection_if_open(&self, name: &str) -> Option<AnyCollection> {
+    pub fn is_collection_open(&self, name: &str) -> bool {
+        self.collection_exists_in_registry(name)
+    }
+
+    /// The collection `name` if the database has it open now.
+    pub(super) fn collection_if_open(&self, name: &str) -> Option<AnyCollection> {
         let vector = self.registered::<VectorCollection>(name);
         let graph = || self.registered::<GraphCollection>(name);
         let metadata = || self.registered::<MetadataCollection>(name);
@@ -145,29 +153,24 @@ impl Database {
         self.find_collection_view(name).ok()
     }
 
-    /// The names of the collections of the database: those it has open, and
-    /// those another process has. A collection found free on the way is opened,
-    /// so none is in neither list but one whose files cannot be opened.
+    /// The names of the collections of the database, each once: those it has
+    /// open, and those that are in its data directory only. None is opened, nor
+    /// waited for: a collection may be on its way there, copied file by file.
+    ///
+    /// The directory is read once. What is not open is looked at there, what is
+    /// open is not.
     ///
     /// # Errors
     ///
     /// Returns an error if the data directory cannot be read.
     pub fn collection_names(&self) -> Result<CollectionNames> {
-        let mut in_use = self.collection_names_on_disk()?;
-        in_use.retain(|name| self.is_left_to_another(name));
-        // Read last: what the look has opened is in it.
         let open = self.list_collections();
-        Ok(CollectionNames { open, in_use })
-    }
-
-    /// Whether another process, or another database, has the collection `name`
-    /// open. One known to be damaged is not opened again to tell: a list asked
-    /// for again and again would read its files each time.
-    fn is_left_to_another(&self, name: &str) -> bool {
-        let dir = self.collection_dir(name);
-        !self.collection_exists_in_registry(name)
-            && !dir.is_ok_and(|dir| self.open_dirs.is_damaged(&dir))
-            && matches!(self.open_by_name(name), Err(Error::CollectionInUse(_)))
+        let known: HashSet<&str> = open.iter().map(String::as_str).collect();
+        let mut not_open = self.names_on_disk(|name| {
+            !known.contains(name) && crate::validation::validate_collection_name(name).is_ok()
+        })?;
+        not_open.sort_unstable();
+        Ok(CollectionNames { open, not_open })
     }
 
     /// The collection `name`, whatever its kind, for a statement.

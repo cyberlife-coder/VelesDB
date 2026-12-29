@@ -16,7 +16,7 @@ pub fn handle_info(path: &Path) -> Result<()> {
     for name in &names.open {
         print_collection_summary(&db, name);
     }
-    collection_helpers::name_those_in_use(&names);
+    collection_helpers::name_those_not_open(&names);
     Ok(())
 }
 
@@ -54,7 +54,7 @@ pub fn handle_list(path: &Path, format: &str) -> Result<()> {
     } else {
         print_list_table(&db, &names.open);
     }
-    collection_helpers::name_those_in_use(&names);
+    collection_helpers::name_those_not_open(&names);
     Ok(())
 }
 

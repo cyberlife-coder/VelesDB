@@ -92,14 +92,17 @@ that. Use `/health` for liveness and `/ready` for load-balancer readiness gates.
 ### GET /collections
 
 List all collections: in `collections`, those the server has open, and in
-`in_use`, those another process has open, which answer `503` (`VELES-041`) until
-it lets them go.
+`not_open`, the others of its data directory. The first request that names one of
+these opens it, or says why not: `503` (`VELES-041`) while another process has it
+open, `404` when its files cannot be opened, which the log explains. To bring a
+collection into the data directory of a running server, copy it next to that
+directory and move it in whole: a request that names it opens the files it finds.
 
 **Response:**
 ```json
 {
   "collections": ["documents", "products", "images"],
-  "in_use": []
+  "not_open": []
 }
 ```
 
@@ -798,7 +801,7 @@ The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`
 
 The graph endpoints answer a core error, and a read the access gate denied, the same way: the error's canonical status and its `VELES-NNN` code. A scope narrowing that batch search, multi-query search or a graph read cannot apply answers `400` `VELES-009`.
 
-Every read endpoint asks the access gate before it looks the collection up. A caller the gate refuses gets the same answer for a collection that exists, one that does not, and a query of the wrong dimension. `GET /collections` and `SHOW COLLECTIONS` list every name: the gate decides on one collection at a time and is not asked about the list.
+Every read endpoint asks the access gate before it looks the collection up. A caller the gate refuses gets the same answer for a collection that exists, one that does not, and a query of the wrong dimension. `GET /collections` and `SHOW COLLECTIONS` answer the same to everyone: the gate decides on one collection at a time and is not asked about the list.
 
 ```json
 {

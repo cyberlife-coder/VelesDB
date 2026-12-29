@@ -1159,10 +1159,13 @@ at the first request that finds it free. A lookup answers in one step, under the
 name's lock, that it is given, in use or not there (`database/lookup.rs`): asked
 why a getter gave none, a database that opened the collection in between would
 answer that it is not there
-(`a_collection_let_go_while_many_ask_for_it_is_never_said_to_be_missing`). The lock of another process is waited for at most 250 ms, by the first
-who ask, and once for all the collections a database finds held as it opens: a
-process being started keeps a copy of a lock just closed that long
-(`storage/dir_lock.rs`).
+(`a_collection_let_go_while_many_ask_for_it_is_never_said_to_be_missing`). The
+list of the names opens nothing: a collection may be on its way to the data
+directory, and opened then, it would be written to under the copy
+(`every_collection_of_the_directory_is_named_once_and_none_is_opened`). The lock
+of another process is waited for at most 250 ms, by the first who ask, and once
+for all the collections a database finds held as it opens: a process being
+started keeps a copy of a lock just closed that long (`storage/dir_lock.rs`).
 
 **The end of a stream.** The points of a stream wait in a queue
 (`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the

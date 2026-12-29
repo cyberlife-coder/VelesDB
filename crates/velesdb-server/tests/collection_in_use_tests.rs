@@ -93,18 +93,22 @@ async fn every_route_says_that_another_process_has_the_collection() {
 }
 
 #[tokio::test]
-async fn a_collection_in_use_is_named_and_listed_once_it_is_let_go() {
+async fn a_collection_in_use_is_named_beside_the_open_ones() {
     let dir = TempDir::new().expect("test: tempdir");
     let theirs = held(&dir);
     let app = create_test_app(&dir);
+    let names = || call(&app, ("GET", "/collections", Value::Null));
 
-    let (_, held) = call(&app, ("GET", "/collections", Value::Null)).await;
+    let (_, held) = names().await;
     drop(theirs);
-    let (_, free) = call(&app, ("GET", "/collections", Value::Null)).await;
+    call(&app, ("GET", "/collections/v", Value::Null)).await;
+    let (_, asked_for) = names().await;
 
-    let names = |said: &str| serde_json::from_str::<Value>(said).expect("test: json");
-    assert_eq!(names(&held), json!({ "collections": [], "in_use": ["v"] }));
-    assert_eq!(names(&free), json!({ "collections": ["v"], "in_use": [] }));
+    let read = |said: &str| serde_json::from_str::<Value>(said).expect("test: json");
+    let expected =
+        |open: &[&str], not_open: &[&str]| json!({ "collections": open, "not_open": not_open });
+    assert_eq!(read(&held), expected(&[], &["v"]));
+    assert_eq!(read(&asked_for), expected(&["v"], &[]));
 }
 
 /// The process that has it may be ending, and is waited for a moment. This test

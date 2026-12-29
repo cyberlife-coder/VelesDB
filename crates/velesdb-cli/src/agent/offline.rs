@@ -20,7 +20,10 @@ pub fn run(db: &Database, question: &str, max: MaxIterations) -> AgentReport {
     let mut iterations = Vec::new();
     let mut sources = Vec::new();
 
-    let names = db.list_collections();
+    // A question may name one that is not open: the tool opens it, or says why not.
+    let mut names = db.list_collections();
+    let others = db.collection_names().unwrap_or_default().not_open;
+    names.extend(others);
     act(
         db,
         &mut iterations,

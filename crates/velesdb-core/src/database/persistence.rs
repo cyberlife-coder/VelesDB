@@ -26,7 +26,8 @@ impl Database {
     pub fn load_collections(&self) -> Result<()> {
         let mut loaded_count: usize = 0;
 
-        let names = self.collection_names_on_disk()?;
+        let mut names = self.names_on_disk(|_| true)?;
+        names.retain(|name| is_valid_or_said(name));
         // The ones other processes have are waited for together.
         let dirs = names
             .iter()
@@ -52,12 +53,15 @@ impl Database {
         Ok(())
     }
 
-    /// The names of the collections in the data directory, in the order they
-    /// are loaded.
-    pub(super) fn collection_names_on_disk(&self) -> Result<Vec<String>> {
-        let entries = self.data_dir_entries()?;
-        let names = entries.iter().filter_map(Self::loadable_collection_name);
-        Ok(names.collect())
+    /// The names of the directories that may hold a collection, among those that
+    /// are `wanted`, in the order they are loaded. One that is not is not looked
+    /// at on disk.
+    pub(super) fn names_on_disk(&self, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        let entries = self.data_dir_entries()?.into_iter();
+        let named =
+            entries.filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry)));
+        let held = named.filter(|(name, entry)| wanted(name) && may_hold_a_collection(entry));
+        Ok(held.map(|(name, _)| name).collect())
     }
 
     /// The entries of the data directory in the order they are loaded:
@@ -75,46 +79,6 @@ impl Database {
             (link, entry.file_name())
         });
         Ok(entries)
-    }
-
-    /// Returns the collection name if the directory entry may hold a
-    /// collection to load: a directory that contains `config.json` and has
-    /// a valid collection name. Directories with invalid names are skipped
-    /// with a warning — except a collection directory a delete moved aside
-    /// (`storage::quarantine`, `dir_moves`), which is no collection and is
-    /// expected.
-    /// A directory without `config.json` is not the database's: skipped,
-    /// and left as it is.
-    fn loadable_collection_name(entry: &std::fs::DirEntry) -> Option<String> {
-        let path = entry.path();
-        if !leads_to_a_directory(&path)
-            || crate::storage::quarantine::is_quarantine_name(&entry.file_name())
-            || super::dir_moves::is_leftover(&entry.file_name())
-        {
-            return None;
-        }
-        // One that cannot be looked at is there: the open says what is wrong.
-        if !is_there(&path.join("config.json")).unwrap_or(true) {
-            return None;
-        }
-        Self::validated_collection_name(&path)
-    }
-
-    /// Extracts and validates the collection name from a directory path.
-    ///
-    /// Returns `None` if the directory name is not valid UTF-8 or fails
-    /// collection name validation (logged as a warning).
-    fn validated_collection_name(path: &std::path::Path) -> Option<String> {
-        let name = path.file_name()?.to_str()?.to_string();
-        if crate::validation::validate_collection_name(&name).is_err() {
-            tracing::warn!(
-                name = %name,
-                path = %path.display(),
-                "Skipping directory with invalid collection name"
-            );
-            return None;
-        }
-        Some(name)
     }
 
     /// Loads the collection in the directory of `name`, under the name's
@@ -187,14 +151,30 @@ impl Database {
     }
 }
 
-/// Whether the entry at `path` leads to a directory. One that cannot be
-/// looked at is logged and not loaded; a create of its name is refused.
-fn leads_to_a_directory(path: &std::path::Path) -> bool {
-    match present(std::fs::metadata(path)) {
-        Ok(found) => found.is_some_and(|found| found.is_dir()),
-        Err(error) => {
-            tracing::error!(path = %path.display(), %error, "Not loaded: it cannot be looked at");
-            false
-        }
+/// Whether `entry` may hold a collection to load: a directory, or a link to
+/// one, that contains `config.json`. One without it is not the database's, and
+/// is left as it is; nor is one a delete moved aside (`storage::quarantine`,
+/// `dir_moves`) a collection.
+///
+/// One that cannot be looked at may hold one: its open says what is wrong, and
+/// a create of its name is refused.
+fn may_hold_a_collection(entry: &std::fs::DirEntry) -> bool {
+    let (name, path) = (entry.file_name(), entry.path());
+    let moved_aside = crate::storage::quarantine::is_quarantine_name(&name)
+        || super::dir_moves::is_leftover(&name);
+    let is_directory =
+        || present(std::fs::metadata(&path)).map(|found| found.is_some_and(|found| found.is_dir()));
+    !moved_aside
+        && is_directory().unwrap_or(true)
+        && is_there(&path.join("config.json")).unwrap_or(true)
+}
+
+/// Whether `name` is one a collection can have; the log says that the directory
+/// of another is skipped.
+fn is_valid_or_said(name: &str) -> bool {
+    let valid = crate::validation::validate_collection_name(name).is_ok();
+    if !valid {
+        tracing::warn!(name, "Skipping directory with invalid collection name");
     }
+    valid
 }

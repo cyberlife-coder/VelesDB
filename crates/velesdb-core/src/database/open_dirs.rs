@@ -257,16 +257,6 @@ impl OpenDirs {
         news
     }
 
-    /// Whether the last open of the collection in `dir` failed for what is in
-    /// its files.
-    pub(super) fn is_damaged(&self, dir: &Path) -> bool {
-        let failed = self.failed.lock();
-        dir_id(dir).is_ok_and(|id| {
-            let last = failed.get(&id);
-            last.is_some_and(|last| matches!(last.why, Unopened::Damaged(_)))
-        })
-    }
-
     /// The failure remembered for `dir`, if its last open failed and
     /// `dir` is still that directory. A directory that is gone has none.
     pub(super) fn failure(&self, dir: &Path) -> Option<Remembered<'_>> {

@@ -243,7 +243,7 @@ pub(crate) async fn find_off_the_runtime<C: Send + 'static>(
     name: &str,
     find: fn(&velesdb_core::Database, &str) -> velesdb_core::Result<C>,
 ) -> velesdb_core::Result<C> {
-    if state.db.collection_if_open(name).is_some() {
+    if state.db.is_collection_open(name) {
         return find(&state.db, name);
     }
     let (state, name) = (Arc::clone(state), name.to_string());

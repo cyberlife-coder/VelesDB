@@ -49,7 +49,7 @@ pub fn handle_db_stats(path: &Path, format: &str) -> Result<()> {
     } else {
         print_stats_table(path, &rows, total_bytes);
     }
-    collection_helpers::name_those_in_use(&names);
+    collection_helpers::name_those_not_open(&names);
     Ok(())
 }
 

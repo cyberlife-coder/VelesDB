@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Barrier;
 
-use crate::collection::one_open_tests::{held_by_another_process, made, point};
+use crate::collection::one_open_tests::{held_by_another_process, made};
 use crate::database::open_hooks::{counted, reset_counts, Counted};
 use crate::database::{CollectionNames, Database};
 use crate::velesql::Parser;
@@ -62,53 +62,51 @@ fn a_collection_let_go_while_many_ask_for_it_is_never_said_to_be_missing() {
     }
 }
 
-/// A look that opens what is free after the open ones were read would have it
-/// in neither list.
+/// A dashboard asks for the names again and again, and a collection may be on
+/// its way to the data directory, copied file by file: opened then, it would be
+/// written to under the copy. `free` was put there after the database opened.
 #[test]
-fn a_collection_let_go_is_listed_as_open_the_first_time() {
+fn every_collection_of_the_directory_is_named_once_and_none_is_opened() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let at = |name: &str| dir.path().join(name);
+    for name in ["damaged", "held", "open"] {
+        drop(made(&at(name)));
+    }
+    let _theirs = held_by_another_process(&at("held"));
+    std::fs::write(at("damaged").join("config.json"), b"{").expect("test: damage");
+    let db = database(dir.path());
+    for name in ["free", "not a name"] {
+        drop(made(&at(name)));
+    }
+    std::fs::create_dir(at("foreign")).expect("test: no collection");
+    reset_counts();
+
+    let looks = [names(&db), names(&db)];
+
+    for named in looks {
+        assert_eq!(named.open, ["open"]);
+        assert_eq!(named.not_open, ["damaged", "free", "held"]);
+    }
+    assert_eq!(counted(Counted::ConfigReads), 0);
+    assert!(!db.is_collection_open("free"));
+}
+
+#[test]
+fn a_collection_asked_for_goes_from_the_names_not_open_to_the_open_ones() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let v = dir.path().join("v");
     drop(made(&v));
     let theirs = held_by_another_process(&v);
     let db = database(dir.path());
+    drop(theirs);
     let v = || vec!["v".to_string()];
 
-    let held = names(&db);
-    drop(theirs);
-    let free = names(&db);
+    let before = names(&db);
+    db.find_collection("v").expect("test: let go");
+    let after = names(&db);
 
-    assert_eq!((held.open, held.in_use), (vec![], v()));
-    assert_eq!((free.open, free.in_use), (v(), vec![]));
-}
-
-/// An open one is not looked at on disk: opened again, it would be taken from
-/// the handles that have it.
-#[test]
-fn the_names_are_asked_for_without_touching_the_open_ones() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    drop(made(&dir.path().join("v")));
-    let db = database(dir.path());
-    let own = db.find_vector_collection("v").expect("test: v");
-
-    assert_eq!(names(&db).open, ["v"]);
-
-    own.upsert([point(1)]).expect("the handle goes on");
-}
-
-/// A dashboard asks for the names again and again.
-#[test]
-fn a_damaged_collection_is_not_read_again_for_each_list() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let v = dir.path().join("v");
-    drop(made(&v));
-    std::fs::write(v.join("config.json"), b"{").expect("test: damage");
-    let db = database(dir.path());
-    reset_counts();
-
-    let named = names(&db);
-
-    assert_eq!(named, CollectionNames::default());
-    assert_eq!(counted(Counted::ConfigReads), 0);
+    assert_eq!((before.open, before.not_open), (vec![], v()));
+    assert_eq!((after.open, after.not_open), (v(), vec![]));
 }
 
 /// What a caller that must not wait asks: a collection that is on disk only is
@@ -119,7 +117,7 @@ fn a_collection_is_not_opened_to_tell_if_it_is_open() {
     let db = database(dir.path());
     drop(made(&dir.path().join("v")));
 
-    assert!(db.collection_if_open("v").is_none());
+    assert!(!db.is_collection_open("v"));
     assert!(db.find_collection("v").is_ok());
-    assert!(db.collection_if_open("v").is_some());
+    assert!(db.is_collection_open("v"));
 }

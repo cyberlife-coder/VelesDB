@@ -71,7 +71,7 @@ paths:
       operationId: list_collections
       responses:
         "200":
-          description: "`collections`: the names of the collections the server has open. `in_use`: those another process has open, which answer `503` (`VELES-041`) until it lets them go"
+          description: "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened: the first request that names it opens it, or says why not"
           content:
             application/json:
               schema:

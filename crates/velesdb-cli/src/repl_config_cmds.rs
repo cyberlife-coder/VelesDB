@@ -180,7 +180,7 @@ pub(crate) fn cmd_info(db: &Database, config: &ReplConfig) -> CommandResult {
         println!("  {} {}", "Active Collection:".cyan(), col_name.green());
     }
     println!();
-    collection_helpers::name_those_in_use(&names);
+    collection_helpers::name_those_not_open(&names);
     CommandResult::Continue
 }
 

@@ -695,8 +695,8 @@ impl LiveRepl {
     }
 }
 
-/// `.collections` and `.info` name on stderr what they leave out, and show a
-/// collection the first time they are asked once it is let go.
+/// `.collections` and `.info` name on stderr what they leave out: a collection
+/// another process has, shown once it is asked for after it is let go.
 #[test]
 fn the_lists_of_the_repl_leave_no_collection_out_in_silence() {
     for (command, last, open) in [
@@ -710,12 +710,12 @@ fn the_lists_of_the_repl_leave_no_collection_out_in_silence() {
 
         let held = repl.run(command, last);
         drop(lock);
-        let free = repl.run(command, last);
+        let free = repl.run(&format!(".count docs\n{command}"), last);
         let named = repl.quit();
 
         assert!(!held.contains(open), "{held}");
         assert!(free.contains(open), "{free}");
-        let note = "Open in another process, not shown: docs";
+        let note = "Not open, not shown: docs";
         assert_eq!(named.matches(note).count(), 1, "{named}");
     }
 }

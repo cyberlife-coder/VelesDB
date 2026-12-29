@@ -26,7 +26,7 @@ pub(crate) fn cmd_collections(db: &Database) -> CommandResult {
         }
         println!();
     }
-    collection_helpers::name_those_in_use(&names);
+    collection_helpers::name_those_not_open(&names);
     CommandResult::Continue
 }
 
