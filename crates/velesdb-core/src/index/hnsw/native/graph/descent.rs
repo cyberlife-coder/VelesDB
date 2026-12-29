@@ -35,7 +35,7 @@ const BY_PRODUCT: Breadth = Breadth {
 
 /// The walk to the rows nearest in space.
 const IN_SPACE: Breadth = Breadth {
-    width: 16,
+    width: 8,
     entries: 4,
 };
 
