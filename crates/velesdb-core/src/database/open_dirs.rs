@@ -119,6 +119,15 @@ pub(super) struct Remembered<'a> {
     id: DirId,
 }
 
+/// What a look at a directory to claim found.
+enum Look<'a> {
+    Claimed(DirClaim<'a>),
+    /// Another name, this one, holds it.
+    Held(String),
+    /// Nobody holds it, and its first name was not asked.
+    Free(DirId),
+}
+
 impl OpenDirs {
     /// Claims `dir` for `name`: `Ok(Err(other))` when another name holds it,
     /// or when `first_name` gives another for a directory nobody holds; an
@@ -126,30 +135,49 @@ impl OpenDirs {
     /// when it is not there. A directory `name` holds already is claimed
     /// again, and stays held whatever becomes of the claim.
     ///
-    /// The directory is looked at, and `first_name` asked, under the lock of
-    /// the claims (module documentation): a directory put in place meanwhile
-    /// is not claimed for a second name of it.
+    /// `first_name` is asked with the claims unlocked: it looks at the whole
+    /// data directory, whose links may lead to a slow disk, and the other names
+    /// would wait. The directory is then looked at again: another name may have
+    /// claimed it meanwhile, or another directory be in its place, whose first
+    /// name is asked in turn.
     pub(super) fn claim<'a>(
         &'a self,
         name: &str,
         dir: &Path,
-        first_name: impl FnOnce(&DirId) -> std::io::Result<Option<String>>,
+        first_name: impl Fn(&DirId) -> std::io::Result<Option<String>>,
     ) -> std::io::Result<Result<DirClaim<'a>, String>> {
+        let mut asked = None;
+        loop {
+            match self.look(name, dir, asked.as_ref())? {
+                Look::Claimed(claim) => return Ok(Ok(claim)),
+                Look::Held(holder) => return Ok(Err(holder)),
+                Look::Free(id) => {
+                    if let Some(first) = first_name(&id)? {
+                        return Ok(Err(first));
+                    }
+                    asked = Some(id);
+                }
+            }
+        }
+    }
+
+    /// Looks at `dir` and claims it for `name` in one step under the lock of
+    /// the claims (module documentation), a directory nobody holds only when it
+    /// is `asked`, the one `name` is known to be the first name of.
+    fn look(&self, name: &str, dir: &Path, asked: Option<&DirId>) -> std::io::Result<Look<'_>> {
         let mut by_dir = self.by_dir.lock();
         let id = dir_id(dir)?;
         let given_back_on_drop = match by_dir.get(&id) {
-            Some(holder) if holder != name => return Ok(Err(holder.clone())),
+            Some(holder) if holder != name => return Ok(Look::Held(holder.clone())),
             Some(_) => false,
-            None => {
-                if let Some(first) = first_name(&id)? {
-                    return Ok(Err(first));
-                }
+            None if asked == Some(&id) => {
                 by_dir.insert(id.clone(), name.to_string());
                 true
             }
+            None => return Ok(Look::Free(id)),
         };
         drop(by_dir);
-        Ok(Ok(self.claimed(id, name, given_back_on_drop)))
+        Ok(Look::Claimed(self.claimed(id, name, given_back_on_drop)))
     }
 
     /// Makes the directory `dir` and claims it for `name`, in one step

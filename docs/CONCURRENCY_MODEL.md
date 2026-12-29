@@ -104,7 +104,8 @@ reentrant. Under it:
   create's place under `limits.max_collections` moves from `creating` to
   the registry in one step;
 - a delete takes `open_dirs` when no registry holds the name (was an open
-  of this directory tried, and did it fail?), then, one at a time, the
+  of this directory tried, and did it fail?) or when its directory is a link
+  (does it lead to another collection's by now?), then, one at a time, the
   write locks of the three registries, `collection_stats` and
   `join_store_cache`, and `open_dirs` again to give the claim back; what
   the collection held of the caller's — the callback of its auto-reindex
@@ -130,9 +131,11 @@ claims it in one step under the claims' lock, so a getter of another name
 never finds the directory there and unclaimed; a getter whose directory is
 claimed by another name is refused — it answers `None` — and the refusal
 is logged once per name. A directory nobody has claimed is claimed under its
-first name only (`Database::first_name`), looked for under the same lock: the
-one it has in the data directory, or the first link to it by name. A delete
-asks the same of a name that is open, whose link may lead elsewhere since. A
+first name only (`Database::first_name`): the one it has in the data
+directory, or the first link to it by name. It is looked for before the lock
+is taken, since a link of the data directory can lead to a slow disk, and
+again when the directory is no longer the same under the lock. A delete asks
+the same of an open name that is a link, which may lead elsewhere since. A
 claim is given back by the delete of the name that holds it, or by the
 operation that took it when its open fails.
 

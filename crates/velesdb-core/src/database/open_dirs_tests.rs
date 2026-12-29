@@ -221,3 +221,45 @@ fn a_failed_open_is_not_remembered_past_its_directory() {
     assert!(dirs.failure(&gone).is_none());
     drop(made);
 }
+
+/// The first name is that of the directory claimed: one put in place while the
+/// question was asked is asked about in turn.
+#[cfg(unix)]
+#[test]
+fn a_directory_replaced_while_its_first_name_is_looked_for_is_asked_about_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (at, next) = (tmp.path().join("at"), tmp.path().join("next"));
+    std::fs::create_dir(&at).unwrap();
+    std::fs::create_dir(&next).unwrap();
+    let (first, second) = (dir_id(&at).unwrap(), dir_id(&next).unwrap());
+    let asked = std::cell::RefCell::new(Vec::new());
+    let dirs = OpenDirs::default();
+
+    let claimed = dirs.claim("alias", &at, |id| {
+        asked.borrow_mut().push(id.clone());
+        if *id == first {
+            std::fs::rename(&at, tmp.path().join("old"))?;
+            std::fs::rename(&next, &at)?;
+            return Ok(None);
+        }
+        Ok(Some("docs".to_string()))
+    });
+
+    assert_eq!(claimed.unwrap().unwrap_err(), "docs");
+    assert_eq!(*asked.borrow(), [first, second]);
+}
+
+/// Other names go on while a first name is looked for: the data directory
+/// may hold a link to a slow disk.
+#[test]
+fn a_first_name_is_looked_for_with_the_claims_unlocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = OpenDirs::default();
+
+    let claimed = dirs.claim("docs", tmp.path(), |_| {
+        assert!(dirs.by_dir.try_lock().is_some(), "locked");
+        Ok(None)
+    });
+
+    assert!(claimed.unwrap().is_ok());
+}

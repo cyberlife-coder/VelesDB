@@ -408,3 +408,91 @@ fn a_load_opens_a_directory_under_its_first_name_only() {
         "'alias' is left as the second name, not tried: {logged:?}"
     );
 }
+
+/// Two open collections whose directories were exchanged by hand: each is
+/// that of the name it is under, and goes with it.
+#[test]
+fn collections_exchanged_by_hand_are_deleted_by_the_name_they_are_under() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    let at = |name: &str| dir.path().join(name);
+    for name in ["blue", "green"] {
+        create(&db, name).expect("test: collection");
+    }
+    for (from, to) in [("blue", "aside"), ("green", "blue"), ("aside", "green")] {
+        std::fs::rename(at(from), at(to)).expect("test: move");
+    }
+
+    db.delete_collection("blue").expect("the first delete");
+
+    assert!(!at("blue").exists());
+    assert!(at("green/config.json").exists());
+    db.delete_collection("green").expect("the second delete");
+    assert!(!at("green").exists());
+}
+
+/// Nothing is left to refuse a delete for once the directory is gone.
+#[test]
+fn a_collection_whose_directory_is_gone_is_deleted() {
+    let elsewhere = data_with_docs_and_alias();
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    symlink(elsewhere.path().join("docs"), dir.path().join("far")).expect("test: link");
+    let db = Database::open(dir.path()).expect("test: database");
+    create(&db, "near").expect("test: collection");
+    std::fs::remove_dir_all(elsewhere.path().join("docs")).expect("test: far");
+    std::fs::remove_dir_all(dir.path().join("near")).expect("test: near");
+
+    for name in ["far", "near"] {
+        db.delete_collection(name).expect("deleted");
+    }
+
+    assert!(db.list_collections().is_empty());
+}
+
+/// A link that cannot be followed may lead to another collection for all the
+/// delete knows. The error names the collection, not its path.
+#[test]
+fn a_delete_by_a_link_that_cannot_be_followed_is_refused_naming_the_collection() {
+    let elsewhere = data_with_docs_and_alias();
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let link = dir.path().join("far");
+    symlink(elsewhere.path().join("docs"), &link).expect("test: link");
+    let db = Database::open(dir.path()).expect("test: database");
+    std::fs::remove_file(&link).expect("test: the link");
+    symlink(&link, &link).expect("test: a link to itself");
+
+    let refused = db.delete_collection("far").expect_err("refused");
+
+    let message = refused.to_string();
+    assert!(message.contains("collection 'far'"), "{message}");
+    assert!(
+        !message.contains(&*dir.path().to_string_lossy()),
+        "{message}"
+    );
+    assert!(db.get_any_collection("far").is_some(), "still open");
+}
+
+/// A directory put in place since the load read the first names is not known to
+/// it: its first name is looked for.
+#[test]
+fn a_load_looks_for_the_first_name_of_a_directory_it_did_not_know() {
+    let (_dir, db) = docs_and_alias_put_in_a_running_database();
+    let known = std::collections::HashMap::new();
+
+    assert!(!db.load_collection("alias", &known), "left to 'docs'");
+    assert!(db.load_collection("docs", &known));
+}
+
+/// With no list of the data directory, a directory is that of its name: refused,
+/// a sound collection would be taken for a damaged one and moved aside.
+#[test]
+fn a_directory_is_that_of_its_name_when_the_data_directory_cannot_be_read() {
+    let root = tempfile::tempdir().expect("test: tempdir");
+    let data = root.path().join("data");
+    let db = Database::open(&data).expect("test: database");
+    create(&db, "docs").expect("test: collection");
+    let id = super::open_dirs::dir_id(&data.join("docs")).expect("test: identity");
+    std::fs::rename(&data, root.path().join("away")).expect("test: move");
+
+    assert_eq!(db.first_name("docs", &id).expect("no error"), None);
+}

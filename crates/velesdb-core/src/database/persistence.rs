@@ -6,7 +6,7 @@ use crate::storage::presence::{is_there, present};
 use crate::Result;
 
 use super::open_dirs::{dir_id, DirId};
-use super::registration::OnDisk;
+use super::registration::{is_link, OnDisk};
 use super::Database;
 
 impl Database {
@@ -101,9 +101,10 @@ impl Database {
     /// The first name of the directory `dir`, which `name` leads to, unless
     /// that is `name`: the first entry of the data directory, in the order they
     /// are loaded, that a collection can be called and that leads to it. The
-    /// others are second names: a link, a second mount, another spelling where
-    /// the file system folds case. A directory opened under one would be deleted
-    /// under it, from under the first.
+    /// others are second names: a link, another spelling where the file system
+    /// folds case, and of two mounts of one directory the second by name. A
+    /// directory opened under one would be deleted under it, from under the
+    /// first.
     ///
     /// Costs a look at each entry of the data directory, up to that one: the
     /// start-up load, which goes through all of them, looks at each once
@@ -111,9 +112,13 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// The I/O error of a data directory that cannot be read.
+    /// The I/O error of a data directory that cannot be read, when `name` is a
+    /// link: a directory that is none is then taken for that of its name.
     pub(super) fn first_name(&self, name: &str, dir: &DirId) -> std::io::Result<Option<String>> {
-        let entries = self.data_dir_entries()?.into_iter();
+        let entries = match self.data_dir_entries() {
+            Err(_) if !is_link(&self.data_dir.join(name))? => return Ok(None),
+            entries => entries?.into_iter(),
+        };
         let mut names = entries
             .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
             .filter(|(name, _)| is_valid(name));
@@ -145,7 +150,7 @@ impl Database {
     ///
     /// A directory that `first_names` does not hold was put in place since
     /// they were read: its first name is looked for.
-    fn load_collection(&self, name: &str, first_names: &HashMap<DirId, String>) -> bool {
+    pub(super) fn load_collection(&self, name: &str, first_names: &HashMap<DirId, String>) -> bool {
         let _loading = self.names.lock(name);
         if self.collection_exists_in_registry(name) {
             return false;

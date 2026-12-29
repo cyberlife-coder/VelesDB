@@ -345,7 +345,7 @@ impl Database {
     pub(super) fn open_unless_second(
         &self,
         name: &str,
-        first_name: impl FnOnce(&DirId) -> std::io::Result<Option<String>>,
+        first_name: impl Fn(&DirId) -> std::io::Result<Option<String>>,
     ) -> OnDisk {
         let Ok(path) = self.collection_dir(name) else {
             return OnDisk::Nothing;
@@ -545,15 +545,20 @@ impl Database {
         }
     }
 
-    /// Refuses the delete of the registered collection `name` when its path `dir`
-    /// leads to another collection's directory now, a link there having been
-    /// given another target by hand: the delete would remove that one. Else
-    /// claims the directory for the delete; `None` when nothing is there.
+    /// Refuses the delete of the registered collection `name` when `dir`, its
+    /// path, is a link that leads to another collection's directory now: it was
+    /// given another target by hand, and the delete would remove that one. Else
+    /// claims for the delete the directory the link leads to.
+    ///
+    /// A directory that is no link is that of its name, whichever name had it
+    /// open before it was moved there by hand: `None`, as when nothing is there.
     pub(super) fn claim_to_delete(&self, name: &str, dir: &Path) -> Result<Option<DirClaim<'_>>> {
-        let claimed = self
-            .open_dirs
-            .claim(name, dir, |id| self.first_name(name, id));
-        match present(claimed)? {
+        if !is_link(dir)? {
+            return Ok(None);
+        }
+        let first_name = |id: &DirId| self.first_name(name, id);
+        let claimed = present(self.open_dirs.claim(name, dir, first_name));
+        match claimed.map_err(|error| not_looked_at(name, &error))? {
             Some(Err(other)) => Err(Error::delete_of_second_name(name, &other)),
             Some(Ok(claim)) => Ok(Some(claim)),
             None => Ok(None),
@@ -576,7 +581,7 @@ impl Database {
             Unopened::InUse => return Err(Error::CollectionInUse(name.to_string())),
             Unopened::Damaged(reason) => reason,
         };
-        if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        if is_link(dir)? {
             return Err(Error::delete_of_unopenable_link(name, &reason));
         }
         let remembered = self.open_dirs.failure(dir);
@@ -654,6 +659,23 @@ pub(super) enum Dropped {
     MovedAside,
     /// The collection opens now, and is registered.
     OpensNow,
+}
+
+/// Whether a link is at `path`; not when nothing is.
+///
+/// # Errors
+///
+/// The I/O error of a path that cannot be looked at.
+pub(super) fn is_link(path: &Path) -> std::io::Result<bool> {
+    let found = present(std::fs::symlink_metadata(path))?;
+    Ok(found.is_some_and(|found| found.file_type().is_symlink()))
+}
+
+/// The error of a delete of `name`, whose link cannot be followed: `error`,
+/// with what it is about.
+fn not_looked_at(name: &str, error: &std::io::Error) -> std::io::Error {
+    let message = format!("the directory of collection '{name}' cannot be looked at: {error}");
+    std::io::Error::new(error.kind(), message)
 }
 
 /// Whether something without `config.json` is at the path of a name's
