@@ -69,6 +69,8 @@ impl Database {
     fn is_valid_or_said(&self, name: &str) -> bool {
         let valid = crate::validation::validate_collection_name(name).is_ok();
         if !valid {
+            #[cfg(test)]
+            super::open_hooks::count(super::open_hooks::Counted::NamesSkipped);
             let path = self.data_dir.join(name);
             tracing::warn!(name, path = %path.display(), "Skipping directory with invalid collection name");
         }

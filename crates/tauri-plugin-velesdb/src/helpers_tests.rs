@@ -343,7 +343,7 @@ fn test_every_lookup_says_that_another_process_has_the_collection() {
 
     for refusal in refusals {
         let error = refusal.expect_err("test: held");
-        assert!(error.to_string().contains("VELES-041"), "{error}");
+        assert_eq!(crate::error::CommandError::from(error).code, "VELES-041");
     }
 }
 

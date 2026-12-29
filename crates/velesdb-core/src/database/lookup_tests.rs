@@ -121,3 +121,44 @@ fn a_collection_is_not_opened_to_tell_if_it_is_open() {
     assert!(db.find_collection("v").is_ok());
     assert!(db.is_collection_open("v"));
 }
+
+/// What cannot be looked at may hold a collection: it is named, and the log says
+/// at the start that it is not opened.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_cannot_be_looked_at_is_named_and_said_not_to_be_opened() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let loops = |path: std::path::PathBuf| {
+        std::os::unix::fs::symlink(&path, &path).expect("test: a link to itself");
+    };
+    loops(dir.path().join("around"));
+    std::fs::create_dir(dir.path().join("within")).expect("test: directory");
+    loops(dir.path().join("within/config.json"));
+    reset_counts();
+
+    let db = database(dir.path());
+
+    assert_eq!(names(&db).not_open, ["around", "within"]);
+    let logged = (
+        counted(Counted::RefusalsLogged),
+        counted(Counted::FailuresLogged),
+    );
+    assert_eq!(logged, (1, 1), "the directory, then the config.json");
+}
+
+/// A name no collection can have is said to be skipped; what a delete moved
+/// aside is not worth a line.
+#[test]
+fn a_directory_whose_name_is_no_collection_s_is_said_to_be_skipped() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    for name in ["not a name", "v.unreadable-1700000000000"] {
+        std::fs::create_dir(dir.path().join(name)).expect("test: directory");
+        std::fs::write(dir.path().join(name).join("config.json"), "{}").expect("test: write");
+    }
+    reset_counts();
+
+    let db = database(dir.path());
+
+    assert_eq!(counted(Counted::NamesSkipped), 1);
+    assert_eq!(names(&db), CollectionNames::default());
+}
