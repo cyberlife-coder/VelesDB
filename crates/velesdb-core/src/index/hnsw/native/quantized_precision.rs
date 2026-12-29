@@ -59,7 +59,7 @@ pub trait TraversalCodec: Send + Sync + 'static {
     /// Traversal distance. Lower is closer; total order required.
     type Dist: Copy + Ord;
 
-    /// Sentinel greater than every real distance (greedy-descent init).
+    /// Sentinel greater than every real distance (nothing reads it).
     const MAX_DIST: Self::Dist;
     /// Default coarse-search oversampling ratio (`k * ratio` candidates).
     const DEFAULT_OVERSAMPLING: usize;
@@ -227,11 +227,12 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     /// As [`new_with_alpha`], with the f32 arena optionally living in a file.
     ///
     /// This backend is exactly the case the mapped arena was built for: the
-    /// traversal runs on `store` (the codes), and the f32 in `inner` is read
-    /// only by `rerank_with_exact_f32`, on `k * oversampling` candidates. So
-    /// the arena's pages can be evicted with no effect on search structure —
-    /// which drops the resident floor from `f32 + graph + codes` to
-    /// `graph + codes` (#2112).
+    /// base layer is traversed by `store` (the codes), and a search reads the
+    /// f32 in `inner` for two things: the way down the upper layers, which hold
+    /// about one row in `max_connections`, and `rerank_with_exact_f32`, on
+    /// `k * oversampling` candidates. The other pages of the arena can be
+    /// evicted, which drops the resident floor from `f32 + graph + codes` to
+    /// little more than `graph + codes` (#2112).
     ///
     /// `None` keeps the heap arena, which is what a collection without a
     /// directory gets.

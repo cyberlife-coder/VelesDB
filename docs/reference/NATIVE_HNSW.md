@@ -334,7 +334,7 @@ POST /collections
 └──────────────────────────────────────────────────────────────┘
 ```
 
-`RaBitQPrecisionHnsw<D>` wraps `NativeHnsw<D>` and adds a RaBitQ quantizer and binary vector store. The inner graph remains a standard HNSW graph — only the distance function changes during traversal.
+`RaBitQPrecisionHnsw<D>` wraps `NativeHnsw<D>` and adds a RaBitQ quantizer and binary vector store. The inner graph is a standard HNSW graph: a search goes down its upper layers by the float32 vectors, and only the base layer is traversed by the codes.
 
 ### Search Flow
 

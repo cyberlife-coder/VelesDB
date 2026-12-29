@@ -33,9 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph keeps its links until a vacuum builds it again, and takes the new
   rule and `alpha` 1.0 for the rows inserted from then on. An `alpha` saved by an
   earlier version is not read, since a larger one meant a stricter rule; to set
-  another, create the collection again. A graph file written by this version is
-  of format 3, which 8.x does not read: it builds the graph again from the rows
-  when it opens the collection.
+  another, create the collection again. `config.json` holds it as `link_alpha`.
+  A graph file written by this version is of format 3, which 8.x does not read:
+  it builds the graph again from the rows when it opens the collection.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
   `ef_search` you set is the one the search uses** (2026-12-29). Above 10,000
@@ -65,7 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `velesdb_core::quantization::RaBitQIndex::distance` and `batch_distance`
   give the new estimate, and the trait `TraversalCodec` has a new method with a
   default, `new_store_for`. A `rabitq` or `sq8` search goes down the upper layers
-  by the vectors themselves and uses the codes in the base layer only.
+  by the vectors themselves and uses the codes in the base layer only. Over
+  rows that lie almost on one line, a quantized search can find a little less
+  than before: `rabitq` under `cosine`, and `rabitq` or `sq8` under `euclidean`
+  at some widths. The codes hardly tell such rows apart; `full` does.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not

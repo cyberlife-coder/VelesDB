@@ -157,7 +157,7 @@ fn seeded_vector(seed: u64) -> Vec<f32> {
 ///
 /// An insert links its node layer by layer. Published from the top layer
 /// down, a node drawn to layer 1 or above was reachable there — and, being
-/// the exact match, the greedy descent's pick — while it still had no layer-0
+/// the exact match, the best row of the walk down — while it still had no layer-0
 /// neighbour: a layer-0 walk started from it returned that one node and
 /// nothing else, so a search for `k = 10` over a thousand nodes returned 1.
 /// Every searcher here queries the vector being inserted, which puts the

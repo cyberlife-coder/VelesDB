@@ -29,7 +29,7 @@ fn seeded_vector(seed: u64) -> Vec<f32> {
 /// Overwriting a node's embedding leaves every other node untouched, so a
 /// k-NN search racing it finds `k` of them, the overwritten node's old or
 /// new vector aside. The searchers query the vector being written: the
-/// greedy descent then lands on the node the overwrite is linking whenever
+/// walk down then lands on the node the overwrite is linking whenever
 /// the graph lets a search reach it before its layer-0 links exist, which
 /// once returned an empty result.
 #[test]

@@ -1447,9 +1447,8 @@ cases below, and the renumbering `reorder_for_locality` applies.
 
 **Transient inconsistency window**: Between the `max_layer` store and the
 swap, a concurrent reader may see the new `max_layer` with the old
-`entry_point`. This is safe: `search_layer_single`
-finds no neighbour of the old EP at a layer where it has no edges, and
-returns it unchanged: a no-op greedy descent.
+`entry_point`. This is safe: the walk down finds no neighbour of the old EP
+at a layer where it has no edges, and enters the next one by it.
 
 Entry-point promotion is rare (O(log_M(N)) times per index lifetime), so
 the lock is almost never contended.

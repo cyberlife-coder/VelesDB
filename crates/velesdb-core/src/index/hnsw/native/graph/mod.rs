@@ -271,9 +271,10 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Only quantized backends should ask for this. In `Full` mode the f32
     /// vectors *are* the traversal data, so every hop would fault a page and
     /// the mapping would cost latency for nothing; in `SQ8`/`RaBitQ` the
-    /// traversal runs entirely on the codes and the f32 is touched only by
-    /// `rerank_with_exact_f32`, on `k * oversampling` candidates. That
-    /// difference is the whole reason this constructor exists (#2112).
+    /// base layer is traversed by the codes, and a search reads the f32 only on
+    /// the way down the upper layers and to re-rank `k * oversampling`
+    /// candidates. That difference is the whole reason this constructor exists
+    /// (#2112).
     ///
     /// [`new_with_dimension_and_alpha`]: Self::new_with_dimension_and_alpha
     ///

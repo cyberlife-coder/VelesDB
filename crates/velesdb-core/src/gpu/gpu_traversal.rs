@@ -231,7 +231,7 @@ impl GpuTraversalContext {
     /// * `csr` — CSR representation of layer 0
     /// * `vectors_flat` — contiguous f32 vector storage (N × dim)
     /// * `query` — query vector (dim f32s)
-    /// * `entry_node` — entry point from upper-layer greedy descent
+    /// * `entry_node` — where the walk down the upper layers ends
     /// * `k` — number of nearest neighbors to return
     /// * `ef_search` — search beam width
     /// * `dimension` — vector dimension

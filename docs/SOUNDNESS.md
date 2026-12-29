@@ -5,7 +5,7 @@
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
 >
-> **Inventory today**: **35 production files** hold `unsafe`, in the crates
+> **Inventory today**: **34 production files** hold `unsafe`, in the crates
 > `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
 > [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
 > derives that list from the tree and fails when one of those files is not
@@ -821,12 +821,11 @@ traversal, where the node IDs are guaranteed valid by construction.
    out-of-range ID ever reaches `get_unchecked` on the search hot path (the
    release-mode OOB read class is closed at the source).
 
-**Usage in `search.rs`** (descent + layer search):
+**Usage in `search.rs`** (the nodes a layer is entered by):
 ```rust
-// SAFETY: entry/neighbor is a valid node_id from entry_point or
-// the graph's neighbor list, always IDs of inserted nodes.
-let entry_vec = unsafe { vectors.get_unchecked(entry) };
-let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
+// SAFETY: `ep` is a valid node_id from entry_point or from the walk of the
+// layer above, always the ID of an inserted node.
+let ep_vec = unsafe { vectors.get_unchecked(ep) };
 ```
 
 **Usage in `search_state.rs`** (batch neighbor gathering):

@@ -585,9 +585,9 @@ fn test_snapshot_version_detects_staleness_without_explicit_clear() {
 
 /// A quantized collection keeps its f32 arena on disk, a Full one does not.
 ///
-/// The whole point of #2112: in SQ8/RaBitQ the traversal runs on codes and
-/// f32 is read only to re-rank, so those pages may be evicted. In Full the
-/// f32 *is* the traversal data, so mapping it would fault a page per hop.
+/// The whole point of #2112: in SQ8/RaBitQ the base layer is traversed by
+/// the codes and a search reads few f32, so those pages may be evicted. In Full
+/// the f32 *is* the traversal data, so mapping it would fault a page per hop.
 /// This pins the split at the level a user actually configures.
 #[cfg(feature = "persistence")]
 #[test]
