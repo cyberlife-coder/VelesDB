@@ -138,34 +138,48 @@ impl OpenDirs {
     ) -> std::io::Result<Result<DirClaim<'a>, String>> {
         loop {
             let id = dir_id(dir)?;
-            match self.holder(&id) {
-                Some(holder) if holder != name => return Ok(Err(holder)),
-                Some(_) => return Ok(Ok(self.claimed(id, name, false))),
-                None => {}
+            if let Some(other) = self.other_name(name, &id, &first_name)? {
+                return Ok(Err(other));
             }
-            if let Some(first) = first_name(&id)? {
-                return Ok(Err(first));
-            }
-            if self.claim_if_free(name, dir, &id)? {
-                return Ok(Ok(self.claimed(id, name, true)));
+            if let Some(claim) = self.claim_unless_changed(name, dir, id)? {
+                return Ok(Ok(claim));
             }
         }
     }
 
-    fn holder(&self, id: &DirId) -> Option<String> {
-        self.by_dir.lock().get(id).cloned()
+    /// The name, other than `name`, that holds the directory `id`, or that
+    /// `first_name` gives when nobody does.
+    fn other_name(
+        &self,
+        name: &str,
+        id: &DirId,
+        first_name: impl Fn(&DirId) -> std::io::Result<Option<String>>,
+    ) -> std::io::Result<Option<String>> {
+        let holder = self.by_dir.lock().get(id).cloned();
+        match holder {
+            Some(holder) => Ok((holder != name).then_some(holder)),
+            None => first_name(id),
+        }
     }
 
-    /// Claims for `name` the directory `id` if `dir` still leads to it and
-    /// nobody holds it, in one step (module documentation); else `false`.
-    fn claim_if_free(&self, name: &str, dir: &Path, id: &DirId) -> std::io::Result<bool> {
+    /// Claims the directory `id` for `name`, in one step with a last look at
+    /// it (module documentation); `None` when `dir` leads to another by now, or
+    /// when another name holds it.
+    fn claim_unless_changed(
+        &self,
+        name: &str,
+        dir: &Path,
+        id: DirId,
+    ) -> std::io::Result<Option<DirClaim<'_>>> {
         let mut by_dir = self.by_dir.lock();
-        let free = dir_id(dir)? == *id && !by_dir.contains_key(id);
-        if free {
-            by_dir.insert(id.clone(), name.to_string());
+        if dir_id(dir)? != id {
+            return Ok(None);
         }
+        let given_back_on_drop = !by_dir.contains_key(&id);
+        let holder = by_dir.entry(id.clone()).or_insert_with(|| name.to_string());
+        let is_ours = holder == name;
         drop(by_dir);
-        Ok(free)
+        Ok(is_ours.then(|| self.claimed(id, name, given_back_on_drop)))
     }
 
     /// Makes the directory `dir` and claims it for `name`, in one step

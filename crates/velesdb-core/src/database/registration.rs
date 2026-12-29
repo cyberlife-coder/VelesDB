@@ -556,7 +556,7 @@ impl Database {
         let look = || {
             let claimed = present(self.open_dirs.claim(name, dir, first_name))?;
             std::io::Result::Ok(match claimed {
-                Some(Err(other)) if is_link(dir)? || self.leads_to(&other, dir)? => Err(other),
+                Some(Err(other)) if !self.has_left(&other, dir)? => Err(other),
                 Some(Err(_)) | None => Ok(None),
                 Some(Ok(claim)) => Ok(Some(claim)),
             })
@@ -566,10 +566,14 @@ impl Database {
             .map_err(|other| Error::delete_of_second_name(name, &other))
     }
 
-    /// Whether `name` leads to the directory `dir` leads to.
-    fn leads_to(&self, name: &str, dir: &Path) -> std::io::Result<bool> {
-        let there = present(dir_id(&self.data_dir.join(name)))?;
-        Ok(there.is_some() && there == present(dir_id(dir))?)
+    /// Whether `dir`, which `other` has open, is a directory moved there by
+    /// hand: no link, and one that `other` leads to no more.
+    fn has_left(&self, other: &str, dir: &Path) -> std::io::Result<bool> {
+        if is_link(dir)? {
+            return Ok(false);
+        }
+        let led_to = present(dir_id(&self.data_dir.join(other)))?;
+        Ok(led_to.is_none() || led_to != present(dir_id(dir))?)
     }
 
     /// Moves the directory `dir` of the collection `name`, which cannot be
