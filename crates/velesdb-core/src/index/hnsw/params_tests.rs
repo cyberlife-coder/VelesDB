@@ -307,14 +307,27 @@ fn test_ef_search_for_scale_1m() {
     assert_eq!(ef, 96 * 2, "ef should be capped at 2x for 1M dataset");
 }
 
+/// A width the caller fixed is the one the search walks with, at any size.
 #[test]
-fn test_ef_search_for_scale_custom_passes_through() {
-    // Custom ef should also scale
-    let ef = SearchQuality::Custom(200).ef_search_for_scale(10, 100_000);
-    assert_eq!(
-        ef, 400,
-        "Custom(200) ef_search_for_scale(10, 100_000) must equal 400: base=max(200,10)=200, sqrt(100_000/10_000)=sqrt(10)≈3.16 capped at 2.0, 200*2=400, then min(base*2=400)"
-    );
+fn a_custom_width_is_not_widened() {
+    for rows in [100, 10_001, 100_000, 1_000_000] {
+        assert_eq!(
+            SearchQuality::Custom(200).ef_search_for_scale(10, rows),
+            200
+        );
+        assert_eq!(SearchQuality::Custom(5).ef_search_for_scale(10, rows), 10);
+    }
+}
+
+/// The caller's `max_ef` bounds the widened `min_ef`; `k` rows need `k`.
+#[test]
+fn an_adaptive_width_is_widened_up_to_its_maximum() {
+    let ef = |min_ef, max_ef, k| {
+        SearchQuality::Adaptive { min_ef, max_ef }.ef_search_for_scale(k, 100_000)
+    };
+    assert_eq!(ef(32, 512, 10), 64);
+    assert_eq!(ef(32, 40, 10), 40);
+    assert_eq!(ef(32, 40, 50), 50);
 }
 
 #[test]

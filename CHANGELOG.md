@@ -34,6 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another, create the collection again. A graph file written by this version is
   of format 3, which 8.x refuses.
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
+  `ef_search` you set is the one the search uses** (2026-12-29). Above 10,000
+  rows it was multiplied by up to 2, at 40,000 and beyond, without a word: a
+  search asked for 160 cost one of 320. `ef_search`, the mode `custom:<ef>`,
+  `SearchQuality::Custom` and the `ef_search` of a configuration are now kept at
+  any size, and `adaptive:<min>:<max>` stays under its `max` in the searches
+  that run one pass. The named modes are still widened. Migration: over 10,000
+  rows, a search that sets its `ef_search` is faster and may find fewer of the
+  best rows; to have the previous ones, multiply it by the square root of the
+  number of rows over 10,000, by 2 at most.
+
 - **A `rabitq` collection finds more of the best rows** (core, every surface
   over it, 2026-12-28). Under `dot`, its search ranked candidates by Euclidean
   distance: with vectors of positive coordinates it often missed most of the
