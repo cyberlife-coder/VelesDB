@@ -106,8 +106,13 @@ pub struct CollectionConfig {
     /// absent). When `None`, the default `HnswParams::auto(dimension)` is used.
     ///
     /// Backward compatible: old `config.json` files without this field
-    /// deserialize to `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// deserialize to `None`, and an `alpha` they give is not read (see
+    /// `config_serde::hnsw_params`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "super::config_serde::hnsw_params"
+    )]
     pub hnsw_params: Option<HnswParams>,
 
     /// Deferred indexing configuration (US-366).

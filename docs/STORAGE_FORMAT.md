@@ -130,7 +130,7 @@ is what the engine writes for a new, empty vector collection in a directory name
     "ef_construction": 400,
     "max_elements": 50000,
     "storage_mode": "full",
-    "alpha": 1.0
+    "link_alpha": 1.0
   }
 }
 ```
@@ -169,7 +169,7 @@ field has no serde default, and a file without it is rejected.
 | `storage_mode` | string | no (`"full"`) | Vector storage, lowercase: `"full"`, `"sq8"`, `"binary"`, `"productquantization"` or `"rabitq"` |
 | `metadata_only` | boolean | no (`false`) | A collection that holds payloads and no vectors |
 | `pq_rescore_oversampling` | integer or `null` | no (`4`) | Oversampling factor of the rescoring pass under product quantization; `null` turns the pass off |
-| `hnsw_params` | object | no (omitted) | The HNSW parameters the collection was created with: `max_connections`, `ef_construction`, `max_elements` (all three required inside the object), `storage_mode` (`"full"` when absent) and `alpha` (`1.0` when absent) |
+| `hnsw_params` | object | no (omitted) | The HNSW parameters the collection was created with: `max_connections`, `ef_construction`, `max_elements` (all three required inside the object), `storage_mode` (`"full"` when absent) and `link_alpha`, the `alpha` of the rule that chooses links (`1.0` when absent). Up to 8.x the key was `alpha`, whose sense was the reverse: it is not read |
 | `indexed_fields` | string[] | no (`[]`) | Payload fields with a secondary index (`CREATE INDEX`); rebuilt from payloads on open (EPIC-081). Omitted when empty |
 
 Six more optional fields are written only when set: `graph_schema` and
