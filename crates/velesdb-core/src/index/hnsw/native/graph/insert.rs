@@ -575,17 +575,17 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     }
 
     /// The nodes to choose links among under `DotProduct`, with their distance to
-    /// `query`: half the effort goes to the rows near it in space, half to those
-    /// of best inner product. The second walk alone misses the first ones when
-    /// other rows, longer or of a group at right angles, score as well.
+    /// `query`: those of best inner product, and the rows near it in space that a
+    /// second walk finds for a quarter more effort. The first walk alone misses
+    /// these when other rows, longer or of a group at right angles, score as well.
     fn candidates_by_both(
         &self,
         query: &[f32],
         from: &mut Reached,
         walk: LayerWalk,
     ) -> Vec<(NodeId, f32)> {
-        let walk = walk.halved();
-        let near = self.nearest_candidates(&InSpace(&self.distance), query, &mut from.near, walk);
+        let in_space = InSpace(&self.distance);
+        let near = self.nearest_candidates(&in_space, query, &mut from.near, walk.quartered());
         let entries = [from.best, from.near];
         let entries = &entries[usize::from(from.best == from.near)..];
         let mut found = self.search_layer(&self.distance, query, entries, walk, None);

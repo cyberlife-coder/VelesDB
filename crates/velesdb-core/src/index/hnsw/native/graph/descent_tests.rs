@@ -4,21 +4,17 @@ use super::super::super::distance::CachedSimdDistance;
 use super::super::super::layer::{Layer, NodeId};
 use super::super::layers::Layers;
 use super::super::NativeHnsw;
-use super::{WALK_ENTRIES, WALK_WIDTH};
+use super::{BY_PRODUCT, IN_SPACE};
 use crate::distance::DistanceMetric;
 use std::sync::atomic::Ordering;
 
 /// Layers over `count` nodes whose one upper layer links each node to the next.
 fn chain(count: usize) -> Layers {
     let upper = Layer::at_level(1, count);
-    link_in_a_chain(&upper, count);
-    Layers::new(vec![Layer::new_base(count), upper])
-}
-
-fn link_in_a_chain(layer: &Layer, count: usize) {
     for node in 1..count {
-        layer.set_neighbors(node - 1, vec![node]);
+        upper.set_neighbors(node - 1, vec![node]);
     }
+    Layers::new(vec![Layer::new_base(count), upper])
 }
 
 /// A graph of 1-d rows, the one upper layer a chain entered by its first.
@@ -52,25 +48,28 @@ pub(in crate::index::hnsw::native) fn worse_and_worse_then_the_best(worse: usize
 /// and hands the next layer the best it met, the best first.
 #[test]
 fn an_inner_product_descent_passes_worse_rows() {
-    let worse = WALK_WIDTH - 1;
+    let worse = BY_PRODUCT.width - 1;
     let graph = chained(
         DistanceMetric::DotProduct,
         &worse_and_worse_then_the_best(worse),
     );
     let entries = graph.descend(&[1.0], 0);
-    let expected: Vec<NodeId> = [worse].into_iter().chain(0..WALK_ENTRIES - 1).collect();
+    let expected: Vec<NodeId> = [worse]
+        .into_iter()
+        .chain(0..BY_PRODUCT.entries - 1)
+        .collect();
     assert_eq!(entries.as_slice(), expected);
 }
 
 /// It stops all the same: a layer is not searched whole.
 #[test]
 fn an_inner_product_descent_ends_at_its_width() {
-    let worse = WALK_WIDTH + 1;
+    let worse = BY_PRODUCT.width + 1;
     let graph = chained(
         DistanceMetric::DotProduct,
         &worse_and_worse_then_the_best(worse),
     );
-    let expected: Vec<NodeId> = (0..WALK_ENTRIES).collect();
+    let expected: Vec<NodeId> = (0..BY_PRODUCT.entries).collect();
     assert_eq!(graph.descend(&[1.0], 0).as_slice(), expected);
 }
 
@@ -85,16 +84,16 @@ fn another_descent_keeps_one_row() {
 /// a row beside that query. They come nearer and nearer to the origin, but for one,
 /// farther than them all, that a walk meets before it is full.
 fn at_right_angles_then_beside_the_query() -> Vec<[f32; 2]> {
-    let steps = 2 * WALK_WIDTH;
+    let steps = 2 * BY_PRODUCT.width;
     let mut rows: Vec<_> = (0..steps).map(|i| [(steps - i) as f32, 0.0]).collect();
-    rows[WALK_WIDTH / 2] = [2.0 * steps as f32, 0.0];
+    rows[IN_SPACE.width / 2] = [2.0 * steps as f32, 0.0];
     rows.push([0.0, 1.5]);
     rows
 }
 
 /// No product says which way a group at right angles lies: the walk by nearness
-/// in space goes there, past a farther row, through the upper layers and through
-/// the base one.
+/// in space goes there, past a farther row, and the base layer is entered by the
+/// nearest rows it met too.
 #[test]
 fn an_inner_product_search_enters_by_the_rows_near_the_query_too() {
     let rows = at_right_angles_then_beside_the_query();
@@ -104,13 +103,7 @@ fn an_inner_product_search_enters_by_the_rows_near_the_query_too() {
     let query = [0.0, 1.0];
     assert!(!graph.descend(&query, 0).contains(&last), "by the products");
 
-    let from_above = graph.base_entry_points(&query, 1).expect("not empty");
-    assert!(from_above.contains(&last), "{from_above:?}");
-
-    graph.with_layers_read(|layers| link_in_a_chain(&layers[0], rows.len()));
-    graph.max_layer.store(0, Ordering::Relaxed);
-    let in_base = graph.base_entry_points(&query, 1).expect("not empty");
-    let nearest = (0..WALK_ENTRIES).map(|i| last - i);
-    let expected: Vec<NodeId> = [0].into_iter().chain(nearest).collect();
-    assert_eq!(in_base.as_slice(), expected);
+    let entries = graph.base_entry_points(&query, 1).expect("not empty");
+    let nearest: Vec<NodeId> = (0..IN_SPACE.entries).map(|i| last - i).collect();
+    assert_eq!(entries[BY_PRODUCT.entries..], nearest);
 }

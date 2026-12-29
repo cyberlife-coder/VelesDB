@@ -33,11 +33,11 @@ pub(in crate::index::hnsw::native::graph) struct LayerWalk {
 }
 
 impl LayerWalk {
-    /// The same walk with half the effort.
-    pub(in crate::index::hnsw::native::graph) fn halved(self) -> Self {
+    /// The same walk with a quarter of the effort.
+    pub(in crate::index::hnsw::native::graph) fn quartered(self) -> Self {
         Self {
-            ef: (self.ef / 2).max(1),
-            stagnation_limit: self.stagnation_limit.div_ceil(2),
+            ef: (self.ef / 4).max(1),
+            stagnation_limit: self.stagnation_limit.div_ceil(4),
             ..self
         }
     }

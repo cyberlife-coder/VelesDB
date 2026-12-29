@@ -4,13 +4,13 @@
 //! One node is taken down from layer to layer, the nearest to the query.
 //!
 //! Under `DotProduct` that walk stops at a long row whose links lead to nothing
-//! better: each layer is searched [`WALK_WIDTH`] wide instead, and the best
-//! [`WALK_ENTRIES`] rows found are where the next layer is entered. It also says
-//! nothing of a group at right angles to the rows it stands on: all their
-//! products with a query of that group are zero, and no step is a better one. So
-//! a second walk, as wide, goes down by nearness in space through the base layer
-//! too, and the rows it ends at enter that layer with the others. Walks of an
-//! inner-product graph by both measures are those of ip-NSW+ (Liu et al., 2019).
+//! better: each layer is searched [`BY_PRODUCT`] wide instead, and the best rows
+//! found are where the next layer is entered. It also says nothing of a group at
+//! right angles to the rows it stands on: all their products with a query of that
+//! group are zero, and no step is a better one. So a second walk, narrower
+//! ([`IN_SPACE`]), goes down by nearness in space, and the rows it ends at enter
+//! the base layer with the others. Walks of an inner-product graph by both
+//! measures are those of ip-NSW+ (Liu et al., 2019).
 
 use super::super::distance::{DistanceEngine, InSpace};
 use super::super::layer::NodeId;
@@ -20,18 +20,31 @@ use crate::distance::DistanceMetric;
 use smallvec::{smallvec, SmallVec};
 use std::sync::atomic::Ordering;
 
-/// How many nodes a walk under `DotProduct` keeps in each layer.
-const WALK_WIDTH: usize = 16;
+/// How many nodes a walk keeps in each layer.
+struct Breadth {
+    width: usize,
+    /// How many of them the next layer is entered by.
+    entries: usize,
+}
 
-/// How many of them the next layer is entered by.
-const WALK_ENTRIES: usize = 4;
+/// The walk to the rows of best inner product.
+const BY_PRODUCT: Breadth = Breadth {
+    width: 32,
+    entries: 8,
+};
+
+/// The walk to the rows nearest in space.
+const IN_SPACE: Breadth = Breadth {
+    width: 16,
+    entries: 4,
+};
 
 /// The most random probes a search adds.
 const MAX_PROBES: usize = 3;
 
 /// The nodes a layer is entered by.
 pub(in crate::index::hnsw::native) type EntryPoints =
-    SmallVec<[NodeId; 2 * WALK_ENTRIES + MAX_PROBES]>;
+    SmallVec<[NodeId; BY_PRODUCT.entries + IN_SPACE.entries + MAX_PROBES]>;
 
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// The nodes the base layer is entered by for `query`, `num_probes` - 1 of
@@ -48,7 +61,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
         let mut entries = self.descend(query, entry);
         if self.distance.metric() == DistanceMetric::DotProduct {
-            let near = self.walk_wide(&InSpace(&self.distance), query, entry, 0);
+            let near = self.walk_wide(&InSpace(&self.distance), query, entry, &IN_SPACE);
             let met: EntryPoints = near.into_iter().filter(|n| !entries.contains(n)).collect();
             entries.extend(met);
         }
@@ -66,26 +79,26 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         if self.distance.metric() != DistanceMetric::DotProduct {
             return smallvec![self.walk_down(&self.distance, query, entry, 0)];
         }
-        self.walk_wide(&self.distance, query, entry, 1)
+        self.walk_wide(&self.distance, query, entry, &BY_PRODUCT)
     }
 
-    /// The nodes a walk by `by`, [`WALK_WIDTH`] wide, ends at in the layer
-    /// `lowest`, the best first.
+    /// The nodes a walk by `by` ends at in the layer above the base one, the best
+    /// first.
     fn walk_wide<E: DistanceEngine>(
         &self,
         by: &E,
         query: &[f32],
         entry: NodeId,
-        lowest: usize,
+        breadth: &Breadth,
     ) -> EntryPoints {
-        let layers = (lowest..=self.max_layer.load(Ordering::Relaxed)).rev();
+        let layers = (1..=self.max_layer.load(Ordering::Relaxed)).rev();
         layers.fold(smallvec![entry], |entries: EntryPoints, layer| {
             let walk = LayerWalk {
                 layer,
-                ef: WALK_WIDTH,
+                ef: breadth.width,
                 stagnation_limit: 0,
             };
-            let found = self.search_layer(by, query, &entries, walk, Some(WALK_ENTRIES));
+            let found = self.search_layer(by, query, &entries, walk, Some(breadth.entries));
             found.into_iter().map(|(node, _)| node).collect()
         })
     }

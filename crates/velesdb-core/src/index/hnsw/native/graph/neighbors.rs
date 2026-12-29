@@ -14,8 +14,7 @@
 //! ([`DistanceEngine::apart`]), by the rule above: they lead from one group to
 //! the next, and between the rows of a group. The last quarter goes to the rows
 //! of best inner product, the long rows a query wants, but for copies of a row
-//! the list holds. With half and half, a group of twenty rows inserted first was
-//! lost to the walk three times in twenty.
+//! the list holds.
 
 use super::super::distance::DistanceEngine;
 use super::super::layer::{Layer, NodeId};

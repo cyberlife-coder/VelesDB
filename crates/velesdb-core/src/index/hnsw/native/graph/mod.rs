@@ -6,6 +6,7 @@
 //! # Module Organization
 //!
 //! - `insert`: Vector insertion and layer growth
+//! - `descent`: Where a search enters the base layer
 //! - `search`: k-NN search, multi-entry search, and layer-level search
 //! - `neighbors`: The links a node takes and those it keeps when another links back
 //! - `layers`: The layers and their lock, whose accessors record its rank
