@@ -333,3 +333,40 @@ fn perfect_reads_every_row_whatever_rerank() {
         assert_eq!(bits(&page), bits(&scanned), "{rerank:?}");
     }
 }
+
+/// The codes only choose the candidates: an adaptive walk eight times as wide must
+/// hand over more of them, or it finds nothing more.
+#[test]
+#[cfg(feature = "persistence")]
+fn a_wider_adaptive_search_of_rabitq_codes_finds_more() {
+    use crate::scored_result::ScoredResult;
+    use crate::{HnswIndex, SearchQuality, VectorIndex};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
+
+    const ROWS: usize = 6_000;
+    let mut params = crate::HnswParams::auto(32);
+    params.storage_mode = crate::StorageMode::RaBitQ;
+    let index = HnswIndex::with_params(32, DistanceMetric::Euclidean, params).unwrap();
+    let mut draw = StdRng::seed_from_u64(5);
+    let mut row = || -> Vec<f32> { (0..32).map(|_| draw.random()).collect() };
+    let rows: Vec<Vec<f32>> = (0..ROWS).map(|_| row()).collect();
+    for (id, row) in (0..).zip(&rows) {
+        index.insert(id, row);
+    }
+
+    let found = |min_ef: usize| -> usize {
+        let quality = SearchQuality::Adaptive {
+            min_ef,
+            max_ef: 2 * min_ef,
+        };
+        let found_beside = |query: &Vec<f32>| {
+            let best = index.search_with_quality(query, 10, SearchQuality::Perfect);
+            let found = index.search_with_quality(query, 10, quality).unwrap();
+            let is_found = |row: &&ScoredResult| found.iter().any(|other| other.id == row.id);
+            best.unwrap().iter().filter(is_found).count()
+        };
+        rows.iter().step_by(200).map(found_beside).sum()
+    };
+    let (narrow, wide) = (found(128), found(1_024));
+    assert!(narrow < 270 && wide >= 290, "{narrow} then {wide} of 300");
+}

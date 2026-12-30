@@ -3942,7 +3942,9 @@ TRAIN QUANTIZER ON my_collection WITH (m = 8, k = 256);
 
 ### Notes
 
-- Training is explicit -- it does not happen automatically.
+- A `sq8` or `rabitq` collection trains its quantizer by itself at 1,000 rows, a
+  `pq` one on the first 128 it holds. This statement trains it on the rows there
+  are when it runs.
 - The collection must contain enough vectors (recommended: at least `k`).
 - Re-training overwrites the existing quantizer.
 - OPQ can be enabled via the `type` parameter.
@@ -3959,6 +3961,8 @@ TRAIN QUANTIZER ON my_collection WITH (m = 8, k = 256);
 - `type = sq8` is accepted only on Euclidean and Cosine collections — the
   int8 traversal distance cannot preserve the ordering of the other
   metrics, and training on them is rejected.
+- An `sq8` quantizer is trained again, on rows of the whole collection, when
+  the rows inserted since have left the range it was trained on.
 
 ---
 

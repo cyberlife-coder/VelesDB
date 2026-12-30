@@ -25,10 +25,8 @@ use std::sync::Arc;
 /// Configuration for `RaBitQ`-precision search.
 #[derive(Debug, Clone)]
 pub struct RaBitQPrecisionConfig {
-    /// Oversampling ratio for coarse search (default: 6).
-    ///
-    /// `RaBitQ` distances are coarser than SQ8, so a higher ratio (6 vs 4)
-    /// compensates for the lower fidelity during graph traversal.
+    /// A search is at least `k` times this wide, whatever its `ef_search`
+    /// (default: 6). All the rows it finds are ranked by their vectors.
     pub oversampling_ratio: usize,
     /// Minimum index size to activate `RaBitQ` traversal (default: 5000).
     ///

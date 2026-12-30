@@ -47,8 +47,9 @@ those codes and the final top-k is re-ranked with exact f32 distances.
 - Codes 4x smaller than the f32. The f32 vectors are kept for the re-ranking,
   in a file-backed arena the kernel can reclaim, so the collection as a whole
   does not shrink by that factor: see [Quantization](QUANTIZATION.md#what-each-storage-mode-actually-does)
-- No training call required: the quantizer learns its per-dimension ranges
-  after 1000 inserts, or on `TRAIN QUANTIZER` with `type=sq8`
+- No training call required: the quantizer learns the range of the rows once
+  there are 1000, or on `TRAIN QUANTIZER` with `type=sq8`, and again when new
+  rows leave it
 - Int8 traversal engages from 10 000 vectors; below that, and on the
   DotProduct, Hamming and Jaccard metrics, search stays exact f32
 - Recommended as the default for production workloads above 100K vectors

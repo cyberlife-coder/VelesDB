@@ -110,6 +110,8 @@ mod snapshot_race_tests;
 mod sparse_lifecycle;
 #[cfg(all(test, feature = "persistence"))]
 mod sparse_open_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod sq8_reopen_tests;
 mod statistics;
 #[cfg(all(test, feature = "persistence"))]
 mod stop_tests;

@@ -22,10 +22,10 @@ fn test_train_computes_correct_min_max() {
     assert!((quantizer.min_vals[1] - 10.0).abs() < 1e-6);
     assert!((quantizer.min_vals[2] - (-5.0)).abs() < 1e-6);
 
-    // Scale = 255 / (max - min)
-    assert!((quantizer.scales[0] - 255.0 / 5.0).abs() < 1e-4);
-    assert!((quantizer.scales[1] - 255.0 / 10.0).abs() < 1e-4);
-    assert!((quantizer.scales[2] - 255.0 / 10.0).abs() < 1e-4);
+    // One scale: 255 / the widest range, which is 10.
+    for scale in &quantizer.scales {
+        assert!((scale - 255.0 / 10.0).abs() < 1e-4);
+    }
 }
 
 #[test]
@@ -35,9 +35,30 @@ fn test_train_handles_constant_dimension() {
 
     let quantizer = ScalarQuantizer::train(&[&v1, &v2]).expect("test: valid training data");
 
-    // Constant dimensions should have scale = 1.0 (fallback)
-    assert!((quantizer.scales[1] - 1.0).abs() < 1e-6);
-    assert!((quantizer.scales[2] - 1.0).abs() < 1e-6);
+    // A constant dimension has the scale of the others, and the code 0.
+    for scale in &quantizer.scales {
+        assert!((scale - 255.0).abs() < 1e-4);
+    }
+    assert_eq!(quantizer.quantize(&v2).data, vec![255, 0, 0]);
+}
+
+/// Of a thousand values, the lowest and the highest are left out of the range.
+#[test]
+fn test_train_leaves_out_a_thousandth_at_each_end() {
+    let mut rows: Vec<Vec<f32>> = (0..1_000_u16).map(|i| vec![f32::from(i)]).collect();
+    rows[500][0] = -1e6;
+    rows[700][0] = 1e6;
+    let rows: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+
+    let whole = ScalarQuantizer::train(&rows).expect("test: valid training data");
+    assert!(whole.min_vals[0].abs() < 1e-6);
+    assert!((whole.scales[0] - 255.0 / 999.0).abs() < 1e-6);
+
+    let fewer = ScalarQuantizer::train(&rows[..999]).expect("test: valid training data");
+    assert!(
+        fewer.min_vals[0] < -1e5,
+        "under a thousand, every value counts"
+    );
 }
 
 #[test]
@@ -79,15 +100,9 @@ fn test_quantize_range_maps_correctly() {
     assert_eq!(q_min.data[0], 0);
     assert_eq!(q_min.data[1], 0);
 
-    // Test max values -> 255
-    let q_max = quantizer.quantize(&[10.0, 100.0]);
-    assert_eq!(q_max.data[0], 255);
-    assert_eq!(q_max.data[1], 255);
-
-    // Test mid values -> ~127-128
-    let q_mid = quantizer.quantize(&[5.0, 50.0]);
-    assert!((i32::from(q_mid.data[0]) - 127).abs() <= 1);
-    assert!((i32::from(q_mid.data[1]) - 127).abs() <= 1);
+    // The widest dimension reaches 255, the other the same part of its width.
+    assert_eq!(quantizer.quantize(&[10.0, 100.0]).data, vec![26, 255]);
+    assert_eq!(quantizer.quantize(&[5.0, 50.0]).data, vec![13, 128]);
 }
 
 #[test]

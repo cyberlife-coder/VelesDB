@@ -17,9 +17,9 @@ use std::collections::BinaryHeap;
 /// Compares by distance only; [`TraversalCodec::Dist`] is totally ordered
 /// (`Ord`), so the heaps stay coherent for every codec.
 #[derive(Clone, Copy)]
-struct DistNode<T> {
-    dist: T,
-    node: NodeId,
+pub(super) struct DistNode<T> {
+    pub(super) dist: T,
+    pub(super) node: NodeId,
 }
 
 impl<T: Ord> PartialEq for DistNode<T> {
@@ -109,30 +109,26 @@ impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
         (self.results.len() < self.width || closest.dist <= worst).then_some(closest.node)
     }
 
-    /// The `count` best nodes, the best first.
-    fn best(self, count: usize) -> Vec<NodeId> {
-        let mut best = self.results.into_vec();
-        best.sort_unstable();
-        best.truncate(count);
-        best.into_iter().map(|found| found.node).collect()
+    /// The best nodes, the best first.
+    fn best(self) -> Vec<DistNode<C::Dist>> {
+        self.results.into_sorted_vec()
     }
 }
 
 impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
-    /// The `k` best nodes for `query` by the codec's distances, the best first:
-    /// the base layer is searched `ef_search` wide, from where the exact search
+    /// The `width` best nodes for `query` by the codec's distances, the best first:
+    /// the base layer is searched as wide, from where the exact search
     /// enters it. The way down is short, and the codes lead it astray more often.
     pub(super) fn search_layer_quantized(
         &self,
         query: &[f32],
         codes: &Codes<'_, C>,
-        k: usize,
-        ef_search: usize,
-    ) -> Vec<NodeId> {
+        width: usize,
+    ) -> Vec<DistNode<C::Dist>> {
         let Some(entries) = self.inner.base_entry_points(query, 1) else {
             return Vec::new();
         };
-        let mut search = LayerSearch::new(codes, ef_search.max(k), self.inner.len());
+        let mut search = LayerSearch::new(codes, width, self.inner.len());
         search.see(&entries);
         while let Some(node) = search.next() {
             // The guard is taken at every hop, so that a writer can land
@@ -141,7 +137,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
                 layers[0].with_neighbors(node, |neighbors| search.see(neighbors))
             });
         }
-        search.best(k)
+        search.best()
     }
 }
 

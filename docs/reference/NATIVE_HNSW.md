@@ -339,14 +339,14 @@ POST /collections
 ### Search Flow
 
 1. **Query preparation**: Rotate the query vector using the learned orthogonal rotation matrix. Cost: one matrix-vector product, amortized over the hundreds of distance evaluations of a search (not benchmarked on its own).
-2. **Binary traversal**: Traverse the HNSW graph with the estimate of [arXiv:2405.12497](https://arxiv.org/abs/2405.12497), section 3.3: a row is one bit a coordinate, the query four. A row at a small angle to the query is ranked by the share of signs that differ, which is closer there. It ranks by inner product under `DotProduct` and by L2 distance otherwise, which is the order of Cosine (unit rows) and of Hamming over 0/1 rows, and near that of Jaccard. Oversampling 6x makes up for the estimate's error (SQ8 oversamples 4x). Cost: four XOR and popcount passes over a row's code per candidate (not benchmarked on its own).
-3. **Float32 re-ranking**: Collect `k * 6` coarse candidates, then compute exact f32 distances from the inner `NativeHnsw` vector store. Return the top-k with exact distances.
+2. **Binary traversal**: Traverse the HNSW graph with the estimate of [arXiv:2405.12497](https://arxiv.org/abs/2405.12497), section 3.3: a row is one bit a coordinate, the query four. A row at a small angle to the query is ranked by the share of signs that differ, which is closer there. It ranks by inner product under `DotProduct` and by L2 distance otherwise, which is the order of Cosine (unit rows) and of Hamming over 0/1 rows, and near that of Jaccard. The next step makes up for the estimate's error. Cost: four XOR and popcount passes over a row's code per candidate (not benchmarked on its own).
+3. **Float32 re-ranking**: Compute exact f32 distances for the `ef_search` rows the traversal kept, `k * 6` at least, and return the top-k. SQ8 stops earlier: its codes bound the distance they stand for, so past `k * 4` rows it reads no more once none of those left can enter the top-k.
 
 If the quantizer is not yet trained, search falls back transparently to standard f32 distances.
 
 ### Training
 
-Training is **lazy**: vectors are buffered until `training_sample_size` (1000) are accumulated, then the quantizer trains automatically on the next insert. Until trained, all operations use standard f32 distances.
+Training is **lazy**: once the graph holds 1,000 rows, the insertion that reaches them trains the quantizer on 1,000 rows spread over the graph and encodes every row, those loaded from a file included. Until then, all operations use standard f32 distances.
 
 ```rust
 // Quantizer trains automatically after 1000 inserts
@@ -364,11 +364,10 @@ rabitq_hnsw.force_train_quantizer()?;
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `rabitq_index` | `RwLock<Option<Arc<RaBitQIndex>>>` | Trained quantizer (write-locked once during training, then read-only) |
-| `rabitq_store` | `RwLock<Option<RaBitQVectorStore>>` | Binary-encoded vector storage |
-| `training_buffer` | `Mutex<Vec<Vec<f32>>>` | Pre-training vector accumulator |
+| `codes` | `RwLock<Option<Encoded<C>>>` | The quantizer and the code of every row by it, replaced together |
+| `install_gate` | `RwLock<()>` | Keeps insertions out while every row is encoded |
 
-**Ordering invariant**: The store must be visible before the index. Search checks `rabitq_index` first — a `Some(index)` with `None` store would silently skip RaBitQ encoding.
+The order of the locks is in [CONCURRENCY_MODEL.md](../CONCURRENCY_MODEL.md#quantized-precision-backend-interior-mutability-rabitq-sq8).
 
 ### Performance
 

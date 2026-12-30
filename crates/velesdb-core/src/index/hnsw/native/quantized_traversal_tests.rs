@@ -57,7 +57,8 @@ fn entered_by(graph: NativeHnsw<CachedSimdDistance>, codes: &[u32]) -> Vec<NodeI
         store: &codes.to_vec(),
         query: &(),
     };
-    hnsw.search_layer_quantized(&[1.0], &codes, count, count)
+    let found = hnsw.search_layer_quantized(&[1.0], &codes, count);
+    found.into_iter().map(|found| found.node).collect()
 }
 
 /// The base layer is entered where the exact search enters it, wherever the codes

@@ -15,7 +15,7 @@ use super::QuantizationCodec;
 /// The original value can be reconstructed as: `value = (data[i] / 255.0) * (max - min) + min`
 ///
 /// Self-describing per-vector codec (each vector carries its own min/max,
-/// no training) — distinct from the trained per-dimension
+/// no training) — distinct from the trained
 /// `ScalarQuantizer` in `index::hnsw::native` that the SQ8 HNSW backend
 /// traverses on.
 #[derive(Debug, Clone)]

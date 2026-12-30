@@ -9,13 +9,13 @@
 //!
 //! # Architecture
 //!
-//! `QuantizedPrecisionHnsw<D, C>` owns three pieces:
+//! `QuantizedPrecisionHnsw<D, C>` owns two pieces:
 //!
 //! - `inner: NativeHnsw<D>` — graph structure plus the float32 vectors
 //!   the re-rank reads;
-//! - `quantizer: C::Quantizer` — trained lazily or installed from a
-//!   persisted artifact;
-//! - `store: C::Store` — positional codes, entry N holding node N's code.
+//! - `codes` — a quantizer, trained on the rows of the graph
+//!   ([`super::quantized_fit`]) or installed from a persisted artifact, and the
+//!   positional codes by it, entry N holding node N's code.
 //!
 //! Concrete backends are type aliases over this struct:
 //! [`RaBitQPrecisionHnsw`](super::rabitq_precision::RaBitQPrecisionHnsw)
@@ -26,9 +26,10 @@
 use super::distance::DistanceEngine;
 use super::graph::NativeHnsw;
 use super::layer::NodeId;
+use super::quantized_fit::{Encoded, Watch, SAMPLE};
 use super::quantized_traversal::Codes;
 use crate::DistanceMetric;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use std::sync::Arc;
 
 /// Encoding + traversal-distance provider for [`QuantizedPrecisionHnsw`].
@@ -49,8 +50,8 @@ use std::sync::Arc;
 /// The state machine calls every method under the locking contract described
 /// on [`QuantizedPrecisionHnsw`]; codec implementations must not take locks.
 pub trait TraversalCodec: Send + Sync + 'static {
-    /// Trained quantizer (rotation/centroid for `RaBitQ`, per-dimension
-    /// min/scale for SQ8). Shared read-only after installation.
+    /// Trained quantizer (rotation/centroid for `RaBitQ`, minimums and scale
+    /// for SQ8). Shared read-only after installation.
     type Quantizer: Send + Sync;
     /// Positional encoded-vector storage: entry N holds node N's code.
     type Store: Send + Sync;
@@ -61,7 +62,8 @@ pub trait TraversalCodec: Send + Sync + 'static {
 
     /// Sentinel greater than every real distance (nothing reads it).
     const MAX_DIST: Self::Dist;
-    /// Default coarse-search oversampling ratio (`k * ratio` candidates).
+    /// Default oversampling ratio: a search finds at least `k * ratio` rows, and
+    /// ranks as many by their vectors.
     const DEFAULT_OVERSAMPLING: usize;
     /// Default minimum index size before quantized traversal activates —
     /// below it the encode/prepare overhead dominates and search falls back
@@ -78,11 +80,10 @@ pub trait TraversalCodec: Send + Sync + 'static {
 
     /// Returns whether [`Self::train`] is available in this build (`RaBitQ`
     /// training needs the persistence feature's rayon dependency). When
-    /// `false` the training buffer is left intact and search stays on exact
-    /// f32 distances.
+    /// `false` nothing is trained and search stays on exact f32 distances.
     fn can_train() -> bool;
 
-    /// Trains a quantizer from buffered vectors. Only called when
+    /// Trains a quantizer from rows of the graph. Only called when
     /// [`Self::can_train`] is `true` and `samples` is non-empty.
     ///
     /// # Errors
@@ -121,6 +122,18 @@ pub trait TraversalCodec: Send + Sync + 'static {
         store: &mut Self::Store,
     ) -> crate::error::Result<()>;
 
+    /// Whether `quantizer` codes rows this codec can rank. One saved by an
+    /// earlier version may not.
+    fn fits(_quantizer: &Self::Quantizer) -> bool {
+        true
+    }
+
+    /// Whether `rows` have left what `quantizer` was trained on, so that it no
+    /// longer tells them apart.
+    fn outgrown<'a>(_quantizer: &Self::Quantizer, _rows: impl Iterator<Item = &'a [f32]>) -> bool {
+        false
+    }
+
     /// Prepares a query for repeated traversal-distance evaluations.
     ///
     /// `raw` is the caller's slice, `prepared` the form the inner graph
@@ -143,6 +156,17 @@ pub trait TraversalCodec: Send + Sync + 'static {
         prepared: &Self::Prepared,
         node: NodeId,
     ) -> Option<Self::Dist>;
+
+    /// The best score under `metric` that a row at `distance` by the codes can have
+    /// by its vector, no worse for a row at a greater one. `None` when the codes do
+    /// not bound it: every row found is then ranked by its vector.
+    fn best_score(
+        _quantizer: &Self::Quantizer,
+        _metric: DistanceMetric,
+        _distance: Self::Dist,
+    ) -> Option<f32> {
+        None
+    }
 }
 
 /// Quantized-traversal HNSW index with exact float32 re-ranking.
@@ -154,23 +178,15 @@ pub trait TraversalCodec: Send + Sync + 'static {
 pub struct QuantizedPrecisionHnsw<D: DistanceEngine, C: TraversalCodec> {
     /// Inner HNSW index (graph + float32 vectors).
     pub(in crate::index::hnsw) inner: NativeHnsw<D>,
-    /// Trained quantizer. Write-locked once during training, then read-only.
-    quantizer: RwLock<Option<Arc<C::Quantizer>>>,
-    /// Contiguous encoded-vector storage (positional: entry N = node N).
-    store: RwLock<Option<C::Store>>,
+    /// The quantizer and the codes by it, once trained.
+    pub(super) codes: RwLock<Option<Encoded<C>>>,
     /// Vector dimension.
-    dimension: usize,
-    /// Number of vectors to accumulate before training.
-    training_sample_size: usize,
-    /// Buffer for vectors awaiting quantizer training.
-    training_buffer: Mutex<Vec<Vec<f32>>>,
-    /// Serializes quantizer installation/training against in-flight inserts.
-    ///
-    /// Inserts hold it for read across their whole body; `train_codec` and
-    /// `install_trained_quantizer` hold it for write, so a store rebuild can
-    /// never miss an insert that already passed the trained-quantizer check
-    /// (which would shift every subsequent positional store entry).
-    install_gate: RwLock<()>,
+    pub(super) dimension: usize,
+    /// When to hold the codes against the rows again.
+    pub(super) watch: Watch,
+    /// Held for reading by an insertion, and for writing by what codes every row:
+    /// the codes are positional, and one row missed would shift all the next.
+    pub(super) install_gate: RwLock<()>,
     /// Whether the codec supports this index's metric (fixed at
     /// construction). When `false` the backend is a plain f32 pass-through.
     codec_enabled: bool,
@@ -229,8 +245,8 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     /// This backend is exactly the case the mapped arena was built for: the
     /// base layer is traversed by `store` (the codes), and a search reads the
     /// f32 in `inner` for two things: the way down the upper layers, which hold
-    /// about one row in `max_connections`, and `rerank_with_exact_f32`, on
-    /// `k * oversampling` candidates. The other pages of the arena can be
+    /// about one row in `max_connections`, and `ranked_by_vectors`, on the rows
+    /// the codes found. The other pages of the arena can be
     /// evicted, which drops the resident floor from `f32 + graph + codes` to
     /// little more than `graph + codes` (#2112).
     ///
@@ -263,11 +279,9 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
                 alpha,
                 arena_dir,
             )?,
-            quantizer: RwLock::new(None),
-            store: RwLock::new(None),
+            codes: RwLock::new(None),
             dimension,
-            training_sample_size: 1000.min(max_elements),
-            training_buffer: Mutex::new(Vec::with_capacity(1000)),
+            watch: Watch::first_look_at(SAMPLE.min(max_elements)),
             install_gate: RwLock::new(()),
             codec_enabled,
         })
@@ -317,18 +331,17 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
 
     /// Creates a quantized-precision HNSW from a pre-loaded `NativeHnsw` graph.
     ///
-    /// The quantizer is NOT trained — it trains lazily from new inserts.
-    /// Until trained, search falls back to standard f32 distances.
+    /// The quantizer is not trained: install one, or let the next insertion train
+    /// it on the rows of the graph once they are enough. Until then, search
+    /// falls back to standard f32 distances.
     #[must_use]
     pub fn from_inner(inner: NativeHnsw<D>, dimension: usize) -> Self {
         let codec_enabled = C::supports_metric(inner.distance.metric());
         Self {
             inner,
-            quantizer: RwLock::new(None),
-            store: RwLock::new(None),
+            codes: RwLock::new(None),
             dimension,
-            training_sample_size: 1000,
-            training_buffer: Mutex::new(Vec::with_capacity(1000)),
+            watch: Watch::first_look_at(SAMPLE),
             install_gate: RwLock::new(()),
             codec_enabled,
         }
@@ -349,13 +362,13 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     /// Returns true if the quantizer is trained.
     #[must_use]
     pub fn is_quantizer_trained(&self) -> bool {
-        self.quantizer.read().is_some()
+        self.codes.read().is_some()
     }
 
     /// Inserts a vector into the index.
     ///
-    /// The quantizer is trained lazily after `training_sample_size` vectors.
-    /// After training, all subsequent vectors are encoded into the store.
+    /// Once the graph holds enough rows, a quantizer is trained on them, and every
+    /// row has a code from then on.
     ///
     /// Uses interior mutability so the index can be shared across threads.
     ///
@@ -366,38 +379,13 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         debug_assert_eq!(vector.len(), self.dimension);
 
         if !self.codec_enabled {
-            // Unsupported metric: plain pass-through, no buffering cost.
             return self.inner.insert(vector);
         }
 
-        let (node_id, train_due) = self.insert_under_install_gate(vector)?;
-        // Train OUTSIDE the read gate: train_codec takes the gate for
-        // write, which must wait for every in-flight insert (including this
-        // one) to finish.
-        if train_due {
-            self.train_codec()?;
-        }
+        let node_id = self.insert_with_its_code(vector)?;
+        // Out of the gate: a fit takes it for writing.
+        self.fit_when_due();
         Ok(node_id)
-    }
-
-    /// Runs the graph insert with the install gate held for READ, so a
-    /// concurrent quantizer install/training cannot snapshot the graph
-    /// between our trained-check and our graph insert.
-    ///
-    /// The gate is released when this returns; the caller trains after that.
-    /// Returns the assigned node and whether the training threshold was hit.
-    fn insert_under_install_gate(&self, vector: &[f32]) -> crate::error::Result<(NodeId, bool)> {
-        let encode_src = self.encode_source(vector);
-        let _gate = self.install_gate.read();
-        let quantizer_guard = self.quantizer.read();
-        // Clone the Arc and release the read lock BEFORE encoding — holding
-        // it would block training.
-        let quantizer = quantizer_guard.as_ref().map(Arc::clone);
-        drop(quantizer_guard);
-        match quantizer {
-            Some(quantizer) => Ok((self.insert_encoded(&quantizer, vector, &encode_src)?, false)),
-            None => self.insert_training_phase(vector, &encode_src),
-        }
     }
 
     /// The vector form this codec encodes: the prepared (stored) one when
@@ -415,55 +403,21 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         }
     }
 
-    /// Trained-path insert: encodes the vector and pushes the encoding while
-    /// HOLDING the store lock across the graph insert, so the positional
-    /// store entry always lands at exactly the assigned `NodeId` even under
-    /// concurrent inserts.
-    // The `store` write guard is held across `inner.insert` on purpose: the
-    // comment below records that this is the same relative lock order the
-    // search path takes (store.read -> vectors.read). Releasing it earlier
-    // would let a search observe a node in the graph whose code is not yet in
-    // the store, which is the inconsistency the ordering exists to prevent.
-    #[expect(clippy::significant_drop_tightening)]
-    fn insert_encoded(
-        &self,
-        quantizer: &C::Quantizer,
-        vector: &[f32],
-        encode_src: &[f32],
-    ) -> crate::error::Result<NodeId> {
-        // Lock order: store (write) before the inner graph locks —
-        // same relative order as the search path (store.read → vectors.read).
-        let mut store_guard = self.store.write();
+    /// Inserts a row, and its code once the codes are fitted.
+    // The codes are write-locked across the insertion: the code of a node lands at
+    // its place, and no search sees the node without it. Order: gate, codes, then
+    // the locks of the graph, as a search takes them.
+    fn insert_with_its_code(&self, vector: &[f32]) -> crate::error::Result<NodeId> {
+        let encode_src = self.encode_source(vector);
+        let _gate = self.install_gate.read();
+        let mut codes = self.codes.write();
+        let Some(encoded) = codes.as_mut() else {
+            drop(codes);
+            return self.inner.insert(vector);
+        };
         let node_id = self.inner.insert(vector)?;
-        if let Some(store) = store_guard.as_mut() {
-            C::encode_push(quantizer, encode_src, store)?;
-        }
+        C::encode_push(&encoded.quantizer, &encode_src, &mut encoded.store)?;
         Ok(node_id)
-    }
-
-    /// Handles insert during the pre-training phase.
-    ///
-    /// Buffers the vector while HOLDING the buffer lock across the graph
-    /// insert so the buffer order equals the `NodeId` order — `train_codec`
-    /// builds the positional store from that buffer. Returns the node id and
-    /// whether the training threshold was reached (the caller trains after
-    /// releasing the install gate).
-    // The training buffer lock is held across `inner.insert` on purpose, and
-    // `train_codec` depends on it: it drains the buffer assuming the drained
-    // contents are complete and in NodeId order. Tightening this would let a
-    // vector reach the graph before its buffer entry, so a concurrent drain
-    // could train over a sample set that does not match the nodes.
-    #[expect(clippy::significant_drop_tightening)]
-    fn insert_training_phase(
-        &self,
-        vector: &[f32],
-        encode_src: &[f32],
-    ) -> crate::error::Result<(NodeId, bool)> {
-        let mut buffer = self.training_buffer.lock();
-        let node_id = self.inner.insert(vector)?;
-        buffer.push(encode_src.to_vec());
-        let train_due = buffer.len() >= self.training_sample_size;
-        Ok((node_id, train_due))
     }
 
     /// Searches for k nearest neighbors using quantized-precision.
@@ -500,9 +454,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         oversampling_ratio: usize,
         min_index_size: usize,
     ) -> Vec<(NodeId, f32)> {
-        if !self.codec_enabled
-            || self.quantizer.read().is_none()
-            || self.inner.len() < min_index_size
+        if !self.codec_enabled || !self.is_quantizer_trained() || self.inner.len() < min_index_size
         {
             return self.search_and_transform(query, k, ef_search);
         }
@@ -524,22 +476,22 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             .collect()
     }
 
-    /// Forces quantizer training with current samples.
+    /// Trains the quantizer on the rows there are, if it is not trained.
     ///
-    /// Useful when you have fewer vectors than `training_sample_size`
-    /// but want to enable quantized-precision search.
+    /// Useful with fewer rows than a training waits for.
     ///
     /// # Errors
     ///
     /// Returns an error if training or encoding fails.
     pub fn force_train_quantizer(&self) -> crate::error::Result<()> {
-        if self.codec_enabled
-            && self.quantizer.read().is_none()
-            && !self.training_buffer.lock().is_empty()
-        {
-            self.train_codec()?;
+        if !self.codec_enabled || !C::can_train() {
+            return Ok(());
         }
-        Ok(())
+        let _gate = self.install_gate.write();
+        if self.is_quantizer_trained() || self.is_empty() {
+            return Ok(());
+        }
+        self.fit()
     }
 
     /// Returns the trained quantizer, if any.
@@ -549,52 +501,30 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     /// [`Self::install_trained_quantizer`].
     #[must_use]
     pub fn trained_quantizer(&self) -> Option<Arc<C::Quantizer>> {
-        self.quantizer.read().clone()
+        let codes = self.codes.read();
+        codes.as_ref().map(|codes| Arc::clone(&codes.quantizer))
     }
 
     /// Installs a pre-trained quantizer (e.g. loaded from a persisted
-    /// artifact or trained by `TRAIN QUANTIZER`) and re-encodes EVERY
-    /// vector currently in the graph into a fresh store.
+    /// artifact or trained by `TRAIN QUANTIZER`) and codes every row of the
+    /// graph by it, whatever quantizer was there.
     ///
-    /// Replaces any previously installed quantizer/store (force-retrain
-    /// semantics). The store is rebuilt in `NodeId` order `0..len` because
-    /// the traversal indexes the store by node id. Returns `false` without
-    /// installing when the codec does not support this index's metric
-    /// (search stays exact f32), `true` when the quantizer is now active.
+    /// One the codec cannot rank rows by ([`TraversalCodec::fits`]) is replaced by
+    /// one trained on the rows of the graph.
+    ///
+    /// Returns whether a quantizer is now in use. It is not when the codec does
+    /// not support the metric of the graph, or when the quantizer had to be
+    /// replaced and the graph holds no row.
     ///
     /// # Cost
     ///
-    /// O(n·d) — one encode per stored vector. At collection open this is the
-    /// same cost class as HNSW gap recovery.
-    ///
-    /// # Locking
-    ///
-    /// Holds `quantizer.write()` for the whole re-encode so concurrent
-    /// inserts (which take `quantizer.read()` first) cannot interleave
-    /// store pushes with the rebuild. Inside that critical section the
-    /// vectors snapshot is read and RELEASED before `store.write()`
-    /// is taken, preserving the documented order
-    /// `quantizer → store → training_buffer`
-    /// (see `docs/CONCURRENCY_MODEL.md` §Quantized-Precision Backend) and
-    /// never holding
-    /// `inner.vectors` while waiting on the store lock (a search thread
-    /// holds `store.read()` while acquiring `inner.vectors.read()`).
-    ///
-    /// The install gate (write) is taken first: every in-flight insert holds
-    /// it for read across its whole body, so the snapshot can never miss an
-    /// insert that already passed the trained-quantizer check — the store is
-    /// positional (entry N = node N) and a single missed push would shift
-    /// every subsequent encoding onto the wrong node.
+    /// One encoding per row. Insertions wait for it; searches do not.
     ///
     /// # Errors
     ///
     /// Returns an error if encoding any stored vector fails (e.g. dimension
     /// mismatch between the quantizer and this index).
-    // `install_gate` and the quantizer write guard span the whole install by
-    // design: store must become visible before the quantizer, because search
-    // checks the quantizer first and would otherwise traverse with codes that
-    // are not there yet. Both guards are the mechanism enforcing that.
-    #[expect(clippy::significant_drop_tightening)]
+    // The gate is held to the end: a row inserted meanwhile would have no code.
     pub fn install_trained_quantizer(
         &self,
         quantizer: Arc<C::Quantizer>,
@@ -604,22 +534,12 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             return Ok(false);
         }
         let _gate = self.install_gate.write();
-        let mut quantizer_guard = self.quantizer.write();
-        let store = self.encode_all_in_node_order(&quantizer)?;
-
-        // Store MUST be visible before quantizer — same ordering contract as
-        // train_codec (search checks the quantizer first).
-        *self.store.write() = Some(store);
-        *quantizer_guard = Some(quantizer);
-
-        // Buffered pre-training vectors are already in `inner` and were
-        // re-encoded above; clear the buffer so it cannot retrain over the
-        // installed quantizer.
-        let mut buffer = self.training_buffer.lock();
-        buffer.clear();
-        buffer.shrink_to_fit();
-        drop(buffer);
-        Ok(true)
+        if C::fits(&quantizer) {
+            self.code_rows_by(quantizer)?;
+        } else if !self.is_empty() {
+            self.fit()?;
+        }
+        Ok(self.is_quantizer_trained())
     }
 
     /// Reorders the graph for cache locality and rebuilds the store to match.
@@ -644,131 +564,39 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     ///
     /// # Locking
     ///
-    /// The install gate (write) drains in-flight inserts, exactly as
-    /// [`install_trained_quantizer`] needs it to — an insert that pushed to
-    /// the old store mid-reorder would land at a position the permutation
-    /// has already moved. `quantizer.write()` is then held across the whole
-    /// operation, and the vectors guard taken inside
-    /// `encode_all_in_node_order` is released before `store.write()`, which
-    /// keeps the documented `quantizer -> store` order (see
-    /// `docs/CONCURRENCY_MODEL.md`).
-    ///
-    /// [`install_trained_quantizer`]: Self::install_trained_quantizer
+    /// The install gate (write) waits for the running insertions. The codes are
+    /// write-locked before the first node is renumbered and until the new ones are
+    /// there, so no search reads the code of another node. If a row cannot be
+    /// encoded, the graph is left without codes: searches use the vectors.
     ///
     /// # Errors
     ///
     /// Returns an error if the graph pass fails, or if re-encoding any
     /// stored vector does.
-    // The gate and quantizer guard span the whole reorder deliberately. The
-    // inner pass renumbers every node and this backend's store is positional,
-    // so any window between the renumber and the store rebuild exposes codes
-    // indexed by stale NodeIds.
+    // Both guards span the whole reorder: see "Locking".
     #[expect(clippy::significant_drop_tightening)]
     pub(in crate::index::hnsw) fn reorder_for_locality(
         &self,
     ) -> crate::error::Result<Option<Vec<usize>>> {
         let _gate = self.install_gate.write();
-        let quantizer_guard = self.quantizer.write();
+        if self.is_quantizer_trained() {
+            // Which rows were looked at is known by node, and nodes are renumbered.
+            self.follow_rows();
+        }
+        let mut codes = self.codes.write();
 
         let Some(old_to_new) = self.inner.reorder_for_locality()? else {
             return Ok(None);
         };
-        let Some(quantizer) = quantizer_guard.as_ref() else {
-            return Ok(Some(old_to_new));
-        };
-
-        let store = self.encode_all_in_node_order(quantizer)?;
-        *self.store.write() = Some(store);
+        if let Some(quantizer) = codes.take().map(|codes| codes.quantizer) {
+            *codes = Some(self.encoded_by(quantizer)?);
+        }
         Ok(Some(old_to_new))
     }
 
-    /// Encodes every vector in `inner` (`NodeId` order `0..len`) into a
-    /// fresh store.
-    ///
-    /// The graph stores the prepared vector form, so re-encoding from it is
-    /// consistent for codecs with [`TraversalCodec::ENCODES_PREPARED`].
-    /// The vectors read guard is dropped when this returns — callers must
-    /// not assume it is still held.
-    fn encode_all_in_node_order(
-        &self,
-        quantizer: &Arc<C::Quantizer>,
-    ) -> crate::error::Result<C::Store> {
-        let vectors_guard = self.inner.vectors.read();
-        let Some(vectors) = vectors_guard.as_ref() else {
-            return Ok(self.empty_store(quantizer, 1000));
-        };
-        let count = vectors.len();
-        let mut store = self.empty_store(quantizer, count + 1000);
-        for node_id in 0..count {
-            let Some(vector) = vectors.get(node_id) else {
-                break;
-            };
-            C::encode_push(quantizer, vector, &mut store)?;
-        }
-        drop(vectors_guard);
-        Ok(store)
-    }
-
-    fn empty_store(&self, quantizer: &Arc<C::Quantizer>, capacity: usize) -> C::Store {
-        let metric = self.inner.distance.metric();
-        C::new_store_for(metric, quantizer, self.dimension, capacity)
-    }
-
-    /// Trains the codec from accumulated samples and encodes them.
-    ///
-    /// Double-checks `quantizer` under write lock to prevent concurrent
-    /// training races. A no-op when [`TraversalCodec::can_train`] is `false`
-    /// in this build (the buffer is left intact).
-    // The gate and quantizer guard are held across training on purpose: they
-    // are what makes the re-check under the write lock meaningful. Releasing
-    // either early would let a second thread train and install concurrently.
-    #[expect(clippy::significant_drop_tightening)]
-    fn train_codec(&self) -> crate::error::Result<()> {
-        if !C::can_train() {
-            return Ok(());
-        }
-        // The install gate (write) waits for every in-flight insert, so the
-        // drained buffer is complete and its order equals the NodeId order
-        // (inserts hold the buffer lock across their graph insert).
-        let _gate = self.install_gate.write();
-        // Re-check under write lock: another thread may have trained already
-        let mut quantizer_guard = self.quantizer.write();
-        if quantizer_guard.is_some() {
-            return Ok(());
-        }
-
-        // Drain buffer atomically — no window for vectors to be pushed
-        // then cleared without encoding.
-        let training_data = {
-            let mut buffer = self.training_buffer.lock();
-            if buffer.is_empty() {
-                return Ok(());
-            }
-            let data = std::mem::take(&mut *buffer);
-            buffer.shrink_to_fit();
-            data
-        };
-
-        let quantizer = Arc::new(C::train(&training_data)?);
-        let mut store = self.empty_store(&quantizer, self.inner.len() + 1000);
-
-        for vec in &training_data {
-            C::encode_push(&quantizer, vec, &mut store)?;
-        }
-
-        // Store MUST be visible before quantizer: search checks the
-        // quantizer first, and a Some(quantizer) + None store would silently
-        // skip encoding on every subsequent insert.
-        *self.store.write() = Some(store);
-        *quantizer_guard = Some(quantizer);
-        Ok(())
-    }
-
     /// Quantized-precision search: codec traversal + f32 re-ranking.
-    // The store read guard is held for the whole traversal on purpose: the
-    // codec distances read out of it throughout, and dropping it early would
-    // let an install or reorder swap the store mid-search.
-    #[expect(clippy::significant_drop_tightening)]
+    // The codes are read-locked for the whole traversal: a fit or a reorder would
+    // otherwise swap them mid-search.
     fn search_quantized(
         &self,
         query: &[f32],
@@ -776,15 +604,9 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         ef_search: usize,
         oversampling_ratio: usize,
     ) -> Vec<(NodeId, f32)> {
-        let quantizer_guard = self.quantizer.read();
-        let Some(quantizer) = quantizer_guard.as_ref() else {
-            return self.search_and_transform(query, k, ef_search);
-        };
-        let quantizer = Arc::clone(quantizer);
-        drop(quantizer_guard);
-
-        let store_guard = self.store.read();
-        let Some(store) = store_guard.as_ref() else {
+        let codes_guard = self.codes.read();
+        let Some(encoded) = codes_guard.as_ref() else {
+            drop(codes_guard);
             return self.search_and_transform(query, k, ef_search);
         };
 
@@ -793,51 +615,17 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         // exact re-rank — `prepare_query` is a zero-cost pass-through for
         // every other metric.
         let prepared_f32 = self.inner.prepare_query(query);
-        let Some(prepared) = C::prepare(&quantizer, query, &prepared_f32) else {
+        let Some(prepared) = C::prepare(&encoded.quantizer, query, &prepared_f32) else {
             return self.search_and_transform(query, k, ef_search);
         };
 
         let codes = Codes {
-            quantizer: quantizer.as_ref(),
-            store,
+            quantizer: encoded.quantizer.as_ref(),
+            store: &encoded.store,
             query: &prepared,
         };
-        let candidate_ids =
-            self.search_layer_quantized(&prepared_f32, &codes, k * oversampling_ratio, ef_search);
-        self.rerank_with_exact_f32(&prepared_f32, &candidate_ids, k)
-    }
-
-    /// Re-ranks candidate node IDs using exact f32 distances.
-    ///
-    /// `prepared_query` must already be in the stored vector form (see
-    /// `search_quantized`). Transformed scores are metric-dependent (higher
-    /// = better for Cosine/DotProduct), so the final sort uses the metric's
-    /// ordering.
-    fn rerank_with_exact_f32(
-        &self,
-        prepared_query: &[f32],
-        candidate_ids: &[NodeId],
-        k: usize,
-    ) -> Vec<(NodeId, f32)> {
-        let vectors_guard = self.inner.vectors.read();
-        let mut reranked: Vec<(NodeId, f32)> = if let Some(vectors) = vectors_guard.as_ref() {
-            candidate_ids
-                .iter()
-                .filter_map(|&node_id| {
-                    let vec = vectors.get(node_id)?;
-                    let raw_dist = self.inner.compute_distance(prepared_query, vec);
-                    let final_dist = self.inner.transform_score(raw_dist);
-                    Some((node_id, final_dist))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // Distances are computed; the sort and truncate below read no vector.
-        drop(vectors_guard);
-
-        self.inner.distance.metric().sort_results(&mut reranked);
-        reranked.truncate(k);
-        reranked
+        let least = k.saturating_mul(oversampling_ratio);
+        let found = self.search_layer_quantized(&prepared_f32, &codes, ef_search.max(least));
+        self.ranked_by_vectors(&prepared_f32, &encoded.quantizer, &found, k, least)
     }
 }

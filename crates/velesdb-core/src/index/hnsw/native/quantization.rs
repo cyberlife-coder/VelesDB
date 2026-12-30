@@ -11,10 +11,14 @@
 //!
 //! # Algorithm
 //!
-//! For each dimension:
-//! - Compute min/max from training data
-//! - Scale to [0, 255] range: `q = round((x - min) / (max - min) * 255)`
-//! - Store scale and offset for reconstruction
+//! - Take the range of each dimension over the training rows, without the
+//!   thousandth of the values at each end
+//! - Scale all of them by the widest: `q = round((x - min) * 255 / widest)`
+//! - Store the scale and the minimum of each dimension for reconstruction
+//!
+//! The scale is common to all dimensions because the distance adds the squared
+//! differences of codes: with a scale of its own, a dimension that hardly varies
+//! would count as much as the widest.
 //!
 //! # Safety (EPIC-032/US-007)
 //!
@@ -163,7 +167,7 @@ fn asymmetric_remainder_sum(
 
 /// Quantization parameters learned from training data.
 ///
-/// This is the TRAINED per-dimension quantizer the SQ8 HNSW backend runs
+/// This is the TRAINED quantizer the SQ8 HNSW backend runs
 /// on — not to be confused with [`crate::quantization::QuantizedVector`],
 /// the standalone per-vector min/max codec (each vector carries its own
 /// range, no training, no shared parameters).
@@ -171,7 +175,7 @@ fn asymmetric_remainder_sum(
 pub struct ScalarQuantizer {
     /// Minimum value per dimension
     pub min_vals: Vec<f32>,
-    /// Scale factor per dimension: 255 / (max - min)
+    /// Scale factor of each dimension: 255 / the widest range, the same for all
     pub scales: Vec<f32>,
     /// Inverse scale factor: 1 / scale (precomputed for fast dequantization)
     pub inv_scales: Vec<f32>,
@@ -181,7 +185,7 @@ pub struct ScalarQuantizer {
 
 /// Quantized vector storage (int8 per dimension).
 ///
-/// Codes only — the shared per-dimension parameters live in the
+/// Codes only — the parameters they share live in the
 /// [`ScalarQuantizer`] that produced them. Distinct from the
 /// self-describing [`crate::quantization::QuantizedVector`] primitive,
 /// which embeds a per-vector min/max instead.
@@ -207,7 +211,9 @@ impl ScalarQuantizer {
     ///
     /// # Arguments
     ///
-    /// * `vectors` - Training vectors to compute min/max per dimension
+    /// * `vectors` - Training vectors the range of each dimension is taken from.
+    ///   Of a thousand or more, a thousandth of the values is left out at each end:
+    ///   a few rows far from all the others would otherwise set the scale.
     ///
     /// # Errors
     ///
@@ -226,30 +232,13 @@ impl ScalarQuantizer {
             ));
         }
 
-        let mut min_vals = vec![f32::MAX; dimension];
-        let mut max_vals = vec![f32::MIN; dimension];
-
-        // Find min/max per dimension
-        for vec in vectors {
-            for (i, &val) in vec.iter().enumerate() {
-                min_vals[i] = min_vals[i].min(val);
-                max_vals[i] = max_vals[i].max(val);
-            }
-        }
-
-        // Compute scales (avoid division by zero)
-        let scales: Vec<f32> = min_vals
-            .iter()
-            .zip(max_vals.iter())
-            .map(|(&min, &max)| {
-                let range = max - min;
-                if range.abs() < 1e-10 {
-                    1.0 // Constant dimension, scale doesn't matter
-                } else {
-                    255.0 / range
-                }
-            })
-            .collect();
+        let ranges = (0..dimension).map(|d| Self::range_of(vectors.iter().map(|v| v[d]).collect()));
+        let (min_vals, max_vals): (Vec<f32>, Vec<f32>) = ranges.unzip();
+        let extents = min_vals.iter().zip(&max_vals).map(|(min, max)| max - min);
+        let widest = extents.fold(0.0, f32::max);
+        // Rows all equal: any scale gives them the code 0.
+        let scale = if widest < 1e-10 { 1.0 } else { 255.0 / widest };
+        let scales = vec![scale; dimension];
 
         // Precompute inverse scales for fast dequantization
         let inv_scales: Vec<f32> = scales.iter().map(|&s| 1.0 / s).collect();
@@ -260,6 +249,31 @@ impl ScalarQuantizer {
             inv_scales,
             dimension,
         })
+    }
+
+    /// The lowest and the highest of `values`, the thousandth at each end left out.
+    fn range_of(mut values: Vec<f32>) -> (f32, f32) {
+        let cut = values.len() / 1_000;
+        let last = values.len() - 1 - cut;
+        let low = *values.select_nth_unstable_by(cut, f32::total_cmp).1;
+        let high = *values.select_nth_unstable_by(last, f32::total_cmp).1;
+        (low, high)
+    }
+
+    /// Whether every dimension has the same scale. Versions before 9.0.0 gave each
+    /// its own, and the distance between their codes does not rank rows.
+    pub(super) fn has_one_scale(&self) -> bool {
+        self.scales
+            .windows(2)
+            .all(|pair| pair[0].to_bits() == pair[1].to_bits())
+    }
+
+    /// How many values of `vector` lie outside the range of the codes.
+    pub(super) fn clamped(&self, vector: &[f32]) -> usize {
+        let codes = vector.iter().zip(&self.min_vals).zip(&self.scales);
+        codes
+            .filter(|((value, min), scale)| !(-0.5..=255.5).contains(&((*value - *min) * *scale)))
+            .count()
     }
 
     /// Quantizes a float32 vector to int8.
@@ -342,7 +356,7 @@ impl ScalarQuantizer {
 }
 
 /// On-disk form of [`ScalarQuantizer`]: `inv_scales` is derived, so only the
-/// trained per-dimension `min_vals`/`scales` are persisted.
+/// trained `min_vals`/`scales` are persisted.
 #[cfg(feature = "persistence")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PersistedScalarQuantizer {

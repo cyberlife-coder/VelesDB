@@ -4458,6 +4458,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An `sq8` collection ranks its rows by their distance** (core, every surface
+  over it, 2026-12-30). A code took each dimension on its own scale, and the
+  distance added them as if they had one: a dimension that hardly varies counted
+  as much as the widest, and the best rows were missed when the widths differ. The
+  range of the codes was that of the first 1,000 rows for good, and rows outside it
+  were hardly told apart. After: one scale for all dimensions, and a range that
+  follows the rows. When more than 2 % of the values inserted lately are outside it,
+  the quantizer is trained again on rows of the whole collection and every row is
+  encoded again: insertions wait for it, searches do not. An `sq8.idx` of an earlier
+  version is replaced when the collection opens.
+  `velesdb_core::index::hnsw::native::ScalarQuantizer::train` gives the same scale
+  to every dimension, and leaves out a thousandth of the values at each end.
+
+- **A `sq8` or `rabitq` collection saved with fewer than 1,000 rows finds them once
+  it has grown** (core, every surface over it, 2026-12-30). Reopened, such a
+  collection trained its quantizer 1,000 insertions later and encoded those rows
+  only, each at the place of another: past 10,000 rows (`sq8`) or 5,000 (`rabitq`),
+  a search returned mostly wrong rows. After: the quantizer is trained when the
+  collection holds 1,000 rows, on rows of the whole of it, and every row is encoded.
+  A collection already in that state is right again once opened.
+
+- **An `adaptive` or `autotune` search of a `rabitq` or `sq8` collection finds more
+  when it searches wider** (core, every surface over it, 2026-12-30). Such a search
+  ranked by their vectors `6 * k` of the rows its codes had found (`4 * k` for
+  `sq8`), however wide it was. In 8.2.0, over 12,000 random rows of 32 dimensions in
+  `rabitq`, `adaptive:512:2048` found 39 % of the ten best rows, no more than
+  `adaptive:128:512` and half of what `balanced` found. After: `rabitq` ranks by
+  their vectors all the rows it found, and `sq8` as many as its codes leave in
+  doubt. Such a search takes longer. The trait `TraversalCodec` has new methods with
+  defaults, `fits`, `outgrown` and `best_score`.
+
 - **A search while rows are rewritten returns each row with the score of its
   vector** (core, REST server, CLI, Tauri, Python, Node, mobile,
   2026-12-27). A search reads the index, then the stored rows. In 8.2.0 a row

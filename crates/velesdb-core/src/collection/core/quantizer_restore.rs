@@ -286,8 +286,8 @@ fn preinstall_persisted_sq8(
         tracing::debug!("restored SQ8 quantizer from sq8.idx; vectors re-encoded");
     } else {
         tracing::warn!(
-            "sq8.idx present but the backend is not SQ8 (or the metric is unsupported); \
-             quantizer not installed"
+            "sq8.idx not used: the backend is not SQ8, its metric is not supported, or a \
+             version before 9.0.0 trained it and the graph has no row to train another on"
         );
     }
     Ok(())

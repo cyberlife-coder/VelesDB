@@ -46,8 +46,8 @@ reopen, but currently changes neither memory use nor the search path — use
 > backend (`Sq8PrecisionHnsw`): graph traversal reads 1 byte per dimension
 > instead of 4 (4x memory-bandwidth reduction in the hot loop) and the
 > final top-k is re-ranked with exact f32 distances. The quantizer trains
-> lazily after 1000 inserts or explicitly via `TRAIN QUANTIZER` with
-> `type=sq8`; both persist to `sq8.idx` (the lazy one on each full flush)
+> once the graph holds 1000 rows, or on `TRAIN QUANTIZER` with
+> `type=sq8`; both persist to `sq8.idx` (the first on each full flush)
 > and are re-installed on reopen with an O(n·d) re-encode, mirroring
 > RaBitQ. Int8 traversal engages at 10 000+ vectors; below that, and on
 > metrics whose ordering int8 L2 cannot preserve (DotProduct, Hamming,
@@ -70,6 +70,21 @@ Each `f32` value (4 bytes) is converted to a `u8` (1 byte):
 Before: [0.123, 0.456, 0.789, ...]  → 768 × 4 = 3072 bytes
 After:  [31, 116, 201, ...]         → 768 × 1 = 776 bytes (with metadata)
 ```
+
+In a collection, one scale serves every dimension: 255 over the widest range the
+training rows have in a dimension. A dimension that varies less than the others
+takes fewer of the 256 values, as it counts less in the distance. The range leaves
+out a thousandth of the values at each end, so a few extreme rows do not flatten
+the others.
+
+New rows can leave that range. Their values are then clamped, and past 2 % of
+clamped values the quantizer is trained again on rows of the whole collection and
+every row is encoded again. Insertions wait for that, searches do not.
+
+One dimension much wider than all the others takes most of the 256 values, and rows
+closer to each other than one step of the scale have the same code. The search then
+reads more vectors to tell them apart, up to `ef_search` of them: a wider search
+finds more there.
 
 ### Rust Example
 

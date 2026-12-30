@@ -5,7 +5,7 @@
 //! dual-precision architecture (arXiv:2503.17911). The concurrent state
 //! machine and the traversal loop live in the codec-generic
 //! [`QuantizedPrecisionHnsw`]; this module supplies the SQ8 codec
-//! (per-dimension min/scale quantizer, contiguous u8 store, integer L2
+//! (a minimum per dimension and one scale, contiguous u8 store, integer L2
 //! distance).
 //!
 //! # Metric support
@@ -33,10 +33,8 @@ use std::sync::Arc;
 /// Configuration for SQ8-precision search.
 #[derive(Debug, Clone)]
 pub struct Sq8PrecisionConfig {
-    /// Oversampling ratio for coarse search (default: 4).
-    ///
-    /// SQ8 distances are finer-grained than `RaBitQ` bits, so a lower ratio
-    /// recovers the same recall.
+    /// A search ranks at least `k` times this many of the rows it found by their
+    /// vectors, and more while the codes leave some in doubt (default: 4).
     pub oversampling_ratio: usize,
     /// Minimum index size to activate int8 traversal (default: 10000).
     ///
@@ -54,8 +52,12 @@ impl Default for Sq8PrecisionConfig {
     }
 }
 
-/// SQ8 traversal codec: one u8 per dimension against a trained
-/// per-dimension min/scale, compared with integer squared L2.
+/// A quantizer is trained again once more than one value in this many is clamped.
+/// The training itself cuts two in a thousand.
+const CLAMPED_AT_MOST: usize = 50;
+
+/// SQ8 traversal codec: one u8 per dimension, counted from the trained minimum
+/// of the dimension by a scale common to all, compared with integer squared L2.
 ///
 /// The traversal distance is the SYMMETRIC kernel (query quantized once,
 /// then pure u8/u32 integer arithmetic per candidate) rather than the
@@ -92,8 +94,21 @@ impl TraversalCodec for Sq8Codec {
     }
 
     fn can_train() -> bool {
-        // Per-dimension min/max needs no external dependency.
+        // The range of each dimension needs no external dependency.
         true
+    }
+
+    fn fits(quantizer: &Self::Quantizer) -> bool {
+        quantizer.has_one_scale()
+    }
+
+    fn outgrown<'a>(quantizer: &Self::Quantizer, rows: impl Iterator<Item = &'a [f32]>) -> bool {
+        let (mut clamped, mut values) = (0, 0);
+        for row in rows {
+            clamped += quantizer.clamped(row);
+            values += row.len();
+        }
+        clamped * CLAMPED_AT_MOST > values
     }
 
     fn train(samples: &[Vec<f32>]) -> crate::error::Result<Self::Quantizer> {
@@ -136,6 +151,25 @@ impl TraversalCodec for Sq8Codec {
     ) -> Option<Self::Dist> {
         let code = store.get_slice(node)?;
         Some(quantizer.distance_l2_quantized_slice(&prepared.data, code))
+    }
+
+    /// A code is off by half a step at most in each dimension, that of the query
+    /// too: together, by a step, which is `sqrt(dimension)` steps of distance. A
+    /// clamped value is nearer to the others than it should be, never farther.
+    fn best_score(
+        quantizer: &Self::Quantizer,
+        metric: crate::DistanceMetric,
+        distance: Self::Dist,
+    ) -> Option<f32> {
+        #[allow(clippy::cast_precision_loss)]
+        let steps = (distance as f32).sqrt() - (quantizer.dimension as f32).sqrt();
+        let nearest = steps.max(0.0) * quantizer.inv_scales.first()?;
+        match metric {
+            crate::DistanceMetric::Euclidean => Some(nearest),
+            // Rows of unit length: `||q - v||^2 = 2 - 2 * cos(q, v)`.
+            crate::DistanceMetric::Cosine => Some(1.0 - nearest * nearest / 2.0),
+            _ => None,
+        }
     }
 }
 

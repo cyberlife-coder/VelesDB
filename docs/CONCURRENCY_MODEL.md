@@ -181,9 +181,7 @@ is at least `n / 1000` (integer division), between 1 and 512:
 | Metrics counters | `AtomicU64` | None | Lock-free |
 | Edge ID registry | `RwLock<HashMap>` | Low | Global, for existence checks |
 | CsrSnapshot | `ArcSwap<Arc<CsrSnapshot>>` | None | Lock-free reads via atomic swap; lazy rebuild, current while its mutation count is the store's |
-| Quantizer (RaBitQ/SQ8) | `parking_lot::RwLock` | None (after training) | Write-once then read-only |
-| Code store (RaBitQ/SQ8) | `parking_lot::RwLock` | Low | Write per insert (held for one append) |
-| Training buffer (RaBitQ/SQ8) | `parking_lot::Mutex` | Low | Pre-training only |
+| Quantizer and codes (RaBitQ/SQ8) | `parking_lot::RwLock` | Low | Read per search; write per insert, and when the codes are fitted again |
 | MmapStorage (compaction) | `parking_lot::RwLock` | High (during compaction) | Exclusive write lock for full compaction duration |
 
 ## Thread Safety Guarantees
@@ -1341,77 +1339,53 @@ a pool.
 ### Lock Layout
 
 The codec-generic `QuantizedPrecisionHnsw<D, C>` (`RaBitQPrecisionHnsw` and
-`Sq8PrecisionHnsw` are aliases over it) uses interior mutability for its
-trained quantizer, encoded vector store, and pre-training buffer — the
-contract below is written once in `quantized_precision.rs` and holds for
-every codec:
+`Sq8PrecisionHnsw` are aliases over it) holds its quantizer and the code of every
+row behind interior mutability. `quantized_precision.rs` and `quantized_fit.rs`
+write the contract below once for every codec:
 
 | Field | Type | Access Pattern |
 |-------|------|---------------|
-| `quantizer` | `RwLock<Option<Arc<C::Quantizer>>>` | Write-locked once during training, then read-only |
-| `store` | `RwLock<Option<C::Store>>` | Write during insert (push encoded vector) |
-| `training_buffer` | `Mutex<Vec<Vec<f32>>>` | Write during pre-training inserts |
-| `install_gate` | `RwLock<()>` | Read across each insert; write for training/install |
+| `codes` | `RwLock<Option<Encoded<C>>>`: the quantizer and the codes by it | Read across a search; write across an insertion, and to put new codes in use |
+| `install_gate` | `RwLock<()>` | Read across an insertion; write by what codes every row |
+| `watch` | two atomics | The next size of the graph at which to look at its rows, read by each insertion |
 
-### Training Lock Order
-
-During `train_codec()`, locks are acquired and released in this order:
+### Lock Order
 
 ```
-install_gate.write() → quantizer.write() → store.write() → training_buffer.lock()
+install_gate → codes → the locks of the graph
 ```
 
-Locks are released between acquisitions (not held simultaneously). The
-training function uses a **double-check locking** pattern: it first checks
-`quantizer` under a read lock, and if training is needed, re-checks
-under a write lock to prevent duplicate training from concurrent threads.
+The quantizer and its codes are under one lock, so no search reads the codes of
+one by another. The codes are positional, entry N for node N. An insertion
+therefore holds `codes` for writing from the graph insertion to the push of the
+code: two insertions cannot push in another order than their nodes', and no search
+meets a node without its code.
 
-`install_trained_quantizer()` (quantizer restore at open / `TRAIN
-QUANTIZER` live install) follows the same `quantizer → store →
-training_buffer` order. It holds `quantizer.write()` for the whole
-re-encode so concurrent inserts cannot interleave store pushes, and it
-reads the `inner.vectors` snapshot **and releases it** before taking
-`store.write()` — never waiting on the store lock while holding
-`vectors` (a search thread holds `store.read()` while acquiring
-`inner.vectors.read()`). The install gate (write) is taken first: every
-in-flight insert holds it for read across its whole body, so the rebuild's
-snapshot can never miss an insert that already passed the trained check —
-the store is positional (entry N = node N) and one missed push would shift
-every subsequent encoding onto the wrong node.
+### Fitting the Codes
 
-### Store-Before-Quantizer Ordering
+`fit()` trains a quantizer on 1,000 rows spread over the graph, or on all when it
+holds fewer, and codes every row by it. An insertion runs it once the graph holds
+1,000 rows, whatever was loaded before. After that, an insertion looks at the new
+rows each time the graph has grown by a sixty-fourth, and fits again if they have
+left the range of the codes (`TraversalCodec::outgrown`: `sq8` only).
 
-When training completes, the store is set BEFORE the quantizer:
+The gate is held for writing across the whole of it: the insertions running are
+over, so every row is in the graph with its code, and the next ones wait. The new
+codes are computed beside those in use, for which `codes` is not held; it is taken
+only to swap them. Searches go on meanwhile.
 
-```
-store.write()     ← set encoded vectors
-quantizer.write() ← set trained quantizer
-```
+`install_trained_quantizer()` (a quantizer restored at open, `TRAIN QUANTIZER`)
+codes every row under the same gate, and searches go on in the same way.
+`reorder_for_locality()` also holds `codes` for writing, from before the first
+node is renumbered until the new codes are there: searches wait for it.
 
-This ordering prevents an inconsistent snapshot where a search thread sees
-a trained quantizer but an empty store. A search thread that acquires
-`quantizer.read()` and sees `Some(...)` is guaranteed that
-`store.read()` also contains `Some(...)` with all pre-training
-vectors already encoded.
+### Contention
 
-## RaBitQ Contention Analysis
-
-### Known Contention Patterns
-
-| Pattern | Impact | Acceptable? |
-|---------|--------|-------------|
-| `rabitq_store.write()` serializes post-training inserts | One short hold per push (a single encoded-vector append) | Yes: store push is a trivial `Vec::push` operation |
-| Training blocks all inserts while it runs | One-time event per index lifetime | Yes: training runs once when the buffer threshold is reached |
-| `reorder_for_locality()` is offline-only | Takes `&self` but must not run during concurrent search | Yes: only called during explicit maintenance, not on the hot path |
-
-### Mitigation
-
-- Post-training inserts hold `rabitq_store.write()` for the minimum
-  duration needed to push a single encoded vector (one `Vec::push`).
-- Training is amortized: it runs once when the training buffer reaches its
-  threshold, then never again for the lifetime of the index.
-- `reorder_for_locality()` is documented as offline-only and is not exposed
-  through any concurrent API path.
+| Pattern | Impact |
+|---------|--------|
+| `codes.write()` across an insertion | Insertions run one at a time, and a search waits for the one running |
+| A fit | Insertions wait for one encoding of every row. Rows that stay in the range cost one fit for the life of the graph. Rows that always leave it cost at most one per sixty-fourth of growth: a row is then coded again about 64 times at most |
+| `reorder_for_locality()` | Searches and insertions wait for one encoding of every row |
 
 ## HNSW Entry-Point Promotion
 

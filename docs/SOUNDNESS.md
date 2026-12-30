@@ -1144,39 +1144,21 @@ so it still walks that graph approximately.
   anchors each node that walk missed from its own list: a graph saved before
   #2259 is repaired when it is loaded.
 
-### Interior Mutability Invariants: `RaBitQPrecisionHnsw`
+### Interior Mutability Invariants: Quantized Graphs
 
-**Module**: `crates/velesdb-core/src/index/hnsw/` (RaBitQ integration)
+**Module**: `crates/velesdb-core/src/index/hnsw/native/quantized_precision.rs`, `quantized_fit.rs`
 
-`RaBitQPrecisionHnsw` uses `RwLock` and `Mutex` for interior mutability of
-its quantization state. The following invariants guarantee that no undefined
-behavior or data inconsistency can occur:
+`RaBitQPrecisionHnsw` and `Sq8PrecisionHnsw` hold their quantizer and the codes by
+it under one `RwLock`. No `unsafe` is involved: rows and codes are read through
+`Vec`, `Arc` and slices. What the locks keep is the agreement between them:
 
-**State transition invariants**:
+- A code is read by the quantizer that wrote it: both are replaced together.
+- Entry N of the codes is node N. An insertion holds the lock for writing from the
+  graph insertion to the push of the code, and what codes every row excludes
+  insertions by the install gate.
 
-| Field | Invariant |
-|-------|-----------|
-| `rabitq_index` | Transitions from `None` to `Some(Arc<RaBitQIndex>)` exactly once during the lifetime of the struct. Once set, the value is immutable (only read-locked thereafter). |
-| `rabitq_store` | Grows monotonically after training. Only `push` operations occur (append-only). No elements are removed or reordered on the hot path. |
-| `training_buffer` | Accumulates raw vectors before training. After training completes, the buffer is cleared (`clear()`) and deallocated (`shrink_to_fit()`), reducing to zero capacity. |
-
-**Memory safety invariants**:
-- No raw pointer arithmetic exists in the RaBitQ code path. All vector
-  access goes through safe `Vec`, `Arc`, and slice APIs.
-- The double-check locking pattern in `train_rabitq()` prevents duplicate
-  training: the function re-checks `rabitq_index` under a write lock after
-  initially observing `None` under a read lock. This ensures exactly-once
-  training semantics even under concurrent calls.
-- Store-before-index ordering (see [CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md#quantized-precision-backend-interior-mutability-rabitq-sq8))
-  prevents search threads from observing a trained index with an empty store.
-
-**Why It's Sound**:
-- `RwLock`/`Mutex` from `parking_lot` never poison, so lock acquisition
-  cannot fail.
-- The one-time write to `rabitq_index` followed by read-only access is a
-  well-established "initialize once, read many" pattern with no data race.
-- `rabitq_store` serializes writes via `RwLock::write()`, and each write
-  holds the lock for a single `Vec::push`, minimizing contention.
+See [CONCURRENCY_MODEL.md](CONCURRENCY_MODEL.md#quantized-precision-backend-interior-mutability-rabitq-sq8)
+for the order of the locks and what waits for what.
 
 ---
 

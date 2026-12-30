@@ -272,8 +272,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// vectors *are* the traversal data, so every hop would fault a page and
     /// the mapping would cost latency for nothing; in `SQ8`/`RaBitQ` the
     /// base layer is traversed by the codes, and a search reads the f32 only on
-    /// the way down the upper layers and to re-rank `k * oversampling`
-    /// candidates. That difference is the whole reason this constructor exists
+    /// the way down the upper layers and to re-rank what the codes
+    /// found. That difference is the whole reason this constructor exists
     /// (#2112).
     ///
     /// [`new_with_dimension_and_alpha`]: Self::new_with_dimension_and_alpha
