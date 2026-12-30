@@ -95,7 +95,7 @@ def test_hnsw_options_unset_fields_follow_the_collections_dimension(tmp_db_path)
     auto = HnswOptions.balanced(64)  # the auto-tuning for 64 dims: M=24, not 768-dim M=32
     assert params["max_connections"] == auto.m
     assert params["ef_construction"] == auto.ef_construction
-    assert params["alpha"] == pytest.approx(1.2)
+    assert params["link_alpha"] == pytest.approx(1.2)
 
 
 def test_hnsw_options_unset_fields_follow_the_hnsw_config_section(tmp_db_path):
