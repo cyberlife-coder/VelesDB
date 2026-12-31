@@ -146,7 +146,6 @@ fn bench_quantized_distance(c: &mut Criterion) {
     let v2: Vec<f32> = (0..dim).map(|i| (i as f32 * 0.01).cos()).collect();
 
     let quantizer = ScalarQuantizer::train(&[&v1, &v2]).expect("bench: train quantizer");
-    let q1 = quantizer.quantize(&v1);
     let q2 = quantizer.quantize(&v2);
 
     // Benchmark float32 distance (baseline)
@@ -158,14 +157,6 @@ fn bench_quantized_distance(c: &mut Criterion) {
                 .map(|(a, b)| (a - b).powi(2))
                 .sum::<f32>()
                 .sqrt();
-            black_box(dist)
-        });
-    });
-
-    // Benchmark int8 quantized distance
-    group.bench_with_input(BenchmarkId::new("int8_quantized", dim), &(), |b, ()| {
-        b.iter(|| {
-            let dist = quantizer.distance_l2_quantized(black_box(&q1), black_box(&q2));
             black_box(dist)
         });
     });

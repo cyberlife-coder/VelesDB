@@ -8,7 +8,6 @@ use crate::index::hnsw::sharded_mappings::ShardedMappings;
 use parking_lot::{Mutex, RwLock};
 use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
 
 impl HnswIndex {
     /// Creates a new HNSW index with auto-tuned parameters based on dimension.
@@ -47,11 +46,10 @@ impl HnswIndex {
     ///
     /// Exact-distance features are off:
     ///
-    /// - `search_with_quality` and `search_batch_parallel` skip their automatic
-    ///   two-stage re-rank; an explicit `search_with_rerank` or
-    ///   `search_with_rerank_quality` call still re-ranks, from the graph's
-    ///   stored vectors (`search_with_rerank` from the caller's `rerank_k`
-    ///   candidates, not the pool the index would size)
+    /// - `search_with_quality` and `search_batch_parallel` return the graph's
+    ///   scores; an explicit `search_with_rerank` or
+    ///   `search_with_rerank_quality` call still scores its rows on the stored
+    ///   vectors
     /// - the same two answer any quality on an index of at most 100 vectors
     ///   from the graph instead of an exact scan; `SearchQuality::Perfect`
     ///   still scans every stored vector, on every path
@@ -211,8 +209,6 @@ impl HnswIndex {
             publishing: RwLock::new(()),
             saving: Mutex::new(()),
             enable_vector_storage,
-            rerank_latency_target_us: AtomicU64::new(0),
-            rerank_latency_ema_us: AtomicU64::new(0),
             io_holder: None,
             arena_dir,
         })
@@ -228,7 +224,7 @@ impl HnswIndex {
     /// * `metric` - Distance metric
     /// * `params` - Custom HNSW parameters
     /// * `enable_vector_storage` - Whether exact-distance features are on: the
-    ///   automatic two-stage re-rank, the exact scan of an index of at most
+    ///   scoring of a search's rows on their stored vectors, the exact scan of an index of at most
     ///   100 vectors (`Perfect` scans either way), `search_brute_force`,
     ///   `brute_force_search_parallel`, the GPU scans and `vacuum` (see
     ///   [`Self::new_fast_insert`]); the graph keeps its vectors either way
@@ -343,8 +339,6 @@ impl HnswIndex {
             publishing: RwLock::new(()),
             saving: Mutex::new(()),
             enable_vector_storage: meta.enable_vector_storage,
-            rerank_latency_target_us: AtomicU64::new(0),
-            rerank_latency_ema_us: AtomicU64::new(0),
             io_holder: None,
             arena_dir: Some(path.to_path_buf()),
         };

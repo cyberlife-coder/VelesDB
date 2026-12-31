@@ -34,6 +34,7 @@
 #![allow(clippy::cast_possible_truncation)]
 #![allow(clippy::cast_sign_loss)]
 
+pub(in crate::index::hnsw) mod admitted;
 pub(in crate::index::hnsw) mod arena_home;
 mod backend_adapter;
 mod batch_schedule;
@@ -51,6 +52,8 @@ mod quantized_traversal;
 pub(crate) mod rabitq_precision;
 mod search;
 pub(crate) mod sq8_precision;
+mod sq8_training;
+mod sq8_units;
 
 /// Re-exported for `index/batch.rs`: the same threshold decides whether
 /// `place_batch` enters rayon and whether `insert_batch_parallel` needs the

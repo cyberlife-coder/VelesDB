@@ -24,31 +24,22 @@ fn saved(dir: &Path, rows: u16) {
     saved.flush_full().expect("test: saved");
 }
 
-fn has_one_scale(quantizer: &ScalarQuantizer) -> bool {
-    let first = quantizer.scales[0].to_bits();
-    quantizer
-        .scales
-        .iter()
-        .all(|scale| scale.to_bits() == first)
-}
-
-/// A quantizer with a scale per dimension, as every version before 9.0.0 saved,
-/// is not used: the open trains another, and the next full flush saves it.
+/// A quantizer that far values had widened, as those of earlier versions could be, is
+/// replaced when the collection opens, and the next full flush saves the new one.
 #[test]
-fn a_quantizer_saved_before_9_is_trained_again() {
+fn a_quantizer_that_does_not_suit_the_rows_is_trained_again() {
     let dir = tempfile::tempdir().expect("test: a directory");
     saved(dir.path(), 1_100);
-    let mut old = ScalarQuantizer::train(&[&[0.0; 4], &[9.0; 4]]).expect("test: trained");
-    old.scales[2] *= 3.0;
-    old.save(dir.path()).expect("test: saved");
+    let widened = ScalarQuantizer::train(&[&[0.0; 4], &[9_000.0; 4]]).expect("test: trained");
+    widened.save(dir.path()).expect("test: saved");
 
     let rows = Collection::open(dir.path().into()).expect("test: open");
     let used = rows.storage.index.sq8_quantizer().expect("test: trained");
-    assert!(has_one_scale(&used), "scales {:?}", used.scales);
+    assert!(used.scales[0] > 100.0 * widened.scales[0]);
 
     rows.flush_full().expect("test: saved");
     let kept = ScalarQuantizer::load(dir.path()).expect("test: read");
-    assert!(has_one_scale(&kept.expect("test: a quantizer")));
+    assert_eq!(kept.expect("test: a quantizer").scales, used.scales);
 }
 
 /// A collection reopened before it had enough rows to train a quantizer trains it

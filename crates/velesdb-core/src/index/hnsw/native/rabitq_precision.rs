@@ -55,6 +55,7 @@ impl TraversalCodec for RaBitQCodec {
     type Dist = OrderedFloat;
 
     const MAX_DIST: OrderedFloat = OrderedFloat(f32::MAX);
+    const WIDENING: usize = 3;
     const DEFAULT_OVERSAMPLING: usize = 6;
     const DEFAULT_MIN_INDEX_SIZE: usize = 5000;
     /// `RaBitQ` encodes the prepared (stored) vector form. The encoding
@@ -124,6 +125,7 @@ impl TraversalCodec for RaBitQCodec {
 
     fn prepare(
         quantizer: &Self::Quantizer,
+        _store: &Self::Store,
         _raw: &[f32],
         prepared: &[f32],
     ) -> Option<Self::Prepared> {

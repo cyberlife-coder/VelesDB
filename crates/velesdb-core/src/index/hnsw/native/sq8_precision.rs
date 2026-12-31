@@ -5,18 +5,17 @@
 //! dual-precision architecture (arXiv:2503.17911). The concurrent state
 //! machine and the traversal loop live in the codec-generic
 //! [`QuantizedPrecisionHnsw`]; this module supplies the SQ8 codec
-//! (a minimum per dimension and one scale, contiguous u8 store, integer L2
-//! distance).
+//! (a range per dimension, contiguous u8 store, integer L2 distance).
 //!
 //! # Metric support
 //!
-//! The traversal distance is symmetric squared L2 over u8 codes, so the
-//! backend engages only where that ordering matches the metric's
-//! nearest-neighbor ordering:
+//! The traversal distance is the squared L2 distance from the query to what the
+//! codes of a row stand for, so the backend engages only where that ordering
+//! matches the metric's nearest-neighbor ordering:
 //!
 //! - **Euclidean**: int8 L2 approximates f32 L2 directly.
 //! - **Cosine**: the engine stores unit-norm vectors and the query is
-//!   normalized before quantization, and on unit vectors
+//!   normalized as well, and on unit vectors
 //!   `||q - v||^2 = 2 - 2*cos(q, v)` — monotone in cosine similarity.
 //!
 //! For every other metric (`DotProduct` ordering depends on unnormalized
@@ -26,8 +25,12 @@
 
 use super::distance::DistanceEngine;
 use super::layer::NodeId;
-use super::quantization::{QuantizedVector, QuantizedVectorStore, ScalarQuantizer};
+use super::quantization::{QuantizedVectorStore, ScalarQuantizer};
 use super::quantized_precision::{QuantizedPrecisionHnsw, TraversalCodec};
+use super::sq8_training::retrained_on;
+use super::sq8_units::Sq8Query;
+use crate::error::{Error, Result};
+use crate::DistanceMetric;
 use std::sync::Arc;
 
 /// Configuration for SQ8-precision search.
@@ -52,45 +55,35 @@ impl Default for Sq8PrecisionConfig {
     }
 }
 
-/// A quantizer is trained again once more than one value in this many is clamped.
-/// The training itself cuts two in a thousand.
-const CLAMPED_AT_MOST: usize = 50;
-
-/// SQ8 traversal codec: one u8 per dimension, counted from the trained minimum
-/// of the dimension by a scale common to all, compared with integer squared L2.
+/// SQ8 traversal codec: one u8 per dimension, counted from the start of the range of
+/// the dimension by a scale of its own.
 ///
-/// The traversal distance is the SYMMETRIC kernel (query quantized once,
-/// then pure u8/u32 integer arithmetic per candidate) rather than the
-/// asymmetric f32-query variant: the integer kernel reads no per-dimension
-/// f32 parameters in the hot loop, and the coarse-rank error it introduces
-/// is absorbed by oversampling + exact f32 re-ranking (the recall@10 >=
+/// The distance is counted in whole numbers, each step for what it is worth. The
+/// query keeps a finer value than a code: only the row is rounded to one. What the
+/// codes leave in doubt is settled by the f32 vectors (the recall@10 >=
 /// 0.95 contract is pinned on the default configuration).
 pub struct Sq8Codec;
 
 impl TraversalCodec for Sq8Codec {
     type Quantizer = ScalarQuantizer;
     type Store = QuantizedVectorStore;
-    /// The query quantized through the same trained quantizer as the codes.
-    type Prepared = QuantizedVector;
-    /// Symmetric squared L2 over u8 codes: exact integer, `Ord` for free.
-    type Dist = u32;
+    /// The query counted in the unit of the codes.
+    type Prepared = Sq8Query;
+    /// Squared L2 in squared units: exact integer, `Ord` for free.
+    type Dist = u64;
 
-    const MAX_DIST: u32 = u32::MAX;
+    const MAX_DIST: u64 = u64::MAX;
     const DEFAULT_OVERSAMPLING: usize = 4;
     const DEFAULT_MIN_INDEX_SIZE: usize = 10_000;
-    /// SQ8 traversal compares the query's code against stored-vector codes
-    /// symmetrically, so both sides must be encoded from the prepared
-    /// (stored) form — for cosine engines that is the unit-normalized
+    /// SQ8 traversal compares the query with what the codes stand for, so both
+    /// sides must come from the prepared (stored) form — for cosine engines that is the unit-normalized
     /// vector, which is also what the quantizer trains on.
     const ENCODES_PREPARED: bool = true;
 
-    fn supports_metric(metric: crate::DistanceMetric) -> bool {
+    fn supports_metric(metric: DistanceMetric) -> bool {
         // See the module docs: int8 L2 ordering is sound for Euclidean, and
         // for Cosine via the unit-norm identity ||q - v||^2 = 2 - 2*cos.
-        matches!(
-            metric,
-            crate::DistanceMetric::Euclidean | crate::DistanceMetric::Cosine
-        )
+        matches!(metric, DistanceMetric::Euclidean | DistanceMetric::Cosine)
     }
 
     fn can_train() -> bool {
@@ -98,22 +91,15 @@ impl TraversalCodec for Sq8Codec {
         true
     }
 
-    fn fits(quantizer: &Self::Quantizer) -> bool {
-        quantizer.has_one_scale()
+    fn train(samples: &[Vec<f32>]) -> Result<Self::Quantizer> {
+        ScalarQuantizer::train(&slices(samples))
     }
 
-    fn outgrown<'a>(quantizer: &Self::Quantizer, rows: impl Iterator<Item = &'a [f32]>) -> bool {
-        let (mut clamped, mut values) = (0, 0);
-        for row in rows {
-            clamped += quantizer.clamped(row);
-            values += row.len();
-        }
-        clamped * CLAMPED_AT_MOST > values
-    }
-
-    fn train(samples: &[Vec<f32>]) -> crate::error::Result<Self::Quantizer> {
-        let refs: Vec<&[f32]> = samples.iter().map(Vec::as_slice).collect();
-        ScalarQuantizer::train(&refs)
+    fn retrained(
+        quantizer: &Self::Quantizer,
+        samples: &[Vec<f32>],
+    ) -> Result<Option<Self::Quantizer>> {
+        retrained_on(&slices(samples), quantizer)
     }
 
     fn new_store(
@@ -125,52 +111,54 @@ impl TraversalCodec for Sq8Codec {
     }
 
     fn encode_push(
-        _quantizer: &Self::Quantizer,
+        quantizer: &Self::Quantizer,
         vector: &[f32],
         store: &mut Self::Store,
-    ) -> crate::error::Result<()> {
-        // The store quantizes through its own shared quantizer reference;
-        // clamping makes encoding total, so this cannot fail.
+    ) -> Result<()> {
+        // The store codes through its own reference to the quantizer.
+        if vector.len() != quantizer.dimension {
+            return Err(Error::DimensionMismatch {
+                expected: quantizer.dimension,
+                actual: vector.len(),
+            });
+        }
         store.push(vector);
         Ok(())
     }
 
     fn prepare(
-        quantizer: &Self::Quantizer,
+        _quantizer: &Self::Quantizer,
+        store: &Self::Store,
         _raw: &[f32],
         prepared: &[f32],
     ) -> Option<Self::Prepared> {
-        Some(quantizer.quantize(prepared))
+        store.query(prepared)
     }
 
     fn distance(
-        quantizer: &Self::Quantizer,
+        _quantizer: &Self::Quantizer,
         store: &Self::Store,
         prepared: &Self::Prepared,
         node: NodeId,
     ) -> Option<Self::Dist> {
-        let code = store.get_slice(node)?;
-        Some(quantizer.distance_l2_quantized_slice(&prepared.data, code))
+        store.distance(prepared, node)
     }
 
-    /// A code is off by half a step at most in each dimension, that of the query
-    /// too: together, by a step, which is `sqrt(dimension)` steps of distance. A
-    /// clamped value is nearer to the others than it should be, never farther.
     fn best_score(
-        quantizer: &Self::Quantizer,
-        metric: crate::DistanceMetric,
+        query: &Self::Prepared,
+        metric: DistanceMetric,
         distance: Self::Dist,
     ) -> Option<f32> {
-        #[allow(clippy::cast_precision_loss)]
-        let steps = (distance as f32).sqrt() - (quantizer.dimension as f32).sqrt();
-        let nearest = steps.max(0.0) * quantizer.inv_scales.first()?;
-        match metric {
-            crate::DistanceMetric::Euclidean => Some(nearest),
-            // Rows of unit length: `||q - v||^2 = 2 - 2 * cos(q, v)`.
-            crate::DistanceMetric::Cosine => Some(1.0 - nearest * nearest / 2.0),
-            _ => None,
-        }
+        query.best_score(metric, distance)
     }
+
+    fn measures(query: &Self::Prepared, metric: DistanceMetric, score: f32) -> bool {
+        query.measures(metric, score)
+    }
+}
+
+fn slices(rows: &[Vec<f32>]) -> Vec<&[f32]> {
+    rows.iter().map(Vec::as_slice).collect()
 }
 
 /// SQ8-precision HNSW index with int8 traversal and float32 re-ranking.
@@ -209,10 +197,7 @@ impl<D: DistanceEngine> Sq8PrecisionHnsw<D> {
     /// # Errors
     ///
     /// Returns an error if encoding any stored vector fails.
-    pub fn install_trained_sq8(
-        &self,
-        quantizer: Arc<ScalarQuantizer>,
-    ) -> crate::error::Result<bool> {
+    pub fn install_trained_sq8(&self, quantizer: Arc<ScalarQuantizer>) -> Result<bool> {
         self.install_trained_quantizer(quantizer)
     }
 }

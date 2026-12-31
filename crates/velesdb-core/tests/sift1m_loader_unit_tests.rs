@@ -175,7 +175,7 @@ fn capture_observed_hash(path: &std::path::Path) -> Result<String, DatasetError>
 // Regression tests for `HnswIndex::search_raw` (bench-sift1m-gated API)
 //
 // These guard the invariant that `search_raw` bypasses both quality-based
-// ef scaling (`ef_search_for_scale`) and two-stage reranking, so the `ef`
+// ef scaling (`ef_search_for_scale`) and the scoring on stored vectors, so the `ef`
 // value it reports is the literal graph-traversal budget — the apples-to-
 // apples plain-HNSW path expected by the SIFT1M methodology.
 // ---------------------------------------------------------------------------
@@ -234,9 +234,8 @@ fn search_raw_returns_up_to_k_results_with_valid_query() {
 
 #[test]
 fn search_raw_does_not_overfetch_beyond_k_unlike_rerank() {
-    // Two-stage reranking would fetch top-(k*4) candidates and then truncate
-    // to k. `search_raw` must skip that path entirely and return at most k
-    // results from a k-budget graph search — no hidden oversampling.
+    // `search_with_rerank` fetches more candidates than it returns.
+    // `search_raw` returns at most the k rows its walk ranks first.
     let index = tiny_index(100);
     let query = vec![0.3_f32; 8];
     for &ef in &[16_usize, 32, 64, 128] {

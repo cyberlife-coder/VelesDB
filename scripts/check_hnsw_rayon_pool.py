@@ -108,9 +108,6 @@ ALLOWED: dict[str, str] = {
         "`index/hnsw/` at all (see the companion check), so there is nothing "
         "for a parked reader to queue behind."
     ),
-    "index/batch.rs::search_batch_with_rerank": (
-        "same as `search_batch_parallel`: no guard is held across the join."
-    ),
     "index/batch.rs::scan_stored_rows": (
         "the scan behind `brute_force_search_rayon` and `Perfect`: it "
         "copies the slab out and drops the guard before submitting "

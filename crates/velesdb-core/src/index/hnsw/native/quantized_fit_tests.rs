@@ -109,6 +109,79 @@ fn sq8_ranks_rows_beside_a_few_far_ones() {
     assert!(found >= 0.95, "found {found}");
 }
 
+/// Makes `row` 300 times wider.
+fn widen(row: &mut [f32]) {
+    for value in row {
+        *value *= 300.0;
+    }
+}
+
+/// Asserts that a graph of `rows` finds by its codes what it finds by its vectors.
+fn assert_ranked(shape: &str, rows: &[Vec<f32>]) {
+    let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, rows);
+    let by_codes = found_by_codes(&graph, rows);
+    let by_vectors = found_by(&graph, rows, |query| graph.inner.search(query, 10, 100));
+    let least = by_vectors - 0.02;
+    assert!(by_codes >= least, "{shape}: {by_codes} of {by_vectors}");
+}
+
+/// One value of a few rows, far out in one dimension, does not blur the others.
+#[test]
+fn sq8_ranks_rows_beside_far_values_of_one_dimension() {
+    for one_in in [1_000, 200, 50] {
+        let mut rows = rows_within(&[1.0; DIMENSION], 3_000);
+        for row in rows.iter_mut().skip(7).step_by(one_in) {
+            row[3] = 10_000.0;
+        }
+        assert_ranked(&format!("one row in {one_in}"), &rows);
+    }
+}
+
+/// The first thousand rows are far wider than the next ones.
+#[test]
+fn sq8_ranks_narrow_rows_after_wide_ones() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 4_000);
+    for row in &mut rows[..1_000] {
+        widen(row);
+    }
+    assert_ranked("wide first", &rows);
+}
+
+/// Rows of two sources in turn, one of them far wider: a sample at a regular distance
+/// would hold rows of that one only.
+#[test]
+fn sq8_ranks_rows_of_two_sources_in_turn() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 4_000);
+    for row in rows.iter_mut().step_by(4) {
+        widen(row);
+    }
+    assert_ranked("one row in four is wide", &rows);
+}
+
+/// Most rows are too wide for the codes to tell the others apart: a search beside one
+/// of those goes by the vectors.
+#[test]
+fn sq8_ranks_the_narrow_rows_of_a_wide_graph() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 3_000);
+    for (at, row) in rows.iter_mut().enumerate() {
+        // The rows searched beside stay narrow.
+        if at % 5 != 0 {
+            widen(row);
+        }
+    }
+    assert_ranked("four rows in five are wide", &rows);
+}
+
+/// One dimension moves on, the others stay.
+#[test]
+fn sq8_ranks_rows_that_drift_in_one_dimension() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 4_000);
+    for (row, moved) in rows.iter_mut().zip(drifting_rows(4_000)) {
+        row[5] = moved[5];
+    }
+    assert_ranked("one dimension drifts", &rows);
+}
+
 /// A graph loaded with fewer rows than the training asks for, then grown, finds
 /// what a graph grown at once does: every row has its own code.
 fn check_rows_loaded_untrained<C: TraversalCodec>() {
@@ -169,11 +242,11 @@ fn fits_over(rows: &[Vec<f32>]) -> usize {
 }
 
 /// Rows that stay in the range are coded once; the worst drift codes them again
-/// a bounded number of times: once per sixty-fourth of growth.
+/// a bounded number of times: once per quarter of growth.
 #[test]
 fn sq8_codes_rows_again_only_when_they_leave_the_range() {
     assert_eq!(fits_over(&rows_within(&[1.0; DIMENSION], 4_000)), 1);
-    let looks = std::iter::successors(Some(1_000), |rows| Some(rows + rows / 64));
+    let looks = std::iter::successors(Some(1_000), |rows| Some(rows + rows / 4));
     let at_most = looks.take_while(|rows| *rows <= 4_000).count();
     let fits = fits_over(&drifting_rows(4_000));
     assert!(
@@ -182,28 +255,40 @@ fn sq8_codes_rows_again_only_when_they_leave_the_range() {
     );
 }
 
-/// A quantizer with a scale per dimension, as saved before 9.0.0, is replaced by
-/// one trained on the rows; with no row, there is none to use.
-#[test]
-fn sq8_replaces_a_quantizer_with_a_scale_per_dimension() {
-    let mut old = ScalarQuantizer::train(&[&[0.0; DIMENSION], &[1.0; DIMENSION]]).expect("test");
-    old.scales[3] *= 2.0;
-    let old = Arc::new(old);
-    let empty = Backend::<Sq8Codec>::from_inner(empty_graph(DistanceMetric::Euclidean), DIMENSION);
-    assert!(!empty
-        .install_trained_sq8(Arc::clone(&old))
-        .expect("test: no row"));
-    assert!(!empty.is_quantizer_trained());
-
-    empty.insert(&[0.5; DIMENSION]).expect("test: inserted");
-    assert!(empty
-        .install_trained_sq8(Arc::clone(&old))
-        .expect("test: one row"));
-    let used = empty.trained_quantizer().expect("test: trained");
-    assert!(used.has_one_scale());
+/// The quantizer in use once `installed` is, on a graph of `rows`.
+fn used_after_install(installed: &Arc<ScalarQuantizer>, rows: &[Vec<f32>]) -> Arc<ScalarQuantizer> {
+    let inner = empty_graph(DistanceMetric::Euclidean);
+    for row in rows {
+        inner.insert(row).expect("test: inserted");
+    }
+    let graph = Backend::<Sq8Codec>::from_inner(inner, DIMENSION);
+    let is_installed = graph.install_trained_sq8(Arc::clone(installed));
+    assert!(is_installed.expect("test: coded"));
+    graph.trained_quantizer().expect("test: trained")
 }
 
-/// An installed quantizer the rows have already left is replaced at the next look.
+/// A quantizer that suits the rows is used as it is, that of a version that took the
+/// whole extent of each dimension included. One a far value has widened is replaced,
+/// once there are rows enough to train on.
+#[test]
+fn sq8_replaces_an_installed_quantizer_that_does_not_suit_the_rows() {
+    let rows = rows_within(&[1.0; DIMENSION], 1_200);
+    let scales = vec![255.0; DIMENSION];
+    let fine = Arc::new(ScalarQuantizer::of_scales(
+        vec![-0.5; DIMENSION],
+        scales.clone(),
+    ));
+    assert!(Arc::ptr_eq(&used_after_install(&fine, &rows), &fine));
+
+    let mut widened = scales;
+    widened[3] = 0.02;
+    let widened = Arc::new(ScalarQuantizer::of_scales(vec![-0.5; DIMENSION], widened));
+    assert!(!Arc::ptr_eq(&used_after_install(&widened, &rows), &widened));
+    let few = used_after_install(&widened, &rows[..500]);
+    assert!(Arc::ptr_eq(&few, &widened));
+}
+
+/// An installed quantizer the rows have already left is replaced at once.
 #[test]
 fn sq8_holds_an_installed_quantizer_against_every_row() {
     let rows = drifting_rows(2_100);
@@ -259,6 +344,88 @@ fn sq8_keeps_codes_aligned_when_fitted_under_concurrent_insertions() {
     }
 }
 
+/// A thread that calls `act` on `graph` while what `lock` takes is held, and what it had
+/// done before that was given back.
+fn beside_a_lock<'a, G, R>(
+    graph: &'a Backend<Sq8Codec>,
+    lock: impl FnOnce(&'a Backend<Sq8Codec>) -> G,
+    act: impl FnOnce() + Send,
+    seen: impl Fn(&Backend<Sq8Codec>) -> R,
+) -> R {
+    let held = lock(graph);
+    std::thread::scope(|threads| {
+        let acting = threads.spawn(act);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let seen = seen(graph);
+        drop(held);
+        acting.join().expect("test: no panic");
+        seen
+    })
+}
+
+/// No row enters the graph while the others are coded: it would have no code, and the
+/// next ones that of another.
+#[test]
+fn sq8_inserts_no_row_while_the_others_are_coded() {
+    let rows = rows_within(&[1.0; DIMENSION], 1_001);
+    let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows[..1_000]);
+    let insert = || {
+        graph.insert(&rows[1_000]).expect("test: inserted");
+    };
+    assert_eq!(
+        beside_a_lock(
+            &graph,
+            |graph| graph.install_gate.write(),
+            insert,
+            Backend::len
+        ),
+        1_000
+    );
+    assert_eq!(graph.len(), 1_001);
+}
+
+/// The nodes keep their numbers while a search reads the codes by them.
+#[test]
+fn sq8_renumbers_no_node_under_a_search() {
+    let rows = rows_within(&[1.0; DIMENSION], 1_500);
+    let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows);
+    let order = |graph: &Backend<Sq8Codec>| -> Vec<Vec<f32>> {
+        let vectors = graph.inner.vectors.read();
+        let vector = |node| vectors.as_ref().and_then(|rows| rows.get(node));
+        (0..rows.len())
+            .filter_map(|node| vector(node).map(<[f32]>::to_vec))
+            .collect()
+    };
+    let reorder = || {
+        let moved = graph.reorder_for_locality().expect("test: reordered");
+        assert!(moved.is_some(), "PREMISE: nodes are renumbered");
+    };
+    assert_eq!(
+        beside_a_lock(&graph, |graph| graph.codes.read(), reorder, order),
+        rows
+    );
+    assert_ne!(order(&graph), rows);
+}
+
+/// A graph no quantizer can be trained on is searched by its vectors, and the training
+/// is tried again at twice the size only.
+#[test]
+fn sq8_waits_before_it_trains_again_after_a_failure() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 1_100);
+    rows[5][3] = f32::NAN;
+    let graph = Backend::<Sq8Codec>::from_inner(empty_graph(DistanceMetric::Euclidean), DIMENSION);
+    for row in &rows[..1_000] {
+        graph.insert(row).expect("test: inserted");
+    }
+    assert!(!graph.is_quantizer_trained());
+    assert_eq!(graph.next_look.load(Ordering::Relaxed), 2_000);
+    for row in &rows[1_000..] {
+        graph.insert(row).expect("test: inserted");
+    }
+    assert_eq!(graph.next_look.load(Ordering::Relaxed), 2_000);
+    assert_eq!(graph.search(&rows[1_050], 1, 50)[0].0, 1_050);
+}
+
 /// A wider search finds more: what it reached is ranked by the vectors, and not
 /// only the first few by codes that cannot tell them apart.
 #[test]
@@ -266,7 +433,7 @@ fn sq8_keeps_codes_aligned_when_fitted_under_concurrent_insertions() {
 fn rabitq_finds_more_when_it_searches_wider() {
     let rows = rows_within(&[1.0; DIMENSION], 2_000);
     let graph = filled::<RaBitQCodec>(DistanceMetric::Euclidean, &rows);
-    let (narrow, wide) = (found_at(64, &graph, &rows), found_at(800, &graph, &rows));
+    let (narrow, wide) = (found_at(16, &graph, &rows), found_at(800, &graph, &rows));
     assert!(narrow < 0.9 && wide >= 0.99, "{narrow} then {wide}");
 }
 

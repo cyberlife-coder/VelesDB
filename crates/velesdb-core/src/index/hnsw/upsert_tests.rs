@@ -1,126 +1,84 @@
-//! Tests for `search_past_unmapped`: how many walks it runs, and with what.
+//! Tests for `walked_past_unmapped`: whether it walks again, and how wide.
 
-use super::{search_past_unmapped, search_past_unmapped_from};
-use crate::scored_result::ScoredResult;
+use super::{walked_past_unmapped, width_past_unmapped, WIDEST_EF};
+use crate::index::hnsw::native::admitted::{Admitted, Cut};
 use std::cell::RefCell;
 
 /// Nodes at or past this number map to no id.
 const FIRST_UNMAPPED: usize = 1_000;
 
-/// A walk over nodes `order` (nearest first) that records each `(k, ef)` it
-/// is asked for and returns the first `k` of them — never more than `ef`, as
-/// a walk's candidate pool bounds its result count.
-fn recording_walk<'a>(
-    order: &'a [usize],
-    calls: &'a RefCell<Vec<(usize, usize)>>,
-) -> impl Fn(usize, usize) -> Vec<(usize, f32)> + 'a {
-    move |k, ef| {
-        calls.borrow_mut().push((k, ef));
-        order
-            .iter()
-            .take(k.min(ef))
-            .map(|&node| (node, 0.0))
-            .collect()
+/// The nodes a search for `fetch` of them returns when a walk `ef` wide meets the
+/// nodes of `order`, the nearest first, and the widths of its walks.
+fn searched(
+    order: &[usize],
+    (fetch, needed): (usize, usize),
+    ef: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let widths = RefCell::new(Vec::new());
+    let walk = |ef: usize| {
+        widths.borrow_mut().push(ef);
+        let found: Vec<_> = order.iter().take(ef).map(|&node| (node, 0.0)).collect();
+        let is_mapped = |node| node < FIRST_UNMAPPED;
+        Admitted::of(&found, Cut::At(fetch), ef, is_mapped, |distance| distance)
+    };
+    let nodes = walked_past_unmapped(walk(ef), needed, ef, walk).nodes;
+    let nodes = nodes.into_iter().map(|(node, _)| node).collect();
+    (nodes, widths.into_inner())
+}
+
+/// `gone` nodes no id maps, then 200 that are mapped.
+fn past(gone: usize) -> Vec<usize> {
+    let gone = FIRST_UNMAPPED..FIRST_UNMAPPED + gone;
+    gone.chain(0..200).collect()
+}
+
+/// The walk finds more nodes than the search returns: those no id maps cost nothing
+/// while enough of the others are left.
+#[test]
+fn unmapped_nodes_take_no_second_walk_while_enough_are_left() {
+    let ten: Vec<usize> = (0..10).collect();
+    for gone in [0, 2, 54] {
+        assert_eq!(searched(&past(gone), (10, 10), 64), (ten.clone(), vec![64]));
     }
 }
 
-/// Maps nodes below `FIRST_UNMAPPED` to themselves, up to `k` of them.
-fn live(nodes: &[(usize, f32)], k: usize) -> Vec<ScoredResult> {
-    nodes
-        .iter()
-        .filter(|&&(node, _)| node < FIRST_UNMAPPED)
-        .take(k)
-        .map(|&(node, d)| ScoredResult::new(node as u64, d))
-        .collect()
-}
-
-fn ids(results: &[ScoredResult]) -> Vec<u64> {
-    results.iter().map(|r| r.id).collect()
-}
-
-/// A search that meets no unmapped node runs the walk once, with the
-/// caller's own `k`: the walk's probing and oversampling depend on it.
 #[test]
-fn a_walk_past_no_unmapped_node_runs_once_with_the_callers_k() {
-    let order: Vec<usize> = (0..200).collect();
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(10, 10, 64, recording_walk(&order, &calls), live);
-    assert_eq!(ids(&results), (0..10).collect::<Vec<u64>>());
-    assert_eq!(calls.into_inner(), vec![(10, 64)]);
+fn too_few_mapped_nodes_take_one_walk_twice_as_wide() {
+    let ten: Vec<usize> = (0..10).collect();
+    assert_eq!(searched(&past(55), (10, 10), 64), (ten, vec![64, 128]));
 }
 
-/// Unmapped nodes among the first `k`: one more walk, for the whole pool.
+/// It walks again once: more unmapped nodes than twice the width are `vacuum`'s to
+/// remove.
 #[test]
-fn unmapped_nodes_among_the_first_k_take_one_walk_of_the_pool() {
-    let order: Vec<usize> = [FIRST_UNMAPPED, FIRST_UNMAPPED + 1]
-        .into_iter()
-        .chain(0..200)
-        .collect();
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(2, 2, 64, recording_walk(&order, &calls), live);
-    assert_eq!(ids(&results), vec![0, 1]);
-    assert_eq!(calls.into_inner(), vec![(2, 64), (64, 64)]);
-}
-
-/// A pool with every node unmapped widens once, to twice the `ef`.
-#[test]
-fn a_pool_of_unmapped_nodes_widens_once() {
-    let order: Vec<usize> = (FIRST_UNMAPPED..FIRST_UNMAPPED + 100)
-        .chain(0..200)
-        .collect();
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(1, 1, 64, recording_walk(&order, &calls), live);
-    assert_eq!(ids(&results), vec![0]);
-    assert_eq!(calls.into_inner(), vec![(1, 64), (64, 64), (128, 128)]);
+fn it_walks_again_once() {
+    assert_eq!(searched(&past(150), (10, 10), 64), (vec![], vec![64, 128]));
 }
 
 /// A walk that ran out of nodes is not run again: there are no more.
 #[test]
 fn an_exhausted_walk_is_not_widened() {
-    let order: Vec<usize> = vec![FIRST_UNMAPPED, 0];
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(5, 5, 64, recording_walk(&order, &calls), live);
-    assert_eq!(ids(&results), vec![0]);
-    assert_eq!(calls.into_inner(), vec![(5, 64), (64, 64)]);
+    let order = [FIRST_UNMAPPED, 0];
+    assert_eq!(searched(&order, (5, 5), 64), (vec![0], vec![64]));
 }
 
-/// A walk for 30 candidates of which 25 are mapped is enough for a search
-/// that needs 10 (a reranked search asks for more candidates than it
-/// keeps): no second walk, and the 25 mapped candidates are all returned.
+/// A search that keeps 10 of the 30 candidates it asks for is content with 25.
 #[test]
 fn candidates_beyond_what_the_search_needs_do_not_trigger_a_walk() {
-    let order: Vec<usize> = (0..25)
-        .chain(FIRST_UNMAPPED..FIRST_UNMAPPED + 5)
-        .chain(25..200)
-        .collect();
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(30, 10, 64, recording_walk(&order, &calls), live);
-    assert_eq!(results.len(), 25);
-    assert_eq!(calls.into_inner(), vec![(30, 64)]);
+    let (nodes, widths) = searched(&past(39), (30, 10), 64);
+    assert_eq!((nodes.len(), widths), (25, vec![64]));
 }
 
-/// The first walk asked for `fetch` results, but `ef` bounds what a walk can
-/// return: with `ef < fetch`, `ef` unmapped nodes still mean its pool was
-/// spent, so the widened walk runs.
+/// `ef` bounds what a walk returns: fewer nodes than asked, none of them refused,
+/// say nothing of a delete.
 #[test]
-fn a_first_walk_bounded_by_ef_still_widens() {
-    let order: Vec<usize> = (FIRST_UNMAPPED..FIRST_UNMAPPED + 10)
-        .chain(0..200)
-        .collect();
-    let calls = RefCell::new(Vec::new());
-    let results = search_past_unmapped(10, 10, 4, recording_walk(&order, &calls), live);
-    assert!(results.is_empty());
-    assert_eq!(calls.into_inner(), vec![(10, 4), (10, 8)]);
+fn a_walk_narrower_than_the_page_is_not_widened_for_that() {
+    assert_eq!(searched(&past(0), (10, 10), 4), (vec![0, 1, 2, 3], vec![4]));
 }
 
-/// Starting from a walk the caller already ran, the helper does not run it
-/// again: its first walk is the pool.
 #[test]
-fn a_walk_already_run_is_not_repeated() {
-    let order: Vec<usize> = [FIRST_UNMAPPED].into_iter().chain(0..200).collect();
-    let calls = RefCell::new(Vec::new());
-    let first: Vec<(usize, f32)> = order.iter().take(1).map(|&n| (n, 0.0)).collect();
-    let results = search_past_unmapped_from(&first, 1, 1, 64, recording_walk(&order, &calls), live);
-    assert_eq!(ids(&results), vec![0]);
-    assert_eq!(calls.into_inner(), vec![(64, 64)]);
+fn the_wider_walk_stops_at_the_widest() {
+    assert_eq!(width_past_unmapped(64), 128);
+    assert_eq!(width_past_unmapped(WIDEST_EF - 1), WIDEST_EF);
+    assert_eq!(width_past_unmapped(WIDEST_EF + 1), WIDEST_EF + 1);
 }

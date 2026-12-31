@@ -180,18 +180,6 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Se
     parallel(|least| items.par_iter().with_min_len(least).map(f).collect())
 }
 
-/// `f` over `items` and their positions, in parallel, results in order.
-#[track_caller]
-pub(crate) fn map_enumerated<T: Sync, R: Send>(
-    items: &[T],
-    f: impl Fn(usize, &T) -> R + Sync + Send,
-) -> Vec<R> {
-    parallel(|least| {
-        let items = items.par_iter().with_min_len(least).enumerate();
-        items.map(|(i, t)| f(i, t)).collect()
-    })
-}
-
 /// `f` over `items` taken by value, in parallel, results in order.
 #[track_caller]
 pub(crate) fn map_owned<T: Send, R: Send>(

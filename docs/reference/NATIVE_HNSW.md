@@ -329,8 +329,8 @@ POST /collections
 │               RaBitQPrecisionHnsw<D>                         │
 ├──────────────────────────────────────────────────────────────┤
 │  inner: NativeHnsw<D>          (graph structure + float32)   │
-│  rabitq_index: RaBitQIndex     (rotation matrix + centroid)  │
-│  rabitq_store: RaBitQVectorStore  (bits + three terms a row) │
+│  codes: quantizer (rotation matrix + centroid)               │
+│         and store (bits + three terms a row)                 │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -340,13 +340,13 @@ POST /collections
 
 1. **Query preparation**: Rotate the query vector using the learned orthogonal rotation matrix. Cost: one matrix-vector product, amortized over the hundreds of distance evaluations of a search (not benchmarked on its own).
 2. **Binary traversal**: Traverse the HNSW graph with the estimate of [arXiv:2405.12497](https://arxiv.org/abs/2405.12497), section 3.3: a row is one bit a coordinate, the query four. A row at a small angle to the query is ranked by the share of signs that differ, which is closer there. It ranks by inner product under `DotProduct` and by L2 distance otherwise, which is the order of Cosine (unit rows) and of Hamming over 0/1 rows, and near that of Jaccard. The next step makes up for the estimate's error. Cost: four XOR and popcount passes over a row's code per candidate (not benchmarked on its own).
-3. **Float32 re-ranking**: Compute exact f32 distances for the `ef_search` rows the traversal kept, `k * 6` at least, and return the top-k. SQ8 stops earlier: its codes bound the distance they stand for, so past `k * 4` rows it reads no more once none of those left can enter the top-k.
+3. **Float32 re-ranking**: Compute exact f32 distances for the rows the traversal kept, `ef_search * 3` of them and `k * 6` at least, and return the top-k. The estimate needs that width to find what a float32 search of the same `ef_search` does. SQ8 walks `ef_search` wide, as the float32 search, and stops earlier: its codes bound the distance they stand for, so past `k * 4` rows it reads no more once none of those left can enter the top-k. When the rows it kept are closer than the codes can measure, it searches by the vectors instead.
 
 If the quantizer is not yet trained, search falls back transparently to standard f32 distances.
 
 ### Training
 
-Training is **lazy**: once the graph holds 1,000 rows, the insertion that reaches them trains the quantizer on 1,000 rows spread over the graph and encodes every row, those loaded from a file included. Until then, all operations use standard f32 distances.
+Training is **lazy**: once the graph holds 1,000 rows, the insertion that reaches them trains the quantizer on 1,000 rows drawn over the graph and encodes every row, those loaded from a file included. Until then, all operations use standard f32 distances.
 
 ```rust
 // Quantizer trains automatically after 1000 inserts

@@ -240,32 +240,6 @@ fn a_rerank_option_names_its_scorer_at_any_quality_and_depth() {
     }
 }
 
-/// A pool wider than `k` exists only while the index holds more than twice
-/// `k` rows, under the qualities that walk at a fixed `ef_search`.
-#[test]
-fn a_search_oversamples_only_while_the_index_is_large_enough() {
-    let index = index(DistanceMetric::Cosine);
-    let pool =
-        |quality: SearchQuality, k: usize| index.oversampled_pool(quality, k, quality.ef_search(k));
-    assert_eq!(pool(SearchQuality::Fast, 10), Some(48));
-    assert_eq!(pool(SearchQuality::Balanced, 10), Some(80));
-    assert_eq!(pool(SearchQuality::Accurate, 10), Some(256));
-    assert_eq!(pool(SearchQuality::Balanced, 199), Some(597));
-    assert_eq!(pool(SearchQuality::Balanced, 200), None);
-    assert_eq!(pool(SearchQuality::AutoTune, 10), None);
-    assert_eq!(
-        pool(
-            SearchQuality::Adaptive {
-                min_ef: 32,
-                max_ef: 512
-            },
-            10
-        ),
-        None
-    );
-    assert_eq!(pool(SearchQuality::Perfect, 10), None);
-}
-
 #[cfg(feature = "persistence")]
 #[test]
 fn a_vector_scored_as_stored_carries_the_score_of_its_indexed_copy() {
@@ -318,6 +292,30 @@ fn a_near_score_refuses_another_dimension_and_ranks_a_nan_last() {
         index.near_score_as_stored(&query(), &broken),
         Some(f32::NEG_INFINITY)
     );
+}
+
+/// The walk ranked its rows by their vectors already: a search scores on them the
+/// rows it returns, and the one past the cut a tie may bring in, whatever the width
+/// of the walk.
+#[test]
+fn a_search_scores_again_no_more_than_the_rows_it_returns() {
+    for metric in [DistanceMetric::Cosine, DistanceMetric::Euclidean] {
+        let index = index(metric);
+        for quality in [
+            SearchQuality::Fast,
+            SearchQuality::Balanced,
+            SearchQuality::Accurate,
+            SearchQuality::Custom(300),
+        ] {
+            take_rescorings();
+            let rows = index
+                .search_with_quality(&query(), 10, quality)
+                .expect("test: search");
+            assert_eq!(rows.len(), 10, "{metric:?} {quality:?}");
+            let scored = take_rescorings();
+            assert_eq!(scored, vec![(false, 10)], "{metric:?} {quality:?}");
+        }
+    }
 }
 
 /// A forced rerank scores each candidate on its stored vector once: the
@@ -378,15 +376,15 @@ fn a_candidate_search_leaves_the_rows_it_read_to_its_caller() {
         .search_candidates_needing(&query, 50, 10, adaptive)
         .expect("test: candidates");
     assert!(owed, "the rows the walk read are the caller's to score");
-    let walked = exact.graph_candidates(&query, adaptive, 50, 50, 10);
+    let walked = exact.graph_candidates(&query, adaptive, 50, 10);
     assert_eq!(bits(&rows), bits(&walked));
     assert_ne!(bits(&rows), on_stored_vectors(&exact, &rows));
 
-    // An oversampled pool chooses its rows by their stored scores.
+    // An exhaustive scan scores every row on its stored vector.
     let (rows, owed) = exact
-        .search_candidates_needing(&query, 50, 10, SearchQuality::Balanced)
+        .search_candidates_needing(&query, 50, 10, SearchQuality::Perfect)
         .expect("test: candidates");
-    assert!(!owed, "a pool's rows are chosen by their stored scores");
+    assert!(!owed, "the scan scored the rows");
     assert_eq!(bits(&rows), on_stored_vectors(&exact, &rows));
 
     // An index without exact distances returns the graph's score anyway.
@@ -414,77 +412,10 @@ fn a_row_unmapped_before_the_rescoring_is_dropped() {
         assert_eq!(ids(&stored), kept, "{metric:?}: stored scores");
         let graph = exact.graph_scored(&query, &walked);
         assert_eq!(ids(&graph), kept, "{metric:?}: graph scores");
-        let (page, _) = exact.rerank_sort_and_truncate_timed(&query, &walked, 20, false);
+        let page = exact.rerank_sort_and_truncate(&query, &walked, 20, false);
         assert_eq!(page.len(), 19, "{metric:?}");
         assert!(!ids(&page).contains(&gone), "{metric:?}: the page");
     }
-}
-
-/// A 64-dimension Cosine index wide enough that a rescoring takes whole
-/// microseconds, with a latency target the average can adapt a pool to.
-fn timed_index() -> HnswIndex {
-    let index = HnswIndex::new(64, DistanceMetric::Cosine).expect("test: index");
-    index.set_rerank_latency_target_us(1);
-    for id in 0u16..1500 {
-        let v: Vec<f32> = (0..64u16)
-            .map(|axis| (f32::from(id * 5 + axis) * 0.0013).sin())
-            .collect();
-        index.insert(u64::from(id), &v);
-    }
-    index
-}
-
-/// Only an oversampled rescoring feeds the rerank latency average: it is the
-/// one whose pool the average adapts. A page past half the index, an
-/// adaptive or auto-tuned search and a batch past oversampling rescore the
-/// rows they read and leave it untouched; a short page of the same index,
-/// the control, feeds it.
-#[test]
-fn only_an_oversampled_rescoring_feeds_the_rerank_latency_average() {
-    let index = timed_index();
-    let query: Vec<f32> = (0..64u16)
-        .map(|axis| (f32::from(axis) * 0.009).cos())
-        .collect();
-    let adaptive = SearchQuality::Adaptive {
-        min_ef: 32,
-        max_ef: 512,
-    };
-    for (k, quality) in [
-        (1000, SearchQuality::Balanced),
-        (20, adaptive),
-        (20, SearchQuality::AutoTune),
-    ] {
-        assert_eq!(
-            index.oversampled_pool(quality, k, quality.ef_search(k)),
-            None
-        );
-        let rows = index
-            .search_with_quality(&query, k, quality)
-            .expect("test: search");
-        assert!(!rows.is_empty(), "{quality:?} k={k}");
-        assert_eq!(
-            index.rerank_latency_ema_us(),
-            0,
-            "{quality:?} k={k} fed the average"
-        );
-    }
-    let batch = index
-        .search_batch_parallel(&[query.as_slice()], 1000, SearchQuality::Balanced)
-        .expect("test: batch");
-    assert!(!batch[0].is_empty());
-    assert_eq!(
-        index.rerank_latency_ema_us(),
-        0,
-        "a batch past oversampling fed the average"
-    );
-
-    index
-        .search_with_quality(&query, 20, SearchQuality::Accurate)
-        .expect("test: search");
-    assert!(
-        index.rerank_latency_ema_us() > 0,
-        "control: an oversampled rescoring feeds the average"
-    );
 }
 
 /// The index scores a row in the form its graph keeps the vector: one rule,

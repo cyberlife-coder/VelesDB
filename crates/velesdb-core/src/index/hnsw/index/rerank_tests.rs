@@ -5,9 +5,8 @@ use crate::index::hnsw::index::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::VectorIndex;
 use crate::{DistanceMetric, SearchQuality};
 
-/// A 512-dimension Cosine index of 800 rows: a Balanced page of 200 rescores
-/// an oversampled pool of 600 rows, past the device rerank threshold, while
-/// the page alone is under it.
+/// A 512-dimension Cosine index of 800 rows: a page of 600 is past the device
+/// rerank threshold, one of 10 is under it.
 fn wide_index() -> HnswIndex {
     let index = HnswIndex::new(512, DistanceMetric::Cosine).expect("test: index");
     for id in 0u16..800 {
@@ -20,7 +19,7 @@ fn wide_index() -> HnswIndex {
 }
 
 /// The device a search's rescoring runs on is the one [`HnswIndex::row_scores`]
-/// gives the search: decided once, for the pool the search rescores, and
+/// gives the search: decided once, for the rows the search rescores, and
 /// passed down — the rescoring decides nothing of its own.
 #[test]
 fn a_rescoring_runs_on_the_device_row_scores_gives_the_search() {
@@ -28,7 +27,7 @@ fn a_rescoring_runs_on_the_device_row_scores_gives_the_search() {
     let query: Vec<f32> = (0..512u16)
         .map(|axis| (f32::from(axis) * 0.013).cos())
         .collect();
-    for k in [10, 200] {
+    for k in [10, 600] {
         let quality = SearchQuality::Balanced;
         let IndexRowScores::Rerank { device } =
             index.row_scores(NativeSearch::Automatic, quality, k)

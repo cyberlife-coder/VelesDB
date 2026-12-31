@@ -137,23 +137,18 @@ flowchart LR
     QUAL -->|Fast/Balanced/Accurate| STD[Standard Path]
     
     STD --> EF[Compute ef_search]
-    EF --> RERANK{Two-Stage?}
-    RERANK -->|Yes| HNSW_R[HNSW Search<br/>rerank_k candidates]
-    RERANK -->|No| HNSW_K[HNSW Search<br/>k results]
-    
-    HNSW_R --> GPU{GPU Available?}
+    EF --> HNSW_K[HNSW Search<br/>k results]
+    HNSW_K --> GPU{GPU Available?}
     GPU -->|Yes + large batch| GPU_RR[GPU Rerank<br/>wgpu batch distance]
     GPU -->|No| SIMD_RR[SIMD Rerank<br/>ContiguousVectors<br/>+ prefetch]
     
     GPU_RR --> SORT[Sort + Truncate k]
     SIMD_RR --> SORT
-    HNSW_K --> SORT
     BF --> SORT
     ADAPT --> SORT
     AUTO --> SORT
     
-    SORT --> EMA[Update Latency EMA]
-    EMA --> RES[Results]
+    SORT --> RES[Results]
 
     style BF fill:#8b0000,color:#fff
     style SIMD_RR fill:#8b0000,color:#fff

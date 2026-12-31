@@ -10,6 +10,7 @@
 
 #![allow(clippy::cast_precision_loss)]
 
+use super::native::admitted::{Admitted, Cut};
 use super::native::rabitq_precision::RaBitQPrecisionHnsw;
 use super::native::sq8_precision::Sq8PrecisionHnsw;
 use super::native::{CachedSimdDistance, NativeHnsw, ResumableSearch};
@@ -454,6 +455,38 @@ impl NativeHnswInner {
         self.search(query, k, ef_search)
     }
 
+    /// What `cut` keeps of the nodes `admits` lets through, among those a walk
+    /// `ef_search` wide finds. Same routes as [`Self::search_auto`]; the nodes come with
+    /// the score of the metric.
+    pub(crate) fn search_admitted(
+        &self,
+        query: &[f32],
+        cut: Cut,
+        ef_search: usize,
+        admits: impl Fn(usize) -> bool,
+    ) -> Admitted {
+        match &self.backend {
+            HnswBackend::Standard(_) => {
+                let width = cut.width(ef_search);
+                let found = self.search_auto(query, width, width);
+                self.admitted(&found, cut, width, admits)
+            }
+            HnswBackend::RaBitQ(rabitq) => rabitq.search_admitted(query, cut, ef_search, admits),
+            HnswBackend::Sq8(sq8) => sq8.search_admitted(query, cut, ef_search, admits),
+        }
+    }
+
+    fn admitted(
+        &self,
+        found: &[(usize, f32)],
+        cut: Cut,
+        width: usize,
+        admits: impl Fn(usize) -> bool,
+    ) -> Admitted {
+        let score = |distance| self.transform_score(distance);
+        Admitted::of(found, cut, width, admits, score)
+    }
+
     /// Layer-0 CSR refresh after `insert_batch_parallel` (#2075): the
     /// batch's writes count toward the threshold every reader applies, so a
     /// bulk load publishes its snapshot here while a small batch into a
@@ -483,59 +516,50 @@ impl NativeHnswInner {
         }
     }
 
-    /// Phase-1 search that keeps its traversal state for a possible escalation.
+    /// [`Self::search_admitted`], with the state of the walk when it can be resumed,
+    /// so that a caller can widen it through [`Self::resume_search`] rather than
+    /// walk again.
     ///
-    /// Same GPU/backend dispatch as [`Self::search_auto`], with one addition:
-    /// on the Standard-backend CPU path the graph traversal state is returned
-    /// as a [`SearchResume`] handle, so an escalating caller can widen the
-    /// `ef` budget via [`Self::resume_search`] instead of restarting.
-    ///
-    /// Paths with no CPU-side state to resume return `None` and keep their
-    /// pre-change escalation behavior (restart):
-    /// - GPU layer-0 traversal (state lives on the device);
-    /// - the `RaBitQ` and `Sq8` backends (their quantized search loops own no
-    ///   [`ResumableSearch`]).
+    /// There is none on the device (its state lives there) nor for a search by codes.
     #[must_use]
-    pub fn search_resumable(
+    pub(crate) fn search_resumable(
         &self,
         query: &[f32],
-        k: usize,
+        cut: Cut,
         ef_search: usize,
-    ) -> (Vec<(usize, f32)>, Option<SearchResume>) {
-        if let Some(results) = self.try_gpu_route(query, k, ef_search) {
-            // GPU traversal keeps no CPU-side state to resume.
-            return (results, None);
-        }
-
-        match &self.backend {
-            HnswBackend::Standard(hnsw) => {
-                let (results, resume) = hnsw.search_resumable(query, k, ef_search);
-                (results, resume.map(SearchResume))
-            }
-            HnswBackend::RaBitQ(rabitq) => (rabitq.search(query, k, ef_search), None),
-            HnswBackend::Sq8(sq8) => (sq8.search(query, k, ef_search), None),
-        }
+        admits: impl Fn(usize) -> bool,
+    ) -> (Admitted, Option<SearchResume>) {
+        let HnswBackend::Standard(hnsw) = &self.backend else {
+            return (self.search_admitted(query, cut, ef_search, admits), None);
+        };
+        let width = cut.width(ef_search);
+        let (found, resume) = match self.try_gpu_route(query, width, width) {
+            Some(found) => (found, None),
+            None => hnsw.search_resumable(query, width, width),
+        };
+        let admitted = self.admitted(&found, cut, width, admits);
+        (admitted, resume.map(SearchResume))
     }
 
     /// Continues a [`Self::search_resumable`] traversal under a widened `ef`.
     ///
     /// `query` must be the same vector passed to `search_resumable`.
     #[must_use]
-    pub fn resume_search(
+    pub(crate) fn resume_search(
         &self,
         resume: SearchResume,
         query: &[f32],
-        k: usize,
+        cut: Cut,
         ef_search: usize,
-    ) -> Vec<(usize, f32)> {
-        match &self.backend {
-            HnswBackend::Standard(hnsw) => hnsw.resume_search(resume.0, query, k, ef_search),
-            // Unreachable in practice: `SearchResume` is only handed out for
-            // the Standard backend. Kept total so a future backend cannot
-            // silently drop the escalation.
-            HnswBackend::RaBitQ(rabitq) => rabitq.search(query, k, ef_search),
-            HnswBackend::Sq8(sq8) => sq8.search(query, k, ef_search),
-        }
+        admits: impl Fn(usize) -> bool,
+    ) -> Admitted {
+        let HnswBackend::Standard(hnsw) = &self.backend else {
+            // No other backend gives a state to resume.
+            return self.search_admitted(query, cut, ef_search, admits);
+        };
+        let width = cut.width(ef_search);
+        let found = hnsw.resume_search(resume.0, query, width, width);
+        self.admitted(&found, cut, width, admits)
     }
 }
 

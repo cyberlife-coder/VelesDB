@@ -122,3 +122,16 @@ crates/velesdb-core/src/quantization/rabitq.rs struct PreparedQuery
 # A method of `RaBitQVectorStore`, which is `pub(crate)`: unreachable from the
 # published crate. A row's terms are read with its bits by `rank`.
 crates/velesdb-core/src/quantization/rabitq_store.rs fn get_correction
+# Removed: the candidate pool whose depth they tuned is gone. The graph already
+# ranks its rows by their vectors, and a search scores only those it returns.
+crates/velesdb-core/src/index/hnsw/index/search.rs fn rerank_latency_ema_us
+crates/velesdb-core/src/index/hnsw/index/search.rs fn rerank_latency_target_us
+crates/velesdb-core/src/index/hnsw/index/search.rs fn set_rerank_latency_target_us
+# Methods of `NativeHnswInner`, in a private module: unreachable from the
+# published crate. They take which nodes may be returned.
+crates/velesdb-core/src/index/hnsw/native_inner.rs fn resume_search
+crates/velesdb-core/src/index/hnsw/native_inner.rs fn search_resumable
+# Removed: they added steps of the codes that are worth more in one dimension than
+# in another. `distance_l2_asymmetric` compares a query with codes.
+crates/velesdb-core/src/index/hnsw/native/quantization.rs fn distance_l2_quantized
+crates/velesdb-core/src/index/hnsw/native/quantization.rs fn distance_l2_quantized_slice

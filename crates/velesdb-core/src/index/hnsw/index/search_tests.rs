@@ -334,7 +334,7 @@ fn perfect_reads_every_row_whatever_rerank() {
     }
 }
 
-/// The codes only choose the candidates: an adaptive walk eight times as wide must
+/// The codes only choose the candidates: a much wider adaptive walk must
 /// hand over more of them, or it finds nothing more.
 #[test]
 #[cfg(feature = "persistence")]
@@ -367,6 +367,6 @@ fn a_wider_adaptive_search_of_rabitq_codes_finds_more() {
         };
         rows.iter().step_by(200).map(found_beside).sum()
     };
-    let (narrow, wide) = (found(128), found(1_024));
+    let (narrow, wide) = (found(32), found(1_024));
     assert!(narrow < 270 && wide >= 290, "{narrow} then {wide} of 300");
 }

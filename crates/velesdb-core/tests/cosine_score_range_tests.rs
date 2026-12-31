@@ -69,11 +69,9 @@ fn score_of(results: &[ScoredResult], id: u64) -> Option<f32> {
 
 /// `k` must not change the range a cosine score is reported in.
 ///
-/// `k = 10` on a 150-vector index satisfies `len() > k * 2`, so the two-stage
-/// rerank runs and the score is the raw cosine. `k = 80` does not, so the
-/// query falls through to `search_hnsw_only` and `transform_score`. Same
-/// index, same query, same vector — the only difference is how many results
-/// were asked for.
+/// Same index, same query, same vector: the only difference is how many results
+/// were asked for, 10 or 80 of 150. The score was once the raw cosine for the
+/// first and the graph's rounded one for the second.
 #[test]
 fn cosine_scores_do_not_depend_on_how_many_results_were_requested() {
     let index = build();

@@ -92,7 +92,7 @@ Notes:
 | **PQ** | 257.6 us | 68.0% | 16x (64D, m = 8) |
 
 Key findings:
-- **SQ8 is the best general-purpose mode**: zero recall loss with 4x compression and identical latency.
+- On these 2,000 rows SQ8 found the rows full precision found, in the same time.
 - PQ search is slower due to ADC (Asymmetric Distance Computation) table lookups, but delivers 16x compression at 64D (m = 8) for memory-constrained deployments.
 - PQ recall improves significantly with higher dimensionality (256D+) and OPQ rotation.
 
@@ -419,7 +419,7 @@ Section 9 explains why VelesDB does not currently publish head-to-head competito
 - Index: native HNSW (`max_connections = 16`, `ef_construction = 200`) — matches the canonical HNSWlib SIFT1M reference methodology.
 - Metric: `DistanceMetric::Euclidean` (L2) — SIFT descriptors are L2.
 - `ef_search` sweep: 64, 128, 256, 512. Values in the `RECALL_REPORT` output lines are **exact** — passed to the graph traversal verbatim.
-- **Search path**: [`HnswIndex::search_raw`] — the raw HNSW graph search, bypassing `SearchQuality` ef scaling and two-stage reranking. This produces numbers directly comparable with HNSWlib / Faiss / ScaNN plain HNSW. VelesDB's production search path (`search_with_quality`) wraps this with quality-aware ef scaling and exact-SIMD reranking in the fixed-ef modes (Fast, Balanced, Accurate, Custom), while `Perfect` scans exhaustively. This harness's `report_recall_quality` measures that path for `Accurate` and `Perfect` (§11.3), and `benches/recall_comprehensive.rs` covers the modes; the two sets of numbers are intentionally different and cover different questions (apples-to-apples cross-implementation vs. end-to-end product path).
+- **Search path**: [`HnswIndex::search_raw`] — the raw HNSW graph search, bypassing `SearchQuality` ef scaling and the scoring on stored vectors. This produces numbers directly comparable with HNSWlib / Faiss / ScaNN plain HNSW. VelesDB's production search path (`search_with_quality`) wraps this with quality-aware ef scaling and scores the rows it returns on their stored vectors, while `Perfect` scans exhaustively. This harness's `report_recall_quality` measures that path for `Accurate` and `Perfect` (§11.3), and `benches/recall_comprehensive.rs` covers the modes; the two sets of numbers are intentionally different and cover different questions (apples-to-apples cross-implementation vs. end-to-end product path).
 - **Recall@10** = mean over 10,000 queries of `|retrieved_top10 ∩ groundtruth_top10| / 10`.
 - **Latency** measured by Criterion (20 samples / ef value, mean + 95% CI). Recall measured in a separate pass after the timing pass so the timing loop is not polluted by intersection bookkeeping.
 
@@ -436,7 +436,7 @@ First reproducible run, **VelesDB v3.3.0** (M=16, ef_construction=200, L2), full
 | 256 | 0.9659 | 235.8 µs |
 | 512 | 0.9759 | 433.3 µs |
 
-**Production path** (`search_with_quality` — quality-aware ef scaling; every mode scores the rows it returns on their stored vectors, and the fixed-ef modes (Fast, Balanced, Accurate, Custom) choose them from an oversampled candidate pool; `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
+**Production path** (`search_with_quality` — quality-aware ef scaling; every mode scores the rows it returns on their stored vectors; `Perfect` is a plain exhaustive scan, which a collection refuses at this size):
 
 | Mode | ef_search (at 1M) | Recall@10 |
 |------|-------------------|-----------|

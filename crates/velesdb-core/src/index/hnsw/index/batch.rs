@@ -1,6 +1,6 @@
 //! Batch operations for HnswIndex.
 
-use super::{HnswIndex, IndexRowScores, NativeSearch};
+use super::HnswIndex;
 use crate::index::hnsw::native::PARALLEL_BATCH_MIN;
 use crate::index::hnsw::native_inner::{NativeHnswInner, Placed};
 use crate::index::hnsw::params::SearchQuality;
@@ -19,17 +19,6 @@ pub(crate) struct UnlessIndexed {
     pub(crate) refused: Vec<u64>,
     /// Why the graph refused the batch.
     pub(crate) error: Option<crate::error::Error>,
-}
-
-/// The plan of a batch whose candidates are rescored from an oversampled
-/// pool: the page, the pool, the walk's `ef`, and the device
-/// [`HnswIndex::row_scores`] gave the search.
-#[derive(Clone, Copy)]
-struct RescoredBatch {
-    k: usize,
-    pool: usize,
-    ef_search: usize,
-    device: bool,
 }
 
 impl HnswIndex {
@@ -281,11 +270,8 @@ impl HnswIndex {
 
     /// Performs batch search for multiple queries in parallel.
     ///
-    /// Each query returns what [`Self::search_with_quality`] returns for it,
-    /// scored by the same scorer. While the index is large enough for an
-    /// oversampled candidate pool, the walks of all queries run first
-    /// (rayon), then each query's candidates are rescored on GPU or SIMD;
-    /// otherwise every query runs as a single search.
+    /// Each query returns what [`Self::search_with_quality`] returns for it:
+    /// every query runs as a single search, on one rayon worker.
     ///
     /// # Arguments
     ///
@@ -296,12 +282,6 @@ impl HnswIndex {
     /// # Returns
     ///
     /// Vector of results, one per query, each containing scored results.
-    ///
-    /// # Performance
-    ///
-    /// - Uses rayon for parallel HNSW search across all queries
-    /// - GPU reranking batches all candidates per query for efficient dispatch
-    /// - Falls back to SIMD reranking below GPU threshold
     ///
     /// # Errors
     ///
@@ -315,34 +295,9 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<Vec<ScoredResult>>> {
         self.validate_batch_dimensions(queries)?;
 
-        // Aligned with single-query path: use ef_search_for_scale so batch and
-        // single-query produce the same ef value for the same quality profile
-        // when dataset_size > 10K. See issue #694.
-        let ef_search = quality.ef_search_for_scale(k, self.len());
-        let scorer = self.row_scores(NativeSearch::Automatic, quality, k);
-        match (scorer, self.oversampled_pool(quality, k, ef_search)) {
-            // The walks of every query, then their candidates rescored on
-            // the device `row_scores` gave the search, or SIMD.
-            (IndexRowScores::Rerank { device }, Some(pool)) => {
-                let plan = RescoredBatch {
-                    k,
-                    pool,
-                    ef_search,
-                    device,
-                };
-                Ok(self.search_batch_with_rerank(queries, plan))
-            }
-            // Past oversampling, and under Adaptive or AutoTune, whose walk
-            // is per query: each query's rows rescored as a single search's.
-            (IndexRowScores::Rerank { device }, None) => Ok(pools::map(queries, |query| {
-                self.search_rescored(query, k, k, quality, device)
-            })),
-            // The exhaustive scan (Perfect, a small index) or the graph's
-            // own score (exact distances off): the single-query search.
-            _ => pools::map(queries, |query| self.search_with_quality(query, k, quality))
-                .into_iter()
-                .collect(),
-        }
+        pools::map(queries, |query| self.search_with_quality(query, k, quality))
+            .into_iter()
+            .collect()
     }
 
     /// Validates that all query vectors have the correct dimension.
@@ -356,41 +311,6 @@ impl HnswIndex {
             validate_dimension_match(self.dimension, query.len())?;
         }
         Ok(())
-    }
-
-    /// Batch search with two-stage reranking for all queries.
-    ///
-    /// Phase 1: HNSW search with oversampled `plan.pool` candidates (rayon).
-    /// Phase 2: Rescore each query's candidates on `plan.device` or SIMD.
-    fn search_batch_with_rerank(
-        &self,
-        queries: &[&[f32]],
-        plan: RescoredBatch,
-    ) -> Vec<Vec<ScoredResult>> {
-        let RescoredBatch {
-            k,
-            pool,
-            ef_search,
-            device,
-        } = plan;
-        let all_candidates: Vec<Vec<ScoredResult>> = pools::map(queries, |query| {
-            self.search_hnsw_only_needing(query, pool, k, ef_search)
-        });
-
-        // Rerank in parallel, collecting per-query latencies for aggregated EMA update.
-        let timed_results: Vec<(Vec<ScoredResult>, u64)> =
-            pools::map_enumerated(queries, |i, query| {
-                self.rerank_sort_and_truncate_timed(query, &all_candidates[i], k, device)
-            });
-
-        let total_us: u64 = timed_results.iter().map(|(_, e)| e).sum();
-        if let Some(mean_us) = total_us.checked_div(timed_results.len() as u64) {
-            if mean_us > 0 {
-                self.update_rerank_latency_ema(mean_us);
-            }
-        }
-
-        timed_results.into_iter().map(|(r, _)| r).collect()
     }
 
     /// Performs exact brute-force search in parallel using rayon.

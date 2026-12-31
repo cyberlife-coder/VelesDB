@@ -1,6 +1,6 @@
 //! The graph walk restricted to a bitmap of admitted ids.
 
-use super::tied_cut::{Walked, MAX_BITMAP_WALK};
+use super::tied_cut::{Walked, MAX_DEEPER_WALK};
 use super::{BitmapSearch, HnswIndex, IndexRowScores};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
@@ -95,7 +95,7 @@ impl HnswIndex {
             return Ok(rows);
         }
         let walk = |scale: usize| self.bitmap_walk(query, k, scale, quality, allowed_ids);
-        let read = self.read_past_tied_cut(k, walk);
+        let read = self.read_past_tied_cut(k, walk(1), |scale| Some(walk(scale)));
         let mut rows = self.rerank_candidates(query, &read, false);
         self.metric.sort_scored_results(&mut rows);
         rows.truncate(k);
@@ -135,7 +135,7 @@ impl HnswIndex {
         allowed_ids: &roaring::RoaringBitmap,
     ) -> Walked {
         let (ef_search, max_ef) = self.bitmap_ef_range(quality, k);
-        let ef_search = ef_search.saturating_mul(scale).min(MAX_BITMAP_WALK);
+        let ef_search = ef_search.saturating_mul(scale).min(MAX_DEEPER_WALK);
         // Over-fetch to compensate for bitmap filtering
         let candidates_k = k.saturating_mul(4).max(ef_search);
 
@@ -146,7 +146,7 @@ impl HnswIndex {
         // hard, so ef widens the same way the unfiltered path escalates —
         // filtered, because the bitmap contract must survive escalation.
         if let Some(ef) = self.escalated_bitmap_ef(ef_search, max_ef, &walked.rows) {
-            let escalated_k = candidates_k.saturating_mul(2).min(MAX_BITMAP_WALK);
+            let escalated_k = candidates_k.saturating_mul(2).min(MAX_DEEPER_WALK);
             walked = self.search_hnsw_only_filtered(query, escalated_k, ef, allowed_ids);
         }
 
@@ -158,9 +158,9 @@ impl HnswIndex {
         // same ef re-runs the identical traversal and returns the same
         // candidate set — the pre-fix behavior, which made this retry pure
         // cost.)
-        if walked.rows.len() < k && candidates_k < MAX_BITMAP_WALK {
-            let retry_k = (candidates_k.saturating_mul(2)).min(MAX_BITMAP_WALK);
-            let retry_ef = (ef_search.saturating_mul(2)).min(MAX_BITMAP_WALK);
+        if walked.rows.len() < k && candidates_k < MAX_DEEPER_WALK {
+            let retry_k = (candidates_k.saturating_mul(2)).min(MAX_DEEPER_WALK);
+            let retry_ef = (ef_search.saturating_mul(2)).min(MAX_DEEPER_WALK);
             let retry = self.search_hnsw_only_filtered(query, retry_k, retry_ef, allowed_ids);
             walked = self.merged(walked, retry);
         }

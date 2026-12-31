@@ -1347,7 +1347,7 @@ write the contract below once for every codec:
 |-------|------|---------------|
 | `codes` | `RwLock<Option<Encoded<C>>>`: the quantizer and the codes by it | Read across a search; write across an insertion, and to put new codes in use |
 | `install_gate` | `RwLock<()>` | Read across an insertion; write by what codes every row |
-| `watch` | two atomics | The next size of the graph at which to look at its rows, read by each insertion |
+| `next_look` | `AtomicUsize` | The size of the graph at which to hold the quantizer against its rows, read by each insertion |
 
 ### Lock Order
 
@@ -1363,19 +1363,21 @@ meets a node without its code.
 
 ### Fitting the Codes
 
-`fit()` trains a quantizer on 1,000 rows spread over the graph, or on all when it
-holds fewer, and codes every row by it. An insertion runs it once the graph holds
-1,000 rows, whatever was loaded before. After that, an insertion looks at the new
-rows each time the graph has grown by a sixty-fourth, and fits again if they have
-left the range of the codes (`TraversalCodec::outgrown`: `sq8` only).
+An insertion trains the quantizer once the graph holds 1,000 rows, whatever was
+loaded before, on 1,000 rows drawn over the whole graph, and codes every row by it.
+After that, an insertion draws 1,000 rows again each time the graph has grown by a
+quarter, and a quantizer that no longer suits them is replaced
+(`TraversalCodec::retrained`: `sq8` only).
 
 The gate is held for writing across the whole of it: the insertions running are
 over, so every row is in the graph with its code, and the next ones wait. The new
 codes are computed beside those in use, for which `codes` is not held; it is taken
-only to swap them. Searches go on meanwhile.
+only to swap them. Searches go on meanwhile, by the codes in use, and both sets are in
+memory until the swap.
 
 `install_trained_quantizer()` (a quantizer restored at open, `TRAIN QUANTIZER`)
-codes every row under the same gate, and searches go on in the same way.
+codes every row under the same gate, and searches go on in the same way. It holds the
+quantizer against the rows first, when they are 1,000 or more.
 `reorder_for_locality()` also holds `codes` for writing, from before the first
 node is renumbered until the new codes are there: searches wait for it.
 
@@ -1384,7 +1386,7 @@ node is renumbered until the new codes are there: searches wait for it.
 | Pattern | Impact |
 |---------|--------|
 | `codes.write()` across an insertion | Insertions run one at a time, and a search waits for the one running |
-| A fit | Insertions wait for one encoding of every row. Rows that stay in the range cost one fit for the life of the graph. Rows that always leave it cost at most one per sixty-fourth of growth: a row is then coded again about 64 times at most |
+| A new quantizer | Insertions wait for one encoding of every row. Rows that stay alike cost one for the life of the graph. Rows that always change cost one per quarter of growth: a row is then coded five times on average, the first ones once for each |
 | `reorder_for_locality()` | Searches and insertions wait for one encoding of every row |
 
 ## HNSW Entry-Point Promotion

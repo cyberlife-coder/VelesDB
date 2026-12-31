@@ -5,7 +5,7 @@
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
 >
-> **Inventory today**: **34 production files** hold `unsafe`, in the crates
+> **Inventory today**: **36 production files** hold `unsafe`, in the crates
 > `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
 > [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
 > derives that list from the tree and fails when one of those files is not
@@ -33,7 +33,7 @@ VelesDB uses `unsafe` code in the following categories:
 | Category | Purpose | Files |
 |----------|---------|-------|
 | **SIMD (consolidated)** | AVX-512/AVX2/NEON distance kernels | `simd_native/x86_avx512.rs`, `simd_native/x86_avx512/hamming_jaccard.rs`, `simd_native/x86_avx2/`, `simd_native/x86_avx2_similarity.rs`, `simd_native/neon.rs`, `simd_native/neon_hamming_jaccard.rs` |
-| **SIMD (dispatch)** | Runtime feature detection + dispatch to ISA kernels | `simd_native/dispatch/dot.rs`, `simd_native/dispatch/euclidean.rs`, `simd_native/dispatch/cosine.rs`, `simd_native/dispatch/hamming.rs` |
+| **SIMD (dispatch)** | Runtime feature detection + dispatch to ISA kernels | `simd_native/dispatch/dot.rs`, `simd_native/dispatch/euclidean.rs`, `simd_native/dispatch/cosine.rs`, `simd_native/dispatch/hamming.rs`, `simd_native/dispatch/codes.rs` |
 | **SIMD (reduction)** | Horizontal sum helpers for accumulator registers | `simd_native/reduction.rs` |
 | **SIMD (ADC)** | Asymmetric Distance Computation for PQ search | `simd_native/adc.rs` |
 | **SIMD (RaBitQ)** | AVX-512 VPOPCNTDQ for binary Hamming distance | `simd_native/x86_avx512/hamming_jaccard.rs` (kernels consolidated; the RaBitQ quantizer files hold none) |
@@ -91,6 +91,12 @@ are re-exported under the `x86_avx512::` paths callers already use.
 2. Pointer arithmetic bounded by `a.len()` (loop end pointer = `a.as_ptr().add(len)`)
 3. Unaligned loads via `_mm256_loadu_ps`
 4. Remainder loops handle `len % (4*8)` or `len % 8` elements safely
+
+### Module: `crates/velesdb-core/src/simd_native/x86_avx2/codes.rs`
+
+`weighed_squared_l2_avx2()` takes the codes as `&[[u8; 32]]` and the query as blocks of
+as many values and weights: each load reads 32 bytes through a reference to them, so no
+index is computed. The caller pads the codes past the last whole block.
 
 ### Module: `crates/velesdb-core/src/simd_native/x86_avx2_similarity.rs`
 
@@ -151,7 +157,7 @@ let vb = vld1q_f32(b.as_ptr().add(offset));
 sum = vfmaq_f32(sum, va, vb);
 ```
 
-### Module: `crates/velesdb-core/src/simd_native/dispatch/` (4 files hold unsafe code)
+### Module: `crates/velesdb-core/src/simd_native/dispatch/` (5 files hold unsafe code)
 
 **Files**:
 - `simd_native/dispatch/mod.rs` — no `unsafe`: holds `DistanceEngine`, see below
@@ -159,6 +165,7 @@ sum = vfmaq_f32(sum, va, vb);
 - `simd_native/dispatch/euclidean.rs` — Euclidean/L2 dispatch + `scale_inplace_avx2`
 - `simd_native/dispatch/cosine.rs` — Cosine similarity dispatch
 - `simd_native/dispatch/hamming.rs` — Hamming/Jaccard/binary Hamming dispatch
+- `simd_native/dispatch/codes.rs` — distance from a query to SQ8 codes: AVX2 or the compiler's own loop
 
 **Pattern**: Each dispatch function checks `simd_level()` (cached runtime detection)
 and calls the appropriate `unsafe` target-featured kernel.

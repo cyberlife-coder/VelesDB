@@ -12,6 +12,7 @@
 //! velesdb-core = { version = "0.8", features = ["native-hnsw"] }
 //! ```
 
+use super::native::admitted::Cut;
 use super::native_inner::NativeHnswInner;
 use super::params::{HnswParams, SearchQuality};
 use super::sharded_mappings::ShardedMappings;
@@ -172,25 +173,19 @@ impl NativeHnswIndex {
     ) -> Vec<ScoredResult> {
         let ef_search = quality.ef_search_for_scale(k, self.len());
         let inner = self.inner.read();
-        // A node a delete or an upsert left behind maps to no id: walked
-        // past rather than left to take a result's place.
-        let results = super::upsert::search_past_unmapped(
-            k,
-            k,
-            ef_search,
-            |k, ef| inner.search_auto(query, k, ef),
-            |nodes, k| {
-                nodes
-                    .iter()
-                    .filter_map(|&(node_id, raw_dist)| {
-                        self.mappings
-                            .get_id(node_id)
-                            .map(|id| ScoredResult::new(id, inner.transform_score(raw_dist)))
-                    })
-                    .take(k)
-                    .collect()
-            },
-        );
+        // A node a delete or an upsert left behind maps to no id: it takes no
+        // result's place.
+        let is_live = |node| self.mappings.get_id(node).is_some();
+        let walk = |ef| inner.search_admitted(query, Cut::At(k), ef, is_live);
+        let found = super::upsert::walked_past_unmapped(walk(ef_search), k, ef_search, walk);
+        let results = found
+            .nodes
+            .iter()
+            .filter_map(|&(node, score)| {
+                let id = self.mappings.get_id(node)?;
+                Some(ScoredResult::new(id, score))
+            })
+            .collect();
         drop(inner);
         results
     }

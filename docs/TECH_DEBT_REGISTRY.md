@@ -311,8 +311,8 @@ build with the `gpu` feature has a second one: rows rescored together are
 scored by the device once their number times the dimension passes the
 device rerank threshold (`GpuAccelerator::should_rerank_gpu`). The reads of
 one statement family do not rescore the same number of rows: a bounded read
-(`ORDER BY similarity() DESC LIMIT n`) picks its device from the pool it
-rescores (its oversampled pool, or the rows its walk read), a read of the
+(`ORDER BY similarity() DESC LIMIT n`) picks its device from the rows it
+asks for, a read of the
 whole ranking (a compound sort key) from the whole index. A search restricted
 to a bitmap (an indexed filter's rows, graph anchors) is not concerned: it is
 always rescored on the host. On an index large enough

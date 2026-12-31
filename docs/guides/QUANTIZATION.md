@@ -71,20 +71,23 @@ Before: [0.123, 0.456, 0.789, ...]  → 768 × 4 = 3072 bytes
 After:  [31, 116, 201, ...]         → 768 × 1 = 776 bytes (with metadata)
 ```
 
-In a collection, one scale serves every dimension: 255 over the widest range the
-training rows have in a dimension. A dimension that varies less than the others
-takes fewer of the 256 values, as it counts less in the distance. The range leaves
-out a thousandth of the values at each end, so a few extreme rows do not flatten
-the others.
+In a collection, each dimension has a range of its own, cut into 255 steps. The
+distance counts a step for what it is worth, so a dimension that varies less counts
+less, as it does between the vectors.
 
-New rows can leave that range. Their values are then clamped, and past 2 % of
-clamped values the quantizer is trained again on rows of the whole collection and
-every row is encoded again. Insertions wait for that, searches do not.
+The range is taken on the middle of the values: it reaches two and a half times the
+width of their middle half on each side of it, and no more than an eighth past the
+least and the greatest. A row with a value far out of its range is not told by its
+codes. It keeps its vector in memory beside them, 4 bytes a dimension, and is compared
+by it. At most half of the rows a quantizer is trained on do.
 
-One dimension much wider than all the others takes most of the 256 values, and rows
-closer to each other than one step of the scale have the same code. The search then
-reads more vectors to tell them apart, up to `ef_search` of them: a wider search
-finds more there.
+The quantizer is held against a sample of the rows each time the collection has grown
+by a quarter. When its steps have become too large for them, or when too many rows are
+out of its ranges, it is trained again and every row is encoded again. Insertions wait
+for that, searches do not.
+
+Rows can be closer to each other than the codes can measure, as near-duplicates are.
+A search that ends among such rows starts again on the f32 vectors.
 
 ### Rust Example
 

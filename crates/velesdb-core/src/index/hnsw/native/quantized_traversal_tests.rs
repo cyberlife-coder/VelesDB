@@ -36,7 +36,7 @@ impl TraversalCodec for Table {
     fn encode_push((): &(), _: &[f32], _: &mut Vec<u32>) -> crate::error::Result<()> {
         Ok(())
     }
-    fn prepare((): &(), _: &[f32], _: &[f32]) -> Option<()> {
+    fn prepare((): &(), _: &Self::Store, _: &[f32], _: &[f32]) -> Option<()> {
         Some(())
     }
     fn distance((): &(), store: &Vec<u32>, (): &(), node: NodeId) -> Option<u32> {

@@ -87,8 +87,7 @@ impl BitmapSearch {
 
 impl HnswIndex {
     /// The scorer of the `k` rows `search` returns at `quality`, and for a
-    /// rescoring the device it runs on, decided for the pool the search
-    /// rescores to return them ([`Self::rescored_pool`]).
+    /// rescoring the device it runs on, decided for the `k` rows it rescores.
     ///
     /// | search | scorer |
     /// |---|---|
@@ -111,7 +110,7 @@ impl HnswIndex {
             #[cfg(feature = "persistence")]
             NativeSearch::GraphOnly => IndexRowScores::Graph,
             #[cfg(feature = "persistence")]
-            NativeSearch::Reranked => self.rerank_row_scores(quality, k),
+            NativeSearch::Reranked => self.rerank_row_scores(k),
             NativeSearch::Automatic => self.automatic_scores(quality, k),
         }
     }
@@ -154,7 +153,7 @@ impl HnswIndex {
         if !self.enable_vector_storage {
             return IndexRowScores::Graph;
         }
-        self.rerank_row_scores(quality, k)
+        self.rerank_row_scores(k)
     }
 
     /// Whether a default search at `quality` scans every stored vector
@@ -170,17 +169,9 @@ impl HnswIndex {
         quality == SearchQuality::Perfect || self.exact_small_index()
     }
 
-    fn rerank_row_scores(&self, quality: SearchQuality, k: usize) -> IndexRowScores {
-        let device = self.rescores_on_device(self.rescored_pool(quality, k));
+    fn rerank_row_scores(&self, k: usize) -> IndexRowScores {
+        let device = self.rescores_on_device(k);
         IndexRowScores::Rerank { device }
-    }
-
-    /// The rows a rescoring search for `k` rows at `quality` rescores: its
-    /// oversampled pool ([`Self::oversampled_pool`]), or the `k` rows its
-    /// walk read.
-    fn rescored_pool(&self, quality: SearchQuality, k: usize) -> usize {
-        let ef_search = quality.ef_search_for_scale(k, self.len());
-        self.oversampled_pool(quality, k, ef_search).unwrap_or(k)
     }
 
     /// Whether a rescoring of `pool` rows runs on the device: the one

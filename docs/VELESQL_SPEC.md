@@ -1973,20 +1973,14 @@ graph. The walk then runs again twice as deep, at most twice, and the page
 holds the best rows by stored score among those it read: every row of the
 tie when the walk reached the end of the index, or of the rows a filter
 admits — the page is then exact — and an approximation otherwise, as the
-walk itself is. A search that scores an oversampled candidate pool (the
-`fast`, `balanced`, `accurate` and `custom` modes on a page shorter than
-half the index) and the code pool of a product-quantized `NEAR` keep their
-pool as their approximation and are not read deeper.
+walk itself is. The code pool of a product-quantized `NEAR` is not read
+deeper.
 
 Rows with equal *stored* scores come by ascending row id within a page. When
 the cut falls inside such a tie, `ORDER BY similarity()` and `mode = 'perfect'`
-read the tie through and keep its lowest ids. A bare `NEAR` keeps the lowest
-ids among the rows it read: under the default options or `fast`, `balanced`
-and `accurate`, on a page shorter than half the index, those of its candidate
-pool, which holds the whole tie unless the tie is wider than the pool; under
-`autotune`, `adaptive:<min>:<max>` or `rerank = false`, and on a deeper page,
-those its walk stopped on. Write the `ORDER BY` when it matters which of them
-come back.
+read the tie through and keep its lowest ids. A bare `NEAR` keeps those its
+walk stopped on. Write the `ORDER BY` when it matters which of them come
+back.
 
 In a default build those scores are the same bits on every read of the same
 row. In a build with the `gpu` feature they are while both reads pick the
@@ -1994,7 +1988,7 @@ same scorer: rows rescored together are scored on the host, or on the device
 once their number times the dimension passes the device rerank threshold,
 except those of a search restricted to a set of ids (an indexed filter's, a
 graph pattern's), always scored on the host; a bounded read picks its scorer
-from its candidate pool, a read of the whole ranking from the whole index,
+from the rows it asks for, a read of the whole ranking from the whole index,
 and a device score can differ from a host score in its last bits. Hamming
 and Jaccard have no device scorer.
 
@@ -2390,7 +2384,7 @@ WITH (mode = 'accurate', ef_search = 512, timeout_ms = 5000)
 | `quality` | string | same as `mode` | Alias for `mode` (v3.5+). If both are set, `mode` takes precedence, and a repeated key's first value applies; every value given is checked as `mode`'s are. |
 | `ef_search` | integer | 16--4096 | HNSW ef_search parameter (overrides `mode`). Enforced, for every value a repeated key gives: a value that is not an integer, or one outside this range — a negative literal included, which the grammar accepts and a plain cast would wrap to near `usize::MAX` — fails the query with `V014`, in every engine (#2274) |
 | `timeout_ms` | integer | `0` or any positive integer (no minimum is enforced) | Per-query timeout in milliseconds. It can shorten the server's limit (`QueryLimits::timeout_ms`), never lengthen it; `0` keeps the server's limit. The REST search's `timeout_ms` resolves the same way. A timeout under a budget tighter than the limit is the client's: it never counts toward the circuit breaker, and `/query` answers it `422`. An integer of 0 or more: any other value is refused (`V022`) |
-| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for four times the larger of `OFFSET + LIMIT` and 100 rows — a search that itself scores an oversampled pool of them on their stored vectors (three times under `balanced`, four under `accurate` and `custom`, half the walk's `ef_search` under `fast`, each at least half the walk's `ef_search`, while the index holds more than twice the rows asked; the rows its walk read under `adaptive` and `auto`) — and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). On an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A value that is not a boolean is refused (`V022`), and so is either value beside a search that runs `perfect` — `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode — whose exhaustive scan scores every stored vector exactly and leaves a rerank nothing to change. Beside `mode = 'perfect', ef_search = 64` the search walks the graph at ef 64, and its `rerank` runs |
+| `rerank` | boolean | `true`/`false` | Which score a `NEAR` row carries (see [Order by Similarity](#order-by-similarity)). Unset: the score of the vector the index stores for the row — on an index built without exact distances (Rust: `HnswIndex::new_fast_insert`), the graph's own score wherever the search walks the graph, through an index bitmap or not. `true`: the stored vector's score, on every index. On an unfiltered `NEAR`, and on one filtered after the search, it reads a deeper candidate list: the search of the `mode` is asked for four times the larger of `OFFSET + LIMIT` and 100 rows, and keeps the best `LIMIT` by stored score. On a `NEAR` filtered by an index bitmap it reads the rows the unset option reads, and changes their score only on an index built without exact distances, whose walked rows it rescores on their stored vectors: the bitmap walk of any other index, and the scan of a bitmap row by row, already return the stored vectors' scores. `false`: the graph's own score, with no rescoring — under Cosine and Jaccard a rounded `1 - distance`; filtered or not, whatever strategy the planner picks. On a product-quantized collection any `rerank` value replaces the code pool by the index's own search ([Order by Similarity](#order-by-similarity)). On an index small enough to scan, every row is read whatever `rerank`: it chooses the score the rows carry, never how deep the search reads. A row written and not yet indexed is scored on its stored vector whatever the option. A value that is not a boolean is refused (`V022`), and so is either value beside a search that runs `perfect` — `mode = 'perfect'` (or `quality`) with no `ef_search`, which wins over the mode — whose exhaustive scan scores every stored vector exactly and leaves a rerank nothing to change. Beside `mode = 'perfect', ef_search = 64` the search walks the graph at ef 64, and its `rerank` runs |
 | `max_groups` (alias `group_limit`) | integer | 1 .. 1,000,000 | GROUP BY group budget, of a SQL `GROUP BY` and of a vector `GROUP BY` alike. Lowers the default of a SQL `GROUP BY` (10,000); a value above 1,000,000 is **clamped down** to that server ceiling — it cannot raise it; a value below 1, or one that is not an integer, is refused (`V022`). See [GROUP BY](#group-by-clause-v20). |
 
 An option does what it says or the statement is refused: `WITH` accepts

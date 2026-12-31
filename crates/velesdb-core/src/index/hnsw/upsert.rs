@@ -4,9 +4,9 @@
 //! Neither index allocates a slot here: the graph's arena hands out every
 //! slot, and the mappings follow it through `ShardedMappings::assign` (#2246).
 
+use super::native::admitted::Admitted;
 use super::native_inner::NativeHnswInner;
 use super::sharded_mappings::ShardedMappings;
-use crate::scored_result::ScoredResult;
 
 /// Where an upsert placed an id: the slot now holding its vector, and the
 /// slot it held before, if it was already mapped.
@@ -47,80 +47,29 @@ pub(crate) fn soft_delete(mappings: &ShardedMappings, id: u64, _graph: &NativeHn
 /// the bitmap search's retry uses too.
 const WIDEST_EF: usize = 10_000;
 
-/// A graph search's first `fetch` results whose node an id still maps to.
+/// How wide to walk again when nodes no id maps left a walk `ef` wide with too few.
 ///
-/// A delete or an upsert leaves the point's old node in the graph, mapped
-/// to no id, until `vacuum`. A walk ranks those nodes with the rest, so
-/// mapping its nodes and dropping the unmapped ones can leave too few — none
-/// at all for `k = 1` at a deleted or moved point's old vector.
-///
-/// `walk(k, ef)` is the graph search, nearest first; `live(nodes, fetch)`
-/// maps up to `fetch` of `nodes`, skipping unmapped ones. `fetch` is how many
-/// results the caller asks the walk for (a reranked search asks for more
-/// candidates than it keeps); `needed` is how many it cannot do without.
-/// The walk runs as asked first: its `k` steers the walk itself (multi-entry
-/// probing, a quantized backend's oversampling), so it is never widened up
-/// front. Only when that leaves fewer than `needed` results *and* the walk
-/// returned a node no id maps does it run again, at most twice:
-///
-/// 1. asked for its whole `ef` pool (when that is more than `fetch`), from
-///    which the first `fetch` mapped nodes are kept;
-/// 2. if every node of that pool was used and still too few are mapped — a
-///    neighbourhood dense with deleted points — once more at twice the `ef`
-///    (at most [`WIDEST_EF`]). Past that, `vacuum` is the remedy.
-///
-/// A search near no deleted or moved point runs one walk, as before.
-pub(crate) fn search_past_unmapped(
-    fetch: usize,
-    needed: usize,
-    ef: usize,
-    walk: impl Fn(usize, usize) -> Vec<(usize, f32)>,
-    live: impl Fn(&[(usize, f32)], usize) -> Vec<ScoredResult>,
-) -> Vec<ScoredResult> {
-    let walked = walk(fetch, ef);
-    search_past_unmapped_from(&walked, fetch, needed, ef, walk, live)
+/// A delete or an upsert leaves the point's old node in the graph, mapped to no id,
+/// until `vacuum`. A search refuses those nodes, so a neighbourhood dense with them
+/// can leave fewer than it needs. Past [`WIDEST_EF`], `vacuum` is the remedy.
+pub(crate) fn width_past_unmapped(ef: usize) -> usize {
+    ef.saturating_mul(2).min(WIDEST_EF).max(ef)
 }
 
-/// [`search_past_unmapped`] from a first walk (at `fetch` and `ef`) the
-/// caller has already run: it is mapped, not run again.
-pub(crate) fn search_past_unmapped_from(
-    walked: &[(usize, f32)],
-    fetch: usize,
+/// What a search that needs `needed` nodes finds, `first` being what a walk `ef`
+/// wide found: walked again, once, when it lacks some
+/// ([`width_past_unmapped`]).
+pub(crate) fn walked_past_unmapped(
+    first: Admitted,
     needed: usize,
     ef: usize,
-    walk: impl Fn(usize, usize) -> Vec<(usize, f32)>,
-    live: impl Fn(&[(usize, f32)], usize) -> Vec<ScoredResult>,
-) -> Vec<ScoredResult> {
-    let needed = needed.min(fetch);
-    let results = live(walked, fetch);
-    if !cut_short(walked, &results, needed) {
-        return results;
+    walk: impl FnOnce(usize) -> Admitted,
+) -> Admitted {
+    let wide = width_past_unmapped(ef);
+    if first.lacks(needed) && wide > ef {
+        return walk(wide);
     }
-    let (results, pool_used) = if ef > fetch {
-        let walked = walk(ef, ef);
-        let results = live(&walked, fetch);
-        if !cut_short(&walked, &results, needed) {
-            return results;
-        }
-        (results, walked.len() >= ef)
-    } else {
-        // `ef <= fetch`: the first walk was `walk(fetch, ef)`, and `ef`
-        // bounds what a walk can return — `ef` nodes mean its pool was
-        // spent, `fetch` could never be reached.
-        (results, walked.len() >= ef)
-    };
-    let wide = ef.saturating_mul(2).min(WIDEST_EF);
-    if !pool_used || wide <= ef {
-        return results;
-    }
-    let walked = walk(fetch.max(wide), wide);
-    live(&walked, fetch)
-}
-
-/// Whether mapping `walked` left fewer than `needed` results because some of
-/// its nodes map to no id.
-fn cut_short(walked: &[(usize, f32)], results: &[ScoredResult], needed: usize) -> bool {
-    results.len() < needed && walked.len() > results.len()
+    first
 }
 
 #[cfg(test)]

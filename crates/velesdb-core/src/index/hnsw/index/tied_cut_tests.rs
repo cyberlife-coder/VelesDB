@@ -6,9 +6,9 @@ use crate::index::hnsw::auto_walks;
 use crate::index::hnsw::index::HnswIndex;
 use crate::index::VectorIndex;
 use crate::scored_result::ScoredResult;
-use crate::SearchQuality;
+use crate::{HnswParams, SearchQuality, StorageMode};
 
-use super::{Walked, DEEPER_WALKS};
+use super::{Cut, Walked, DEEPER_WALKS};
 
 const QUERY: [f32; 2] = [1.0, 0.0];
 
@@ -149,6 +149,27 @@ fn a_cut_that_splits_no_tie_costs_no_second_walk() {
     assert_eq!(bits(&rows), best_by_stored(&index, &rows, 70));
 }
 
+/// 128 rows in groups of four copies: a cut that falls inside a group is settled by
+/// the rows the walk has read already.
+#[test]
+fn a_tie_the_walk_read_whole_costs_no_second_walk() {
+    for mode in [StorageMode::Full, StorageMode::SQ8] {
+        let mut params = HnswParams::auto(2);
+        params.storage_mode = mode;
+        let index = HnswIndex::with_params(2, DistanceMetric::Cosine, params).expect("test: index");
+        for id in 0..128_u16 {
+            index.insert(u64::from(id), &[1.0, 0.01 * f32::from(id / 4)]);
+        }
+        let before = auto_walks();
+        let rows = index
+            .search_with_quality(&QUERY, 10, SearchQuality::Custom(64))
+            .expect("test: search");
+        assert!(auto_walks() - before <= 1, "{mode:?}");
+        let exact = index.brute_force_search_rayon(&QUERY, 10);
+        assert_eq!(bits(&rows), bits(&exact), "{mode:?}");
+    }
+}
+
 /// The under-filled first walk runs its one retry, which stops on the only
 /// admitted row: the row read past it does not tie it, and nothing is read
 /// deeper.
@@ -255,13 +276,27 @@ fn the_escalation_stops_after_two_deeper_walks() {
     let rows = index
         .search_with_quality(&QUERY, 20, ADAPTIVE)
         .expect("test: search");
-    let deepest = (20 << DEEPER_WALKS) + 1;
-    let read = index.graph_candidates(&QUERY, ADAPTIVE, deepest, deepest, deepest);
-    assert_eq!(read.len(), deepest);
-    assert_eq!(bits(&rows), best_by_stored(&index, &read, 20));
+    let deepest = 20 << DEEPER_WALKS;
+    let read = index.graph_walk(&QUERY, ADAPTIVE, Cut::PastTie(20), 20, deepest);
+    assert_eq!(read.rows.len(), deepest);
+    assert_eq!(bits(&rows), best_by_stored(&index, &read.rows, 20));
     // An approximation, as the walk is: the tie reaches past what it read.
     let exact = index.brute_force_search_rayon(&QUERY, 20);
     assert_ne!(bits(&rows), bits(&exact));
+}
+
+/// A walk four times as wide as its page has read enough of a tie, wherever it ended.
+#[test]
+fn a_walk_wide_for_its_page_is_not_read_deeper() {
+    let index = tied(2_000);
+    for (page, walks) in [(10, 1), (16, 1), (17, 2), (33, 3)] {
+        let before = auto_walks();
+        let rows = index
+            .search_with_quality(&QUERY, page, SearchQuality::Custom(64))
+            .expect("test: search");
+        assert_eq!(auto_walks() - before, walks, "a page of {page}");
+        assert_eq!(rows.len(), page);
+    }
 }
 
 #[test]
@@ -286,14 +321,14 @@ fn a_walk_is_read_deeper_only_while_its_cut_ties_the_last_row_kept() {
     let index = tied(128);
     let row = |id: u64, score: f32| ScoredResult::new(id, score);
     let scales = |walks: &[Walked]| -> Vec<usize> {
-        let mut asked = Vec::new();
-        index.read_past_tied_cut(2, |scale| {
+        let copy = |walk: &Walked| Walked {
+            rows: walk.rows.clone(),
+            cut: walk.cut,
+        };
+        let mut asked = vec![1];
+        index.read_past_tied_cut(2, copy(&walks[0]), |scale| {
             asked.push(scale);
-            let walk = &walks[asked.len() - 1];
-            Walked {
-                rows: walk.rows.clone(),
-                cut: walk.cut,
-            }
+            Some(copy(&walks[asked.len() - 1]))
         });
         asked
     };
@@ -326,13 +361,14 @@ fn a_walk_is_read_deeper_only_while_its_cut_ties_the_last_row_kept() {
 #[test]
 fn only_the_rows_through_the_cut_tie_have_a_claim_on_the_page() {
     let index = tied(128);
-    let rows = index.read_past_tied_cut(2, |_| Walked {
+    let read = Walked {
         rows: (0..)
             .zip([0.9, 0.8, 0.8, 0.7])
             .map(|(id, score)| ScoredResult::new(id, score))
             .collect(),
         cut: Some(0.6),
-    });
+    };
+    let rows = index.read_past_tied_cut(2, read, |_| None);
     assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [0, 1, 2]);
 }
 

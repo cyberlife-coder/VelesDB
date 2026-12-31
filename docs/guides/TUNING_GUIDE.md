@@ -40,7 +40,7 @@ in [BENCHMARKS §2](../BENCHMARKS.md#2-pq-recall-and-latency).
 
 ### SQ8 (Scalar Quantization 8-bit)
 
-Quantizes each `f32` (4 bytes) to a `u8` (1 byte) by min/max scaling. In a
+Quantizes each `f32` (4 bytes) to a `u8` (1 byte) over the range of its dimension. In a
 collection on the Euclidean or Cosine metric, the HNSW graph is traversed on
 those codes and the final top-k is re-ranked with exact f32 distances.
 

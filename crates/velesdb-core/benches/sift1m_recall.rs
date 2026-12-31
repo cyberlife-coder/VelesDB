@@ -11,12 +11,12 @@
 //!
 //! **Search path**: uses [`HnswIndex::search_raw`] — the raw HNSW graph
 //! traversal that honours the supplied `ef_search` verbatim, with no
-//! quality-aware ef scaling and no two-stage reranking. This is the
+//! quality-aware ef scaling and no scoring on stored vectors. This is the
 //! apples-to-apples plain-HNSW path, directly comparable to `HNSWlib` /
 //! `Faiss` / `ScaNN` published SIFT1M numbers. `VelesDB`'s production search
 //! path ([`HnswIndex::search_with_quality`]) wraps it with ef scaling and
-//! exact-SIMD reranking in its fixed-ef modes (Fast, Balanced, Accurate,
-//! Custom), while its `Perfect` mode scans exhaustively;
+//! scores the rows it returns on their stored vectors, while its `Perfect`
+//! mode scans exhaustively;
 //! `report_recall_quality` below measures that path for `Accurate` and
 //! `Perfect`, and `benches/recall_comprehensive.rs` covers the modes.
 //!
@@ -145,8 +145,7 @@ fn run_latency_sweep(c: &mut Criterion, index: &HnswIndex, data: &Sift1M) {
             b.iter(|| {
                 let q = &data.query[cursor % data.query.len()];
                 cursor = cursor.wrapping_add(1);
-                // `search_raw` passes `ef` to the graph traversal verbatim —
-                // no two-stage reranking (would rescan top-`k*4` candidates).
+                // `search_raw` passes `ef` to the graph traversal verbatim.
                 // This is the apples-to-apples plain-HNSW path that
                 // matches HNSWlib/Faiss SIFT1M methodology.
                 index

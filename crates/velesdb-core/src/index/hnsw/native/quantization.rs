@@ -11,70 +11,19 @@
 //!
 //! # Algorithm
 //!
-//! - Take the range of each dimension over the training rows, without the
-//!   thousandth of the values at each end
-//! - Scale all of them by the widest: `q = round((x - min) * 255 / widest)`
+//! - Take the range of each dimension on the middle of the training values
+//!   ([`super::sq8_training`])
+//! - Scale each to a byte: `q = round((x - min) * scale)`
 //! - Store the scale and the minimum of each dimension for reconstruction
+//! - Keep the vector of a row its codes do not stand for
 //!
-//! The scale is common to all dimensions because the distance adds the squared
-//! differences of codes: with a scale of its own, a dimension that hardly varies
-//! would count as much as the widest.
-//!
-//! # Safety (EPIC-032/US-007)
-//!
-//! All `as u32` casts in distance computation are proven safe:
-//! - Input: u8 values in [0, 255]
-//! - Difference: i32 in [-255, 255]
-//! - Squared: i32 in [0, 65025] (always non-negative, fits in u32)
+//! A step of the codes is worth more in a dimension that varies more: the distance
+//! counts it for that ([`super::sq8_units`]).
 
+use super::layer::NodeId;
+use super::sq8_units::{Sq8Query, Units};
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
-
-// =============================================================================
-// SIMD-optimized distance computation for int8 quantized vectors
-// =============================================================================
-
-/// Computes L2 squared distance between two quantized vectors using SIMD.
-///
-/// Iterates `chunks_exact` over an asserted equal-length pair so LLVM drops
-/// every per-element bounds check and autovectorizes the hot loop (AVX2 on
-/// x86_64, NEON `smlal` on aarch64) — the indexed version stayed scalar on
-/// x86_64 and carried a bloated scalar tail on aarch64 (#1965).
-///
-/// # Performance
-///
-/// - **4x memory bandwidth reduction** vs float32
-/// - **Better SIMD utilization**: 32 int8 fit in 256-bit register vs 8 float32
-#[inline]
-fn distance_l2_quantized_simd(a: &[u8], b: &[u8]) -> u32 {
-    assert_eq!(a.len(), b.len());
-
-    // Same 4-accumulator ILP shape as the hand-unrolled loop: lane i of each
-    // 8-wide chunk lands in sums[i % 4], so results are bitwise-identical.
-    let mut sums = [0u32; 4];
-    let mut a_chunks = a.chunks_exact(8);
-    let mut b_chunks = b.chunks_exact(8);
-    for (ac, bc) in (&mut a_chunks).zip(&mut b_chunks) {
-        for (i, (&x, &y)) in ac.iter().zip(bc).enumerate() {
-            let d = i32::from(x) - i32::from(y);
-            // SAFETY (EPIC-032/US-007): d in [-255, 255], so d*d in [0, 65025]
-            // is always non-negative and fits in u32 (max 4,294,967,295)
-            #[allow(clippy::cast_sign_loss)] // Proven non-negative: square of integer
-            {
-                sums[i % 4] += (d * d) as u32;
-            }
-        }
-    }
-    for (&x, &y) in a_chunks.remainder().iter().zip(b_chunks.remainder()) {
-        let d = i32::from(x) - i32::from(y);
-        // SAFETY (EPIC-032/US-007): d in [-255, 255], d*d in [0, 65025]
-        #[allow(clippy::cast_sign_loss)]
-        {
-            sums[0] += (d * d) as u32;
-        }
-    }
-
-    sums.iter().sum()
-}
 
 /// Computes asymmetric L2 distance: float32 query vs quantized candidate.
 ///
@@ -175,7 +124,7 @@ fn asymmetric_remainder_sum(
 pub struct ScalarQuantizer {
     /// Minimum value per dimension
     pub min_vals: Vec<f32>,
-    /// Scale factor of each dimension: 255 / the widest range, the same for all
+    /// Scale factor of each dimension: 255 / the width of its range
     pub scales: Vec<f32>,
     /// Inverse scale factor: 1 / scale (precomputed for fast dequantization)
     pub inv_scales: Vec<f32>,
@@ -196,14 +145,23 @@ pub struct QuantizedVector {
 }
 
 /// Quantized vector storage with shared quantizer reference.
+///
+/// A row its codes do not stand for, because a value of it is far out of the range of
+/// the quantizer, keeps its vector beside them.
 #[derive(Debug, Clone)]
 pub struct QuantizedVectorStore {
     /// Shared quantizer parameters
     quantizer: Arc<ScalarQuantizer>,
+    /// What a step of the codes is worth in each dimension
+    units: Units,
     /// Quantized vectors (flattened: node_id * dimension + dim_idx)
     data: Vec<u8>,
     /// Number of vectors stored
     count: usize,
+    /// The vectors of the rows their codes do not stand for
+    kept: FxHashMap<NodeId, Box<[f32]>>,
+    /// A bit per row: whether it is among `kept`
+    is_kept: Vec<u64>,
 }
 
 impl ScalarQuantizer {
@@ -212,68 +170,25 @@ impl ScalarQuantizer {
     /// # Arguments
     ///
     /// * `vectors` - Training vectors the range of each dimension is taken from.
-    ///   Of a thousand or more, a thousandth of the values is left out at each end:
-    ///   a few rows far from all the others would otherwise set the scale.
+    ///   Values far from the middle ones are left out: the rows that hold them are
+    ///   compared by their vectors.
     ///
     /// # Errors
     ///
-    /// Returns `Error::InvalidQuantizerConfig` if `vectors` is empty or
-    /// vectors have inconsistent dimensions.
+    /// Returns `Error::InvalidQuantizerConfig` if `vectors` is empty, if
+    /// vectors have inconsistent dimensions, or if a value is not finite.
     pub fn train(vectors: &[&[f32]]) -> crate::error::Result<Self> {
-        if vectors.is_empty() {
-            return Err(crate::error::Error::InvalidQuantizerConfig(
-                "cannot train on empty vectors".to_string(),
-            ));
-        }
-        let dimension = vectors[0].len();
-        if !vectors.iter().all(|v| v.len() == dimension) {
-            return Err(crate::error::Error::InvalidQuantizerConfig(
-                "all vectors must have same dimension".to_string(),
-            ));
-        }
+        super::sq8_training::trained_on(vectors)
+    }
 
-        let ranges = (0..dimension).map(|d| Self::range_of(vectors.iter().map(|v| v[d]).collect()));
-        let (min_vals, max_vals): (Vec<f32>, Vec<f32>) = ranges.unzip();
-        let extents = min_vals.iter().zip(&max_vals).map(|(min, max)| max - min);
-        let widest = extents.fold(0.0, f32::max);
-        // Rows all equal: any scale gives them the code 0.
-        let scale = if widest < 1e-10 { 1.0 } else { 255.0 / widest };
-        let scales = vec![scale; dimension];
-
-        // Precompute inverse scales for fast dequantization
-        let inv_scales: Vec<f32> = scales.iter().map(|&s| 1.0 / s).collect();
-
-        Ok(Self {
+    /// The quantizer of these minimums and scales, one of each per dimension.
+    pub(super) fn of_scales(min_vals: Vec<f32>, scales: Vec<f32>) -> Self {
+        Self {
+            inv_scales: scales.iter().map(|&scale| 1.0 / scale).collect(),
+            dimension: min_vals.len(),
             min_vals,
             scales,
-            inv_scales,
-            dimension,
-        })
-    }
-
-    /// The lowest and the highest of `values`, the thousandth at each end left out.
-    fn range_of(mut values: Vec<f32>) -> (f32, f32) {
-        let cut = values.len() / 1_000;
-        let last = values.len() - 1 - cut;
-        let low = *values.select_nth_unstable_by(cut, f32::total_cmp).1;
-        let high = *values.select_nth_unstable_by(last, f32::total_cmp).1;
-        (low, high)
-    }
-
-    /// Whether every dimension has the same scale. Versions before 9.0.0 gave each
-    /// its own, and the distance between their codes does not rank rows.
-    pub(super) fn has_one_scale(&self) -> bool {
-        self.scales
-            .windows(2)
-            .all(|pair| pair[0].to_bits() == pair[1].to_bits())
-    }
-
-    /// How many values of `vector` lie outside the range of the codes.
-    pub(super) fn clamped(&self, vector: &[f32]) -> usize {
-        let codes = vector.iter().zip(&self.min_vals).zip(&self.scales);
-        codes
-            .filter(|((value, min), scale)| !(-0.5..=255.5).contains(&((*value - *min) * *scale)))
-            .count()
+        }
     }
 
     /// Quantizes a float32 vector to int8.
@@ -309,26 +224,6 @@ impl ScalarQuantizer {
                 f32::from(q) * inv_scale + min
             })
             .collect()
-    }
-
-    /// Computes approximate L2 distance between quantized vectors.
-    ///
-    /// Faster than the float32 distance, thanks to SIMD efficiency.
-    #[inline]
-    #[must_use]
-    pub fn distance_l2_quantized(&self, a: &QuantizedVector, b: &QuantizedVector) -> u32 {
-        debug_assert_eq!(a.data.len(), b.data.len());
-        distance_l2_quantized_simd(&a.data, &b.data)
-    }
-
-    /// Computes approximate L2 distance using raw slices (zero-copy).
-    ///
-    /// Useful for QuantizedVectorStore.get_slice() access pattern.
-    #[inline]
-    #[must_use]
-    pub fn distance_l2_quantized_slice(&self, a: &[u8], b: &[u8]) -> u32 {
-        debug_assert_eq!(a.len(), b.len());
-        distance_l2_quantized_simd(a, b)
     }
 
     /// Computes approximate L2 distance: quantized vs float32 query.
@@ -460,13 +355,7 @@ impl ScalarQuantizer {
                 "SQ8 quantizer contains non-finite or non-positive parameters".into(),
             ));
         }
-        let inv_scales: Vec<f32> = scales.iter().map(|&s| 1.0 / s).collect();
-        Ok(Self {
-            min_vals,
-            scales,
-            inv_scales,
-            dimension,
-        })
+        Ok(Self::of_scales(min_vals, scales))
     }
 }
 
@@ -476,17 +365,51 @@ impl QuantizedVectorStore {
     pub fn new(quantizer: Arc<ScalarQuantizer>, capacity: usize) -> Self {
         let dimension = quantizer.dimension;
         Self {
+            units: Units::of(&quantizer),
             quantizer,
             data: Vec::with_capacity(capacity * dimension),
             count: 0,
+            kept: FxHashMap::default(),
+            is_kept: Vec::new(),
         }
     }
 
     /// Adds a vector to the store (quantizes it first).
     pub fn push(&mut self, vector: &[f32]) {
-        let quantized = self.quantizer.quantize(vector);
-        self.data.extend(quantized.data);
+        let codes = self.quantizer.quantize(vector).data;
+        let (word, bit) = place_of(self.count);
+        if bit == 0 {
+            self.is_kept.push(0);
+        }
+        if !self.units.stand_for(&self.quantizer, &codes, vector) {
+            self.kept.insert(self.count, vector.into());
+            self.is_kept[word] |= 1 << bit;
+        }
+        self.data.extend(codes);
         self.count += 1;
+    }
+
+    /// The squared distance from `query` to the row `index`, in the squared units of
+    /// the query: by its codes, or by its vector where they do not stand for it.
+    #[inline]
+    pub(super) fn distance(&self, query: &Sq8Query, index: NodeId) -> Option<u64> {
+        let (word, bit) = place_of(index);
+        if self.is_kept.get(word)? & (1 << bit) != 0 {
+            return self.kept.get(&index).map(|row| query.to_row(row));
+        }
+        self.get_slice(index).map(|codes| query.to_codes(codes))
+    }
+
+    /// `query` ready for [`Self::distance`]. `None` when it is too far from the range
+    /// of the codes to be compared with them.
+    pub(super) fn query(&self, query: &[f32]) -> Option<Sq8Query> {
+        self.units.query(&self.quantizer, query)
+    }
+
+    /// How many rows keep their vector.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> usize {
+        self.kept.len()
     }
 
     /// Gets a quantized vector by index.
@@ -530,4 +453,9 @@ impl QuantizedVectorStore {
     pub fn quantizer(&self) -> &ScalarQuantizer {
         &self.quantizer
     }
+}
+
+/// The word and the bit of the row `index` in a set of a bit per row.
+const fn place_of(index: NodeId) -> (usize, usize) {
+    (index / 64, index % 64)
 }

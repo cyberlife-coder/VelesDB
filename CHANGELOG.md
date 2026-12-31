@@ -4439,7 +4439,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`docs/VELESQL_SPEC.md`, Joined rows). Migration: run the JOIN as a
   statement (`Database::execute_query`).
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): at the same
+  `ef_search`, `sq8` finds what `full` finds** (2026-12-31). A search of an `sq8`
+  collection walked the graph wider than `ef_search` asked for, and
+  took longer than its name said. It is now as wide as that of a `full` collection.
+  Migration: where you relied on the recall `sq8` had above `full`, raise
+  `ef_search` until it finds as much; twice the value is a start.
+  `HnswIndex::search_with_rerank` ranks as many candidates as its `rerank_k`
+  says.
+
+- **BREAKING (core): a codec of your own for a quantized graph has other methods**
+  (2026-12-31). In `velesdb_core::index::hnsw::native::TraversalCodec`, `prepare`
+  also takes the store of the codes. `retrained`, `best_score` and `measures` are
+  new, with defaults. `Sq8Codec` counts its distances in `u64` and prepares a query
+  as a type of its own.
+
 ### Removed
+
+- **BREAKING (core): `ScalarQuantizer::distance_l2_quantized` and
+  `distance_l2_quantized_slice` are removed** (2026-12-31). They added steps of the
+  codes that are worth more in one dimension than in another, so their result ranked
+  rows wrongly. Use `distance_l2_asymmetric`, which compares a query with codes.
+
+- **BREAKING (core): `HnswIndex::rerank_latency_ema_us`,
+  `rerank_latency_target_us` and `set_rerank_latency_target_us` are removed**
+  (2026-12-31). They tuned how many candidates a second ranking read. There is no
+  second ranking: delete the calls.
 
 - **`scripts/bump-version.ps1` is removed; `scripts/bump_version.py` is the
   only version bumper** (tooling, 2026-12-14). The PowerShell script stayed
@@ -4459,17 +4484,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **An `sq8` collection ranks its rows by their distance** (core, every surface
-  over it, 2026-12-30). A code took each dimension on its own scale, and the
-  distance added them as if they had one: a dimension that hardly varies counted
-  as much as the widest, and the best rows were missed when the widths differ. The
-  range of the codes was that of the first 1,000 rows for good, and rows outside it
-  were hardly told apart. After: one scale for all dimensions, and a range that
-  follows the rows. When more than 2 % of the values inserted lately are outside it,
-  the quantizer is trained again on rows of the whole collection and every row is
-  encoded again: insertions wait for it, searches do not. An `sq8.idx` of an earlier
-  version is replaced when the collection opens.
-  `velesdb_core::index::hnsw::native::ScalarQuantizer::train` gives the same scale
-  to every dimension, and leaves out a thousandth of the values at each end.
+  over it, 2026-12-31). The distance added the steps of the codes as if they were
+  worth the same in every dimension, when each had a scale of its own: a dimension
+  that hardly varies counted as much as the widest, and the best rows were missed
+  when the widths differ. The range of the codes was that of the first 1,000 rows
+  for good: rows outside it were hardly told apart, and one far value among those
+  rows left few codes for all the others. After: the distance counts a step for what
+  it is worth. A range is taken on the middle of the values of its dimension, and a
+  row far outside it is compared by its vector, kept in memory beside the codes. The
+  quantizer is held against the rows each time the collection has grown by a
+  quarter. When it no longer suits them it is trained again and every row is encoded
+  again: insertions wait for it, searches do not. A search whose best rows are
+  closer than the codes can measure goes by the vectors. The quantizer in the
+  `sq8.idx` of an earlier version is held against the rows when the collection
+  opens, and the file is written again at the next full flush if it was replaced.
 
 - **A `sq8` or `rabitq` collection saved with fewer than 1,000 rows finds them once
   it has grown** (core, every surface over it, 2026-12-30). Reopened, such a
@@ -4486,8 +4514,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rabitq`, `adaptive:512:2048` found 39 % of the ten best rows, no more than
   `adaptive:128:512` and half of what `balanced` found. After: `rabitq` ranks by
   their vectors all the rows it found, and `sq8` as many as its codes leave in
-  doubt. Such a search takes longer. The trait `TraversalCodec` has new methods with
-  defaults, `fits`, `outgrown` and `best_score`.
+  doubt. Such a search takes longer.
 
 - **A search while rows are rewritten returns each row with the score of its
   vector** (core, REST server, CLI, Tauri, Python, Node, mobile,
@@ -9446,6 +9473,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer reports every official build as NOT VERIFIED.
 
 ### Performance
+
+- **An `sq8` search takes less time than a `full` one that finds as much** (core,
+  every surface over it, 2026-12-31). The graph ranks the rows it found by their
+  vectors once, where the index asked it for several times as many and ranked them
+  again. Over 20,000 random rows of 128 dimensions, on one thread, `sq8` finds what
+  `full` finds at the same quality, and at `balanced` under Cosine takes a fifth
+  less time. A walk already four times as wide as its page is not run again to look
+  for ties. Under Cosine, with 300 copies of each row, `full` and `rabitq` take 15 to
+  20 % longer than before: the copies at the cut are all scored.
 
 - **Core: a JOIN on the `id` of an earlier side reads by id** (core, REST,
   Python, CLI, 2026-12-24). In `a JOIN b ON a.k = b.id JOIN c ON b.id = c.id`,

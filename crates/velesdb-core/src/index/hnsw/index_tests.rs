@@ -1360,62 +1360,6 @@ fn test_recall_quality_minimum_threshold() {
 }
 
 #[test]
-fn test_rerank_latency_target_configuration_roundtrip() {
-    let index = HnswIndex::new(32, DistanceMetric::Cosine).unwrap();
-    assert_eq!(index.rerank_latency_target_us(), 0);
-
-    index.set_rerank_latency_target_us(250);
-    assert_eq!(index.rerank_latency_target_us(), 250);
-}
-
-#[test]
-fn test_rerank_latency_ema_updates_after_two_stage_search() {
-    let index = HnswIndex::new(64, DistanceMetric::Cosine).unwrap();
-    index.set_rerank_latency_target_us(1);
-
-    for i in 0u64..1500 {
-        let v: Vec<f32> = (0..64)
-            .map(|j| ((i * 5 + j as u64) as f32 * 0.0013).sin())
-            .collect();
-        index.insert(i, &v);
-    }
-
-    let query: Vec<f32> = (0..64).map(|j| (j as f32 * 0.009).cos()).collect();
-    let _ = index
-        .search_with_quality(&query, 20, SearchQuality::Accurate)
-        .unwrap();
-
-    assert!(index.rerank_latency_ema_us() > 0);
-}
-
-#[test]
-fn test_update_rerank_latency_ema_large_current_does_not_overflow() {
-    let index = HnswIndex::new(64, DistanceMetric::Cosine).unwrap();
-
-    for i in 0u64..400 {
-        let v: Vec<f32> = (0..64)
-            .map(|j| ((i * 3 + j as u64) as f32 * 0.0021).sin())
-            .collect();
-        index.insert(i, &v);
-    }
-
-    index
-        .rerank_latency_ema_us
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-
-    let query: Vec<f32> = (0..64).map(|j| (j as f32 * 0.011).cos()).collect();
-    let results = index
-        .search_with_quality(&query, 20, SearchQuality::Accurate)
-        .unwrap();
-
-    assert!(!results.is_empty());
-
-    let ema = index.rerank_latency_ema_us();
-    let expected_min = (u64::MAX / 10) * 7;
-    assert!(ema >= expected_min, "EMA underflow/wrap detected: {ema}");
-}
-
-#[test]
 fn test_search_with_quality_custom_ef_uses_high_recall_path_without_regression() {
     let index = HnswIndex::new(64, DistanceMetric::Cosine).unwrap();
 
@@ -4659,50 +4603,39 @@ fn index_with_unmapped_nearest() -> (HnswIndex, Vec<f32>) {
     (index, query)
 }
 
-/// The walks past the first a search under `quality` runs for `fetch`
-/// candidates of which it needs `needed`.
-fn rewalks(
-    index: &HnswIndex,
-    query: &[f32],
-    fetch: usize,
-    needed: usize,
-    quality: SearchQuality,
-) -> usize {
-    let before = super::auto_walks();
-    let results = index
-        .search_with_quality_needing(query, fetch, needed, quality)
-        .expect("test: search");
-    assert!(
-        results.len() >= needed,
-        "{quality:?}: {} results",
-        results.len()
-    );
-    super::auto_walks() - before
-}
-
-/// Under Adaptive and AutoTune, a search over-fetching candidates (to rerank
-/// or rescore them) walks again only when the nodes a delete left behind
-/// leave fewer than it keeps — as every other quality does. Both ignored
-/// `needed` and walked again for the whole fetch.
+/// Under Adaptive and AutoTune, a page the removed nodes would leave short is
+/// completed by resuming the walk: no other one is started.
 #[test]
-fn adaptive_and_autotune_walk_again_only_for_what_the_search_needs() {
+fn adaptive_and_autotune_resume_their_walk_past_removed_nodes() {
     let (index, query) = index_with_unmapped_nearest();
     for quality in [
         SearchQuality::Adaptive {
             min_ef: 32,
-            max_ef: 128,
+            max_ef: 32,
         },
         SearchQuality::AutoTune,
     ] {
-        assert!(
-            rewalks(&index, &query, 30, 30, quality) > 0,
-            "{quality:?}: premise, removed nodes are among the first 30"
-        );
-        assert_eq!(
-            rewalks(&index, &query, 30, 10, quality),
-            0,
-            "{quality:?}: 25 live candidates are enough for a search keeping 10"
-        );
+        let before = super::auto_walks();
+        let results = index
+            .search_with_quality(&query, 30, quality)
+            .expect("test: search");
+        assert_eq!(results.len(), 30, "{quality:?}");
+        assert_eq!(super::auto_walks() - before, 0, "{quality:?}");
+    }
+}
+
+/// A walk finds more nodes than the page holds: those of removed points among the
+/// first take no second walk while it found enough others.
+#[test]
+fn removed_nodes_among_the_first_take_no_second_walk() {
+    let (index, query) = index_with_unmapped_nearest();
+    for quality in [SearchQuality::Fast, SearchQuality::Custom(40)] {
+        let before = super::auto_walks();
+        let results = index
+            .search_with_quality(&query, 30, quality)
+            .expect("test: search");
+        assert_eq!(results.len(), 30, "{quality:?}");
+        assert_eq!(super::auto_walks() - before, 1, "{quality:?}");
     }
 }
 

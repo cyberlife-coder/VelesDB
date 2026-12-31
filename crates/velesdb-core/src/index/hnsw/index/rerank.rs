@@ -1,12 +1,9 @@
-//! HNSW two-stage reranking methods extracted from `search.rs`.
-//!
-//! Contains SIMD and GPU reranking, candidate resolution, and latency-aware
-//! rerank adaptation for the `HnswIndex`.
+//! Scoring rows on their stored vectors, on the host or on the device, and the
+//! searches that ask for it by name.
 
 use super::{HnswIndex, IndexRowScores, NativeSearch};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
-use std::time::Instant;
 
 impl HnswIndex {
     /// Searches with SIMD-based re-ranking for improved precision.
@@ -31,14 +28,11 @@ impl HnswIndex {
     ) -> crate::error::Result<Vec<ScoredResult>> {
         // Issue #699 follow-up: align with HnswIndex::search_with_quality which
         // uses ef_search_for_scale. The Accurate quality profile expects a
-        // scaled ef on >10K datasets; without scaling here, the rerank pool was
-        // smaller than what an explicit `search_with_quality(Accurate)` call
-        // would produce.
+        // scaled ef on >10K datasets; without scaling here, the walk was
+        // narrower than that of an explicit `search_with_quality(Accurate)` call.
+        let rerank_k = rerank_k.max(k);
         let ef_search = SearchQuality::Accurate.ef_search_for_scale(rerank_k, self.len());
-        let adaptive_rerank_k = self
-            .oversampled_pool(SearchQuality::Accurate, k, ef_search)
-            .unwrap_or(rerank_k.min(self.len().max(k)));
-        self.search_with_rerank_with_ef(query, k, adaptive_rerank_k, ef_search)
+        self.search_with_rerank_with_ef(query, k, rerank_k, ef_search)
     }
 
     /// Searches with SIMD-based re-ranking using an explicit `ef_search` value.
@@ -107,11 +101,8 @@ impl HnswIndex {
         Ok(self.rerank_sort_and_truncate(query, &candidates, k, device))
     }
 
-    /// Rescores `candidates` on `device` or the host, sorts, truncates, and
-    /// updates the latency EMA.
-    ///
-    /// The batch path in `batch.rs` uses `rerank_sort_and_truncate_timed`
-    /// directly for aggregated EMA updates.
+    /// The best `k` of `candidates` by their stored vectors, scored on `device` or on
+    /// the host.
     pub(super) fn rerank_sort_and_truncate(
         &self,
         query: &[f32],
@@ -119,38 +110,10 @@ impl HnswIndex {
         k: usize,
         device: bool,
     ) -> Vec<ScoredResult> {
-        let (results, elapsed) = self.rerank_sort_and_truncate_timed(query, candidates, k, device);
-        if elapsed > 0 {
-            self.update_rerank_latency_ema(elapsed);
-        }
-        results
-    }
-
-    /// Reranks, sorts, and truncates without updating the EMA.
-    ///
-    /// Returns `(results, elapsed_us)` so the caller can aggregate latencies
-    /// from a parallel batch and update the EMA once (avoiding lost samples).
-    pub(super) fn rerank_sort_and_truncate_timed(
-        &self,
-        query: &[f32],
-        candidates: &[ScoredResult],
-        k: usize,
-        device: bool,
-    ) -> (Vec<ScoredResult>, u64) {
-        if candidates.is_empty() {
-            return (Vec::new(), 0);
-        }
-
-        let rerank_start = Instant::now();
-
         let mut reranked = self.rerank_candidates(query, candidates, device);
-
         self.metric.sort_scored_results(&mut reranked);
         reranked.truncate(k);
-
-        let elapsed_micros = rerank_start.elapsed().as_micros();
-        let elapsed = u64::try_from(elapsed_micros).unwrap_or(u64::MAX);
-        (reranked, elapsed)
+        reranked
     }
 
     /// Rescores `candidates` on their stored vectors, on the device when

@@ -1,5 +1,6 @@
 //! Runtime SIMD level detection and dispatch wiring.
 
+pub(crate) mod codes;
 mod cosine;
 mod dot;
 mod euclidean;

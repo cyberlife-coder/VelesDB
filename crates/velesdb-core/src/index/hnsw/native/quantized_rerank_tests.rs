@@ -1,7 +1,9 @@
 //! How many candidates of a search by codes are ranked by their vectors.
 
+use super::super::admitted::Cut;
 use super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::graph::NativeHnsw;
+use super::super::layer::NodeId;
 #[cfg(feature = "persistence")]
 use super::super::rabitq_precision::RaBitQCodec;
 use super::super::sq8_precision::Sq8Codec;
@@ -30,9 +32,11 @@ impl DistanceEngine for Counted {
     }
 }
 
-/// How many vectors a search of the 10 best among 2,000 even rows reads, 800 wide.
-/// The way down the upper layers is among them.
-fn vectors_read<C: TraversalCodec>() -> usize {
+/// 2,000 even rows in so many copies each, and the queries that follow them in the
+/// same draw.
+fn even_rows<C: TraversalCodec>(
+    copies: usize,
+) -> (QuantizedPrecisionHnsw<Counted, C>, Vec<Vec<f32>>) {
     let engine = Counted {
         engine: CachedSimdDistance::new(DistanceMetric::Euclidean, DIMENSION),
         asked: AtomicUsize::new(0),
@@ -41,32 +45,75 @@ fn vectors_read<C: TraversalCodec>() -> usize {
     let graph = QuantizedPrecisionHnsw::<_, C>::from_inner(graph, DIMENSION);
     let mut draw = StdRng::seed_from_u64(3);
     let mut row = || -> Vec<f32> { (0..DIMENSION).map(|_| draw.random()).collect() };
-    for _ in 0..2_000 {
-        graph.insert(&row()).expect("test: inserted");
+    for _ in 0..2_000 / copies {
+        let row = row();
+        for _ in 0..copies {
+            graph.insert(&row).expect("test: inserted");
+        }
     }
     assert!(graph.is_quantizer_trained());
+    let queries = (0..50).map(|_| row()).collect();
+    (graph, queries)
+}
 
+/// How many vectors a search `width` wide of the 10 best nodes `admits` lets through
+/// reads. The way down the upper layers is among them.
+fn vectors_read<C: TraversalCodec>(width: usize, admits: impl Fn(NodeId) -> bool) -> usize {
+    read_among(&even_rows::<C>(1), width, admits)
+}
+
+fn read_among<C: TraversalCodec>(
+    (graph, queries): &(QuantizedPrecisionHnsw<Counted, C>, Vec<Vec<f32>>),
+    width: usize,
+    admits: impl Fn(NodeId) -> bool,
+) -> usize {
     let asked = &graph.inner.distance.asked;
     asked.store(0, Ordering::Relaxed);
-    for _ in 0..50 {
-        let found = graph.search_bounded(&row(), 10, 800, C::DEFAULT_OVERSAMPLING, 0);
-        assert_eq!(found.len(), 10);
+    for query in queries {
+        let bounds = (C::DEFAULT_OVERSAMPLING, 0);
+        let found = graph.search_within(bounds, query, Cut::At(10), width, &admits);
+        assert_eq!(found.nodes.len(), 10);
+        assert!(found.nodes.iter().all(|&(node, _)| admits(node)));
     }
-    asked.load(Ordering::Relaxed) / 50
+    asked.load(Ordering::Relaxed) / queries.len()
 }
 
 /// `sq8` codes bound the distance they stand for: a search stops reading vectors
 /// when no one left can be among the best.
 #[test]
 fn an_sq8_search_reads_no_more_vectors_than_its_codes_leave_in_doubt() {
-    let read = vectors_read::<Sq8Codec>();
+    let read = vectors_read::<Sq8Codec>(800, |_| true);
     assert!((40..=160).contains(&read), "{read} vectors a search");
 }
 
-/// `RaBitQ` codes give an estimate without a bound: all it found is read.
+/// Ten copies of the query are nearer than the codes can measure, and the walk ends
+/// far from them: nothing is left in doubt, and the graph is not searched again.
+#[test]
+fn copies_of_the_query_cost_an_sq8_search_no_second_walk() {
+    let (graph, _) = even_rows::<Sq8Codec>(10);
+    let vectors = graph.inner.vectors.read();
+    let row = |node| vectors.as_ref().and_then(|rows| rows.get(node));
+    let queries = (0..50).filter_map(|i| row(40 * i).map(<[f32]>::to_vec));
+    let queries = queries.collect();
+    drop(vectors);
+    let read = read_among(&(graph, queries), 200, |_| true);
+    assert!(read <= 160, "{read} vectors a search");
+}
+
+/// `RaBitQ` codes give an estimate without a bound: all it found is read, three times
+/// as many rows as the search is wide.
 #[test]
 #[cfg(feature = "persistence")]
 fn a_rabitq_search_reads_all_it_found() {
-    let read = vectors_read::<RaBitQCodec>();
-    assert!((800..=960).contains(&read), "{read} vectors a search");
+    let read = vectors_read::<RaBitQCodec>(250, |_| true);
+    assert!((750..=910).contains(&read), "{read} vectors a search");
+}
+
+/// A row the search may not return is not read: half as many are when half are
+/// refused.
+#[test]
+#[cfg(feature = "persistence")]
+fn a_refused_row_is_not_ranked_by_its_vector() {
+    let read = vectors_read::<RaBitQCodec>(250, |node| node % 2 == 0);
+    assert!((300..=560).contains(&read), "{read} vectors a search");
 }

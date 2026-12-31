@@ -54,7 +54,6 @@ use super::upsert;
 use crate::distance::DistanceMetric;
 use parking_lot::{Mutex, RwLock};
 use std::mem::ManuallyDrop;
-use std::sync::atomic::AtomicU64;
 
 type HnswIo = ();
 
@@ -137,14 +136,12 @@ pub struct HnswIndex {
     /// `maintenance`, so one made during a vacuum's rebuild still saves the old
     /// graph; a collection's reorder holds it when it saves.
     saving: Mutex<()>,
-    /// Whether exact-distance features are enabled: the automatic two-stage
-    /// re-rank (`search_with_quality`, `search_batch_parallel`), the exact
-    /// scan those two run for `Perfect` and on an index of at most 100
+    /// Whether exact-distance features are enabled: the scoring of a search's
+    /// rows on their stored vectors (`search_with_quality`,
+    /// `search_batch_parallel`), the exact scan those two run for `Perfect` and on an index of at most 100
     /// vectors, `search_brute_force`, `brute_force_search_parallel`, the GPU
-    /// scans and vacuum. With it off, `search_with_rerank*` still re-rank
-    /// (`search_with_rerank` then takes the caller's `rerank_k` candidates
-    /// rather than the pool the index sizes), and `full_scan_with_bitmap`
-    /// scans regardless.
+    /// scans and vacuum. With it off, `search_with_rerank*` still re-rank and
+    /// `full_scan_with_bitmap` scans regardless.
     ///
     /// Vectors always live once, in the graph's `ContiguousVectors` (the
     /// former `ShardedVectors` sidecar was removed — PERF1). This flag is
@@ -153,12 +150,6 @@ pub struct HnswIndex {
     ///
     /// Default: `true` (full functionality)
     pub(crate) enable_vector_storage: bool,
-    /// Optional soft latency target for two-stage reranking (microseconds).
-    ///
-    /// `0` disables latency-aware rerank adaptation.
-    pub(crate) rerank_latency_target_us: AtomicU64,
-    /// Exponential moving average of two-stage rerank latency (microseconds).
-    pub(crate) rerank_latency_ema_us: AtomicU64,
     /// Reserved for future backends that may borrow from disk-mapped data.
     ///
     /// Always `None` with the native implementation. Declared AFTER `inner`

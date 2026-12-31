@@ -123,7 +123,8 @@ class serves op X on target Y" for everything.
 | batch variants (all ops) | prefetch loop over the single-pair kernel — no batch-specific SIMD kernels exist | same | same | same |
 | prefetch (f32/u16/u64, multi-line) | `_mm_prefetch` T0/T1/T2 | same | inline-asm / `prefetch_read_l1` | no-op |
 | trigram extract / match count | **nominal only** — scalar loops behind `#[target_feature]` shells | nominal only | cache-warmup load, then scalar | yes |
-| SQ8 quantized dot/L2/cosine | — | — | — | **unrolled scalar everywhere** (no VNNI, no `sdot`/`udot`) |
+| SQ8 query to weighed codes, squared L2 (an `sq8` graph walk) | runs the AVX2 kernel | 2-acc, any length (the last codes padded to 32) | — | yes |
+| SQ8 quantized dot/L2/cosine against an f32 query | — | — | — | **unrolled scalar everywhere** (no VNNI, no `sdot`/`udot`) |
 | f16 / bf16 | — | — | — | scalar convert to f32, then the f32 kernels above (no F16C, no FP16 arithmetic) |
 
 RaBitQ is the exception on the quantized side: its Hamming steps, four a row, route
@@ -154,7 +155,7 @@ inference).
 
 - `scale_inplace` has no NEON kernel: aarch64 normalization is scalar.
 - f32 Hamming lacks the AVX-512 8-acc tier its Jaccard sibling has.
-- AVX-512 VNNI detected but unused; int8/SQ8 paths are scalar on every ISA.
+- AVX-512 VNNI detected but unused. Off AVX2, every int8/SQ8 path is scalar.
 - Trigram "SIMD" is nominal — the loops are scalar behind feature shells.
 - wasm is pure scalar (`simd128` not used); all wasm distance math delegates
   to core's `DistanceMetric::calculate`, so a core `simd128` path would light

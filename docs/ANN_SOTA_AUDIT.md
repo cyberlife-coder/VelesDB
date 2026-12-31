@@ -81,7 +81,6 @@ Short answer: **partially yes**.
   - Native module status language was clarified away from prototype ambiguity.
 
 - **P1 partially completed:**
-  - Two-stage ANN behavior (candidate generation + exact SIMD rerank) has been added behind adaptive policy in `HnswIndex`.
   - Query-time adaptation now considers quality profile, `ef_search`, `k`, and dataset scale.
 
 - **P2 partially completed:**
@@ -91,7 +90,7 @@ Short answer: **partially yes**.
 - Full IVF/partitioned coarse stage (true IVF/IMI) is still not present.
 - Disk-backed graph/search path (DiskANN-style) is still not present.
 - FP16/BF16 compute paths and dimension-specialized kernel generation are still future work.
-- A latency-aware rerank controller is in place (`rerank_latency_target_us` + `adapt_rerank_k_to_latency`); a full benchmark-driven, recall-aware SLO controller is still future work.
+- A benchmark-driven, recall-aware SLO controller is still future work.
 
 ---
 Last updated: 2026-10-29 · Applies to: velesdb-core 8.2.0

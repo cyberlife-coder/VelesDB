@@ -82,7 +82,7 @@ fn test_gpu_rerank_matches_simd() {
 
 /// Verifies the end-to-end reranking pipeline with GPU dispatch.
 ///
-/// Uses `search_with_quality(Balanced)` which triggers two-stage reranking.
+/// Uses `search_with_quality(Balanced)` whose rows are scored on their stored vectors.
 /// If the GPU threshold is met AND a GPU is present, the GPU path is used
 /// transparently. Either way, results must be correct.
 #[test]
@@ -133,8 +133,7 @@ fn test_gpu_rerank_end_to_end_balanced_vs_fast() {
         );
     }
 
-    // Balanced (with reranking) should produce at least as good top-1 score
-    // as Fast (no reranking), since exact distances beat approximate ones.
+    // Balanced walks wider than Fast: its best row scores at least as high.
     if !fast_results.is_empty() && !balanced_results.is_empty() {
         assert!(
             balanced_results[0].score >= fast_results[0].score - 0.01,
@@ -320,7 +319,7 @@ fn test_batch_search_gpu_rerank_matches_cpu() {
 // =========================================================================
 
 /// Verifies that `search_batch_parallel` works correctly without GPU
-/// (quality=Fast, no reranking).
+/// (quality=Fast).
 ///
 /// This ensures the rayon-only HNSW path remains functional regardless
 /// of GPU availability.
@@ -339,9 +338,6 @@ fn test_batch_search_fallback_without_gpu() {
     let queries: Vec<Vec<f32>> = (0..5).map(|_| lcg_vector(&mut seed, dim)).collect();
     let query_refs: Vec<&[f32]> = queries.iter().map(Vec::as_slice).collect();
 
-    // Fast quality below the 10K ef-scaling threshold: at n>100, Fast still
-    // triggers two-stage rerank (rerank_k = ef/2) — this exercises the
-    // sub-10K batch-rerank path.
     let results = index
         .search_batch_parallel(&query_refs, 5, SearchQuality::Fast)
         .unwrap();
@@ -349,7 +345,7 @@ fn test_batch_search_fallback_without_gpu() {
     assert_eq!(results.len(), 5, "Should return one result set per query");
 
     // Cross-validate the batch path against individual search_with_quality:
-    // both run identical rerank_k/ef over exact distances, so per-query top-1
+    // both run the same walk and the same scoring, so per-query top-1
     // must be deterministically equal.
     let individual: Vec<Vec<crate::scored_result::ScoredResult>> = queries
         .iter()

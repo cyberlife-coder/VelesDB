@@ -147,9 +147,8 @@ fn an_awaited_thread_waits_on_no_pool_of_the_application() {
     pools::application_pool(4).install(|| {
         let me = std::thread::current().id();
         let awaited = Awaited::new();
-        let helpers: [Vec<_>; 8] = [
+        let helpers: [Vec<_>; 7] = [
             pools::map(&items, ran_on),
-            pools::map_enumerated(&items, |_, x| ran_on(x)),
             pools::map_owned(items.clone(), |x| ran_on(&x)),
             pools::map_range(items.len(), |_| ran_on(&0)),
             pools::filter_map_enumerated(&items, |_, x| Some(ran_on(x))),
