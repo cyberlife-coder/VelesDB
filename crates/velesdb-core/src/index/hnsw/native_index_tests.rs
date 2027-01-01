@@ -441,11 +441,11 @@ fn test_native_index_with_params_uses_custom_alpha() {
 fn test_native_index_default_alpha_search_works() {
     use super::params::HnswParams;
 
-    // GIVEN: default params (alpha = 1.2)
+    // GIVEN: default params (alpha = 1.0)
     let params = HnswParams::auto(32);
     assert!(
-        (params.alpha - 1.2).abs() < f32::EPSILON,
-        "default alpha should be 1.2"
+        (params.alpha - 1.0).abs() < f32::EPSILON,
+        "default alpha should be 1.0"
     );
 
     // WHEN: create index and insert data

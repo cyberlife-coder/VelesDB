@@ -197,6 +197,16 @@ impl HnswIndex {
     /// }
     /// ```
     pub fn vacuum(&self) -> Result<usize, VacuumError> {
+        self.vacuum_with_writes(|| ())
+    }
+
+    /// [`Self::vacuum`], running `writes` once the new graph holds the
+    /// snapshot: where a write made during the rebuild lands, whatever the
+    /// threads do.
+    pub(in crate::index::hnsw) fn vacuum_with_writes(
+        &self,
+        writes: impl FnOnce(),
+    ) -> Result<usize, VacuumError> {
         if !self.enable_vector_storage {
             return Err(VacuumError::VectorStorageDisabled);
         }
@@ -220,6 +230,7 @@ impl HnswIndex {
         // backend storage mode and trained quantizer. No graph guard is held:
         // writers carry on against the old graph meanwhile.
         let (new_inner, slots) = self.build_vacuum_replacement(&live)?;
+        writes();
 
         // 5. Copy the writes made during the rebuild into the new graph, still
         // without the write guard, until few are left (#2262).
@@ -237,48 +248,47 @@ impl HnswIndex {
         let _seal = self.publishing.write();
         let carried = self.settle_under_seal(&new_inner, carried)?;
 
-        // 7-8. Swap in the new graph and rebuild the mappings under one write
-        // lock: until the rebuild they name the old graph's slots, and a
-        // search in between would resolve ids against the wrong vectors
-        // (#2246). They are rebuilt from what is mapped now, not from the
-        // snapshot, or every write made during the rebuild would be lost (#2262).
-        let placed = {
-            let mut inner_guard = self.inner.write();
-            let placed = self.reconcile(&inner_guard, &new_inner, &carried)?;
-            // SAFETY: ManuallyDrop::drop is safe when exclusive ownership is guaranteed.
-            // - Condition 1: We hold exclusive write lock on inner_guard (no other access possible)
-            // - Condition 2: This is called exactly once before replacement (no double-drop)
-            // - Condition 3: The old value is immediately replaced with new_inner (no use-after-free)
-            // SAFETY: Explicit drop required before assignment to ManuallyDrop field.
-            unsafe {
-                ManuallyDrop::drop(&mut *inner_guard);
-            }
-            // Replace with new
-            *inner_guard = ManuallyDrop::new(new_inner);
+        self.swap_in(new_inner, &carried)
+    }
 
-            // Each id follows the slot its vector has in the new graph, and
-            // every slot of it no id comes to name counts as a tombstone: the
-            // rebuild placed every snapshot id, and `reconcile` left out the
-            // ones deleted since, wherever their slots fall (#2262).
-            // ShardedMappings uses interior mutability, so we clear and
-            // repopulate in place.
-            let slots = inner_guard
-                .with_contiguous_vectors(crate::perf_optimizations::ContiguousVectors::len);
-            self.mappings.clear_for(slots);
-            for &(id, slot) in &placed {
-                let previous = self
-                    .mappings
-                    .assign(id, Placed::installed(&inner_guard, slot));
-                debug_assert!(
-                    previous.is_none(),
-                    "Vacuum invariant violated: duplicate id {id} while rebuilding mappings"
-                );
-            }
-            drop(inner_guard);
-            placed.len()
-        };
+    /// Steps 7 and 8 of [`Self::vacuum`], once the mappings are sealed: swaps
+    /// in the new graph and rebuilds the mappings under one write lock. Until
+    /// then they name the old graph's slots, and a search in between would
+    /// resolve ids against the wrong vectors (#2246). They are rebuilt from
+    /// what is mapped now, not from the snapshot, or every write made during
+    /// the rebuild would be lost (#2262).
+    fn swap_in(&self, new_inner: HnswInner, carried: &Carried) -> Result<usize, VacuumError> {
+        let mut inner_guard = self.inner.write();
+        let placed = self.reconcile(&inner_guard, &new_inner, carried)?;
+        // SAFETY: ManuallyDrop::drop is safe when exclusive ownership is guaranteed.
+        // - Condition 1: We hold exclusive write lock on inner_guard (no other access possible)
+        // - Condition 2: This is called exactly once before replacement (no double-drop)
+        // - Condition 3: The old value is immediately replaced with new_inner (no use-after-free)
+        // SAFETY: Explicit drop required before assignment to ManuallyDrop field.
+        unsafe {
+            ManuallyDrop::drop(&mut *inner_guard);
+        }
+        *inner_guard = ManuallyDrop::new(new_inner);
 
-        Ok(placed)
+        // Each id follows the slot its vector has in the new graph, and every
+        // slot of it no id comes to name counts as a tombstone: the rebuild
+        // placed every snapshot id, and `reconcile` left out the ones deleted
+        // since, wherever their slots fall (#2262). ShardedMappings uses
+        // interior mutability, so we clear and repopulate in place.
+        let slots =
+            inner_guard.with_contiguous_vectors(crate::perf_optimizations::ContiguousVectors::len);
+        self.mappings.clear_for(slots);
+        for &(id, slot) in &placed {
+            let previous = self
+                .mappings
+                .assign(id, Placed::installed(&inner_guard, slot));
+            debug_assert!(
+                previous.is_none(),
+                "Vacuum invariant violated: duplicate id {id} while rebuilding mappings"
+            );
+        }
+        drop(inner_guard);
+        Ok(placed.len())
     }
 
     /// Step 1 of [`Self::vacuum`]: every live id, with its slot and the vector

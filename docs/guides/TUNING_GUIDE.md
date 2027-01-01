@@ -240,7 +240,7 @@ parameter with dynamic scaling based on the requested result count `k`.
 | `Accurate` | 512 | max(512, k*16) | 100%*; 0.98 on SIFT1M's 1M | Analytics, batch processing |
 | `Perfect` | — (exhaustive scan, no graph) | — | exact top-k, ties aside | Ground truth, evaluation; refused above `limits.max_perfect_mode_vectors` |
 | `AutoTune` | size-aware | `auto_ef_range(count, dim, k)` where both phases run; Balanced's max(160, k*5), scaled by size, where one graph pass runs; neither where a path scans exactly or ignores the mode ([When the two phases run](SEARCH_MODES.md#when-the-two-phases-run)) | not measured | No ef to pick by hand (see [AutoTune Mode](#autotune-mode-v172)) |
-| `Custom(n)` | n | n | Varies | Fine-grained control |
+| `Custom(n)` | n | max(n, k), at any index size | Varies | Fine-grained control |
 | `Adaptive { min_ef, max_ef }` | max(min_ef, k) | a hard query once, to min(2 × base, max_ef) when larger; some paths run one pass, scan exactly or ignore the mode ([When the two phases run](SEARCH_MODES.md#when-the-two-phases-run)) | not measured | Mixed workloads, latency-sensitive |
 
 \* Recall@10 in `recall_benchmark` (10K random 128-D vectors, an index built with `HnswParams::max_recall`, 100 queries), measured 2026-09-10 on 6.0.0; see [BENCHMARKS.md](../BENCHMARKS.md#hnsw-recall-profiles-10k128d). No recorded run measures `AutoTune` or `Adaptive` yet (#2266).
@@ -597,7 +597,8 @@ built-in search handles alignment internally.
 
 3. **ef_search scales with k**: `SearchQuality` automatically scales `ef_search` with
    the number of requested results. Requesting `k=100` with `Balanced` uses
-   `max(160, 500)` = 500, not 160.
+   `max(160, 500)` = 500, not 160. Above 10,000 vectors, a preset is widened
+   further, up to twice at 40,000; `Custom(n)` is not.
 
 4. **Quantize after tuning**: Get your HNSW parameters right with `StorageMode::Full`
    first, then switch to SQ8/Binary and verify recall is acceptable.

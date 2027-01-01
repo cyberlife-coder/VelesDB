@@ -369,7 +369,7 @@ impl<D: DistanceEngine + Send + Sync> NativeHnsw<D> {
                 crate::pools::filter_map_enumerated(chunk, |i, (node_id, layer)| {
                     let position = connect_start + chunk_offset + i;
                     let anchored = self.with_batch_query(queries, position, |query| {
-                        let current_ep = self.greedy_descent_upper_layers(query, *layer, ep_id);
+                        let current_ep = self.entry_above(query, *layer, ep_id);
                         let ef = schedule.ef_for_position(chunk_offset + i);
                         let stagnation = ef / 2;
                         self.connect_node_with_ef(

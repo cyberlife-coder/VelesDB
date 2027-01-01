@@ -55,7 +55,7 @@ fn test_heuristic_selection_empty_candidates() {
 
     let candidates: Vec<(NodeId, f32)> = vec![];
 
-    let selected = hnsw.select_neighbors(&candidates, 10);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 10).nodes;
     assert!(selected.is_empty(), "Empty candidates should return empty");
 }
 
@@ -72,7 +72,7 @@ fn test_heuristic_selection_fewer_than_max() {
 
     let candidates: Vec<(NodeId, f32)> = vec![(0, 0.0), (1, 1.0), (2, 2.0)];
 
-    let selected = hnsw.select_neighbors(&candidates, 10);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 10).nodes;
     assert_eq!(
         selected,
         vec![0, 1, 2],
@@ -93,7 +93,7 @@ fn test_heuristic_selection_respects_max() {
 
     let candidates: Vec<(NodeId, f32)> = (0..15).map(|i| (i, i as f32)).collect();
 
-    let selected = hnsw.select_neighbors(&candidates, 5);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 5).nodes;
     assert_eq!(selected.len(), 5, "Should respect max_neighbors limit");
     // First candidate (id 0, dist 0.0) is always accepted (diversity short-circuit).
     assert!(
@@ -146,7 +146,7 @@ fn test_heuristic_selection_prefers_diverse_neighbors() {
         (4, 10.0), // Diverse (perpendicular direction)
     ];
 
-    let selected = hnsw.select_neighbors(&candidates, 2);
+    let selected = hnsw.select_neighbors(&[0.0; 32], &candidates, 2).nodes;
 
     // Heuristic should prefer diverse selection
     // Should include node 1 (first closest) and node 4 (diverse direction)
@@ -160,49 +160,6 @@ fn test_heuristic_selection_prefers_diverse_neighbors() {
     assert!(
         !selected.contains(&2) && !selected.contains(&3),
         "redundant cluster nodes must be rejected by the VAMANA diversity gate"
-    );
-}
-
-#[allow(clippy::cast_precision_loss)]
-#[test]
-fn test_heuristic_fills_quota_with_closest_if_needed() {
-    let engine = CpuDistance::new(DistanceMetric::Euclidean);
-    let hnsw = NativeHnsw::new(engine, 16, 100, 100);
-
-    // Insert vectors
-    for i in 0..10 {
-        hnsw.insert(&[i as f32; 32]).expect("test");
-    }
-
-    let candidates: Vec<(NodeId, f32)> = (0..10).map(|i| (i, i as f32)).collect();
-
-    let selected = hnsw.select_neighbors(&candidates, 8);
-
-    // Should fill up to max even if heuristic rejects some
-    assert_eq!(
-        selected.len(),
-        8,
-        "Should fill quota with closest candidates"
-    );
-    let candidate_ids: std::collections::HashSet<NodeId> =
-        candidates.iter().map(|(id, _)| *id).collect();
-    assert!(
-        selected.iter().all(|id| candidate_ids.contains(id)),
-        "all selected must be input candidates"
-    );
-    assert!(
-        selected.contains(&0) && selected.contains(&1),
-        "the two closest must be selected"
-    );
-    assert!(
-        !selected.contains(&9),
-        "the farthest candidate (9) must be the one dropped — proves the quota is filled by closeness, not arbitrarily"
-    );
-    let unique: std::collections::HashSet<_> = selected.iter().collect();
-    assert_eq!(
-        unique.len(),
-        selected.len(),
-        "no duplicate neighbors after backfill"
     );
 }
 
@@ -628,9 +585,9 @@ fn test_snapshot_version_detects_staleness_without_explicit_clear() {
 
 /// A quantized collection keeps its f32 arena on disk, a Full one does not.
 ///
-/// The whole point of #2112: in SQ8/RaBitQ the traversal runs on codes and
-/// f32 is read only to re-rank, so those pages may be evicted. In Full the
-/// f32 *is* the traversal data, so mapping it would fault a page per hop.
+/// The whole point of #2112: in SQ8/RaBitQ the base layer is traversed by
+/// the codes and a search reads few f32, so those pages may be evicted. In Full
+/// the f32 *is* the traversal data, so mapping it would fault a page per hop.
 /// This pins the split at the level a user actually configures.
 #[cfg(feature = "persistence")]
 #[test]

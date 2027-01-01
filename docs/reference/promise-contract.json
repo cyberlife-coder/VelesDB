@@ -4886,19 +4886,6 @@
       "last_updated": "2026-09-13"
     },
     {
-      "id": "rustdoc_neighbors_recall_floors",
-      "file": "crates/velesdb-core/src/index/hnsw/native/graph/neighbors.rs",
-      "must_contain": "Recall quality is enforced by tests: >= 0.80 in unit tests",
-      "validation_command": "none: the comment names no test",
-      "executable": false,
-      "source": "Written by commit d123c589 (2026-04-02): floors the HNSW tests assert (>= 0.80 at 1K vectors, >= 0.90 at 100K), not measured values; the comment names no test.",
-      "notes": "Not a measurement: nothing here records a run.",
-      "measured_on": "n/a",
-      "measured_machine": "n/a",
-      "measured_version": "n/a",
-      "last_updated": "2026-09-13"
-    },
-    {
       "id": "tuning_new_recall_target",
       "file": "docs/guides/TUNING_GUIDE.md",
       "must_contain": "| ≥95% target¹ |",

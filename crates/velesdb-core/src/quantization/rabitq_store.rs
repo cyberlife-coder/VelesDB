@@ -1,36 +1,37 @@
 //! Contiguous storage for `RaBitQ`-encoded vectors.
 //!
-//! Split layout: binary codes (`u64` words) and scalar corrections are stored
-//! in separate contiguous arrays. This layout is SIMD-friendly — the hot
-//! XOR + popcount loop touches only the bits array, keeping corrections out
-//! of the cache line until the affine correction step.
+//! Split layout: binary codes (`u64` words) and the terms that rank a row
+//! beside its bits are stored in separate contiguous arrays, so the XOR +
+//! popcount loop touches only the bits.
 //!
 //! # Memory Layout
 //!
 //! ```text
 //! bits_data:    [vec0_w0, vec0_w1, ..., vec0_wN, vec1_w0, ...]
-//! corrections:  [corr0, corr1, ...]
+//! terms:        [terms0, terms1, ...]
 //! ```
 
-use super::rabitq::RaBitQCorrection;
+use super::rabitq_estimate::{PreparedQuery, RowTerms};
+use super::RaBitQIndex;
+use crate::distance::DistanceMetric;
 
 /// Contiguous storage for `RaBitQ`-encoded vectors with split layout.
 ///
-/// Bits and corrections are stored in separate arrays so that the
-/// XOR + popcount hot loop only touches the bits array (better cache
-/// utilization during graph traversal).
+/// It ranks its rows as its metric does: by inner product under `DotProduct`,
+/// by L2 distance otherwise.
 #[derive(Debug)]
 pub struct RaBitQVectorStore {
     /// Contiguous binary codes: `[count * words_per_vector]` u64 words.
     bits_data: Vec<u64>,
-    /// Scalar correction factors, one per vector.
-    corrections: Vec<RaBitQCorrection>,
+    /// What ranks a row beside its bits, one per vector.
+    terms: Vec<RowTerms>,
     /// Number of u64 words per vector (`ceil(dimension / 64)`).
     words_per_vector: usize,
     /// Original vector dimension.
     dimension: usize,
     /// Number of vectors stored.
     count: usize,
+    metric: DistanceMetric,
 }
 
 impl RaBitQVectorStore {
@@ -38,37 +39,38 @@ impl RaBitQVectorStore {
     ///
     /// # Arguments
     ///
+    /// * `metric` - What the rows are ranked by
     /// * `dimension` - Vector dimension (determines `words_per_vector`)
     /// * `capacity` - Expected number of vectors (for pre-allocation)
     #[must_use]
-    pub fn new(dimension: usize, capacity: usize) -> Self {
+    pub fn new(metric: DistanceMetric, dimension: usize, capacity: usize) -> Self {
         let words_per_vector = dimension.div_ceil(64);
         Self {
             bits_data: Vec::with_capacity(capacity * words_per_vector),
-            corrections: Vec::with_capacity(capacity),
+            terms: Vec::with_capacity(capacity),
             words_per_vector,
             dimension,
             count: 0,
+            metric,
         }
     }
 
-    /// Appends an encoded vector's bits and correction to the store.
+    /// Encodes `vector` and appends it.
     ///
-    /// The unused padding bits of the last word are masked to zero so that the
-    /// XOR + popcount distance estimator cannot underflow even if `bits` came
-    /// from untrusted (deserialized/tampered) input. Masking is correctness-
-    /// preserving: padding bits carry no information (see
-    /// [`super::rabitq::signs_to_bits`]).
-    pub fn push(&mut self, bits: &[u64], correction: RaBitQCorrection) {
-        debug_assert_eq!(bits.len(), self.words_per_vector);
-        self.bits_data.extend_from_slice(bits);
-        if !bits.is_empty() {
-            if let Some(last) = self.bits_data.last_mut() {
-                *last &= super::rabitq::last_word_mask(self.dimension);
-            }
-        }
-        self.corrections.push(correction);
+    /// # Errors
+    ///
+    /// Returns an error when `vector` has not the dimension of `quantizer`.
+    pub fn push(&mut self, quantizer: &RaBitQIndex, vector: &[f32]) -> crate::error::Result<()> {
+        let encoded = quantizer.encode(vector)?;
+        self.terms
+            .push(if self.metric == DistanceMetric::DotProduct {
+                RowTerms::by_inner_product(encoded.correction, quantizer.lean(vector))
+            } else {
+                RowTerms::by_distance(encoded.correction)
+            });
+        self.bits_data.extend_from_slice(&encoded.bits);
         self.count += 1;
+        Ok(())
     }
 
     /// Returns a zero-copy slice of the binary codes for vector at `index`.
@@ -82,10 +84,12 @@ impl RaBitQVectorStore {
         Some(&self.bits_data[start..end])
     }
 
-    /// Returns a zero-copy reference to the correction for vector at `index`.
+    /// The rank of the vector at `index` for `query`, the best having the
+    /// least. Ranks compare with each other only: they are no distance.
     #[must_use]
-    pub fn get_correction(&self, index: usize) -> Option<&RaBitQCorrection> {
-        self.corrections.get(index)
+    pub fn rank(&self, query: &PreparedQuery, index: usize) -> Option<f32> {
+        let terms = *self.terms.get(index)?;
+        Some(query.rank(self.get_bits_slice(index)?, terms))
     }
 
     /// Prefetches the bits data for `index` into the L1 cache.

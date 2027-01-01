@@ -92,7 +92,7 @@ impl VectorCollection {
     ///
     /// This is the most expressive constructor exposed by
     /// `VectorCollection`: callers pass the full params object directly,
-    /// including `alpha` (VAMANA neighbour diversification),
+    /// including `alpha` (what widens the choice of a node's links),
     /// `max_elements` (initial HNSW capacity), and any future field added
     /// to `HnswParams`, without going through the `(m, ef_construction)`
     /// shortcut. Passing `pq_rescore_oversampling = None` keeps the

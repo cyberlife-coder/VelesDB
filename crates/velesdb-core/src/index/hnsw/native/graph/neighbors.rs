@@ -1,107 +1,166 @@
-//! HNSW neighbor selection and bidirectional connection management.
+//! Which nodes a node links to.
+//!
+//! One rule decides it, for the links a new node takes and for those a full
+//! list keeps when a new node links back: nearest first, a candidate is kept
+//! unless a node kept before it stands for it ([`stands_for`]). A walk reaches
+//! the candidates left out through that node.
+//!
+//! The slots the rule leaves empty stay empty. Filled with the next nearest,
+//! a list has no room for the node of a far group that links back to it, and
+//! the group is out of reach of the walk, though stored and linked.
+//!
+//! Under `DotProduct`, near says two things, and a list gives each a part of its
+//! slots. Three quarters go to the rows nearest in space
+//! ([`DistanceEngine::apart`]), by the rule above: they lead from one group to
+//! the next, and between the rows of a group. The last quarter goes to the rows
+//! of best inner product, the long rows a query wants, but for copies of a row
+//! the list holds.
 
 use super::super::distance::DistanceEngine;
-use super::super::layer::NodeId;
+use super::super::layer::{Layer, Links, NodeId};
 use super::NativeHnsw;
+use crate::distance::DistanceMetric;
 use crate::perf_optimizations::ContiguousVectors;
-use rustc_hash::FxHashSet;
+
+/// Whether a node kept, at `to_kept` of a candidate, stands for it in the list
+/// of an owner at `to_owner` of it. A copy of the candidate always does.
+///
+/// `alpha` is that of `RobustPrune` (Subramanya et al., 2019): at 1 the rule
+/// is HNSW's (Malkov and Yashunin, 2016, algorithm 4), and the larger it is,
+/// the more candidates are kept.
+fn stands_for(alpha: f32, to_owner: f32, to_kept: f32) -> bool {
+    let kept_apart = to_kept > 0.0 && to_owner <= alpha * to_kept;
+    !kept_apart
+}
+
+/// A node a list may link to.
+#[derive(Clone, Copy)]
+struct Candidate {
+    node: NodeId,
+    /// Its distance to the list's owner.
+    to_owner: f32,
+    /// Whether it is one of those the list chose together ([`Links::agreed`]).
+    agreed: bool,
+}
+
+/// The nodes a list keeps, with their rows.
+type Kept<'a> = Vec<(Candidate, &'a [f32])>;
 
 impl<D: DistanceEngine> NativeHnsw<D> {
-    /// VAMANA-style neighbor selection with alpha diversification.
-    #[inline]
+    /// The links of a new node holding `owner` among `candidates`, given
+    /// with their distance to it, nearest first: at most `max_neighbors`.
     pub(crate) fn select_neighbors(
         &self,
+        owner: &[f32],
         candidates: &[(NodeId, f32)],
         max_neighbors: usize,
-    ) -> Vec<NodeId> {
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-
-        if candidates.len() <= max_neighbors {
-            return candidates.iter().map(|(id, _)| *id).collect();
-        }
-
-        let mut selected: Vec<NodeId> = Vec::with_capacity(max_neighbors);
-        let mut selected_set: FxHashSet<NodeId> = FxHashSet::default();
-
+    ) -> Links {
+        let new = |&(node, to_owner)| Candidate {
+            node,
+            to_owner,
+            agreed: false,
+        };
+        let candidates: Vec<Candidate> = candidates.iter().map(new).collect();
         self.with_vectors_read(|vectors| {
-            for &(candidate_id, candidate_dist) in candidates {
-                if selected.len() >= max_neighbors {
-                    break;
-                }
-
-                debug_assert!(
-                    candidate_id < vectors.len(),
-                    "candidate_id {candidate_id} out of bounds (len {})",
-                    vectors.len()
-                );
-                // SAFETY: candidate_id < vectors.len() — verified by debug_assert above.
-                // - candidate_id comes from search results (only successfully inserted nodes).
-                // Reason: neighbor-selection hot path; bounds check elided after assert.
-                let candidate_vec = unsafe { vectors.get_unchecked(candidate_id) };
-
-                // The first neighbor is always accepted; the empty-`selected`
-                // short-circuit matches the original vacuous `all()` (which
-                // returns true over an empty set), avoiding a needless scan.
-                if selected.is_empty()
-                    || self.is_candidate_diverse(vectors, candidate_vec, candidate_dist, &selected)
-                {
-                    selected.push(candidate_id);
-                    selected_set.insert(candidate_id);
-                }
-            }
-        });
-
-        Self::backfill_neighbors(candidates, &mut selected, &mut selected_set, max_neighbors);
-
-        selected
-    }
-
-    /// VAMANA diversity test: true iff `candidate_vec` is at least `alpha *
-    /// candidate_dist` away from every already-selected neighbor.
-    #[inline]
-    fn is_candidate_diverse(
-        &self,
-        vectors: &ContiguousVectors,
-        candidate_vec: &[f32],
-        candidate_dist: f32,
-        selected: &[NodeId],
-    ) -> bool {
-        selected.iter().all(|&selected_id| {
-            debug_assert!(
-                selected_id < vectors.len(),
-                "selected_id {selected_id} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: selected_id < vectors.len() — verified by debug_assert above.
-            // - selected_id was previously inserted via the same code path as candidate_id.
-            // Reason: diversity inner loop; bounds check elided after assert.
-            let selected_vec = unsafe { vectors.get_unchecked(selected_id) };
-            let dist_to_selected = self.distance.distance(candidate_vec, selected_vec);
-            self.alpha * candidate_dist <= dist_to_selected
+            self.choose_links(owner, &candidates, max_neighbors, vectors)
         })
     }
 
-    /// Fills any remaining neighbor slots in candidate order, ignoring
-    /// diversity, until `max_neighbors` is reached (skipping duplicates).
-    fn backfill_neighbors(
-        candidates: &[(NodeId, f32)],
-        selected: &mut Vec<NodeId>,
-        selected_set: &mut FxHashSet<NodeId>,
-        max_neighbors: usize,
-    ) {
-        if selected.len() >= max_neighbors {
-            return;
+    /// The links of `owner` among `candidates`, nearest first: at most `max`.
+    fn choose_links(
+        &self,
+        owner: &[f32],
+        candidates: &[Candidate],
+        max: usize,
+        vectors: &ContiguousVectors,
+    ) -> Links {
+        let mut kept = Kept::with_capacity(max.min(candidates.len()));
+        let agreed = if self.distance.metric() == DistanceMetric::DotProduct {
+            self.keep_by_inner_product(&mut kept, owner, candidates, max, vectors)
+        } else {
+            self.keep(&mut kept, candidates, max, vectors);
+            kept.len()
+        };
+        Links {
+            nodes: kept.into_iter().map(|(kept, _)| kept.node).collect(),
+            agreed,
         }
-        for &(candidate_id, _) in candidates {
-            if selected.len() >= max_neighbors {
+    }
+
+    /// Adds to `kept`, up to `max`, those of `candidates` that no node kept
+    /// before them stands for ([`stands_for`]).
+    fn keep<'a>(
+        &self,
+        kept: &mut Kept<'a>,
+        candidates: &[Candidate],
+        max: usize,
+        vectors: &'a ContiguousVectors,
+    ) {
+        for &candidate in candidates {
+            if kept.len() >= max {
                 break;
             }
-            if selected_set.insert(candidate_id) {
-                selected.push(candidate_id);
+            if let Some(vector) = vectors.get(candidate.node) {
+                if !self.is_stood_for(candidate, vector, kept) {
+                    kept.push((candidate, vector));
+                }
             }
         }
+    }
+
+    /// The choice under `DotProduct`: three quarters of `max` by nearness in
+    /// space, the rest by inner product, the order `candidates` come in. Returns
+    /// how many the first part kept, those chosen by [`stands_for`].
+    fn keep_by_inner_product<'a>(
+        &self,
+        kept: &mut Kept<'a>,
+        owner: &[f32],
+        candidates: &[Candidate],
+        max: usize,
+        vectors: &'a ContiguousVectors,
+    ) -> usize {
+        let apart = |&candidate: &Candidate| {
+            let to_owner = self.distance.apart(vectors.get(candidate.node)?, owner);
+            Some(Candidate {
+                to_owner,
+                ..candidate
+            })
+        };
+        let mut nearest: Vec<Candidate> = candidates.iter().filter_map(apart).collect();
+        nearest.sort_by(|a, b| a.to_owner.total_cmp(&b.to_owner));
+        let in_space = max * 3 / 4;
+        self.keep(kept, &nearest, in_space, vectors);
+
+        let agreed = kept.len();
+        let max = agreed + max - in_space;
+        for &candidate in candidates {
+            if kept.len() >= max {
+                break;
+            }
+            if let Some(vector) = vectors.get(candidate.node) {
+                let mut others = kept.iter();
+                if others.all(|&(at, other)| at.node != candidate.node && other != vector) {
+                    kept.push((candidate, vector));
+                }
+            }
+        }
+        agreed
+    }
+
+    /// Whether one of `kept` stands for `candidate`, whose row is `vector`. Two
+    /// nodes the list chose together do not, and are not compared again. The
+    /// equality is for the copy a unit norm rounds away from itself.
+    fn is_stood_for(&self, candidate: Candidate, vector: &[f32], kept: &Kept<'_>) -> bool {
+        kept.iter().any(|&(at, other)| {
+            let chosen_together = at.agreed && candidate.agreed;
+            !chosen_together
+                && (vector == other
+                    || stands_for(
+                        self.alpha,
+                        candidate.to_owner,
+                        self.distance.apart(vector, other),
+                    ))
+        })
     }
 
     /// Batch-connects a new node to all its selected neighbors in a single lock scope.
@@ -117,16 +176,16 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     pub(in crate::index::hnsw::native::graph) fn connect_neighbors_batch(
         &self,
         new_node: NodeId,
-        selected: &[NodeId],
+        selected: &Links,
         layer: usize,
         max_conn: usize,
     ) {
         self.with_vectors_and_layers_read(|vectors, layers| {
             // Forward: set the new node's neighbor list
-            layers[layer].set_neighbors(new_node, selected.to_vec());
+            layers[layer].set_links(new_node, selected.clone());
 
             // Backward: connect each neighbor back to the new node
-            for &neighbor in selected {
+            for &neighbor in &selected.nodes {
                 self.connect_back_with_pruning(
                     new_node, neighbor, layer, max_conn, vectors, layers,
                 );
@@ -134,155 +193,85 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         });
     }
 
-    /// Connects a neighbor back to `new_node`, pruning if the neighbor's list
-    /// exceeds `max_conn`. Called under an existing vectors+layers read lock.
+    /// Links `neighbor` back to `new_node`. A list with `max_conn` entries
+    /// makes the choice again, `new_node` among them, by the rule that chose
+    /// it ([`Self::choose_links`]).
     ///
-    /// When the neighbor already has `max_conn` connections, this performs
-    /// redundancy-aware eviction in O(M): find the existing neighbor most
-    /// redundant with `new_node` (closest to it), then evict it if `new_node`
-    /// is closer to the anchor than the farthest existing neighbor.
-    /// This preserves directional diversity without the O(M^2) cost of
-    /// full pairwise diversity scoring.
-    ///
-    /// # Complexity trade-off
-    ///
-    /// An O(M log M) sort-based approach would rank all candidates by quality
-    /// before eviction, but M is small (16-64) and this function is called
-    /// once per neighbor per insert — on the hot path of index construction.
-    /// The O(M) scan-based eviction was chosen for construction throughput.
-    /// Recall quality is enforced by tests: >= 0.80 in unit tests (1K vectors),
-    /// >= 0.90 at 100K scale.
+    /// The entries anchored to `neighbor` are kept whatever the rule says:
+    /// each may be the last in-edge of its node (#2259).
     ///
     /// The write reports whether it changed the list: an edge already
-    /// present, or an eviction that keeps the list, stamps nothing.
-    #[inline]
+    /// present, or a choice without `new_node`, leaves it as it was and
+    /// stamps nothing.
     fn connect_back_with_pruning(
         &self,
         new_node: NodeId,
         neighbor: NodeId,
         layer: usize,
         max_conn: usize,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        layers: &[super::super::layer::Layer],
+        vectors: &ContiguousVectors,
+        layers: &[Layer],
     ) {
-        debug_assert!(
-            neighbor < vectors.len(),
-            "neighbor {neighbor} out of bounds (len {})",
-            vectors.len()
-        );
-        // SAFETY: neighbor < vectors.len() — verified by debug_assert above.
-        // - neighbor is a NodeId already returned by the layer's neighbor list.
-        // Reason: backward-connection write path; bounds check elided after assert.
-        let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
-
-        layers[layer].update_neighbors(neighbor, |neighbors| {
-            if neighbors.contains(&new_node) {
-                return false;
+        let base = (layer == 0).then(|| &layers[0]);
+        let is_anchored = |n: NodeId| base.is_some_and(|b| b.anchor_of(n) == Some(neighbor));
+        layers[layer].update_links(neighbor, |list, agreed| {
+            if list.contains(&new_node) {
+                return ((), false);
             }
-
-            if neighbors.len() < max_conn {
-                neighbors.push(new_node);
-                return true;
+            if list.len() < max_conn {
+                list.push(new_node);
+                return ((), true);
             }
-
-            debug_assert!(
-                new_node < vectors.len(),
-                "new_node {new_node} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: new_node < vectors.len() — verified by debug_assert above.
-            // - new_node was just inserted into the vectors store by the caller.
-            // Reason: pruning loop distance computation.
-            let new_node_vec = unsafe { vectors.get_unchecked(new_node) };
-            let new_dist = self.distance.distance(neighbor_vec, new_node_vec);
-
-            // A node's anchor edge is never evicted: it may be its last in-edge.
-            let base = (layer == 0).then(|| &layers[0]);
-            let is_protected = |n: NodeId| base.is_some_and(|b| b.anchor_of(n) == Some(neighbor));
-            self.evict_most_redundant(
-                neighbors,
-                neighbor_vec,
-                new_node,
-                new_dist,
-                vectors,
-                is_protected,
-            )
+            let known = (list.as_slice(), *agreed);
+            let chosen =
+                self.choose_again(neighbor, known, new_node, max_conn, vectors, is_anchored);
+            let Some(chosen) = chosen else {
+                return ((), false);
+            };
+            *list = chosen.nodes;
+            *agreed = chosen.agreed;
+            ((), true)
         });
     }
 
-    /// Evicts the existing neighbor most redundant with `new_node` (closest
-    /// to `new_node`), but only if `new_node` is closer to the list's owner than
-    /// the farthest existing neighbor. This is an O(M) scan.
+    /// The links of `owner`, whose list is full, once `new_node` is among the
+    /// candidates, or `None` when the rule leaves `new_node` out. The first
+    /// `agreed` entries of `list` were chosen together.
     ///
-    /// Entries `is_protected` names are never candidates: each is some node's
-    /// anchor edge, possibly its last in-edge (#2259). When every entry is
-    /// protected, `new_node` is not added here. Returns whether the list
-    /// changed.
-    ///
-    /// Rationale: replacing the neighbor most similar to `new_node` preserves
-    /// directional coverage. The alpha condition (`alpha * new_dist`) ensures
-    /// only a truly improving swap happens.
-    #[inline]
-    fn evict_most_redundant(
+    /// Costs a distance to the owner for each entry, and one for each pair but
+    /// those chosen together: with one entry added since the last choice, a
+    /// number of the order of the list's length, not of its square.
+    fn choose_again(
         &self,
-        neighbors: &mut Vec<NodeId>,
-        owner_vec: &[f32],
+        owner: NodeId,
+        (list, agreed): (&[NodeId], usize),
         new_node: NodeId,
-        new_dist: f32,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        is_protected: impl Fn(NodeId) -> bool,
-    ) -> bool {
-        debug_assert!(
-            new_node < vectors.len(),
-            "new_node {new_node} out of bounds (len {})",
-            vectors.len()
-        );
-        // SAFETY: new_node < vectors.len() — verified by debug_assert above.
-        // - new_node was just inserted into the vectors store by the caller.
-        // Reason: owner distance for redundancy eviction.
-        let new_vec = unsafe { vectors.get_unchecked(new_node) };
-
-        let mut worst: Option<(usize, f32)> = None;
-        let mut closest_to_new: Option<(usize, f32)> = None;
-
-        for (i, &n) in neighbors.iter().enumerate() {
-            if is_protected(n) {
-                continue;
-            }
-            debug_assert!(
-                n < vectors.len(),
-                "n {n} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: n < vectors.len() — verified by debug_assert above.
-            // - n iterates over an existing neighbor list whose entries were inserted previously.
-            // Reason: O(M) eviction scan inner loop.
-            let n_vec = unsafe { vectors.get_unchecked(n) };
-            let d_to_owner = self.distance.distance(owner_vec, n_vec);
-            let d_to_new = self.distance.distance(new_vec, n_vec);
-
-            if worst.is_none_or(|(_, d)| d_to_owner > d) {
-                worst = Some((i, d_to_owner));
-            }
-            if closest_to_new.is_none_or(|(_, d)| d_to_new < d) {
-                closest_to_new = Some((i, d_to_new));
+        max_conn: usize,
+        vectors: &ContiguousVectors,
+        is_anchored: impl Fn(NodeId) -> bool,
+    ) -> Option<Links> {
+        let owner_vector = vectors.get(owner)?;
+        let entries = list.iter().chain([&new_node]).enumerate();
+        let mut anchored = Vec::new();
+        let mut candidates = Vec::with_capacity(list.len() + 1);
+        for (at, &node) in entries {
+            if node != new_node && is_anchored(node) {
+                anchored.push(node);
+            } else if let Some(vector) = vectors.get(node) {
+                candidates.push(Candidate {
+                    node,
+                    to_owner: self.distance.distance(owner_vector, vector),
+                    agreed: at < agreed,
+                });
             }
         }
-        // Strategy: if new_node is closer to the owner than the farthest neighbor,
-        // evict the neighbor most redundant with new_node (closest to it).
-        // Otherwise fall back to standard farthest-eviction.
-        match (worst, closest_to_new) {
-            (Some((worst_idx, worst_dist)), Some((closest_idx, closest_dist)))
-                if new_dist < worst_dist =>
-            {
-                let diverse = self.alpha * new_dist <= closest_dist;
-                // Diverse: evict the most redundant; else evict the farthest.
-                neighbors.swap_remove(if diverse { closest_idx } else { worst_idx });
-                neighbors.push(new_node);
-                true
-            }
-            _ => false,
-        }
+        candidates.sort_by(|a, b| a.to_owner.total_cmp(&b.to_owner));
+        let room = max_conn.saturating_sub(anchored.len());
+        let mut chosen = self.choose_links(owner_vector, &candidates, room, vectors);
+        chosen.nodes.contains(&new_node).then(|| {
+            chosen.nodes.extend(anchored);
+            chosen
+        })
     }
 }
 

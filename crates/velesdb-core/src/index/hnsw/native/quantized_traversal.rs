@@ -1,18 +1,16 @@
 //! Codec-generic graph traversal for [`QuantizedPrecisionHnsw`].
 //!
-//! Implements the layer-0 expansion and greedy upper-layer descent using the
-//! codec's compact distances (`RaBitQ` XOR + popcount, SQ8 int8 L2).
+//! Walks down the upper layers with the exact distances and searches layer 0 with
+//! the codec's compact ones (`RaBitQ` bits, SQ8 int8 L2).
 //!
 //! Separated from `quantized_precision.rs` to keep each file under 500 NLOC.
 
 use super::distance::DistanceEngine;
-use super::graph::NO_ENTRY_POINT;
+use super::graph::PooledVisited;
 use super::layer::NodeId;
 use super::quantized_precision::{QuantizedPrecisionHnsw, TraversalCodec};
-use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::atomic::Ordering;
 
 /// Ordered distance wrapper for the traversal heaps.
 ///
@@ -44,181 +42,109 @@ impl<T: Ord> Ord for DistNode<T> {
     }
 }
 
-impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
-    /// Search using codec distances for graph traversal.
-    ///
-    /// Phase 1: Greedy descent through upper layers using codec distances.
-    /// Phase 2: Layer-0 expansion with `ef_search` candidates.
-    pub(super) fn search_layer_quantized(
-        &self,
-        prepared: &C::Prepared,
-        k: usize,
-        ef_search: usize,
-        quantizer: &C::Quantizer,
-        store: &C::Store,
-    ) -> Vec<(NodeId, C::Dist)> {
-        let ep = self.inner.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
-            return Vec::new();
-        }
+/// What a walk measures its distances with.
+pub(super) struct Codes<'a, C: TraversalCodec> {
+    pub(super) quantizer: &'a C::Quantizer,
+    pub(super) store: &'a C::Store,
+    pub(super) query: &'a C::Prepared,
+}
 
-        let max_layer = self.inner.max_layer.load(Ordering::Relaxed);
-
-        // Phase 1: Greedy descent from top layer to layer 1
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep =
-                self.greedy_search_quantized(prepared, current_ep, layer_idx, quantizer, store);
-        }
-
-        // Phase 2: Layer 0 expansion
-        self.expand_layer0_quantized(prepared, current_ep, ef_search.max(k), k, quantizer, store)
+impl<C: TraversalCodec> Codes<'_, C> {
+    fn distance(&self, node: NodeId) -> Option<C::Dist> {
+        C::distance(self.quantizer, self.store, self.query, node)
     }
+}
 
-    /// Greedy search in a single upper layer using codec distances.
-    fn greedy_search_quantized(
-        &self,
-        prepared: &C::Prepared,
-        entry: NodeId,
-        layer: usize,
-        quantizer: &C::Quantizer,
-        store: &C::Store,
-    ) -> NodeId {
-        let mut current = entry;
-        let mut current_dist =
-            C::distance(quantizer, store, prepared, current).unwrap_or(C::MAX_DIST);
+/// The search of one layer: the nodes seen, those still to be expanded, and the
+/// `width` best.
+struct LayerSearch<'a, C: TraversalCodec> {
+    codes: &'a Codes<'a, C>,
+    width: usize,
+    visited: PooledVisited,
+    candidates: BinaryHeap<Reverse<DistNode<C::Dist>>>,
+    results: BinaryHeap<DistNode<C::Dist>>,
+}
 
-        loop {
-            let mut improved = false;
-            // The guard stays per-iteration so a writer can land between
-            // hops. This descent only walks layers >= 1, which keep no CSR
-            // snapshot, so every hop reads through the per-node lock.
-            self.inner.with_layers_read(|layers| {
-                let _ = layers[layer].with_neighbors_resolved(current, None, |neighbors| {
-                    for neighbor in neighbors.iter() {
-                        if let Some(dist) = C::distance(quantizer, store, prepared, neighbor) {
-                            if dist < current_dist {
-                                current = neighbor;
-                                current_dist = dist;
-                                improved = true;
-                            }
-                        }
-                    }
-                });
-            });
-
-            if !improved {
-                break;
-            }
-        }
-
-        current
-    }
-
-    /// Expands layer 0 with `ef` candidates using codec distances.
-    ///
-    /// Returns the top-k candidates sorted by codec distance.
-    fn expand_layer0_quantized(
-        &self,
-        prepared: &C::Prepared,
-        ep: NodeId,
-        ef: usize,
-        k: usize,
-        quantizer: &C::Quantizer,
-        store: &C::Store,
-    ) -> Vec<(NodeId, C::Dist)> {
-        let mut visited: FxHashSet<NodeId> = FxHashSet::default();
-        let mut candidates: BinaryHeap<Reverse<DistNode<C::Dist>>> = BinaryHeap::new();
-        let mut results: BinaryHeap<DistNode<C::Dist>> = BinaryHeap::new();
-
-        Self::init_quantized_search(
-            prepared,
-            ep,
-            quantizer,
-            store,
-            &mut visited,
-            &mut candidates,
-            &mut results,
-        );
-
-        while let Some(Reverse(closest)) = candidates.pop() {
-            let furthest_dist = results.peek().map_or(C::MAX_DIST, |r| r.dist);
-            if closest.dist > furthest_dist && results.len() >= ef {
-                break;
-            }
-            self.inner.with_layers_read(|layers| {
-                let _ = layers[0].with_neighbors(closest.node, |neighbors| {
-                    Self::process_quantized_neighbors(
-                        prepared,
-                        neighbors,
-                        quantizer,
-                        store,
-                        ef,
-                        &mut visited,
-                        &mut candidates,
-                        &mut results,
-                    );
-                });
-            });
-        }
-
-        let mut result_vec: Vec<(NodeId, C::Dist)> =
-            results.into_iter().map(|dn| (dn.node, dn.dist)).collect();
-        result_vec.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-        result_vec.truncate(k);
-        result_vec
-    }
-
-    /// Seeds the search state with the entry point.
-    fn init_quantized_search(
-        prepared: &C::Prepared,
-        ep: NodeId,
-        quantizer: &C::Quantizer,
-        store: &C::Store,
-        visited: &mut FxHashSet<NodeId>,
-        candidates: &mut BinaryHeap<Reverse<DistNode<C::Dist>>>,
-        results: &mut BinaryHeap<DistNode<C::Dist>>,
-    ) {
-        if let Some(dist) = C::distance(quantizer, store, prepared, ep) {
-            let dn = DistNode { dist, node: ep };
-            candidates.push(Reverse(dn));
-            results.push(dn);
-            visited.insert(ep);
+impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
+    /// `nodes` is how many the graph holds.
+    fn new(codes: &'a Codes<'a, C>, width: usize, nodes: usize) -> Self {
+        Self {
+            codes,
+            width,
+            visited: PooledVisited::acquire(nodes),
+            candidates: BinaryHeap::new(),
+            results: BinaryHeap::new(),
         }
     }
 
-    /// Evaluates neighbor candidates using codec distances.
-    #[allow(clippy::too_many_arguments)]
-    fn process_quantized_neighbors(
-        prepared: &C::Prepared,
-        neighbors: &[NodeId],
-        quantizer: &C::Quantizer,
-        store: &C::Store,
-        ef: usize,
-        visited: &mut FxHashSet<NodeId>,
-        candidates: &mut BinaryHeap<Reverse<DistNode<C::Dist>>>,
-        results: &mut BinaryHeap<DistNode<C::Dist>>,
-    ) {
-        for &neighbor in neighbors {
-            if !visited.insert(neighbor) {
+    /// Whether a node at `dist` would be among the best.
+    fn is_wanted(&self, dist: C::Dist) -> bool {
+        self.results.len() < self.width || self.results.peek().is_none_or(|worst| dist < worst.dist)
+    }
+
+    /// Measures those of `nodes` not seen yet and keeps the ones wanted.
+    fn see(&mut self, nodes: &[NodeId]) {
+        for &node in nodes {
+            if !self.visited.insert(node) {
                 continue;
             }
-            let Some(dist) = C::distance(quantizer, store, prepared, neighbor) else {
+            let Some(dist) = self.codes.distance(node) else {
                 continue;
             };
-            let furthest = results.peek().map_or(C::MAX_DIST, |r| r.dist);
-
-            if dist < furthest || results.len() < ef {
-                let dn = DistNode {
-                    dist,
-                    node: neighbor,
-                };
-                candidates.push(Reverse(dn));
-                results.push(dn);
-                if results.len() > ef {
-                    results.pop();
+            if self.is_wanted(dist) {
+                let found = DistNode { dist, node };
+                self.candidates.push(Reverse(found));
+                self.results.push(found);
+                if self.results.len() > self.width {
+                    self.results.pop();
                 }
             }
         }
     }
+
+    /// The next node to expand, or `None` once no better one can be reached.
+    fn next(&mut self) -> Option<NodeId> {
+        let Reverse(closest) = self.candidates.pop()?;
+        let worst = self.results.peek()?.dist;
+        (self.results.len() < self.width || closest.dist <= worst).then_some(closest.node)
+    }
+
+    /// The `count` best nodes, the best first.
+    fn best(self, count: usize) -> Vec<NodeId> {
+        let mut best = self.results.into_vec();
+        best.sort_unstable();
+        best.truncate(count);
+        best.into_iter().map(|found| found.node).collect()
+    }
 }
+
+impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
+    /// The `k` best nodes for `query` by the codec's distances, the best first:
+    /// the base layer is searched `ef_search` wide, from where the exact search
+    /// enters it. The way down is short, and the codes lead it astray more often.
+    pub(super) fn search_layer_quantized(
+        &self,
+        query: &[f32],
+        codes: &Codes<'_, C>,
+        k: usize,
+        ef_search: usize,
+    ) -> Vec<NodeId> {
+        let Some(entries) = self.inner.base_entry_points(query, 1) else {
+            return Vec::new();
+        };
+        let mut search = LayerSearch::new(codes, ef_search.max(k), self.inner.len());
+        search.see(&entries);
+        while let Some(node) = search.next() {
+            // The guard is taken at every hop, so that a writer can land
+            // between two of them.
+            self.inner.with_layers_read(|layers| {
+                layers[0].with_neighbors(node, |neighbors| search.see(neighbors))
+            });
+        }
+        search.best(k)
+    }
+}
+
+#[cfg(test)]
+#[path = "quantized_traversal_tests.rs"]
+mod tests;

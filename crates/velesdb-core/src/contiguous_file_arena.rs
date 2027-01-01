@@ -3,15 +3,16 @@
 //! # Why this exists
 //!
 //! A quantized index keeps two representations of every vector: the codes it
-//! traverses on, and the f32 it re-ranks with. The codes are small; the f32 is
-//! not. While that f32 arena is an anonymous allocation it is **un-evictable**,
-//! so the index's resident set is `f32 + graph + codes` — larger than the
-//! unquantized index it was supposed to shrink (#2112).
+//! traverses the base layer by, and the f32 it goes down the upper layers by
+//! and re-ranks with. The codes are small; the f32 is not. While that f32 arena
+//! is an anonymous allocation it is **un-evictable**, so the index's resident
+//! set is `f32 + graph + codes` — larger than the unquantized index it was
+//! supposed to shrink (#2112).
 //!
 //! Backing the arena with a file makes those pages evictable: the kernel can
-//! reclaim them under pressure and fault them back in when a re-rank touches
-//! them. The resident floor becomes `codes + graph`, which is the whole point
-//! of the quantized modes on a small device.
+//! reclaim them under pressure and fault them back in when a search touches
+//! them. The resident floor becomes little more than `codes + graph`, which is
+//! the whole point of the quantized modes on a small device.
 //!
 //! # Why the pages are the same bytes the index already persists
 //!

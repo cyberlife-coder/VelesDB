@@ -4,9 +4,10 @@ use super::super::distance::{batch_distance_with_prefetch, DistanceEngine};
 use super::super::layer::{Layer, NodeId};
 use super::super::ordered_float::OrderedFloat;
 use super::search_pools::{should_prefetch, QUERY_BUF};
-use super::search_state::{gather_unvisited_neighbors, process_batch_results, SearchState};
-use super::{NativeHnsw, NO_ENTRY_POINT};
-use crate::index::hnsw::native::csr_adjacency::NeighborSlice;
+use super::search_state::{
+    gather_unvisited_neighbors, process_batch_results, LayerWalk, SearchState,
+};
+use super::NativeHnsw;
 use crate::perf_optimizations::ContiguousVectors;
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -84,33 +85,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// [`Self::recycle_cow`] reclaims the buffer.
     #[inline]
     fn search_prepared(&self, query: &[f32], k: usize, ef_search: usize) -> Vec<(NodeId, f32)> {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
-            return Vec::new();
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
-        let count = self.count.load(Ordering::Relaxed);
-        let probes = self.adaptive_num_probes(count, ef_search, k);
-
-        if probes > 1 {
-            self.search_multi_entry_prepared(query, k, ef_search, probes)
-        } else {
-            self.search_layer(
-                query,
-                &[current_ep],
-                ef_search,
-                0,
-                self.stagnation_limit,
-                Some(k),
-            )
-        }
+        let probes = self.adaptive_num_probes(self.count.load(Ordering::Relaxed), ef_search, k);
+        self.search_multi_entry_prepared(query, k, ef_search, probes)
     }
 
     /// Adaptive number of entry-point probes for high-recall searches.
@@ -163,58 +139,12 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         ef_search: usize,
         num_probes: usize,
     ) -> Vec<(NodeId, f32)> {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
+        let Some(entry_points) = self.base_entry_points(query, num_probes) else {
             return Vec::new();
-        }
+        };
 
-        let count = self.count.load(Ordering::Relaxed);
-        if count == 0 {
-            return Vec::new();
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
-        let entry_points = Self::gather_multi_entry_points(current_ep, count, num_probes);
-
-        self.search_layer(
-            query,
-            &entry_points,
-            ef_search,
-            0,
-            self.stagnation_limit,
-            Some(k),
-        )
-    }
-
-    /// Gathers multiple entry points by adding random probes alongside the
-    /// greedy-descent entry point.
-    ///
-    /// Probe IDs are drawn from the **thread-local** XORshift64 RNG (issue #967).
-    /// This eliminates the shared `rng_state.fetch_update` CAS that previously
-    /// ran once per search on every thread simultaneously, causing cache-line
-    /// bouncing proportional to the number of concurrent searchers.
-    #[inline]
-    fn gather_multi_entry_points(
-        primary_ep: NodeId,
-        count: usize,
-        num_probes: usize,
-    ) -> Vec<NodeId> {
-        let mut entry_points = vec![primary_ep];
-        if num_probes > 1 && count > 10 {
-            for _ in 1..num_probes.min(4) {
-                let random_id = (Self::next_probe_rng() as usize) % count;
-                if !entry_points.contains(&random_id) {
-                    entry_points.push(random_id);
-                }
-            }
-        }
-        entry_points
+        let walk = self.base_walk(ef_search);
+        self.search_layer(&self.distance, query, &entry_points, walk, Some(k))
     }
 
     /// Advances the thread-local probe RNG and returns the next value.
@@ -227,7 +157,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// memory.  Eight concurrent threads therefore generate independent random
     /// sequences with zero inter-thread synchronisation.
     #[inline]
-    fn next_probe_rng() -> u64 {
+    pub(in crate::index::hnsw::native::graph) fn next_probe_rng() -> u64 {
         PROBE_RNG.with(|cell| {
             let mut s = cell.get();
             if s == 0 {
@@ -273,7 +203,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// [`Self::search_resumable`] on an already-prepared query vector.
     ///
     /// Mirrors [`Self::search_prepared`] / [`Self::search_multi_entry_prepared`]
-    /// (greedy upper-layer descent, adaptive probe count, layer-0 traversal)
+    /// (upper-layer descent, adaptive probe count, layer-0 traversal)
     /// but keeps the [`SearchState`] alive inside the returned handle.
     fn search_resumable_prepared(
         &self,
@@ -281,41 +211,15 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         k: usize,
         ef_search: usize,
     ) -> (Vec<(NodeId, f32)>, Option<ResumableSearch>) {
-        let ep = self.entry_point.load(Ordering::Acquire);
-        if ep == NO_ENTRY_POINT {
-            return (Vec::new(), None);
-        }
-
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(query, current_ep, layer_idx);
-        }
-
         let count = self.count.load(Ordering::Relaxed);
         let probes = self.adaptive_num_probes(count, ef_search, k);
+        let Some(entry_points) = self.base_entry_points(query, probes) else {
+            return (Vec::new(), None);
+        };
 
         let mut state = SearchState::new(count);
-        if probes > 1 {
-            let entry_points = Self::gather_multi_entry_points(current_ep, count, probes);
-            self.run_layer_search(
-                query,
-                &entry_points,
-                ef_search,
-                0,
-                self.stagnation_limit,
-                &mut state,
-            );
-        } else {
-            self.run_layer_search(
-                query,
-                &[current_ep],
-                ef_search,
-                0,
-                self.stagnation_limit,
-                &mut state,
-            );
-        }
+        let walk = self.base_walk(ef_search);
+        self.run_layer_search(&self.distance, query, &entry_points, walk, &mut state);
 
         let results = state.peek_sorted_results(Some(k));
         (results, Some(ResumableSearch { state }))
@@ -341,139 +245,21 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         // have stopped on the stagnation limit rather than the distance bound.
         state.stagnation_count = 0;
         let prepared_query = self.prepare_query(query);
-        self.continue_layer_search(
-            &prepared_query,
-            &mut state,
-            ef_search,
-            0,
-            self.stagnation_limit,
-        );
+        self.continue_layer_search(&prepared_query, &mut state, self.base_walk(ef_search));
         Self::recycle_cow(prepared_query);
         state.into_sorted_results(Some(k))
     }
 
-    /// F-04 optimization: acquires both vectors and layers read locks once
-    /// before the greedy descent loop, avoiding repeated lock cycles per hop.
-    ///
-    /// Includes software prefetch hints for upcoming neighbor vectors to
-    /// reduce memory latency in upper HNSW layers (mirrors `search_layer`).
-    #[inline]
-    pub(in crate::index::hnsw::native::graph) fn search_layer_single(
-        &self,
-        query: &[f32],
-        entry: NodeId,
-        layer: usize,
-    ) -> NodeId {
-        self.with_vectors_and_layers_read(|vectors, layers| {
-            let dimension = vectors.dimension();
-            let prefetch_dist = crate::simd_native::calculate_prefetch_distance(dimension);
-            let mut best = entry;
-            debug_assert!(
-                entry < vectors.len(),
-                "entry {entry} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: `get_unchecked` dereferences `entry` without bounds checks.
-            // - Condition 1: `entry < vectors.len()` verified by `debug_assert!` above.
-            //   Persisted entry points / neighbor IDs are validated `< count`
-            //   once at load time (`graph_io::validate_graph_header`,
-            //   `read_node_neighbors`), so this holds in release too.
-            // SAFETY: Skipping the bounds check avoids a branch in the HNSW hot path.
-            let entry_vec = unsafe { vectors.get_unchecked(entry) };
-            let mut best_dist = self.distance.distance(query, entry_vec);
-
-            let csr0 = layers[layer].csr_snapshot();
-            loop {
-                let improved = layers[layer]
-                    .with_neighbors_resolved(best, csr0.as_deref(), |neighbors| {
-                        self.greedy_scan_with_prefetch(
-                            query,
-                            neighbors,
-                            vectors,
-                            dimension,
-                            prefetch_dist,
-                            &mut best,
-                            &mut best_dist,
-                        )
-                    })
-                    .unwrap_or(false);
-
-                if !improved {
-                    break;
-                }
-            }
-
-            best
-        })
-    }
-
-    /// Prefetch neighbor vectors into CPU cache ahead of access.
-    #[inline]
-    fn prefetch_neighbors(
-        neighbors: NeighborSlice<'_>,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        start: usize,
-        count: usize,
-    ) {
-        for neighbor_id in neighbors.iter().skip(start).take(count) {
-            if neighbor_id < vectors.len() {
-                vectors.prefetch(neighbor_id);
-            }
+    /// The walk of the base layer for a search `ef_search` wide.
+    fn base_walk(&self, ef_search: usize) -> LayerWalk {
+        LayerWalk {
+            layer: 0,
+            ef: ef_search,
+            stagnation_limit: self.stagnation_limit,
         }
     }
 
-    /// Scans a neighbor list with software prefetch, updating best node/dist.
-    ///
-    /// Returns `true` if a closer neighbor was found during the scan.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn greedy_scan_with_prefetch(
-        &self,
-        query: &[f32],
-        neighbors: NeighborSlice<'_>,
-        vectors: &crate::perf_optimizations::ContiguousVectors,
-        dimension: usize,
-        prefetch_dist: usize,
-        best: &mut NodeId,
-        best_dist: &mut f32,
-    ) -> bool {
-        let use_prefetch = should_prefetch(dimension);
-
-        // Prefetch the first batch of neighbor vectors into cache.
-        if use_prefetch && neighbors.len() > prefetch_dist {
-            Self::prefetch_neighbors(neighbors, vectors, 0, prefetch_dist);
-        }
-
-        let mut improved = false;
-        for (i, neighbor) in neighbors.iter().enumerate() {
-            // Prefetch upcoming neighbor vectors while processing the current one.
-            if use_prefetch && i + prefetch_dist < neighbors.len() {
-                Self::prefetch_neighbors(neighbors, vectors, i + prefetch_dist, 1);
-            }
-
-            debug_assert!(
-                neighbor < vectors.len(),
-                "neighbor {neighbor} out of bounds (len {})",
-                vectors.len()
-            );
-            // SAFETY: `get_unchecked` dereferences `neighbor` without bounds checks.
-            // - Condition 1: `neighbor < vectors.len()` verified by `debug_assert!` above.
-            //   Persisted neighbor IDs are validated `< count` once at load
-            //   time (`graph_io::read_node_neighbors`), so this holds in release.
-            // SAFETY: Skipping the bounds check avoids a branch in the HNSW hot path.
-            let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
-            let dist = self.distance.distance(query, neighbor_vec);
-            if dist < *best_dist {
-                *best = neighbor;
-                *best_dist = dist;
-                improved = true;
-            }
-        }
-
-        improved
-    }
-
-    /// Search a single layer with ef candidates.
+    /// Search a single layer, by the distances `by` measures.
     ///
     /// Delegates to [`SearchState`], [`gather_unvisited_neighbors`], and
     /// [`process_batch_results`] to keep each helper under Codacy limits
@@ -482,28 +268,23 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// F-03 optimization: acquires both vectors and layers read locks once
     /// before the search loop, avoiding ~ef lock acquire/release cycles.
     ///
-    /// `stagnation_limit` controls early termination: 0 disables it (use
-    /// during index construction to avoid degrading neighbor quality).
-    /// For search queries, pass `self.stagnation_limit`.
-    ///
     /// `result_limit` controls partial sort optimization: when `Some(k)`,
     /// uses `select_nth_unstable_by` to return only the top-k nearest
     /// results in O(n + k log k) instead of sorting all ef candidates
     /// in O(ef log ef). Pass `None` during construction to get all
-    /// candidates sorted (needed for VAMANA neighbor selection).
+    /// candidates sorted (a node's links are chosen among them).
     #[inline]
-    pub(in crate::index::hnsw::native::graph) fn search_layer(
+    pub(in crate::index::hnsw::native::graph) fn search_layer<E: DistanceEngine>(
         &self,
+        by: &E,
         query: &[f32],
         entry_points: &[NodeId],
-        ef: usize,
-        layer: usize,
-        stagnation_limit: usize,
+        walk: LayerWalk,
         result_limit: Option<usize>,
     ) -> Vec<(NodeId, f32)> {
         let capacity_hint = self.count.load(Ordering::Relaxed);
         let mut state = SearchState::new(capacity_hint);
-        self.run_layer_search(query, entry_points, ef, layer, stagnation_limit, &mut state);
+        self.run_layer_search(by, query, entry_points, walk, &mut state);
         state.into_sorted_results(result_limit)
     }
 
@@ -511,13 +292,12 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ///
     /// Factored out of [`Self::search_layer`] so the resumable-search path
     /// can run the identical traversal while retaining the state.
-    fn run_layer_search(
+    fn run_layer_search<E: DistanceEngine>(
         &self,
+        by: &E,
         query: &[f32],
         entry_points: &[NodeId],
-        ef: usize,
-        layer: usize,
-        stagnation_limit: usize,
+        walk: LayerWalk,
         state: &mut SearchState,
     ) {
         self.with_vectors_and_layers_read(|vectors, layers| {
@@ -536,21 +316,11 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 //   once at load time (`graph_io` validation), so this holds in release.
                 // SAFETY: Skipping the bounds check avoids a branch in the HNSW hot path.
                 let ep_vec = unsafe { vectors.get_unchecked(ep) };
-                let dist = self.distance.distance(query, ep_vec);
+                let dist = by.distance(query, ep_vec);
                 state.push_candidate(ep, dist);
             }
 
-            Self::dispatch_layer_search(
-                &self.distance,
-                query,
-                vectors,
-                layers,
-                state,
-                ef,
-                layer,
-                stagnation_limit,
-                use_prefetch,
-            );
+            Self::dispatch_layer_search(by, query, vectors, layers, state, walk, use_prefetch);
         });
     }
 
@@ -561,14 +331,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// a widened `ef`, [`SearchState::should_terminate`] does not fire until
     /// the result set grows past the new budget, so the loop continues the
     /// best-first expansion exactly where the previous pass stopped.
-    fn continue_layer_search(
-        &self,
-        query: &[f32],
-        state: &mut SearchState,
-        ef: usize,
-        layer: usize,
-        stagnation_limit: usize,
-    ) {
+    fn continue_layer_search(&self, query: &[f32], state: &mut SearchState, walk: LayerWalk) {
         self.with_vectors_and_layers_read(|vectors, layers| {
             let use_prefetch = should_prefetch(vectors.dimension());
             Self::dispatch_layer_search(
@@ -577,9 +340,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 vectors,
                 layers,
                 state,
-                ef,
-                layer,
-                stagnation_limit,
+                walk,
                 use_prefetch,
             );
         });
@@ -599,16 +360,13 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// vectors exceed cache line size. Prefetch is a CPU hint — heap order
     /// and result set remain bit-identical.
     #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch_layer_search(
-        distance: &D,
+    fn dispatch_layer_search<E: DistanceEngine>(
+        distance: &E,
         query: &[f32],
         vectors: &ContiguousVectors,
         layers: &[Layer],
         state: &mut SearchState,
-        ef: usize,
-        layer: usize,
-        stagnation_limit: usize,
+        walk: LayerWalk,
         use_prefetch: bool,
     ) {
         let use_pipeline = use_prefetch && vectors.len() >= 10_000;
@@ -619,9 +377,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 vectors,
                 layers,
                 state,
-                ef,
-                layer,
-                stagnation_limit,
+                walk,
                 use_prefetch,
             );
         } else {
@@ -631,9 +387,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                 vectors,
                 layers,
                 state,
-                ef,
-                layer,
-                stagnation_limit,
+                walk,
                 use_prefetch,
             );
         }
@@ -649,25 +403,23 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// that already fit in cache — controlled by the caller via
     /// [`should_prefetch`].
     #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn search_loop_sequential(
-        distance: &D,
+    fn search_loop_sequential<E: DistanceEngine>(
+        distance: &E,
         query: &[f32],
         vectors: &ContiguousVectors,
         layers: &[Layer],
         state: &mut SearchState,
-        ef: usize,
-        layer: usize,
-        stagnation_limit: usize,
+        walk: LayerWalk,
         use_prefetch: bool,
     ) {
-        let csr0 = layers[layer].csr_snapshot();
+        let layer = &layers[walk.layer];
+        let csr0 = layer.csr_snapshot();
         while let Some(Reverse((OrderedFloat(c_dist), c_node))) = state.candidates.pop() {
-            if state.should_terminate(c_dist, ef, stagnation_limit) {
+            if state.should_terminate(c_dist, walk.ef, walk.stagnation_limit) {
                 break;
             }
 
-            let improved = layers[layer]
+            let improved = layer
                 .with_neighbors_resolved(c_node, csr0.as_deref(), |neighbors| {
                     let batch = gather_unvisited_neighbors(
                         neighbors,
@@ -680,7 +432,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
                     }
                     let vecs: SmallVec<[&[f32]; 64]> = batch.iter().map(|(_, v)| *v).collect();
                     let distances = batch_distance_with_prefetch(distance, query, &vecs);
-                    process_batch_results(&batch, &distances, ef, state)
+                    process_batch_results(&batch, &distances, walk.ef, state)
                 })
                 .unwrap_or(false);
 

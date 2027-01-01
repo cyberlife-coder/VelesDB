@@ -163,3 +163,23 @@ fn test_rabitq_recall_survives_locality_reorder() {
 fn test_rabitq_engaged_walk_scores_as_the_f32_walk() {
     suite::check_engaged_walk_scores_as_the_f32_walk::<RaBitQCodec>(64);
 }
+
+/// Rows of positive coordinates lie on one side of the origin, where the
+/// nearest to a query is seldom the one of the largest inner product.
+#[test]
+fn test_rabitq_ranks_positive_rows_by_inner_product() {
+    use rand::{RngExt, SeedableRng};
+    const DIM: usize = 64;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+    let mut row = || -> Vec<f32> { (0..DIM).map(|_| rng.random::<f32>()).collect() };
+    let rows: Vec<Vec<f32>> = (0..3_000).map(|_| row()).collect();
+    let hnsw = suite::trained_backend::<RaBitQCodec>(DistanceMetric::DotProduct, &rows);
+
+    let (mut found, k) = (0, 10);
+    for query in (0..20).map(|_| row()) {
+        let best = suite::brute_force_top_ids(&rows, &query, DistanceMetric::DotProduct, k);
+        let results = hnsw.search_with_config(&query, k, 128, &binary_path_config());
+        found += results.iter().filter(|(id, _)| best.contains(id)).count();
+    }
+    assert!(found >= 180, "{found} of the 200 best rows");
+}

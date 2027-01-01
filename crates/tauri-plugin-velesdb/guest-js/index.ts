@@ -49,7 +49,7 @@ export interface CreateCollectionRequest {
   hnswM?: number;
   /** HNSW ef_construction parameter. Auto-tuned if omitted. */
   hnswEfConstruction?: number;
-  /** HNSW alpha for neighbor diversification. Default: 1.2. */
+  /** How many links a node of the graph keeps: 1.0, the default, or more. */
   hnswAlpha?: number;
   /** HNSW initial max elements capacity. Auto-tuned if omitted. */
   hnswMaxElements?: number;

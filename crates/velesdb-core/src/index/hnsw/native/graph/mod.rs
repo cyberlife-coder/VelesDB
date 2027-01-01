@@ -6,12 +6,16 @@
 //! # Module Organization
 //!
 //! - `insert`: Vector insertion and layer growth
+//! - `descent`: Where a search enters the base layer
 //! - `search`: k-NN search, multi-entry search, and layer-level search
-//! - `neighbors`: Neighbor selection (VAMANA diversification) and bidirectional connections
+//! - `neighbors`: The links a node takes and those it keeps when another links back
 //! - `layers`: The layers and their lock, whose accessors record its rank
 //! - `anchors`: Reachability anchors, one protected base-layer in-edge per node (#2259)
 
 mod anchors;
+mod descent;
+#[cfg(test)]
+pub(in crate::index::hnsw::native) use descent::tests as descent_tests;
 mod insert;
 mod layers;
 pub(crate) mod locking;
@@ -29,6 +33,7 @@ pub(crate) use search::ResumableSearch;
 mod csr_freshness_tests;
 mod search_pipeline;
 mod search_pools;
+pub(in crate::index::hnsw::native) use search_pools::PooledVisited;
 mod search_state;
 #[cfg(test)]
 mod search_tests;
@@ -52,15 +57,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// writes, rare, take the promotion lock (#2259).
 pub const NO_ENTRY_POINT: usize = usize::MAX;
 
-/// Default VAMANA alpha for neighbor diversification.
-///
-/// Alpha > 1.0 biases `select_neighbors` toward graph navigability:
-/// a candidate is accepted when `alpha * candidate_dist <= dist_to_selected`,
-/// so higher alpha keeps neighbors that are farther from each other, producing
-/// a more connected graph with better recall for all search modes.
-///
-/// 1.2 is the value recommended by the VAMANA paper (Subramanya et al., 2019).
-pub const DEFAULT_ALPHA: f32 = 1.2;
+/// The default `alpha` of the rule that chooses a node's links (see the
+/// `neighbors` module): HNSW's own rule.
+pub const DEFAULT_ALPHA: f32 = 1.0;
 
 /// Native HNSW index implementation.
 ///
@@ -97,10 +96,8 @@ pub struct NativeHnsw<D: DistanceEngine> {
     pub(in crate::index::hnsw::native) count: AtomicUsize,
     /// Simple PRNG state for layer selection during insertion.
     ///
-    /// Used exclusively by `random_layer()` on the write path.  The search
-    /// path previously also consumed this via `gather_multi_entry_points`, but
-    /// that was replaced by the thread-local `PROBE_RNG` in `search.rs`
-    /// (issue #967) to eliminate shared-atomic contention under concurrent load.
+    /// Used by `random_layer()` on the write path only: a search draws its
+    /// probes from the thread-local `PROBE_RNG` of `search.rs` (#967).
     pub(in crate::index::hnsw::native) rng_state: AtomicU64,
     /// Maximum connections per node (M parameter)
     pub(in crate::index::hnsw::native) max_connections: usize,
@@ -110,11 +107,8 @@ pub struct NativeHnsw<D: DistanceEngine> {
     pub(in crate::index::hnsw::native) ef_construction: usize,
     /// Level multiplier for layer selection (1/ln(M))
     pub(in crate::index::hnsw::native) level_mult: f64,
-    /// VAMANA alpha parameter for neighbor diversification (default: 1.2).
-    ///
-    /// Alpha > 1.0 biases neighbor selection toward diversity over proximity,
-    /// producing a more navigable graph with better recall across all search
-    /// modes. The value 1.2 follows the VAMANA paper recommendation.
+    /// The `alpha` of the rule that chooses a node's links ([`DEFAULT_ALPHA`]
+    /// unless given).
     pub(in crate::index::hnsw::native) alpha: f32,
     /// Maximum consecutive candidates without improving the result set before
     /// early termination, counted only once the set holds `ef` nodes
@@ -196,7 +190,7 @@ fn initial_arena_capacity(max_elements: usize) -> usize {
 }
 
 impl<D: DistanceEngine> NativeHnsw<D> {
-    /// Creates a new native HNSW index with VAMANA diversification (`alpha = 1.2`).
+    /// Creates a new native HNSW index with [`DEFAULT_ALPHA`].
     ///
     /// Vector storage is initialized lazily on the first `insert()` call,
     /// using the dimension of the first inserted vector.
@@ -221,7 +215,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Creates a new native HNSW index with a known vector dimension.
     ///
     /// Pre-allocates contiguous vector storage for cache-friendly access.
-    /// Uses `DEFAULT_ALPHA` (1.2) for VAMANA diversification.
+    /// Uses [`DEFAULT_ALPHA`].
     ///
     /// # Errors
     ///
@@ -246,8 +240,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Creates a new native HNSW index with a known dimension and custom alpha.
     ///
     /// Pre-allocates contiguous vector storage for cache-friendly access.
-    /// `alpha` controls VAMANA neighbor diversification: 1.0 = no diversification,
-    /// 1.2 = recommended default, >1.2 = more diversity.
+    /// The larger `alpha`, from 1.0 up, the more links a node keeps.
     ///
     /// # Errors
     ///
@@ -278,9 +271,10 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// Only quantized backends should ask for this. In `Full` mode the f32
     /// vectors *are* the traversal data, so every hop would fault a page and
     /// the mapping would cost latency for nothing; in `SQ8`/`RaBitQ` the
-    /// traversal runs entirely on the codes and the f32 is touched only by
-    /// `rerank_with_exact_f32`, on `k * oversampling` candidates. That
-    /// difference is the whole reason this constructor exists (#2112).
+    /// base layer is traversed by the codes, and a search reads the f32 only on
+    /// the way down the upper layers and to re-rank `k * oversampling`
+    /// candidates. That difference is the whole reason this constructor exists
+    /// (#2112).
     ///
     /// [`new_with_dimension_and_alpha`]: Self::new_with_dimension_and_alpha
     ///
@@ -395,7 +389,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         ContiguousVectors::new(dimension, capacity)
     }
 
-    /// Creates a new native HNSW index with VAMANA-style diversification.
+    /// Creates a new native HNSW index with a custom alpha.
     #[must_use]
     pub fn with_alpha(
         distance: D,
@@ -465,7 +459,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
     }
 
-    /// Returns the alpha diversification parameter.
+    /// Returns the alpha the links are chosen with.
     #[must_use]
     pub fn get_alpha(&self) -> f32 {
         self.alpha
@@ -682,8 +676,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// with per-batch latency 66% higher than single-threaded.
     ///
     /// **Cause 1 — `rng_state` CAS (fixed in this file's companion `search.rs`).**
-    /// `gather_multi_entry_points` called `self.rng_state.fetch_update` once per
-    /// search when `num_probes > 1` (triggered at 100 K vectors with the default
+    /// A search called `self.rng_state.fetch_update` once for its random probes
+    /// when `num_probes > 1` (triggered at 100 K vectors with the default
     /// `Balanced` quality, ef_search = 320).  With 8 concurrent threads, all
     /// competing on the same `AtomicU64`, this produced measurable cache-line
     /// bouncing (~1 cache miss per search per thread).  **Fix**: thread-local
