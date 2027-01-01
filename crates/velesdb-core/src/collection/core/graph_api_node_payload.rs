@@ -80,12 +80,10 @@ impl Collection {
         let deduped = dedup_last_wins(entries);
         self.validate_node_payload_batch(&deduped)?;
         self.write_node_payloads_as_rows(&deduped)?;
-        // Node payload writes bypass the upsert mirror hooks — drop the
-        // payload mirror so it can never serve stale columnar data — and
-        // bump the write generation so any cached plan for this collection
+        // Bumps the write generation so any cached plan for this collection
         // is invalidated on the next query (CACHE-01). Once for the batch,
-        // not once per node. A refused write did both as it was taken back.
-        self.invalidate_caches_and_bump_generation();
+        // not once per node. A refused write did it as it was taken back.
+        self.invalidate_stats_and_bump_generation();
         Ok((Report::Upserted(entries.len()), ()))
     }
 

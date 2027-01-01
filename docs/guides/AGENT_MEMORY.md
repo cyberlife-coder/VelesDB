@@ -924,9 +924,10 @@ edges), not measured:
 - Individual **storage writes** (store, record, learn) are serialized by the
   underlying locks
 - A change of a memory from what it holds (`reinforce`, `update_metadata`,
-  `set_ttl`, and a `store` over an existing fact, which keeps what was learned
-  of it) **loses no concurrent change** of the same id: two `reinforce` calls
-  made at once both count. In Rust, a custom `ReinforcementStrategy` is called
+  `set_ttl`) **loses no concurrent change** of the same id: two `reinforce`
+  calls made at once both count. A `store` over an existing fact keeps what was
+  learned of it (its confidence and its counts), and replaces its text and its
+  other fields, those that `update_metadata` sets at the same time included. In Rust, a custom `ReinforcementStrategy` is called
   again when the procedure changed while it ran, with no lock held and no limit
   to the number of calls; one that writes the procedure it is asked about never
   ends

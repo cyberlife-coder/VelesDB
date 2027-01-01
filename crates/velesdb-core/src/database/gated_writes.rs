@@ -6,6 +6,7 @@
 //! method of a collection handle asks nothing: it is the internal API.
 
 use crate::collection::expiry::now_unix_secs;
+use crate::collection::RowSelection;
 use crate::{Error, Result};
 
 use super::Database;
@@ -21,7 +22,10 @@ impl Database {
     ///
     /// It is an `UPDATE` to the observer, whose
     /// [`on_dml_mutation_request`](crate::DatabaseObserver::on_dml_mutation_request)
-    /// is asked first.
+    /// is asked first. Then
+    /// [`on_query_request`](crate::DatabaseObserver::on_query_request) says
+    /// which rows the caller may choose, as for the `WHERE` of an `UPDATE`:
+    /// one outside its scope is answered as one that is not there.
     ///
     /// # Errors
     ///
@@ -33,9 +37,11 @@ impl Database {
     /// the payload.
     pub fn set_point_ttl(&self, collection: &str, id: u64, ttl_seconds: u64) -> Result<()> {
         self.check_dml_mutation("UPDATE", collection)?;
+        let scope = self.written_rows_scope(collection)?;
         let found = self.resolve_writable_collection(collection)?;
+        let row = RowSelection::one_within(id, scope.as_ref());
         let expires_at = now_unix_secs().saturating_add(ttl_seconds);
-        if found.expire_row_at(id, expires_at)? {
+        if found.expire_row_at(&row, expires_at)? {
             Ok(())
         } else {
             Err(Error::PointNotFound(id))

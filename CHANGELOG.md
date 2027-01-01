@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   else, and answers `403` (`VELES-037`) when refused, whether or not the
   collection exists. The `400` for a payload that is not a JSON object now
   carries the code `VELES-017`. A caller that sets a TTL needs the right to
-  update the collection. A TTL set through the agent memory, or through a
+  update the collection. Its row scope applies too, as to the `WHERE` of an
+  `UPDATE`: a point outside it is answered `404`, like one that does not exist,
+  and is left as it is. It could be made to expire before. A TTL set through the agent memory, or through a
   collection handle, asks nothing, as before.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): the
@@ -4562,7 +4564,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`reinforce` keeps the fields it does not compute** (core, Python,
   2027-01-01). It wrote the procedure again from the fields it knows, so any
   other field of its payload was lost. It now changes the confidence and the
-  counts of use only.
+  counts of use only. A procedure whose payload is not a JSON object is
+  refused; the counts replaced it before.
 
 - **The eviction of procedures spares one that was just reinforced** (core,
   Python, 2027-01-01). `evict_low_confidence_procedures` listed the procedures,
@@ -9558,6 +9561,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer reports every official build as NOT VERIFIED.
 
 ### Performance
+
+- **A metadata filter finds a row that two writes changed at once** (core, REST
+  server, CLI, Tauri, Python, Node, mobile, 2027-01-01). The columns that
+  answer a `WHERE` without an index were brought up to date after the write
+  had released the row, so of two writes of a row made at once they could keep
+  the one that was replaced. The row was then missing from the answers that
+  should have held it, until its next write. So was a row stored again while
+  its delete ended. The columns now change with the row.
 
 - **Core: an `UPDATE` that assigns no vector writes no vector** (core, REST
   server, CLI, Tauri, Python, Node, mobile, 2027-01-01). It stored the vector

@@ -8,9 +8,11 @@
 
 use crate::collection::payload_mirror::MIRROR_MIN_ROWS;
 use crate::collection::types::Collection;
+use crate::collection::{write_hooks, RowSelection};
 use crate::distance::DistanceMetric;
 use crate::point::Point;
 use std::collections::HashMap;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 const ROWS: usize = 300;
@@ -303,7 +305,7 @@ fn test_apply_upserts_batch_is_atomic_for_concurrent_readers() {
                         sparse_vectors: None,
                     })
                     .collect();
-                mirror.apply_upserts(&points);
+                mirror.apply_upserts(points.iter().map(|p| (p.id, p.payload.as_ref())));
             }
             done_ref.store(true, Ordering::Release);
         });
@@ -494,4 +496,59 @@ fn test_mirror_leaves_bool_ordering_on_a_mixed_type_field_to_the_filter() {
     for query in queries {
         assert_eq!(query_ids(&col, query), vec![42], "mirror: {query}");
     }
+}
+
+/// Field `b` of row 5, set to `value` by a thread of its own.
+fn set_b_elsewhere(col: &Arc<Collection>, value: u64) {
+    let col = Arc::clone(col);
+    let set = move || col.set_row_fields(&RowSelection::one(5), &b_is(value));
+    let written = std::thread::spawn(set).join().expect("test: joined");
+    assert!(written.expect("test: written"));
+}
+
+fn b_is(value: u64) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([("b".to_owned(), serde_json::json!(value))])
+}
+
+/// A second write of a row ends before the first one does. The mirror keeps the row as
+/// storage has it, not as the write that ended last left it.
+#[test]
+fn a_mirror_keeps_the_last_of_two_writes_stored_at_once() {
+    let (_dir, col) = setup_collection();
+    let col = Arc::new(col);
+    col.build_payload_mirror();
+    let crossing = write_hooks::pause_after_row_write({
+        let col = Arc::clone(&col);
+        move || set_b_elsewhere(&col, 2)
+    });
+    let first = col.set_row_fields(&RowSelection::one(5), &b_is(1));
+    assert!(first.expect("test: first"));
+    drop(crossing);
+
+    assert!(mirror_built(&col));
+    assert_eq!(query_ids(&col, "SELECT * FROM c WHERE b = 2 LIMIT 9"), [5]);
+}
+
+/// A row is stored again while its delete ends: the mirror has it.
+#[test]
+fn a_mirror_keeps_a_row_stored_again_before_its_delete_ends() {
+    let (_dir, col) = setup_collection();
+    let col = Arc::new(col);
+    col.build_payload_mirror();
+    let crossing = write_hooks::pause_after_delete_stores({
+        let col = Arc::clone(&col);
+        move || {
+            let again = move || col.upsert([make_point(5)]);
+            let stored = std::thread::spawn(again).join().expect("test: joined");
+            stored.expect("test: stored again");
+        }
+    });
+    col.delete(&[5]).expect("test: deleted");
+    drop(crossing);
+
+    assert!(mirror_built(&col));
+    assert_eq!(
+        query_ids(&col, "SELECT * FROM c WHERE price = 5 LIMIT 9"),
+        [5]
+    );
 }

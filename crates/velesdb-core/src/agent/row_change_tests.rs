@@ -223,3 +223,47 @@ fn a_procedure_reinforced_meanwhile_is_not_evicted() {
     assert_eq!(evicted, 0);
     assert_eq!(fields(&db, PROCEDURE)["confidence"], json!(0.9));
 }
+
+/// A row that is no procedure is listed by nothing: its low confidence evicts nothing
+/// either.
+#[test]
+fn an_eviction_leaves_the_rows_that_are_no_procedure() {
+    let (_dir, db, memory) = memory();
+    let procedures = get_collection(&db, PROCEDURE).expect("test: collection");
+    let others = [
+        json!({ "confidence": 0.1 }),
+        json!({ "confidence": 0.1, "name": "n" }),
+        json!({ "confidence": 0.1, "steps": ["s"] }),
+        json!({ "confidence": 0.1, "name": "n", "steps": "s" }),
+        json!({ "confidence": 0.1, "name": 1, "steps": ["s"] }),
+    ];
+    let point = |(id, fields)| crate::Point::new(id, VECTOR.to_vec(), Some(fields));
+    procedures
+        .upsert((10..).zip(others).map(point))
+        .expect("test: rows");
+    drop(memory);
+    let memory = AgentMemory::with_dimension(Arc::clone(&db), 4).expect("test: memory");
+
+    run(
+        &db,
+        &format!("UPDATE {PROCEDURE} SET confidence = 0.1 WHERE id = 1"),
+    );
+    let evicted = memory.evict_low_confidence_procedures(0.5).expect("test");
+    assert_eq!(evicted, 1, "the procedure");
+    let left = procedures.get(&[1, 10, 11, 12, 13, 14]);
+    let left: Vec<bool> = left.iter().map(Option::is_some).collect();
+    assert_eq!(left, [false, true, true, true, true, true]);
+}
+
+/// A payload with no fields has no confidence to change: it is refused, and kept.
+#[test]
+fn a_reinforcement_replaces_no_payload_without_fields() {
+    let (_dir, db, memory) = memory();
+    let procedures = get_collection(&db, PROCEDURE).expect("test: collection");
+    let text = crate::Point::new(1, VECTOR.to_vec(), Some(json!("text")));
+    procedures.upsert([text]).expect("test: text");
+    let refused = memory.procedural().reinforce(1, true);
+    assert!(refused.is_err(), "{refused:?}");
+    let kept = procedures.get(&[1]).pop().flatten();
+    assert_eq!(kept.and_then(|row| row.payload), Some(json!("text")));
+}

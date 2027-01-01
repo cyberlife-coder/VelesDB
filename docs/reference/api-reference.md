@@ -597,7 +597,8 @@ restart.
 **Response:** `204 No Content` on success; `400` (`VELES-017`) when the point's
 payload is not a JSON object; `403` (`VELES-037`) when the access policy refuses
 writes to the collection, whether or not it exists; `404` when the collection or
-point does not exist.
+point does not exist, or when the point is outside the rows the policy shows the
+caller.
 
 Nothing else of the point changes: a field that another request writes at the
 same time is kept, and the vector is not written again.

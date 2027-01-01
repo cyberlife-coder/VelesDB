@@ -480,7 +480,6 @@ taken with no other collection lock held).
 | 0c | the index saves (`IndexRecheck::saves`) | One change of the HNSW index's files at a time, from the request that the next open compares every row to its answer. Held while the ids that still wait to be indexed are read, which takes 11 and 2, while a reorder renumbers the vectors, and while the index is written (`Collection::save_changed_hnsw`). A reorder takes 0b first, so no flush waits for a vacuum. A plain mutex |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
-| 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
 | 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
 | 2 | `vector_storage` | |
 | 3 | `payload_storage` | |
@@ -490,6 +489,7 @@ taken with no other collection lock held).
 | 6 | `secondary_indexes` | |
 | 7 | `property_index` / `range_index` | Any order among themselves |
 | 7 | `label_index` / `graph_range_indexes` | Never both held |
+| 7a | `payload_mirror` | Taken by a write under the write guard of 3 before 6 and released at once, by its lazy build under the read guards of 2 and 3, and alone by a query. Nothing is taken under it |
 | 8 | (reserved) | The edge store uses its own sharded locks |
 | 9 | `sparse_indexes` | |
 | 9a | `sparse_wal` | The sparse WALs' append lock; only under 9 held exclusively |
@@ -720,6 +720,14 @@ default, `--purge`/`--stub` to fix); see
 [#1469](https://github.com/cyberlife-coder/VelesDB/issues/1469) and
 `guides/GRAPH_PATTERNS.md`.
 
+**The payload mirror.** The columns a metadata filter scans (`payload_mirror`)
+follow each stored payload and each delete under the same `payload_storage` (3)
+write guard as the indexes below: of two writes of a row made at once, the
+mirror keeps the one storage keeps
+(`a_mirror_keeps_the_last_of_two_writes_stored_at_once`). A write waits for a
+build of the mirror, which reads every payload under the read guards of both
+stores.
+
 **Payload-derived indexes.** The secondary indexes (`secondary_indexes`,
 position 6), `label_index` and `graph_range_indexes` (both position 7, with
 no order between them: a path holds one, releases it, then takes the other)
@@ -880,8 +888,7 @@ is taken with no other lock held.
 names no ids, a TTL, a metadata merge (`update_metadata`), a reinforcement, a
 fact stored again (it keeps what was learned of it) and the eviction of
 procedures read a row, decide what becomes of it, and write it. They select
-and compute with no lock held but the payload store's read guard, one hold for
-the whole selection, and then write under the node locks of the rows they
+and compute with no lock held, and then write under the node locks of the rows they
 selected (`collection/core/row_changes.rs`). There each row is compared with
 what was read, by the version of its payload: where its record is in the
 payload log, whether it has one, and how many writes of that log were taken
@@ -893,8 +900,15 @@ writers do. So two changes of a row made at once both stay, whichever ends
 last, and a row the `WHERE` no longer keeps when the locks are taken, or
 that was deleted or expired, is left alone and not counted
 (`database/row_change_tests.rs`, `agent/row_change_tests.rs`). A row that
-starts to match after the selection is not written: the statement ran before
-that change. What needs `config` (1), the payload limits and a graph's schema, is
+starts to match after the selection began is not written: the statement ran
+before that change. The selection lists its rows, each with its version, in one
+hold of the payload store's read guard, then reads their payloads 256 per hold,
+at the place the version names: the log still has them whatever was written
+since. So a write waits for 256 payloads to be read, not for the whole
+collection, and the rows are all seen as they were when the statement began
+(`a_selection_reads_its_rows_as_they_were_when_it_began`). One exception: when a
+refused write is taken back meanwhile, the payloads not read yet are read as
+they are now. What needs `config` (1), the payload limits and a graph's schema, is
 read before the locks.
 
 A reinforcement strategy is the caller's code, which must not run under a

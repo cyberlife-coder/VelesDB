@@ -160,17 +160,18 @@ impl Collection {
         #[cfg(test)]
         super::write_hooks::after_row_write();
         let created = self.finish_node_payloads(&written);
-        self.note_written_rows(rows, nodes.carry_payloads());
+        self.note_written_rows(nodes.carry_payloads());
         Ok(nodes.count_written(&created))
     }
 
-    /// Brings what is cached of written `rows` in line with them, and moves
-    /// the write generation: the payload mirror follows incrementally when
-    /// `carry_payloads` — every row carried its payload — and is dropped
-    /// otherwise, a row that kept its stored payload being no empty row.
-    pub(super) fn note_written_rows(&self, rows: &[Point], carry_payloads: bool) {
+    /// Drops what a row write leaves out of date, and moves the write
+    /// generation. The payload mirror has followed the payloads stored
+    /// ([`Self::index_payload_writes`]); it is dropped unless
+    /// `carry_payloads` — every row carried its payload — since a row that
+    /// carried none may be a new one, which the mirror lacks.
+    pub(super) fn note_written_rows(&self, carry_payloads: bool) {
         if carry_payloads {
-            self.bump_generation_with_mirror_upserts(rows);
+            self.invalidate_stats_and_bump_generation();
         } else {
             self.invalidate_caches_and_bump_generation();
         }

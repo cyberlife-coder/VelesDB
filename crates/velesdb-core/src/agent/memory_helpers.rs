@@ -6,7 +6,7 @@
 //! serialization plumbing; tests here cover the helpers directly, and the
 //! per-kind `*_tests.rs` suites cover them again through each public API.
 
-use crate::collection::Collection;
+use crate::collection::{Collection, RowSelection};
 use crate::observer::QueryOperationKind;
 use crate::{Database, DistanceMetric, Error, Point};
 use parking_lot::RwLock;
@@ -683,7 +683,7 @@ impl MemorySubsystem<'_> {
     ) -> Result<(), AgentMemoryError> {
         let collection = get_collection(self.db, self.collection_name)?;
         self.refuse_expired(id)?;
-        if collection_result(collection.set_row_fields(id, fields))? {
+        if collection_result(collection.set_row_fields(&RowSelection::one(id), fields))? {
             Ok(())
         } else {
             Err(self.not_found(id))

@@ -146,10 +146,7 @@ impl Collection {
         } else {
             self.bulk_index_or_defer(&vector_refs, storing)
         };
-        self.note_written_rows(points, entries.len() == points.len());
-        if !beside.is_empty() {
-            self.note_written_rows(beside, nodes.carry_payloads());
-        }
+        self.note_written_rows(entries.len() == points.len() && nodes.carry_payloads());
 
         // Wave 3 Commit 9 — wire `AutoReindexManager` into the bulk hot
         // path. No-op when no manager is attached; emits a `tracing::info!`

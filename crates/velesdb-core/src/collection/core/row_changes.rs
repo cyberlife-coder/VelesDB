@@ -30,6 +30,7 @@
 //! touched, and neither are the sparse vectors.
 
 use serde_json::{Map, Value};
+use std::io;
 
 use super::crud::payload_writes;
 use super::crud_read_delete::Removal;
@@ -72,7 +73,14 @@ impl<'a> RowSelection<'a> {
 
     /// The row `id`, whatever it holds.
     pub(crate) fn one(id: u64) -> Self {
-        Self::among(vec![id], |_, _| true, UnreadRow::Fails)
+        Self::one_within(id, None)
+    }
+
+    /// The row `id` when `scope`, if any, keeps it. One that cannot be read
+    /// is not shown to be in the scope, so it is not there.
+    pub(crate) fn one_within(id: u64, scope: Option<&'a Filter>) -> Self {
+        let unread = scope.map_or(UnreadRow::Fails, |_| UnreadRow::IsAbsent);
+        Self::among(vec![id], kept_by(scope), unread)
     }
 }
 
@@ -106,6 +114,10 @@ impl SeenRow {
         }
     }
 }
+
+/// How many rows a selection reads in one hold of the payload store: a write
+/// waits for that many, whatever the size of the collection.
+const READ_AT_ONCE: usize = 256;
 
 /// A selection read against one collection.
 struct Selecting<'c> {
@@ -144,28 +156,65 @@ impl<'c> Selecting<'c> {
         }
     }
 
-    /// The selected rows as they are now, in the order of their ids in the
-    /// selection. A row's payload is read once, and dropped at once when the
-    /// selection leaves the row out.
+    /// The selected rows as they were when the call began, in the order of
+    /// their ids in the selection. A row's payload is read once, and dropped
+    /// at once when the selection leaves the row out.
     ///
     /// Every write of a payload or of a vector holds the payload store's
-    /// write guard, so each row read is one some write left stored.
+    /// write guard, so the rows listed in one hold are those some write left
+    /// stored. Their payloads are read after it, [`READ_AT_ONCE`] per hold:
+    /// the log still has them, whatever is written in between. They are
+    /// judged with no lock.
     ///
-    /// LOCK ORDER: payload_storage(3), read, released.
+    /// LOCK ORDER: payload_storage(3), read, released; several times.
     fn read(&self) -> Result<Vec<SeenRow>> {
+        let mut seen = Vec::new();
+        for listed in self.listed().chunks(READ_AT_ONCE) {
+            for (&(id, version), payload) in listed.iter().zip(self.payloads_of(listed)) {
+                seen.extend(self.judged(id, version, payload)?);
+            }
+        }
+        Ok(seen)
+    }
+
+    /// The ids of the selection that are rows, with the payload each holds.
+    fn listed(&self) -> Vec<(u64, PayloadVersion)> {
         let payloads = self.collection.storage.payload_storage.read();
-        let ids = self.rows.ids.iter();
-        ids.filter_map(|&id| self.row(&payloads, id).transpose())
+        let versions = self
+            .rows
+            .ids
+            .iter()
+            .map(|&id| (id, payloads.version_of(id)));
+        versions
+            .filter(|&(id, version)| self.is_row(id, version))
             .collect()
     }
 
-    /// Row `id`, when it is one of the selection's.
+    /// The payload of each of `listed`.
+    fn payloads_of(&self, listed: &[(u64, PayloadVersion)]) -> Vec<io::Result<Option<Value>>> {
+        let payloads = self.collection.storage.payload_storage.read();
+        let payload =
+            |&(id, version): &(u64, PayloadVersion)| payloads.retrieve_version(id, version);
+        listed.iter().map(payload).collect()
+    }
+
+    /// Row `id` as it is now, when it is one of the selection's.
     fn row(&self, payloads: &LogPayloadStorage, id: u64) -> Result<Option<SeenRow>> {
         let version = payloads.version_of(id);
         if !self.is_row(id, version) {
             return Ok(None);
         }
-        let payload = match payloads.retrieve(id) {
+        self.judged(id, version, payloads.retrieve(id))
+    }
+
+    /// Row `id`, which held `payload`, when the selection keeps it.
+    fn judged(
+        &self,
+        id: u64,
+        version: PayloadVersion,
+        payload: io::Result<Option<Value>>,
+    ) -> Result<Option<SeenRow>> {
+        let payload = match payload {
             Ok(payload) => payload,
             Err(error) if self.rows.unread.hides(id, &error) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -267,10 +316,7 @@ impl Collection {
         filter: Option<&'f Filter>,
         unread: UnreadRow,
     ) -> RowSelection<'f> {
-        let keeps = move |id, payload: Option<&Value>| {
-            filter.is_none_or(|filter| filter.matches_point(id, payload))
-        };
-        RowSelection::among(self.candidate_ids(filter), keeps, unread)
+        RowSelection::among(self.candidate_ids(filter), kept_by(filter), unread)
     }
 
     /// Changes the selected rows, whole or not at all, and returns the ids
@@ -308,14 +354,19 @@ impl Collection {
         })
     }
 
-    /// Sets `fields` in the payload of row `id`, which keeps its others, its
-    /// vector and its sparse vectors; `false` when there is no such live row.
+    /// Sets `fields` in the payload of `row`, one row, which keeps its
+    /// others, its vector and its sparse vectors; `false` when there is no
+    /// such live row.
     ///
     /// # Errors
     ///
     /// [`Error::SchemaValidation`] for a payload that is no object; those of
     /// [`Self::change_rows`].
-    pub(crate) fn set_row_fields(&self, id: u64, fields: &Map<String, Value>) -> Result<bool> {
+    pub(crate) fn set_row_fields(
+        &self,
+        row: &RowSelection<'_>,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
         let payload = |id, stored: Option<&Value>| {
             let mut payload = fields_of(id, stored)?;
             payload.extend(fields.clone());
@@ -325,19 +376,19 @@ impl Collection {
             vector: None,
             payload: &payload,
         };
-        let changed = self.change_rows(&RowSelection::one(id), &change)?;
+        let changed = self.change_rows(row, &change)?;
         Ok(!changed.is_empty())
     }
 
-    /// Sets when row `id` expires, in epoch seconds, and nothing else of it
+    /// Sets when `row` expires, in epoch seconds, and nothing else of it
     /// ([`Self::set_row_fields`]); `false` when there is no such live row.
     ///
     /// # Errors
     ///
     /// Those of [`Self::set_row_fields`].
-    pub(crate) fn expire_row_at(&self, id: u64, expires_at: u64) -> Result<bool> {
+    pub(crate) fn expire_row_at(&self, row: &RowSelection<'_>, expires_at: u64) -> Result<bool> {
         let expiry = (EXPIRES_AT_KEY.to_owned(), Value::from(expires_at));
-        self.set_row_fields(id, &Map::from_iter([expiry]))
+        self.set_row_fields(row, &Map::from_iter([expiry]))
     }
 
     /// Row `id` as it is now, for a caller that computes its payload with
@@ -477,7 +528,7 @@ impl Collection {
         if let Some(storing) = storing {
             self.index_written_vectors(points, storage_mode, storing);
         }
-        self.note_written_rows(points, true);
+        self.note_written_rows(true);
         let written = points.iter().map(|point| point.id).collect();
         Ok((Report::Upserted(points.len()), written))
     }
@@ -535,6 +586,11 @@ impl Collection {
 /// Whether a TTL expired the row holding `payload`.
 fn has_expired(payload: Option<&Value>) -> bool {
     is_payload_expired(payload, now_unix_secs())
+}
+
+/// Whether a metadata `filter` keeps a row; every row without one.
+fn kept_by(filter: Option<&Filter>) -> impl Fn(u64, Option<&Value>) -> bool + '_ {
+    move |id, payload| filter.is_none_or(|filter| filter.matches_point(id, payload))
 }
 
 /// The fields of the payload row `id` holds, none without one.

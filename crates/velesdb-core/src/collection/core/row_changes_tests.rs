@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
+use super::{RowSelection, READ_AT_ONCE};
+use crate::collection::core::row_reads::UnreadRow;
 use crate::collection::core::write_hooks::{pause_after_row_stores, pause_before_text_wal};
 use crate::collection::types::Collection;
 use crate::error::Error;
@@ -100,12 +102,14 @@ fn a_change_over_the_limit_once_computed_again_writes_nothing() {
     let crossing = pause_before_text_wal({
         let docs = Arc::clone(&docs);
         move || {
-            let written = elsewhere(&docs, move |docs| docs.set_row_fields(1, &other));
+            let written = elsewhere(&docs, move |docs| {
+                docs.set_row_fields(&RowSelection::one(1), &other)
+            });
             assert!(written.expect("test: the other write"));
         }
     });
 
-    let refused = docs.set_row_fields(1, &words("mine"));
+    let refused = docs.set_row_fields(&RowSelection::one(1), &words("mine"));
 
     drop(crossing);
     assert!(
@@ -114,4 +118,81 @@ fn a_change_over_the_limit_once_computed_again_writes_nothing() {
     );
     let other = json!({ "n": 1, "other": "x".repeat(25) });
     assert_eq!(payload(&docs, 1), Some(other));
+}
+
+/// The rows `0..count`, each `{"n": 0}`.
+fn rows(count: u64) -> (tempfile::TempDir, Arc<Collection>) {
+    let (dir, docs) = collection();
+    let row = |id| Point::new(id, vec![1.0, 0.0], Some(json!({ "n": 0 })));
+    docs.upsert((0..count).map(row)).expect("test: rows");
+    (dir, docs)
+}
+
+/// Stores `changed` with a thread of its own; whether it was done in time.
+fn stored_beside(docs: &Arc<Collection>, changed: Vec<Point>) -> bool {
+    let (done, stored) = std::sync::mpsc::channel();
+    let docs = Arc::clone(docs);
+    std::thread::spawn(move || done.send(docs.upsert(changed).is_ok()));
+    let in_time = std::time::Duration::from_secs(20);
+    stored.recv_timeout(in_time).unwrap_or(false)
+}
+
+/// A write waits for a part of a selection, not for all of it: none of it is judged
+/// while the store is held.
+#[test]
+fn a_selection_judges_its_rows_with_the_store_released() {
+    let (_dir, docs) = rows(3);
+    let judged = std::cell::Cell::new(0);
+    let keeps = |_, _: Option<&Value>| {
+        if judged.replace(judged.get() + 1) == 0 {
+            let other = Point::new(9, vec![1.0, 0.0], None);
+            assert!(stored_beside(&docs, vec![other]), "the store is held");
+        }
+        false
+    };
+    let selection = RowSelection::among(vec![0, 1, 2], keeps, UnreadRow::Fails);
+    let deleted = docs.delete_selected(&selection).expect("test: none");
+    assert!(deleted.is_empty());
+    assert_eq!(judged.get(), 3);
+}
+
+/// Two rows, far apart, are changed by one write once the selection began. It reads both
+/// as they were, though one of them had not been read yet.
+#[test]
+fn a_selection_reads_its_rows_as_they_were_when_it_began() {
+    let far = 2 * READ_AT_ONCE as u64;
+    let (_dir, docs) = rows(far + 1);
+    let began = std::cell::Cell::new(false);
+    let keeps = |_, payload: Option<&Value>| {
+        if !began.replace(true) {
+            let changed = |id| Point::new(id, vec![1.0, 0.0], Some(json!({ "n": 1 })));
+            assert!(stored_beside(&docs, vec![changed(0), changed(far)]));
+        }
+        payload == Some(&json!({ "n": 1 }))
+    };
+    let selection = RowSelection::among((0..=far).collect(), keeps, UnreadRow::Fails);
+    let deleted = docs.delete_selected(&selection).expect("test: none");
+    assert_eq!(deleted, Vec::<u64>::new());
+    assert_eq!(docs.len() as u64, far + 1);
+}
+
+/// The place of a payload taken back holds another: the version names what the id holds
+/// now.
+#[test]
+fn a_version_taken_back_reads_what_its_id_holds_now() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let mut payloads = LogPayloadStorage::new(dir.path()).expect("test: storage");
+    payloads.store(1, &json!({ "v": 0 })).expect("test: kept");
+    let (kept, before) = (payloads.version_of(1), payloads.positions(&[1]));
+    let start = payloads.log_place();
+    payloads.store(1, &json!({ "v": 1 })).expect("test: first");
+    let old = payloads.retrieve_version(1, kept);
+    assert_eq!(old.expect("test: read"), Some(json!({ "v": 0 })));
+
+    let refused = payloads.version_of(1);
+    let appended = [start..payloads.log_place()];
+    payloads.put_back(&before, &appended).expect("test: back");
+    payloads.store(2, &json!({ "v": 2 })).expect("test: other");
+    let now = payloads.retrieve_version(1, refused);
+    assert_eq!(now.expect("test: read"), Some(json!({ "v": 0 })));
 }

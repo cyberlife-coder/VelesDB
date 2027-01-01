@@ -116,7 +116,8 @@ impl Collection {
         // Decrement histogram buckets BEFORE cache invalidation.
         self.update_histograms_on_delete(&old_payloads);
 
-        self.bump_generation_with_mirror_deletes(&ids);
+        self.storage.payload_mirror.vacuum_if_due();
+        self.invalidate_stats_and_bump_generation();
         let report = Report::Deleted(ids.len());
         Ok((report, unindexed.map(|()| Removed { ids, rows })))
     }
@@ -426,15 +427,17 @@ impl Collection {
         steps.finish()
     }
 
-    /// Removes deleted rows from the secondary, label and range indexes:
-    /// the entries of the payload each one carried, `old_payloads` read per
-    /// id before the delete ([`Self::index_payload_writes`], a delete being
-    /// a write that stores no payload).
+    /// Removes deleted rows from the payload mirror, then from the
+    /// secondary, label and range indexes: the entries of the payload each
+    /// one carried, `old_payloads` read per id before the delete
+    /// ([`Self::index_payload_changes`], a delete being a write that stores
+    /// no payload).
     ///
     /// Called with `payload_storage` still write-held, so no write to these
     /// ids can index a newer payload in between.
     fn unindex_deleted(&self, ids: &[u64], old_payloads: &[Option<serde_json::Value>]) {
-        self.index_payload_writes(ids.iter().map(|&id| (id, None)), old_payloads);
+        self.storage.payload_mirror.apply_deletes(ids);
+        self.index_payload_changes(ids.iter().map(|&id| (id, None)), old_payloads);
     }
 
     /// Removes IDs from the deferred indexer (persistence feature).

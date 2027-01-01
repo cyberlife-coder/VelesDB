@@ -115,10 +115,7 @@ impl Collection {
         absent: AbsentFields,
     ) -> Result<()> {
         self.upsert_storage_and_index(points, beside, storage_mode, absent)?;
-        self.note_written_rows(points, true);
-        if !beside.is_empty() {
-            self.note_written_rows(beside, NodeRows::of(beside).carry_payloads());
-        }
+        self.note_written_rows(NodeRows::of(beside).carry_payloads());
         Ok(())
     }
 
@@ -532,7 +529,7 @@ impl Collection {
             },
         )?;
         self.apply_payload_histograms(&writes, &old_payloads);
-        self.bump_generation_with_mirror_upserts(points);
+        self.invalidate_stats_and_bump_generation();
         Ok((Report::Upserted(points.len()), ()))
     }
 

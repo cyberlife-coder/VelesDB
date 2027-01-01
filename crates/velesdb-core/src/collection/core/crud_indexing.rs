@@ -38,6 +38,17 @@ impl Collection {
         }
     }
 
+    /// Applies a batch of payload writes that leave their rows stored to what
+    /// is derived from the payloads: the payload mirror, then the indexes
+    /// ([`Self::index_payload_changes`]).
+    pub(super) fn index_payload_writes<'a, I>(&self, writes: I, old_payloads: &'a [Option<Value>])
+    where
+        I: Iterator<Item = (u64, Option<&'a Value>)> + Clone,
+    {
+        self.storage.payload_mirror.apply_upserts(writes.clone());
+        self.index_payload_changes(writes, old_payloads);
+    }
+
     /// Applies a batch of payload writes to the indexes derived from the
     /// payloads: the secondary indexes, then the label and range indexes.
     ///
@@ -57,7 +68,7 @@ impl Collection {
     ///
     /// LOCK ORDER: under payload_storage(3): secondary_indexes(6), released;
     /// label_index(7), released; graph_range_indexes(7).
-    pub(super) fn index_payload_writes<'a, I>(&self, writes: I, old_payloads: &'a [Option<Value>])
+    pub(super) fn index_payload_changes<'a, I>(&self, writes: I, old_payloads: &'a [Option<Value>])
     where
         I: Iterator<Item = (u64, Option<&'a Value>)> + Clone,
     {
@@ -433,34 +444,18 @@ impl Collection {
         Ok(())
     }
 
-    /// Invalidates stats cache and bumps write generation.
-    ///
-    /// Also drops the payload mirror: any mutation path that does not
-    /// explicitly maintain the mirror must invalidate it so stale columnar
-    /// data can never serve queries (it is rebuilt lazily on demand).
+    /// As [`Self::invalidate_stats_and_bump_generation`], after a write some
+    /// of whose rows did not go through [`Self::index_payload_writes`]: the
+    /// payload mirror, which does not hold them, is dropped, and built again
+    /// on demand.
     pub(super) fn invalidate_caches_and_bump_generation(&self) {
-        *self.query.cached_stats.lock() = None;
         self.storage.payload_mirror.invalidate();
-        self.generations
-            .write_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.invalidate_stats_and_bump_generation();
     }
 
-    /// Like [`Self::invalidate_caches_and_bump_generation`], but keeps the
-    /// payload mirror warm by applying the upserted points incrementally.
-    pub(super) fn bump_generation_with_mirror_upserts(&self, points: &[crate::point::Point]) {
+    /// Invalidates the stats cache and bumps the write generation.
+    pub(super) fn invalidate_stats_and_bump_generation(&self) {
         *self.query.cached_stats.lock() = None;
-        self.storage.payload_mirror.apply_upserts(points);
-        self.generations
-            .write_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Like [`Self::invalidate_caches_and_bump_generation`], but keeps the
-    /// payload mirror warm by tombstoning the deleted ids incrementally.
-    pub(super) fn bump_generation_with_mirror_deletes(&self, ids: &[u64]) {
-        *self.query.cached_stats.lock() = None;
-        self.storage.payload_mirror.apply_deletes(ids);
         self.generations
             .write_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

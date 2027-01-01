@@ -517,6 +517,12 @@ impl ProceduralMemory {
     ) -> Result<serde_json::Value, AgentMemoryError> {
         let stored = stored
             .ok_or_else(|| AgentMemoryError::CollectionError("Missing payload".to_string()))?;
+        let serde_json::Value::Object(fields) = stored else {
+            return Err(AgentMemoryError::CollectionError(
+                "the payload of the procedure is not an object: it has no confidence to change"
+                    .to_string(),
+            ));
+        };
         let state = Self::extract_procedure_state(stored);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -530,7 +536,7 @@ impl ProceduralMemory {
             (state.success_count, state.failure_count + 1)
         };
 
-        let mut payload = stored.as_object().cloned().unwrap_or_default();
+        let mut payload = fields.clone();
         let changed = [
             ("confidence", json!(new_confidence)),
             ("usage_count", json!(state.usage_count + 1)),
@@ -607,7 +613,8 @@ impl ProceduralMemory {
 
     /// Deletes the procedures whose confidence is below `min_confidence`, and
     /// returns how many. Each is judged as it is when it is deleted: one
-    /// reinforced meanwhile stays.
+    /// reinforced meanwhile stays. A row that is no procedure
+    /// ([`Self::list_all`] leaves it out) stays too.
     ///
     /// # Errors
     ///
@@ -629,7 +636,9 @@ impl ProceduralMemory {
             .filter(is_live)
             .collect();
         let is_below = |_, payload: Option<&serde_json::Value>| {
-            stored_confidence(payload).is_some_and(|confidence| confidence < min_confidence)
+            payload
+                .and_then(procedure_confidence)
+                .is_some_and(|confidence| confidence < min_confidence)
         };
         // One that cannot be read shows no confidence to evict it for.
         let low = RowSelection::among(ids, is_below, UnreadRow::IsAbsent);
@@ -682,14 +691,18 @@ impl ProceduralMemory {
     }
 }
 
-/// The confidence a procedure's `payload` stores.
-fn stored_confidence(payload: Option<&serde_json::Value>) -> Option<f32> {
-    Some(payload?.get("confidence")?.as_f64()? as f32)
+/// The confidence of the procedure `payload` holds, `None` when it is that of
+/// no procedure.
+fn procedure_confidence(payload: &serde_json::Value) -> Option<f32> {
+    payload.get("name")?.as_str()?;
+    payload.get("steps")?.as_array()?;
+    Some(payload.get("confidence")?.as_f64()? as f32)
 }
 
 /// Extracts a `ProcedureMatch` from a point's payload with the given similarity score.
 fn extract_procedure_match(point: &Point, score: f32) -> Option<ProcedureMatch> {
     let payload = point.payload.as_ref()?;
+    let confidence = procedure_confidence(payload)?;
     let name = payload.get("name")?.as_str()?.to_string();
     let steps: Vec<String> = payload
         .get("steps")?
@@ -697,7 +710,6 @@ fn extract_procedure_match(point: &Point, score: f32) -> Option<ProcedureMatch> 
         .iter()
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
-    let confidence = stored_confidence(Some(payload))?;
 
     Some(ProcedureMatch {
         id: point.id,

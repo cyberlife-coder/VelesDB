@@ -7,7 +7,8 @@ use serde_json::json;
 
 use crate::collection::write_hooks::pause_before_text_wal;
 use crate::database::unread_row_tests::{fill, run, KINDS};
-use crate::observer::DatabaseObserver;
+use crate::observer::{AccessDecision, AccessScope, DatabaseObserver, QueryAccessContext};
+use crate::velesql::Parser;
 use crate::{Database, Error, Point, Result, EXPIRES_AT_KEY};
 
 /// Refuses every mutation once told to, and keeps what it was asked.
@@ -120,4 +121,44 @@ fn a_ttl_is_refused_where_no_field_can_hold_it() {
         "{refused:?}"
     );
     assert_eq!(stored(&db, "docs", 1), Some(json!("text")));
+}
+
+/// Shows its caller the rows of `alice` alone.
+struct OfAlice;
+
+impl DatabaseObserver for OfAlice {
+    fn on_query_request(&self, asked: &QueryAccessContext<'_>) -> Result<AccessDecision> {
+        let table = asked.collection;
+        let sql = format!("SELECT * FROM {table} WHERE {table}.owner = 'alice'");
+        let parsed = Parser::parse(&sql).expect("test: parses");
+        let scope = AccessScope {
+            filter: parsed.select.where_clause,
+            ..AccessScope::default()
+        };
+        Ok(AccessDecision::AllowWithScope(scope))
+    }
+}
+
+/// A row outside the caller's scope is not there for a TTL, as for an `UPDATE`: it keeps
+/// its payload, and the answer is that of an id no row has.
+#[test]
+fn a_ttl_leaves_a_row_outside_the_scope_of_its_caller() {
+    for name in KINDS {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let db = Database::open_with_observer(dir.path(), Arc::new(OfAlice)).expect("test: open");
+        let owner = |id| if id == 1 { "alice" } else { "bob" };
+        fill(&db, |id| json!({ "owner": owner(id) }));
+        for id in [2, 99] {
+            let hidden = db.set_point_ttl(name, id, 0);
+            let absent = matches!(hidden, Err(Error::PointNotFound(at)) if at == id);
+            assert!(absent, "{name} {id}: {hidden:?}");
+        }
+        assert_eq!(
+            stored(&db, name, 2),
+            Some(json!({ "owner": "bob" })),
+            "{name}"
+        );
+        db.set_point_ttl(name, 1, 0).expect("test: her own");
+        assert_eq!(stored(&db, name, 1), None, "{name}");
+    }
 }

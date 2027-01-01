@@ -358,6 +358,56 @@ impl LogPayloadStorage {
         }
     }
 
+    /// The payload `id` held when `version` was asked of it, whatever was
+    /// written since: the log still has it. When a write was taken back
+    /// meanwhile, its place may hold another payload, and the answer is what
+    /// `id` holds now.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`PayloadStorage::retrieve`].
+    pub(crate) fn retrieve_version(
+        &self,
+        id: u64,
+        version: PayloadVersion,
+    ) -> io::Result<Option<serde_json::Value>> {
+        if version.put_backs != self.put_backs {
+            return self.retrieve(id);
+        }
+        version.position.map(|at| self.payload_at(at)).transpose()
+    }
+
+    /// The payload whose length field is at `offset` of the log.
+    fn payload_at(&self, offset: u64) -> io::Result<serde_json::Value> {
+        #[cfg(test)]
+        super::presence::fault::refused_payload()?;
+        // H-2: Only flush when DurabilityMode::None is configured: every write is in
+        // the file once accepted in Fsync and FlushOnly modes.
+        // Skipping this avoids acquiring the WAL write lock on every read, which would
+        // serialize all readers behind writers.
+        if self.durability == DurabilityMode::None {
+            self.wal.write().expose()?;
+        }
+
+        // Positional reads (`read_at`/`seek_read`) take `&File` and never touch
+        // a shared file cursor, so a *shared* read lock is enough: concurrent
+        // hydrations no longer serialize behind an exclusive write lock. The
+        // guard is also released before `serde_json::from_slice` so deserialize
+        // runs fully outside the lock.
+        let stored = {
+            let reader = self.reader.read();
+            // `write_offset` is the tracked WAL length: every append advances
+            // it under the write path's lock and every entry lives strictly
+            // below it, so it is a valid out-of-bounds guard for positional
+            // reads — without paying a `metadata()` (fstat) syscall on every
+            // single payload hydration.
+            let file_len = *self.write_offset.read();
+            read_stored(|buf, at| read_exact_at(&reader, buf, at), offset, file_len)?
+        };
+        serde_json::from_slice(stored.payload())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
     /// Takes back the write that appended `appended` to the log, its ids
     /// holding again what they held `before` ([`Self::positions`]): the log
     /// is append-only, so the payloads they had are still in it.
@@ -615,42 +665,8 @@ impl PayloadStorage for LogPayloadStorage {
     }
 
     fn retrieve(&self, id: u64) -> io::Result<Option<serde_json::Value>> {
-        #[cfg(test)]
-        super::presence::fault::refused_payload()?;
-        let index = self.index.read();
-        let Some(&offset) = index.get(&id) else {
-            return Ok(None);
-        };
-        drop(index);
-
-        // H-2: Only flush when DurabilityMode::None is configured: every write is in
-        // the file once accepted in Fsync and FlushOnly modes.
-        // Skipping this avoids acquiring the WAL write lock on every read, which would
-        // serialize all readers behind writers.
-        if self.durability == DurabilityMode::None {
-            self.wal.write().expose()?;
-        }
-
-        // Positional reads (`read_at`/`seek_read`) take `&File` and never touch
-        // a shared file cursor, so a *shared* read lock is enough: concurrent
-        // hydrations no longer serialize behind an exclusive write lock. The
-        // guard is also released before `serde_json::from_slice` so deserialize
-        // runs fully outside the lock.
-        let stored = {
-            let reader = self.reader.read();
-            // `write_offset` is the tracked WAL length: every append advances
-            // it under the write path's lock and every entry lives strictly
-            // below it, so it is a valid out-of-bounds guard for positional
-            // reads — without paying a `metadata()` (fstat) syscall on every
-            // single payload hydration.
-            let file_len = *self.write_offset.read();
-            read_stored(|buf, at| read_exact_at(&reader, buf, at), offset, file_len)?
-        };
-
-        let payload = serde_json::from_slice(stored.payload())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        Ok(Some(payload))
+        let offset = self.index.read().get(&id).copied();
+        offset.map(|at| self.payload_at(at)).transpose()
     }
 
     fn delete(&mut self, id: u64) -> io::Result<()> {
