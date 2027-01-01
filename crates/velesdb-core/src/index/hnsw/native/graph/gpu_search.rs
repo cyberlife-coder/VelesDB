@@ -1,7 +1,7 @@
 //! GPU-accelerated search integration for `NativeHnsw`.
 //!
 //! Adds `search_gpu()` to `NativeHnsw<D>` which offloads layer-0 BFS
-//! expansion to the GPU while keeping upper-layer greedy descent on CPU.
+//! expansion to the GPU while keeping the descent of the upper layers on CPU.
 //!
 //! Key design properties:
 //! - **Per-instance CsrCache**: Each `NativeHnsw` owns its own `gpu_csr_cache`
@@ -23,7 +23,7 @@ use crate::gpu::gpu_traversal::GpuTraversalContext;
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// GPU-accelerated search for k nearest neighbors.
     ///
-    /// Performs upper-layer greedy descent on CPU (layers 1..max are tiny),
+    /// Descends the upper layers on CPU (layers 1..max are tiny),
     /// then offloads layer-0 BFS expansion to GPU via the SONG 3-stage pipeline.
     ///
     /// Uses the per-instance `gpu_csr_cache` field for O(1) amortized CSR
@@ -55,9 +55,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         // Prepare query (normalize for cosine)
         let prepared = self.prepare_query(query);
 
-        // Phase 1: CPU greedy descent through upper layers (tiny, < 1000 nodes)
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-        let current_ep = self.descend_to_layer0(&prepared, ep, max_layer);
+        // Phase 1: CPU descent through upper layers (tiny, < 1000 nodes)
+        let current_ep = self.descend(&prepared, ep)[0];
 
         // Phase 2: Build or reuse cached CSR from layer 0.
         //
@@ -162,16 +161,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         }
     }
 
-    /// CPU greedy descent through the upper layers (1..=`max_layer`), returning
-    /// the layer-0 entry point. Layer 0 itself is offloaded to the GPU.
-    fn descend_to_layer0(&self, prepared: &[f32], ep: usize, max_layer: usize) -> usize {
-        let mut current_ep = ep;
-        for layer_idx in (1..=max_layer).rev() {
-            current_ep = self.search_layer_single(prepared, current_ep, layer_idx);
-        }
-        current_ep
-    }
-
     /// Merges multi-probe GPU results: dedups by node id and returns the top-`k`
     /// by ascending distance, or `None` if no probe returned anything.
     ///
@@ -272,7 +261,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
 
     /// Selects diversified entry points for multi-probe GPU search.
     ///
-    /// Uses the primary entry point from greedy descent, then adds
+    /// Uses the best entry point of the descent, then adds
     /// deterministic stride-based points for spatial coverage.
     #[allow(clippy::unused_self)] // kept as a method for symmetry with other NativeHnsw helpers; may grow to consult index state in a follow-up
     fn diversified_entry_points(

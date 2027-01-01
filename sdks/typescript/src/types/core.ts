@@ -50,7 +50,7 @@ export interface HnswParams {
   efConstruction?: number;
   /** Maximum number of elements in the index */
   maxElements?: number;
-  /** Alpha parameter for HNSW construction */
+  /** Factor that widens the choice of a node's links: 1.0 (the default), or more to keep more links */
   alpha?: number;
 }
 

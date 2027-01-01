@@ -1,10 +1,12 @@
 //! Tests for the layer growth of `insert` (#2306).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::super::search_state::LayerWalk;
 use super::super::NativeHnsw;
+use super::Reached;
 use crate::distance::DistanceMetric;
-use crate::index::hnsw::native::distance::CpuDistance;
+use crate::index::hnsw::native::distance::{CachedSimdDistance, CpuDistance, DistanceEngine};
 
 fn graph(max_elements: usize) -> NativeHnsw<CpuDistance> {
     NativeHnsw::new(
@@ -155,7 +157,7 @@ fn seeded_vector(seed: u64) -> Vec<f32> {
 ///
 /// An insert links its node layer by layer. Published from the top layer
 /// down, a node drawn to layer 1 or above was reachable there — and, being
-/// the exact match, the greedy descent's pick — while it still had no layer-0
+/// the exact match, the best row of the walk down — while it still had no layer-0
 /// neighbour: a layer-0 walk started from it returned that one node and
 /// nothing else, so a search for `k = 10` over a thousand nodes returned 1.
 /// Every searcher here queries the vector being inserted, which puts the
@@ -210,7 +212,7 @@ const SEARCHERS: usize = 3;
 
 /// Waits until every searcher has finished one search, so the inserts start
 /// with all of them running, and returns the searches counted so far.
-fn wait_for_every_searcher(searched: &std::sync::atomic::AtomicUsize) -> usize {
+fn wait_for_every_searcher(searched: &AtomicUsize) -> usize {
     loop {
         let seen = searched.load(Ordering::Acquire);
         if seen >= SEARCHERS {
@@ -218,4 +220,77 @@ fn wait_for_every_searcher(searched: &std::sync::atomic::AtomicUsize) -> usize {
         }
         std::thread::yield_now();
     }
+}
+
+/// Under `DotProduct` the rows that score best with a new one are long ones: it
+/// is linked to the row beside it all the same.
+#[test]
+fn a_new_row_is_linked_to_the_one_beside_it_past_longer_rows() {
+    let engine = CachedSimdDistance::new(DistanceMetric::DotProduct, 2);
+    let hnsw = NativeHnsw::new(engine, 8, 32, 0);
+    let beside = hnsw.insert(&[1.0, 1.0]).expect("insert");
+    for i in 0..200_u8 {
+        hnsw.insert(&[100.0 + f32::from(i), 0.0]).expect("insert");
+    }
+
+    let new = hnsw.insert(&[1.0, 1.1]).expect("insert");
+
+    let links = hnsw.with_layers_read(|layers| layers[0].get_neighbors(new));
+    assert!(links.contains(&beside), "{links:?}");
+}
+
+/// An engine for `DotProduct` that counts what it is asked.
+struct Counted {
+    products: AtomicUsize,
+    in_space: AtomicUsize,
+}
+
+impl DistanceEngine for Counted {
+    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.products.fetch_add(1, Ordering::Relaxed);
+        CpuDistance::new(DistanceMetric::DotProduct).distance(a, b)
+    }
+
+    fn apart(&self, a: &[f32], b: &[f32]) -> f32 {
+        self.in_space.fetch_add(1, Ordering::Relaxed);
+        CpuDistance::new(DistanceMetric::Euclidean).distance(a, b)
+    }
+
+    fn metric(&self) -> DistanceMetric {
+        DistanceMetric::DotProduct
+    }
+}
+
+/// What an insertion under `DotProduct` costs over one walk: a second one of a
+/// quarter of the effort, whose rows are then ranked with the others. On a chain
+/// going away from the new row, a walk measures one row past those it keeps.
+#[test]
+fn the_walk_in_space_of_an_insertion_costs_a_quarter_of_the_other() {
+    const EF: usize = 40;
+    let engine = Counted {
+        products: AtomicUsize::new(0),
+        in_space: AtomicUsize::new(0),
+    };
+    let rows: Vec<[f32; 1]> = (0..200_u8).map(|i| [5.0 - f32::from(i) * 0.01]).collect();
+    let rows: Vec<&[f32]> = rows.iter().map(<[f32; 1]>::as_slice).collect();
+    let hnsw = NativeHnsw::new(engine, 16, 100, rows.len());
+    hnsw.allocate_batch(&rows).expect("test: place");
+    hnsw.with_layers_read(|layers| {
+        for node in 1..rows.len() {
+            layers[0].set_neighbors(node - 1, vec![node]);
+        }
+    });
+    let walk = LayerWalk {
+        layer: 0,
+        ef: EF,
+        stagnation_limit: 0,
+    };
+    let mut from = Reached { near: 0, best: 0 };
+
+    let found = hnsw.candidates_by_both(&[5.0], &mut from, walk);
+
+    assert_eq!(found.len(), EF);
+    let in_space = hnsw.distance.in_space.load(Ordering::Relaxed);
+    let products = hnsw.distance.products.load(Ordering::Relaxed);
+    assert_eq!((in_space, products), (EF / 4 + 1, EF + 1 + EF / 4));
 }

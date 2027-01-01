@@ -95,12 +95,14 @@ impl<D: DistanceEngine> NativeHnsw<D> {
 /// let mut visited = BitVecVisited::with_capacity(10_000);
 /// visited.insert(42);
 /// assert!(visited.contains(42));
-/// visited.clear();     // O(n/64) memset, preserves allocation
+/// visited.clear();     // O(nodes visited), preserves allocation
 /// ```
 #[derive(Default)]
 pub(crate) struct BitVecVisited {
     /// Each bit at position `i` indicates whether node `i` has been visited.
     pub(in crate::index::hnsw::native::graph) words: Vec<u64>,
+    /// The words that are not zero.
+    pub(in crate::index::hnsw::native::graph) touched: Vec<usize>,
 }
 
 impl BitVecVisited {
@@ -112,6 +114,7 @@ impl BitVecVisited {
         let word_count = capacity.div_ceil(64);
         Self {
             words: vec![0_u64; word_count],
+            touched: Vec::new(),
         }
     }
 
@@ -140,18 +143,23 @@ impl BitVecVisited {
         let word_idx = id / 64;
         let bit_idx = id % 64;
         let mask = 1_u64 << bit_idx;
-        let was_unset = self.words[word_idx] & mask == 0;
-        self.words[word_idx] |= mask;
+        let word = &mut self.words[word_idx];
+        if *word == 0 {
+            self.touched.push(word_idx);
+        }
+        let was_unset = *word & mask == 0;
+        *word |= mask;
         was_unset
     }
 
-    /// Resets all bits to zero without deallocating.
-    ///
-    /// Uses `fill(0)` which compiles to a single `memset` — O(n/64)
-    /// and far cheaper than dropping and reallocating.
+    /// Empties the set and keeps its room, at the cost of the nodes it holds,
+    /// whatever the size of the graph: a walk of sixteen nodes in ten million does
+    /// not pay for the ten million.
     #[inline]
     pub(crate) fn clear(&mut self) {
-        self.words.fill(0);
+        for word in self.touched.drain(..) {
+            self.words[word] = 0;
+        }
     }
 
     /// Grows the internal storage so that `id` fits, if it does not already.
@@ -194,38 +202,50 @@ thread_local! {
     pub(super) static RESULT_HEAP_POOL: RefCell<Vec<ResultHeap>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Borrows a visited bitset from the thread-local pool, or creates a new one.
-///
-/// `capacity_hint` is the current node count — the returned bitset is
-/// guaranteed to hold at least that many bits. Pooled bitsets are grown
-/// to `capacity_hint` if the index has expanded since they were returned.
-#[inline]
-pub(super) fn acquire_visited_set(capacity_hint: usize) -> BitVecVisited {
-    VISITED_POOL.with(|pool| {
-        let mut set = pool
-            .borrow_mut()
-            .pop()
-            .unwrap_or_else(|| BitVecVisited::with_capacity(capacity_hint));
+/// A set of the thread's pool, which takes it back emptied once this is dropped.
+pub(in crate::index::hnsw::native) struct PooledVisited(BitVecVisited);
+
+impl PooledVisited {
+    /// A set with room for the nodes below `capacity_hint`.
+    #[inline]
+    pub(in crate::index::hnsw::native) fn acquire(capacity_hint: usize) -> Self {
+        let pooled = VISITED_POOL.with(|pool| pool.borrow_mut().pop());
+        let mut set = pooled.unwrap_or_else(|| BitVecVisited::with_capacity(capacity_hint));
         // Ensure pooled bitsets are large enough for the current index size.
         if capacity_hint > 0 {
-            set.ensure_capacity(capacity_hint.saturating_sub(1));
+            set.ensure_capacity(capacity_hint - 1);
         }
-        set
-    })
+        Self(set)
+    }
 }
 
-/// Returns a visited bitset to the thread-local pool after clearing it.
-///
-/// Keeps at most [`POOL_MAX`] bitsets per thread to bound memory usage.
-#[inline]
-pub(super) fn release_visited_set(mut set: BitVecVisited) {
-    set.clear();
-    VISITED_POOL.with(|pool| {
-        let mut pool = pool.borrow_mut();
-        if pool.len() < POOL_MAX {
-            pool.push(set);
-        }
-    });
+impl std::ops::Deref for PooledVisited {
+    type Target = BitVecVisited;
+
+    #[inline]
+    fn deref(&self) -> &BitVecVisited {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PooledVisited {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut BitVecVisited {
+        &mut self.0
+    }
+}
+
+impl Drop for PooledVisited {
+    fn drop(&mut self) {
+        let mut set = std::mem::take(&mut self.0);
+        set.clear();
+        VISITED_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < POOL_MAX {
+                pool.push(set);
+            }
+        });
+    }
 }
 
 /// Borrows a candidate heap from the thread-local pool, or creates a new one.

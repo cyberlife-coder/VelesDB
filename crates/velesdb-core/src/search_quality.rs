@@ -116,6 +116,17 @@ pub enum SearchQuality {
     AutoTune,
 }
 
+/// `base` times the square root of `dataset_size` over 10,000, between 1 and 2.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn widened(base: usize, dataset_size: usize) -> usize {
+    let ratio = dataset_size as f64 / 10_000.0;
+    (base as f64 * ratio.sqrt().clamp(1.0, 2.0)) as usize
+}
+
 impl SearchQuality {
     /// Returns the `ef_search` value for this quality profile.
     ///
@@ -146,33 +157,21 @@ impl SearchQuality {
         }
     }
 
-    /// Returns `ef_search` scaled to dataset size.
+    /// The width a search over `dataset_size` rows walks the graph with.
     ///
-    /// For datasets > 10K, the HNSW graph is deeper and requires a slightly
-    /// larger search budget. Uses sqrt-based scaling (gentler than log2) to
-    /// avoid excessive latency when the graph is already well-constructed
-    /// with appropriate M and `ef_construction` parameters.
-    ///
-    /// Capped at 2x the base ef to prevent latency explosion.
+    /// Above 10,000 rows, the width [`Self::ef_search`] gives is multiplied by
+    /// the square root of the size over 10,000, by 2 at most: the same width
+    /// finds fewer of the best rows of a larger graph. A width the caller chose
+    /// is not changed: that of `Custom`, and the `max_ef` of `Adaptive`, which
+    /// the widened `min_ef` stays under.
     #[must_use]
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     pub fn ef_search_for_scale(&self, k: usize, dataset_size: usize) -> usize {
         let base = self.ef_search(k);
-        if dataset_size <= 10_000 {
-            return base;
+        match self {
+            Self::Custom(_) => base,
+            Self::Adaptive { max_ef, .. } => widened(base, dataset_size).min(base.max(*max_ef)),
+            _ => widened(base, dataset_size),
         }
-        // sqrt scaling: gentle increase that doesn't destroy latency.
-        // At 100K: sqrt(10) ≈ 3.16 → capped at 2.0 → ef * 2.
-        // At 1M: sqrt(100) = 10 → capped at 2.0 → ef * 2.
-        // Reason: dataset_size and base are small enough that f64 is exact.
-        let ratio = dataset_size as f64 / 10_000.0;
-        let scale = ratio.sqrt().min(2.0);
-        let scaled = (base as f64 * scale) as usize;
-        scaled.min(base * 2)
     }
 
     /// Returns `true` if this quality profile uses two-phase adaptive search.

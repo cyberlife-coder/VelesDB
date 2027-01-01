@@ -10,11 +10,10 @@ use serde::{Deserialize, Serialize};
 // re-exported so `index::hnsw::params::SearchQuality` keeps resolving.
 pub use crate::search_quality::SearchQuality;
 
-/// Default VAMANA alpha for neighbor diversification (1.2).
-///
-/// Used as serde default when deserializing configs that predate the alpha field.
+/// The `alpha` of parameters that name none, those saved before the field
+/// included.
 const fn default_alpha() -> f32 {
-    1.2
+    super::native::DEFAULT_ALPHA
 }
 
 /// HNSW index parameters for tuning performance and recall.
@@ -22,12 +21,12 @@ const fn default_alpha() -> f32 {
 /// Use [`HnswParams::auto`] for automatic tuning based on vector dimension,
 /// or create custom parameters for specific workloads.
 ///
-/// # Alpha (VAMANA diversification)
+/// # Alpha
 ///
-/// The `alpha` parameter controls neighbor selection diversification.
-/// Values > 1.0 bias toward graph navigability (more diverse neighbors),
-/// while 1.0 selects purely by proximity. The default (1.2) follows the
-/// VAMANA paper recommendation (Subramanya et al., 2019).
+/// `alpha` widens the rule that chooses a node's links: a candidate is left
+/// out when a link kept before it is nearer to it than the node is, by more
+/// than this factor. At 1.0, the default, that is HNSW's own rule; a larger
+/// value keeps more links.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HnswParams {
     /// Number of bi-directional links per node (M parameter).
@@ -50,17 +49,14 @@ pub struct HnswParams {
     /// that stores quantized vectors *instead of* f32.
     #[serde(default)]
     pub storage_mode: StorageMode,
-    /// VAMANA alpha for neighbor diversification (default: 1.2).
-    ///
-    /// Alpha > 1.0 biases `select_neighbors` toward diversity over proximity,
-    /// producing a more navigable graph with better recall. Set to 1.0 for
-    /// strict nearest-neighbor selection.
+    /// How far a candidate may be past the links kept before it and still be
+    /// kept (default: 1.0, HNSW's rule). See the type's `Alpha` section.
     #[serde(default = "default_alpha")]
     pub alpha: f32,
 }
 
 // Eq is sound because `alpha` is finite in every supported path: the preset
-// constructors and `default_alpha()` produce 1.2, JSON deserialization cannot
+// constructors and `default_alpha()` produce 1.0, JSON deserialization cannot
 // carry NaN/Inf, and any `alpha` arriving from untrusted public input
 // (REST/Python/Tauri) is rejected by [`HnswParams::validate`] before the params
 // reach the engine. Embedders that build the struct directly via its public
@@ -293,7 +289,7 @@ impl HnswParams {
         }
     }
 
-    /// Creates custom parameters with default alpha (1.2).
+    /// Creates custom parameters with the default alpha.
     #[must_use]
     pub const fn custom(
         max_connections: usize,
@@ -305,7 +301,7 @@ impl HnswParams {
             ef_construction,
             max_elements,
             storage_mode: StorageMode::Full,
-            alpha: 1.2,
+            alpha: default_alpha(),
         }
     }
 
@@ -335,18 +331,16 @@ impl HnswParams {
 
     /// Returns a copy of these parameters with a custom alpha value.
     ///
-    /// Alpha controls VAMANA neighbor diversification:
-    /// - `1.0`: strict nearest-neighbor selection (no diversification)
-    /// - `1.2`: recommended default (VAMANA paper)
-    /// - `>1.2`: more diverse neighbors, better recall, slower insert
+    /// `1.0`, the default, is HNSW's rule; a larger value keeps more links
+    /// per node, which costs insert time.
     ///
     /// # Example
     ///
     /// ```
     /// use velesdb_core::HnswParams;
     ///
-    /// let params = HnswParams::auto(768).with_alpha(1.0);
-    /// assert!((params.alpha - 1.0).abs() < f32::EPSILON);
+    /// let params = HnswParams::auto(768).with_alpha(1.2);
+    /// assert!((params.alpha - 1.2).abs() < f32::EPSILON);
     /// ```
     #[must_use]
     pub const fn with_alpha(self, alpha: f32) -> Self {
@@ -356,11 +350,8 @@ impl HnswParams {
     /// Validates parameters that can originate from untrusted public input
     /// (REST, Python, Tauri) before they reach the engine.
     ///
-    /// `alpha` must be finite and `>= 1.0` — the valid VAMANA range. Values
-    /// below 1.0 under-diversify the graph and silently degrade recall, while
-    /// non-finite values (`NaN`/`inf`) would break the [`Eq`] invariant. Valid
-    /// alpha (the default 1.2 and anything `>= 1.0`) passes unchanged, so this
-    /// is a no-op on every well-formed configuration.
+    /// `alpha` must be finite and at least `1.0`: below it, a node would drop
+    /// links nothing stands for, and a `NaN` would break [`Eq`].
     ///
     /// # Errors
     ///
@@ -368,7 +359,7 @@ impl HnswParams {
     pub fn validate(&self) -> crate::error::Result<()> {
         if !self.alpha.is_finite() || self.alpha < 1.0 {
             return Err(crate::error::Error::Config(format!(
-                "hnsw alpha must be finite and >= 1.0 (VAMANA range), got {}",
+                "hnsw alpha must be finite and >= 1.0, got {}",
                 self.alpha
             )));
         }

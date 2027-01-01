@@ -307,14 +307,27 @@ fn test_ef_search_for_scale_1m() {
     assert_eq!(ef, 96 * 2, "ef should be capped at 2x for 1M dataset");
 }
 
+/// A width the caller fixed is the one the search walks with, at any size.
 #[test]
-fn test_ef_search_for_scale_custom_passes_through() {
-    // Custom ef should also scale
-    let ef = SearchQuality::Custom(200).ef_search_for_scale(10, 100_000);
-    assert_eq!(
-        ef, 400,
-        "Custom(200) ef_search_for_scale(10, 100_000) must equal 400: base=max(200,10)=200, sqrt(100_000/10_000)=sqrt(10)≈3.16 capped at 2.0, 200*2=400, then min(base*2=400)"
-    );
+fn a_custom_width_is_not_widened() {
+    for rows in [100, 10_001, 100_000, 1_000_000] {
+        assert_eq!(
+            SearchQuality::Custom(200).ef_search_for_scale(10, rows),
+            200
+        );
+        assert_eq!(SearchQuality::Custom(5).ef_search_for_scale(10, rows), 10);
+    }
+}
+
+/// The caller's `max_ef` bounds the widened `min_ef`; `k` rows need `k`.
+#[test]
+fn an_adaptive_width_is_widened_up_to_its_maximum() {
+    let ef = |min_ef, max_ef, k| {
+        SearchQuality::Adaptive { min_ef, max_ef }.ef_search_for_scale(k, 100_000)
+    };
+    assert_eq!(ef(32, 512, 10), 64);
+    assert_eq!(ef(32, 40, 10), 40);
+    assert_eq!(ef(32, 40, 50), 50);
 }
 
 #[test]
@@ -326,12 +339,12 @@ fn test_hnsw_params_for_dataset_size_500k_768d() {
 }
 
 // =============================================================================
-// Alpha (VAMANA diversification) parameter tests
+// Alpha parameter tests
 // =============================================================================
 
 #[test]
 fn test_hnsw_params_alpha_default_all_constructors() {
-    // Every constructor must produce alpha = 1.2 by default
+    // Every constructor must produce the default alpha, 1.0
     let constructors: Vec<(&str, HnswParams)> = vec![
         ("default", HnswParams::default()),
         ("auto(128)", HnswParams::auto(128)),
@@ -359,8 +372,8 @@ fn test_hnsw_params_alpha_default_all_constructors() {
     ];
     for (name, params) in &constructors {
         assert!(
-            (params.alpha - 1.2).abs() < f32::EPSILON,
-            "{name}() alpha should be 1.2, got {}",
+            (params.alpha - 1.0).abs() < f32::EPSILON,
+            "{name}() alpha should be 1.0, got {}",
             params.alpha
         );
     }
@@ -425,19 +438,19 @@ fn test_hnsw_params_implements_eq() {
 #[test]
 fn test_hnsw_params_alpha_backward_compat_missing_field() {
     // Persisted configs from before alpha was added won't have the field.
-    // Deserialization must default to 1.2.
+    // Deserialization must default to 1.0.
     let json = r#"{"max_connections":32,"ef_construction":400,"max_elements":100000}"#;
     let params: HnswParams = serde_json::from_str(json).expect("test: backward compat deserialize");
     assert!(
-        (params.alpha - 1.2).abs() < f32::EPSILON,
-        "missing alpha field should default to 1.2, got {}",
+        (params.alpha - 1.0).abs() < f32::EPSILON,
+        "missing alpha field should default to 1.0, got {}",
         params.alpha
     );
 }
 
 #[test]
 fn test_validate_accepts_valid_alpha() {
-    // The default and any alpha in the valid VAMANA range (>= 1.0) must pass
+    // The default and any alpha in range (>= 1.0) must pass
     // unchanged — validate() is a no-op on well-formed configs.
     for alpha in [1.0_f32, 1.2, 2.0, 10.0] {
         let params = HnswParams::auto(768).with_alpha(alpha);
@@ -450,7 +463,7 @@ fn test_validate_accepts_valid_alpha() {
 
 #[test]
 fn test_validate_rejects_alpha_below_one() {
-    // alpha < 1.0 under-diversifies the graph and silently degrades recall.
+    // Below 1.0 a node would drop links nothing stands for.
     for alpha in [0.99_f32, 0.5, 0.0, -1.0] {
         let params = HnswParams::auto(768).with_alpha(alpha);
         let err = params.validate().expect_err("alpha < 1.0 must be rejected");

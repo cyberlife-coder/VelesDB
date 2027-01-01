@@ -24,7 +24,9 @@
 use super::super::distance::{batch_distance_with_prefetch, DistanceEngine};
 use super::super::layer::{Layer, NodeId};
 use super::super::ordered_float::OrderedFloat;
-use super::search_state::{gather_unvisited_neighbors, process_batch_results, SearchState};
+use super::search_state::{
+    gather_unvisited_neighbors, process_batch_results, LayerWalk, SearchState,
+};
 use crate::index::hnsw::native::csr_adjacency::{CsrAdjacency, NeighborSlice};
 use crate::perf_optimizations::ContiguousVectors;
 use smallvec::SmallVec;
@@ -41,21 +43,18 @@ use std::cmp::Reverse;
 ///
 /// [`search_layer`]: super::NativeHnsw::search_layer
 #[inline]
-#[allow(clippy::too_many_arguments)]
 pub(in crate::index::hnsw::native::graph) fn search_layer_pipelined<D: DistanceEngine>(
     distance: &D,
     query: &[f32],
     vectors: &ContiguousVectors,
     layers: &[Layer],
     state: &mut SearchState,
-    ef: usize,
-    layer: usize,
-    stagnation_limit: usize,
+    walk: LayerWalk,
     use_prefetch: bool,
 ) {
-    let csr0 = layers[layer].csr_snapshot();
+    let csr0 = layers[walk.layer].csr_snapshot();
     while let Some(Reverse((OrderedFloat(c_dist), c_node))) = state.candidates.pop() {
-        if state.should_terminate(c_dist, ef, stagnation_limit) {
+        if state.should_terminate(c_dist, walk.ef, walk.stagnation_limit) {
             break;
         }
 
@@ -65,8 +64,7 @@ pub(in crate::index::hnsw::native::graph) fn search_layer_pipelined<D: DistanceE
             vectors,
             layers,
             state,
-            ef,
-            layer,
+            walk,
             c_node,
             use_prefetch,
             csr0.as_deref(),
@@ -89,13 +87,12 @@ fn gather_prefetch_compute<D: DistanceEngine>(
     vectors: &ContiguousVectors,
     layers: &[Layer],
     state: &mut SearchState,
-    ef: usize,
-    layer: usize,
+    walk: LayerWalk,
     c_node: NodeId,
     use_prefetch: bool,
     snapshot: Option<&CsrAdjacency>,
 ) -> bool {
-    let batch = layers[layer]
+    let batch = layers[walk.layer]
         .with_neighbors_resolved(c_node, snapshot, |neighbors| {
             gather_unvisited_neighbors(neighbors, &mut state.visited, vectors, use_prefetch)
         })
@@ -108,10 +105,10 @@ fn gather_prefetch_compute<D: DistanceEngine>(
     // Speculative prefetch: peek at the next candidate and prefetch
     // its neighbor vectors while we compute distances for `batch`.
     if use_prefetch {
-        prefetch_next_candidate(state, layers, layer, vectors, snapshot);
+        prefetch_next_candidate(state, &layers[walk.layer], vectors, snapshot);
     }
 
-    compute_and_process(distance, query, &batch, ef, state)
+    compute_and_process(distance, query, &batch, walk.ef, state)
 }
 
 /// Peeks at the next candidate in the min-heap and prefetches its
@@ -123,8 +120,7 @@ fn gather_prefetch_compute<D: DistanceEngine>(
 #[inline]
 fn prefetch_next_candidate(
     state: &SearchState,
-    layers: &[Layer],
-    layer: usize,
+    layer: &Layer,
     vectors: &ContiguousVectors,
     snapshot: Option<&CsrAdjacency>,
 ) {
@@ -132,7 +128,7 @@ fn prefetch_next_candidate(
         return;
     };
     let peek_node = *peek_node;
-    layers[layer].with_neighbors_resolved(peek_node, snapshot, |neighbors| {
+    layer.with_neighbors_resolved(peek_node, snapshot, |neighbors| {
         prefetch_neighbor_vectors(neighbors, vectors);
     });
 }

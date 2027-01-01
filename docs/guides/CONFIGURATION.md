@@ -566,8 +566,8 @@ set neither adds no quality, so `[search]` applies wherever the engine honours
 it (see the note under "What the engine actually applies", #2303).
 
 > Any `WITH (ef_search = N)` value is passed through as the requested budget —
-> `N` is sent to HNSW (clamped to at least `k`, and still subject to the
-> standard dataset-size scaling), not snapped to a coarse named profile.
+> `N` is sent to HNSW (raised to `k` when smaller, and not widened with the
+> size of the index), not snapped to a coarse named profile.
 > (Updated 2026-06-14.)
 
 ---

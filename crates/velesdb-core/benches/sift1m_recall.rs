@@ -146,9 +146,7 @@ fn run_latency_sweep(c: &mut Criterion, index: &HnswIndex, data: &Sift1M) {
                 let q = &data.query[cursor % data.query.len()];
                 cursor = cursor.wrapping_add(1);
                 // `search_raw` passes `ef` to the graph traversal verbatim —
-                // no `SearchQuality::Custom` ef scaling (would silently
-                // double ef at 1M scale via `ef_search_for_scale`) and no
-                // two-stage reranking (would rescan top-`k*4` candidates).
+                // no two-stage reranking (would rescan top-`k*4` candidates).
                 // This is the apples-to-apples plain-HNSW path that
                 // matches HNSWlib/Faiss SIFT1M methodology.
                 index

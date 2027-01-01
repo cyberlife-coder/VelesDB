@@ -9,8 +9,8 @@
 use super::super::layer::NodeId;
 use super::super::ordered_float::OrderedFloat;
 use super::search_pools::{
-    acquire_candidate_heap, acquire_result_heap, acquire_visited_set, release_candidate_heap,
-    release_result_heap, release_visited_set, BitVecVisited, CandidateHeap, ResultHeap,
+    acquire_candidate_heap, acquire_result_heap, release_candidate_heap, release_result_heap,
+    BitVecVisited, CandidateHeap, PooledVisited, ResultHeap,
 };
 use crate::index::hnsw::native::csr_adjacency::NeighborSlice;
 use crate::perf_optimizations::ContiguousVectors;
@@ -20,6 +20,28 @@ use std::cmp::Reverse;
 // =============================================================================
 // Extracted search helpers (Issue #366, Phase A.1 GREEN)
 // =============================================================================
+
+/// How one layer is walked.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::index::hnsw::native::graph) struct LayerWalk {
+    pub(in crate::index::hnsw::native::graph) layer: usize,
+    /// How many nodes the walk keeps.
+    pub(in crate::index::hnsw::native::graph) ef: usize,
+    /// How many nodes in a row may improve nothing before it stops; `0` for no
+    /// limit, as in the construction of the graph.
+    pub(in crate::index::hnsw::native::graph) stagnation_limit: usize,
+}
+
+impl LayerWalk {
+    /// The same walk with a quarter of the effort.
+    pub(in crate::index::hnsw::native::graph) fn quartered(self) -> Self {
+        Self {
+            ef: (self.ef / 4).max(1),
+            stagnation_limit: self.stagnation_limit.div_ceil(4),
+            ..self
+        }
+    }
+}
 
 /// Encapsulates the mutable state of a `search_layer` traversal.
 ///
@@ -35,7 +57,7 @@ use std::cmp::Reverse;
 pub(super) struct SearchState {
     pub(super) candidates: CandidateHeap,
     pub(super) results: ResultHeap,
-    pub(super) visited: BitVecVisited,
+    pub(super) visited: PooledVisited,
     pub(super) stagnation_count: usize,
     /// Cached distance of the furthest (worst) result in the max-heap.
     /// Kept in sync with `results.peek().map(|r| r.0.0)`.
@@ -54,7 +76,7 @@ impl SearchState {
         Self {
             candidates: acquire_candidate_heap(),
             results: acquire_result_heap(),
-            visited: acquire_visited_set(capacity_hint),
+            visited: PooledVisited::acquire(capacity_hint),
             stagnation_count: 0,
             cached_furthest: f32::MAX,
         }
@@ -131,8 +153,8 @@ impl SearchState {
     /// to efficiently return only the top-k nearest results in O(n + k log k)
     /// instead of O(n log n).
     ///
-    /// The visited set is released back to the thread-local pool by the
-    /// [`Drop`] impl when `self` goes out of scope.
+    /// The visited set goes back to the thread-local pool when `self` goes out
+    /// of scope.
     pub(super) fn into_sorted_results(mut self, limit: Option<usize>) -> Vec<(NodeId, f32)> {
         let mut results = std::mem::take(&mut self.results);
         let mut result_vec: Vec<(NodeId, f32)> = Vec::with_capacity(results.len());
@@ -157,11 +179,6 @@ impl Drop for SearchState {
         // Return pooled data structures. `std::mem::take` leaves a Default
         // (empty) value in `self`, so the subsequent Drop of `self` fields
         // is a no-op.
-
-        let visited = std::mem::take(&mut self.visited);
-        if !visited.words.is_empty() {
-            release_visited_set(visited);
-        }
 
         let candidates = std::mem::take(&mut self.candidates);
         if candidates.capacity() > 0 {

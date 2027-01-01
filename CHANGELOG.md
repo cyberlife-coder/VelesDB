@@ -9,6 +9,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): the
+  graph keeps the links that lead to far rows, and `alpha` defaults to 1.0**
+  (2026-12-27). Before: a node linked to its nearest neighbours whatever their
+  direction, and its links to a far group were the first dropped. A group of
+  rows inserted before a larger one was often out of reach: a search beside
+  it answered with rows of the other group, in every mode but `perfect`. So
+  were rows beside many copies of others. Now one rule chooses the links, for
+  a new node and for a full list that a new node links back to: a candidate is
+  left out when a link kept before it is nearer to it than the node is, or is
+  a copy of it. The slots this leaves empty stay empty. Under `dot`, three
+  quarters of a node's links are chosen so by Euclidean distance, the others are
+  its best inner products. An insertion and a search went down the upper layers
+  by one row, which could stop in another region than theirs: of rows that drift
+  as they are inserted, some were missed at any `ef_search`. They follow several
+  rows now, and a search enters the base layer by them (by one on a GPU). At the
+  same `ef_search`, a search measures more rows than before. `alpha`
+  (`hnsw_alpha`) widens the rule: 1.0, the new default, is HNSW's own, and a
+  larger value keeps more links, where it used to make the rule stricter.
+  `velesdb_core::index::hnsw::native::DEFAULT_ALPHA` is 1.0, and the trait
+  `DistanceEngine` there has a new method, `apart`: an engine of your own for
+  `dot` returns the Euclidean distance from it. Migration: a saved
+  graph keeps its links until a vacuum builds it again, and takes the new
+  rule and `alpha` 1.0 for the rows inserted from then on. An `alpha` saved by an
+  earlier version is not read, since a larger one meant a stricter rule; to set
+  another, create the collection again. `config.json` holds it as `link_alpha`.
+  A graph file written by this version is of format 3, which 8.x does not read:
+  it builds the graph again from the rows when it opens the collection.
+
+- **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): an
+  `ef_search` you set is the one the search uses** (2026-12-29). Above 10,000
+  rows it was multiplied by up to 2, at 40,000 and beyond, without a word: a
+  search asked for 160 cost one of 320. `ef_search`, the mode `custom:<ef>`,
+  `SearchQuality::Custom` and the `ef_search` of a configuration are now kept at
+  any size, and `adaptive:<min>:<max>` stays under its `max` in the searches
+  that run one pass. The named modes are still widened. The two calls that set one
+  for you change too: `search_with_ef` in Python (128) and
+  `similarity_search_with_ef` in LangChain (64). Migration: over 10,000 rows, a
+  search that sets its `ef_search` measures fewer rows and may find fewer of the
+  best ones; to walk as wide as before, multiply it by the square root of the
+  number of rows over 10,000, by 2 at most. 4,096 remains the largest accepted: a
+  search that asked for more than 2,048 on 40,000 rows walked wider than that, and
+  `perfect` is the mode for it. With a filter that few of the nearest rows pass, a
+  narrow search is run a second time, twice as wide, and costs more than one that
+  starts wider.
+
+- **A `rabitq` collection finds more of the best rows** (core, every surface
+  over it, 2026-12-28). Under `dot`, its search ranked candidates by Euclidean
+  distance: with vectors of positive coordinates it often missed most of the
+  best rows. It ranks them by inner product now. Under every metric the query
+  keeps four bits a coordinate instead of one, as in
+  [the RaBitQ paper](https://arxiv.org/abs/2405.12497), and candidates are
+  ranked closer to their real order. A code takes four bytes more in memory, and
+  a saved collection needs nothing: its codes are computed again when it opens.
+  `velesdb_core::quantization::RaBitQIndex::distance` and `batch_distance`
+  give the new estimate, and the trait `TraversalCodec` has a new method with a
+  default, `new_store_for`. A `rabitq` or `sq8` search goes down the upper layers
+  by the vectors themselves and uses the codes in the base layer only. Over
+  rows that lie almost on one line, a quantized search can find a little less
+  than before: `rabitq` under `cosine`, and `rabitq` or `sq8` under `euclidean`
+  at some widths. The codes hardly tell such rows apart; `full` does.
+
 - **BREAKING (REST server): `/match` no longer answers `404` for a
   metadata-only collection** (2026-12-28). It answers as `/query` does: `200`
   with no result, since the collection exists and holds no graph node, or `400`

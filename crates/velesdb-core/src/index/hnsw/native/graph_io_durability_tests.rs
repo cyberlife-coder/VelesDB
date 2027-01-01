@@ -101,3 +101,25 @@ fn crashed_dump_leaves_previous_complete_snapshot() {
     .expect("test: previous snapshot must survive a crashed dump");
     assert_eq!(loaded.len(), 4, "the surviving snapshot is the gen-1 one");
 }
+
+/// The `alpha` of a graph saved before today's rule is not read: a larger one
+/// meant a stricter rule then. One saved since is kept.
+#[test]
+fn an_alpha_of_the_former_rule_is_not_read() {
+    let dir = tempdir().expect("test: tempdir");
+    let engine = || CpuDistance::new(DistanceMetric::Euclidean);
+    let hnsw = H::with_alpha(engine(), 16, 100, 10, 1.5);
+    hnsw.insert(&[1.0; 4]).expect("test: insert");
+    hnsw.file_dump(dir.path(), "native_hnsw")
+        .expect("test: dump");
+    let loaded = || H::file_load(dir.path(), "native_hnsw", engine()).expect("test: load");
+    assert!((loaded().get_alpha() - 1.5).abs() < f32::EPSILON);
+
+    let path = dir.path().join("native_hnsw.graph");
+    let mut bytes = std::fs::read(&path).expect("test: read");
+    bytes[..4].copy_from_slice(&2u32.to_le_bytes());
+    std::fs::write(&path, bytes).expect("test: write");
+    let loaded = loaded();
+    assert!((loaded.get_alpha() - super::DEFAULT_ALPHA).abs() < f32::EPSILON);
+    assert_eq!(loaded.search(&[1.0; 4], 1, 10).len(), 1, "the lists follow");
+}

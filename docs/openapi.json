@@ -5280,7 +5280,7 @@
               "null"
             ],
             "format": "float",
-            "description": "VAMANA alpha for neighbor diversification (default derived from dimension).\n\nValues > 1.0 bias `select_neighbors` toward diversity over proximity,\nproducing a more navigable graph with better recall. The engine\ndefault is 1.2 (VAMANA paper recommendation). Set to 1.0 for strict\nnearest-neighbor selection.",
+            "description": "Factor that widens the choice of a node's links, 1.0 or more. At 1.0,\nthe default, that is HNSW's own rule; a larger value keeps more links\nand slows inserts.",
             "example": 1.2
           },
           "hnsw_ef_construction": {

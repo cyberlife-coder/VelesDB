@@ -1,8 +1,10 @@
 //! HNSW insert operations.
 
-use super::super::distance::DistanceEngine;
-use super::super::layer::{Layer, NodeId};
+use super::super::distance::{DistanceEngine, InSpace};
+use super::super::layer::{Layer, Links, NodeId};
+use super::search_state::LayerWalk;
 use super::{NativeHnsw, NO_ENTRY_POINT};
+use crate::distance::DistanceMetric;
 use crate::perf_optimizations::ContiguousVectors;
 use smallvec::SmallVec;
 use std::sync::atomic::Ordering;
@@ -17,6 +19,13 @@ const CAPACITY_GROWTH_DIVISOR: usize = 8;
 /// Floor of that headroom, so a small index does not take `layers.write`
 /// every few inserts.
 const MIN_CAPACITY_GROWTH: usize = 256;
+
+/// Where the walks of a node being inserted stand: at the nearest to it in space,
+/// and at the best by inner product, which only a `DotProduct` graph asks for.
+struct Reached {
+    near: NodeId,
+    best: NodeId,
+}
 
 impl<D: DistanceEngine> NativeHnsw<D> {
     /// Allocates vector storage if needed and pushes the vector, returning its node ID.
@@ -245,8 +254,8 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     ///
     /// Between the `max_layer` store and the swap, a concurrent reader may see
     /// the new `max_layer` with the old `entry_point`. This is safe:
-    /// `search_layer_single` finds no neighbour of the old EP at a layer where
-    /// it has no edges, and returns it unchanged: a no-op greedy descent.
+    /// a walk finds no neighbour of the old EP at a layer where it has no edges,
+    /// and enters the next one by it.
     pub(in crate::index::hnsw::native) fn promote_entry_point(
         &self,
         node_id: NodeId,
@@ -445,21 +454,6 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         Ok(first)
     }
 
-    /// Greedy descent through upper HNSW layers above `node_layer` to find
-    /// the best entry point for the target layers.
-    pub(in crate::index::hnsw::native) fn greedy_descent_upper_layers(
-        &self,
-        query: &[f32],
-        node_layer: usize,
-        mut entry_point: NodeId,
-    ) -> NodeId {
-        let max_layer = self.max_layer.load(Ordering::Relaxed);
-        for layer_idx in (node_layer + 1..=max_layer).rev() {
-            entry_point = self.search_layer_single(query, entry_point, layer_idx);
-        }
-        entry_point
-    }
-
     /// Connects a node into the HNSW graph at layers 0..=`node_layer`.
     ///
     /// Searches for neighbors at each layer, selects the best candidates,
@@ -492,7 +486,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// The neighbours are searched from the top layer down — each layer's
     /// search starts from the nearest node the one above found — but the
     /// links are published from layer 0 up. A search runs concurrently with
-    /// this, under the same index read guard, and its greedy descent enters a
+    /// this, under the same index read guard, and its walk down enters a
     /// node through the back-edges published at an upper layer, then starts
     /// its layer-0 walk there. Published top-down, a node drawn to layer 1 or
     /// above was reachable there while it still had no layer-0 neighbour: a
@@ -524,27 +518,73 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         &self,
         query: &[f32],
         node_layer: usize,
-        mut entry_point: NodeId,
+        entry_point: NodeId,
         effective_ef: usize,
         stagnation: usize,
-    ) -> SmallVec<[Vec<NodeId>; 4]> {
+    ) -> SmallVec<[Links; 4]> {
+        let mut from = Reached {
+            near: entry_point,
+            best: entry_point,
+        };
         (0..=node_layer)
             .rev()
-            .map(|layer_idx| {
-                let neighbors = self.search_layer(
-                    query,
-                    &[entry_point],
-                    effective_ef,
-                    layer_idx,
-                    stagnation,
-                    None,
-                );
-                if let Some(&(nearest, _)) = neighbors.first() {
-                    entry_point = nearest;
-                }
-                self.select_neighbors(&neighbors, self.max_connections_at(layer_idx))
+            .map(|layer| {
+                let walk = LayerWalk {
+                    layer,
+                    ef: effective_ef,
+                    stagnation_limit: stagnation,
+                };
+                let candidates = if self.distance.metric() == DistanceMetric::DotProduct {
+                    self.candidates_by_both(query, &mut from, walk)
+                } else {
+                    self.nearest_candidates(&self.distance, query, &mut from.near, walk)
+                };
+                self.select_neighbors(query, &candidates, self.max_connections_at(layer))
             })
             .collect()
+    }
+
+    /// The nodes a walk by `by` finds from `from`, which moves to the nearest.
+    fn nearest_candidates<E: DistanceEngine>(
+        &self,
+        by: &E,
+        query: &[f32],
+        from: &mut NodeId,
+        walk: LayerWalk,
+    ) -> Vec<(NodeId, f32)> {
+        let found = self.search_layer(by, query, &[*from], walk, None);
+        if let Some(&(nearest, _)) = found.first() {
+            *from = nearest;
+        }
+        found
+    }
+
+    /// The nodes to choose links among under `DotProduct`, with their distance to
+    /// `query`: those of best inner product, and the rows near it in space that a
+    /// second walk finds for a quarter more effort. The first walk alone misses
+    /// these when other rows, longer or of a group at right angles, score as well.
+    fn candidates_by_both(
+        &self,
+        query: &[f32],
+        from: &mut Reached,
+        walk: LayerWalk,
+    ) -> Vec<(NodeId, f32)> {
+        let in_space = InSpace(&self.distance);
+        let near = self.nearest_candidates(&in_space, query, &mut from.near, walk.quartered());
+        let entries = [from.best, from.near];
+        let entries = &entries[usize::from(from.best == from.near)..];
+        let mut found = self.search_layer(&self.distance, query, entries, walk, None);
+        if let Some(&(best, _)) = found.first() {
+            from.best = best;
+        }
+        self.with_vectors_read(|vectors| {
+            found.extend(near.into_iter().filter_map(|(node, _)| {
+                Some((node, self.distance.distance(query, vectors.get(node)?)))
+            }));
+        });
+        found.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        found.dedup_by_key(|candidate| candidate.0);
+        found
     }
 
     /// The most neighbours a node keeps at `layer`.
@@ -557,7 +597,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     }
 
     /// Performs the two-phase HNSW insertion when an entry point exists:
-    /// 1. Greedy descent through upper layers above `node_layer`
+    /// 1. The walk down the layers above `node_layer`
     /// 2. Neighbor selection and bidirectional connection at layers 0..=`node_layer`
     #[inline]
     fn insert_with_entry_point(
@@ -567,7 +607,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
         node_layer: usize,
         ep: NodeId,
     ) {
-        let current_ep = self.greedy_descent_upper_layers(query, node_layer, ep);
+        let current_ep = self.entry_above(query, node_layer, ep);
         self.connect_node(node_id, query, node_layer, current_ep);
     }
 }

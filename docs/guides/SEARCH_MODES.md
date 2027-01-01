@@ -211,7 +211,7 @@ Prefer `parse_search_mode` at an entry point: `mode_to_search_quality`'s
 run at the default quality (#2267). `MIN_EF_SEARCH` and `MAX_EF_SEARCH` (16 and
 4096) are the bounds both functions enforce.
 
-Where a single graph pass runs, Adaptive uses `max(min_ef, k)` and AutoTune Balanced's `max(160, k*5)`, k being the count the index receives, each scaled by the index size.
+Where a single graph pass runs, Adaptive uses `max(min_ef, k)` and AutoTune Balanced's `max(160, k*5)`, k being the count the index receives. Above 10,000 vectors, both widths, and those of the other presets, are multiplied by the square root of the count over 10,000, by 2 at most. A width you set is kept: `custom:<ef>` and `ef_search` walk with that ef at any size, and Adaptive stays under `max_ef`.
 
 **Use cases:**
 - Mixed workloads where most queries are easy

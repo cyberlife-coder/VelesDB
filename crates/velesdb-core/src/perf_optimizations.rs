@@ -210,8 +210,8 @@ impl ContiguousVectors {
     /// The arena behaves identically to a heap-backed one — same layout, same
     /// accessors, same zero-fill guarantee — but its pages are evictable, so
     /// they do not count against the resident set when nothing is touching
-    /// them. That is what lets a quantized index hold `codes + graph`
-    /// resident and page the f32 in only to re-rank (#2112).
+    /// them. That is what lets a quantized index hold little more than
+    /// `codes + graph` resident, and page in the f32 a search reads (#2112).
     ///
     /// `path` is created if absent, and whatever it held is discarded — under
     /// the arena's exclusive lock, never at open time. Use

@@ -3970,77 +3970,43 @@ fn a_write_in_the_save_window_never_names_a_slot_the_graph_lacks() {
 #[path = "save_race_tests.rs"]
 mod save_race_tests;
 
-/// After deletes race a vacuum, the tombstone count is every slot of the new
-/// graph that no id names, and the next vacuum leaves none (#2262). `vacuum`
-/// is triggered from that count, so a dead slot it misses is one no vacuum is
-/// asked to reclaim.
+/// After deletes made during a vacuum's rebuild, the tombstone count is every
+/// slot of the new graph that no id names, and the next vacuum leaves none
+/// (#2262). `vacuum` is triggered from that count, so a dead slot it misses is
+/// one no vacuum is asked to reclaim.
 ///
-/// Each round deletes every id but the first `KEEP` the mappings iterate while
-/// one vacuum runs. Its snapshot iterates them in that order and the rebuild
-/// places them in it, so the new graph ends on slots of ids deleted during the
-/// rebuild; deleting from the last id back makes that tail die first,
-/// wherever the delete loop and the snapshot cross.
+/// The deletes take every id but the first the mappings iterate. The rebuild
+/// places the ids in that order, so the new graph ends on dead slots, the ones
+/// a count bounded by the highest named slot leaves out.
 #[test]
-fn deletes_racing_a_vacuum_keep_the_tombstone_count_exact() {
-    use std::sync::Barrier;
-
-    const IDS: u64 = 2_000;
+fn deletes_during_a_vacuum_keep_the_tombstone_count_exact() {
+    const IDS: u64 = 300;
     const KEEP: usize = 10;
-    const ROUNDS: usize = 5;
-    // Per round: (tombstone count, dead slots) after the race, then after
-    // the next vacuum.
-    let mut counts = Vec::new();
-    let mut dead_tails = 0;
-    for round in 0..ROUNDS {
-        let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
-        for id in 0..IDS {
-            index.insert(id, &racing_vector(id, 0));
-        }
-        let order: Vec<u64> = index.mappings.iter().map(|(id, _)| id).collect();
-        let start = Barrier::new(2);
-        let (vacuumed, unmapped) = std::thread::scope(|scope| {
-            let vacuum = scope.spawn(|| {
-                start.wait();
-                index.vacuum()
-            });
-            start.wait();
-            let unmapped = order[KEEP..]
-                .iter()
-                .rev()
-                .filter(|&&id| !index.remove(id))
-                .count();
-            (vacuum.join(), unmapped)
-        });
-        let vacuumed = vacuumed.expect("test: the vacuuming thread panicked");
-        assert!(vacuumed.is_ok(), "round {round}: {vacuumed:?}");
-        assert_eq!(
-            unmapped, 0,
-            "round {round}: ids found unmapped when removed"
-        );
-        assert_eq!(index.len(), KEEP, "round {round}: live ids");
-
-        let dead = || index.graph_vector_count() - index.len();
-        let named_extent = index.mappings.iter().map(|(_, slot)| slot + 1).max();
-        dead_tails += usize::from(named_extent < Some(index.graph_vector_count()));
-        let raced = (index.tombstone_count(), dead());
-        index.vacuum().unwrap();
-        counts.push((round, raced, (index.tombstone_count(), dead())));
+    let index = HnswIndex::new(4, DistanceMetric::Euclidean).unwrap();
+    for id in 0..IDS {
+        index.insert(id, &racing_vector(id, 0));
     }
-    // The positive control: a round whose new graph ends on dead slots, the
-    // ones a count bounded by the highest named slot leaves out.
+    let order: Vec<u64> = index.mappings.iter().map(|(id, _)| id).collect();
+    index
+        .vacuum_with_writes(|| {
+            for &id in &order[KEEP..] {
+                assert!(index.remove(id), "id {id} found unmapped");
+            }
+        })
+        .unwrap();
+
+    assert_eq!(index.len(), KEEP, "live ids");
+    let slots = index.graph_vector_count();
+    let named_extent = index.mappings.iter().map(|(_, slot)| slot + 1).max();
     assert!(
-        dead_tails > 0,
-        "no round left dead slots at the end of the new graph"
+        named_extent < Some(slots),
+        "the new graph ends on a live slot"
     );
-    let wrong: Vec<_> = counts
-        .iter()
-        .filter(|&&(_, (count, dead), after)| count != dead || after != (0, 0))
-        .collect();
-    assert!(
-        wrong.is_empty(),
-        "(round, (tombstone count, dead slots) after the race, then after the next \
-         vacuum): {wrong:?}"
-    );
+    assert_eq!(index.tombstone_count(), slots - KEEP);
+
+    index.vacuum().unwrap();
+    assert_eq!(index.graph_vector_count(), KEEP);
+    assert_eq!(index.tombstone_count(), 0);
 }
 
 /// Writes racing a save never tear it (#2262): every reload resolves each id

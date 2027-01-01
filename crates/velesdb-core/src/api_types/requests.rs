@@ -66,12 +66,9 @@ pub struct CreateCollectionRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 400, nullable))]
     pub hnsw_ef_construction: Option<usize>,
-    /// VAMANA alpha for neighbor diversification (default derived from dimension).
-    ///
-    /// Values > 1.0 bias `select_neighbors` toward diversity over proximity,
-    /// producing a more navigable graph with better recall. The engine
-    /// default is 1.2 (VAMANA paper recommendation). Set to 1.0 for strict
-    /// nearest-neighbor selection.
+    /// Factor that widens the choice of a node's links, 1.0 or more. At 1.0,
+    /// the default, that is HNSW's own rule; a larger value keeps more links
+    /// and slows inserts.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 1.2, nullable))]
     pub hnsw_alpha: Option<f32>,

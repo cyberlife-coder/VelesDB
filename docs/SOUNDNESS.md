@@ -5,7 +5,7 @@
 > inventory: `grep -rlE 'unsafe (\{|fn|impl)' crates/velesdb-core/src --include='*.rs'`,
 > test-only files excluded)
 >
-> **Inventory today**: **35 production files** hold `unsafe`, in the crates
+> **Inventory today**: **34 production files** hold `unsafe`, in the crates
 > `velesdb-core`, `velesdb-node` and `velesdb-wasm`.
 > [`scripts/tests/test_soundness_coverage.py`](../scripts/tests/test_soundness_coverage.py)
 > derives that list from the tree and fails when one of those files is not
@@ -44,7 +44,7 @@ VelesDB uses `unsafe` code in the following categories:
 | **Alloc** | Custom aligned allocations + RAII | `perf_optimizations.rs`, `alloc_guard.rs`, `contiguous_ops.rs`, `contiguous_resize.rs` |
 | **Mmap** | Memory-mapped file I/O | `storage/mmap.rs`, `storage/mmap_capacity.rs`, `storage/mmap/wal_replay.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **Pointers** | Raw pointer operations for performance | `storage/vector_bytes.rs`, `storage/compaction.rs` |
-| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/neighbors.rs`, `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
+| **HNSW unchecked** | `get_unchecked` on hot-path vector access | `index/hnsw/native/graph/search.rs`, `index/hnsw/native/graph/search_state.rs` |
 | **HNSW drop order** | `ManuallyDrop::drop` for field ordering | `index/hnsw/index/mod.rs`, `index/hnsw/index/vacuum.rs` |
 | **Send/Sync** | Manual `Send`/`Sync` impls | `perf_optimizations.rs`, `alloc_guard.rs`, `storage/guard.rs`, `contiguous_file_arena.rs` |
 | **FFI** | WASM byte reinterpretation; a napi trait method that is `unsafe` by signature | `velesdb-wasm/src/serialization.rs`, `velesdb-node/src/tasks.rs` |
@@ -793,16 +793,15 @@ pub(super) fn bytes_to_vector(bytes: &[u8], dimension: usize) -> Vec<f32> {
 
 ## HNSW Graph Unsafe Operations
 
-### Unchecked Vector Access: `neighbors.rs`, `search.rs`, `search_state.rs`
+### Unchecked Vector Access: `search.rs`, `search_state.rs`
 
 **Modules**:
-- `crates/velesdb-core/src/index/hnsw/native/graph/neighbors.rs`
 - `crates/velesdb-core/src/index/hnsw/native/graph/search.rs`
 - `crates/velesdb-core/src/index/hnsw/native/graph/search_state.rs`
 
 **Operation**: `vectors.get_unchecked(node_id)` on `ContiguousVectors`
 
-These three files form the HNSW search and neighbor selection hot path. They
+These two files form the HNSW search hot path. They
 use `get_unchecked` to eliminate bounds checks on vector access during graph
 traversal, where the node IDs are guaranteed valid by construction.
 
@@ -822,19 +821,11 @@ traversal, where the node IDs are guaranteed valid by construction.
    out-of-range ID ever reaches `get_unchecked` on the search hot path (the
    release-mode OOB read class is closed at the source).
 
-**Usage in `neighbors.rs`** (neighbor selection with VAMANA diversification):
+**Usage in `search.rs`** (the nodes a layer is entered by):
 ```rust
-// SAFETY: candidate_id is a valid node_id from search results,
-// which only contains IDs of successfully inserted nodes.
-let candidate_vec = unsafe { vectors.get_unchecked(candidate_id) };
-```
-
-**Usage in `search.rs`** (greedy descent + layer search):
-```rust
-// SAFETY: entry/neighbor is a valid node_id from entry_point or
-// the graph's neighbor list, always IDs of inserted nodes.
-let entry_vec = unsafe { vectors.get_unchecked(entry) };
-let neighbor_vec = unsafe { vectors.get_unchecked(neighbor) };
+// SAFETY: `ep` is a valid node_id from entry_point or from the walk of the
+// layer above, always the ID of an inserted node.
+let ep_vec = unsafe { vectors.get_unchecked(ep) };
 ```
 
 **Usage in `search_state.rs`** (batch neighbor gathering):
@@ -1049,7 +1040,7 @@ With no live id the rebuild still runs, into an empty graph, so an index
 whose ids are all deleted is left with no tombstone. Tests:
 `writes_racing_a_vacuum_survive_it`,
 `writes_racing_a_vacuum_of_an_sq8_index_survive_it`,
-`deletes_racing_a_vacuum_keep_the_tombstone_count_exact`,
+`deletes_during_a_vacuum_keep_the_tombstone_count_exact`,
 `vacuum_keeps_the_index_parameters` and
 `vacuum_of_an_index_with_no_live_id_empties_it` in
 `index/hnsw/index_tests.rs`, and
@@ -1118,13 +1109,13 @@ disk), allocated with the base layer.
 which has no anchor. The
 anchors therefore form a tree rooted at the entry point, and every anchored
 node is reachable from it over the base layer. Reachable is the guarantee: a
-search starts from where its greedy descent lands and stops on stagnation,
+search starts from where its descent lands and stops on stagnation,
 so it still walks that graph approximately.
 
 - **Set and checked under the parent's list lock.** `link_protected` makes
   sure `x` is in `a`'s list and records the anchor inside the same
-  `with_neighbors_mut` closure; `evict_most_redundant` scans a list under that
-  lock and skips every entry anchored to its owner. An evictor can never see
+  `with_neighbors_mut` closure; `choose_again` picks a full list's links under
+  that lock and keeps every entry anchored to its owner. An evictor can never see
   the anchor without the edge, nor remove the edge after the anchor.
 - **Eviction never removes an anchor edge**: both eviction sites skip every
   entry anchored to the list's owner, so an evictee's anchor, once it has
