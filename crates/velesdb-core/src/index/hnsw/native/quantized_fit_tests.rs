@@ -1,5 +1,6 @@
 //! What the codes of a quantized graph are fitted to: the rows it holds.
 
+use super::super::admitted::Cut;
 use super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::graph::NativeHnsw;
 use super::super::quantization::ScalarQuantizer;
@@ -453,6 +454,26 @@ fn sq8_inserts_no_row_while_the_others_are_coded() {
         1_000
     );
     assert_eq!(graph.len(), 1_001);
+}
+
+/// A search asks how wide it is before and after each walk. It does not wait for the row
+/// being inserted, which holds the codes, each time.
+#[test]
+fn a_search_is_told_its_width_while_a_row_is_inserted() {
+    let rows = rows_within(&[1.0; DIMENSION], 1_100);
+    let width = |graph: &Backend<Sq8Codec>| graph.width_by_codes((2, 0), Cut::At(10), 64);
+    let graph = Backend::from_inner(empty_graph(DistanceMetric::Euclidean), DIMENSION);
+    for (row, next) in rows.iter().zip(1..) {
+        graph.insert(row).expect("test: inserted");
+        assert_eq!(width(&graph).is_some(), next >= 1_000, "{next} rows");
+    }
+
+    let (tell, told) = std::sync::mpsc::channel();
+    let ask = || tell.send(width(&graph)).expect("test: heard");
+    let in_time = std::time::Duration::from_secs(20);
+    let hear = |_: &Backend<Sq8Codec>| told.recv_timeout(in_time).ok();
+    let heard = beside_a_lock(&graph, |graph| graph.codes.write(), ask, hear);
+    assert_eq!(heard, Some(Some(64)));
 }
 
 /// The nodes keep their numbers while a search reads the codes by them.

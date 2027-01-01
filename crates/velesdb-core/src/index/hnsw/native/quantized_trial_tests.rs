@@ -15,8 +15,10 @@ use crate::distance::DistanceMetric;
 /// times its length as the longest.
 #[test]
 fn a_page_asks_for_a_width_in_proportion() {
-    let least = LeastWidths::untried();
-    assert_eq!(least.of(1_000, 1_000), 0);
+    let least = LeastWidths::without_codes();
+    for page in [10, 30, 1_000] {
+        assert!(least.of(page, 1_000) > 1_000_000, "{page}");
+    }
     least.settle(&[[20, 99]], 1_000);
     for (page, width) in [(1, 20), (10, 20), (30, 59), (50, 99), (100, 198)] {
         assert_eq!(least.of(page, 1_000), width, "{page}");
@@ -31,7 +33,7 @@ fn a_page_asks_for_a_width_in_proportion() {
 /// The width asked for grows with the graph, and not below what the trials gave.
 #[test]
 fn a_graph_that_grew_asks_for_a_width_in_proportion() {
-    let least = LeastWidths::untried();
+    let least = LeastWidths::without_codes();
     least.settle(&[[100, 250]], 10_000);
     for (rows, widths) in [
         (9_000, (100, 250)),
@@ -45,7 +47,7 @@ fn a_graph_that_grew_asks_for_a_width_in_proportion() {
 /// One trial in four may end in doubt at the width kept.
 #[test]
 fn the_width_settles_three_trials_in_four() {
-    let least = LeastWidths::untried();
+    let least = LeastWidths::without_codes();
     least.settle(
         &[1, 8, 2, 7, 3, 6, 4, 5].map(|width| [width, 10 * width]),
         8,

@@ -33,12 +33,17 @@ pub(super) struct LeastWidths {
 }
 
 impl LeastWidths {
-    /// Those of codes not tried yet: any will do.
-    pub(super) const fn untried() -> Self {
+    /// Those of a graph without codes: none will do.
+    pub(super) const fn without_codes() -> Self {
         Self {
-            widths: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            widths: [AtomicUsize::new(usize::MAX), AtomicUsize::new(usize::MAX)],
             rows: AtomicUsize::new(0),
         }
+    }
+
+    /// The same width for every page, on a graph of `rows` rows: 0 for codes not tried yet.
+    pub(super) fn set(&self, width: usize, rows: usize) {
+        self.settle(&[[width; PAGES.len()]], rows);
     }
 
     /// Keeps, for each page, the width that settles enough of the `trials`, done on a
@@ -76,12 +81,6 @@ impl LeastWidths {
         let more = for_long.saturating_sub(for_short);
         let past_short = k.saturating_sub(short);
         for_short.saturating_add(more.saturating_mul(past_short) / (long - short))
-    }
-
-    /// As if the trials had given `width` for every page, on a graph of `rows` rows.
-    #[cfg(test)]
-    pub(super) fn set(&self, width: usize, rows: usize) {
-        self.settle(&[[width; PAGES.len()]], rows);
     }
 }
 

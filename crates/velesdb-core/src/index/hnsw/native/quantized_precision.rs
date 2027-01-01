@@ -192,7 +192,7 @@ pub struct QuantizedPrecisionHnsw<D: DistanceEngine, C: TraversalCodec> {
     pub(super) dimension: usize,
     /// The size of the graph at which to hold the quantizer against its rows.
     pub(super) next_look: AtomicUsize,
-    /// How wide a search must be to go by the codes.
+    /// How wide a search must be to go by the codes: none is enough before there are any.
     pub(super) least_widths: LeastWidths,
     /// Held for reading by an insertion, and for writing by what codes every row:
     /// the codes are positional, and one row missed would shift all the next.
@@ -292,7 +292,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             codes: RwLock::new(None),
             dimension,
             next_look: AtomicUsize::new(SAMPLE.min(max_elements)),
-            least_widths: LeastWidths::untried(),
+            least_widths: LeastWidths::without_codes(),
             install_gate: RwLock::new(()),
             codec_enabled,
         })
@@ -353,7 +353,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             codes: RwLock::new(None),
             dimension,
             next_look: AtomicUsize::new(SAMPLE),
-            least_widths: LeastWidths::untried(),
+            least_widths: LeastWidths::without_codes(),
             install_gate: RwLock::new(()),
             codec_enabled,
         }
@@ -502,7 +502,9 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
 
     /// How wide a search by the codes is, `None` when it goes by the vectors from the
     /// start.
-    fn width_by_codes(
+    // Takes no lock: a search asks several times, and an insertion holds the codes from
+    // its beginning to its end.
+    pub(super) fn width_by_codes(
         &self,
         (oversampling_ratio, min_index_size): (usize, usize),
         cut: Cut,
@@ -512,7 +514,6 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         let width = cut.width(ef_search.saturating_mul(C::WIDENING).max(least));
         let goes_by_codes = self.codec_enabled
             && self.inner.len() >= min_index_size
-            && self.is_quantizer_trained()
             && width >= self.least_widths.of(cut.k(), self.inner.len());
         goes_by_codes.then_some(width)
     }

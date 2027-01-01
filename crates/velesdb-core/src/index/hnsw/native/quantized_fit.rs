@@ -108,6 +108,8 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     fn try_codes_once_they_serve(&self) {
         if self.len() >= C::DEFAULT_MIN_INDEX_SIZE {
             self.try_codes();
+        } else {
+            self.least_widths.set(0, 0);
         }
     }
 

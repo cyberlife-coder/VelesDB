@@ -9596,8 +9596,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one that admits half of 20,000 rows of 64 dimensions, a sixth less. Beside a
   dimension some hundred times wider than the others, it takes as long as `full` or a
   little less. Where all rows are near-duplicates, it takes as long as `full` or up to
-  a quarter longer, the most for a page of 50. When a minority of them are and every
-  search is for those, it takes up to three times as long.
+  half as long again, the most for a page as long as the search is wide. When a
+  minority of them are and every search is for those, it takes up to three times as
+  long. So does a collection of near-duplicates most of which were deleted, up to
+  twice, until `rebuild_index`.
   Under Cosine, with 300 copies of each row, `full` and `rabitq` take about a fifth
   longer than before: the copies at the cut are all scored.
 

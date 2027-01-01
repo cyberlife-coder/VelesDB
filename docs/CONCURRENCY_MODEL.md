@@ -1411,7 +1411,7 @@ write the contract below once for every codec:
 | `codes` | `RwLock<Option<Encoded<C>>>`: the quantizer and the codes by it | Read across a search; write across an insertion, and to put new codes in use |
 | `install_gate` | `RwLock<()>` | Read across an insertion; write by what codes every row |
 | `next_look` | `AtomicUsize` | The size of the graph at which to hold the quantizer against its rows, read by each insertion |
-| `are_codes_aside` | `AtomicBool` | Whether searches go by the vectors though there are codes; written by a fit, read by each search |
+| `least_widths` | atomics | How wide a search must be to go by the codes; written by a fit, read by each search, several times by a filtered one. No search takes `codes` to know whether there are any |
 
 ### Lock Order
 
@@ -1449,7 +1449,7 @@ node is renumbered until the new codes are there: searches wait for it.
 
 | Pattern | Impact |
 |---------|--------|
-| `codes.write()` across an insertion | Insertions run one at a time, and a search waits for the one running |
+| `codes.write()` across an insertion | Insertions run one at a time, and each walk of a search by the codes waits for the one running |
 | A new quantizer | Insertions wait for one encoding of every row. Rows that stay alike cost one for the life of the graph. Rows that always change cost one per quarter of growth: a row is then coded five times on average, the first ones once for each |
 | `reorder_for_locality()` | Searches and insertions wait for one encoding of every row |
 
