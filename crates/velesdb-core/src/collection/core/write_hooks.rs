@@ -7,15 +7,15 @@
 //!   in-memory apply — the window a BM25 snapshot must not fall into
 //!   (`Collection::change_text_index`).
 //! - [`pause_after_node_membership`]: a write holding the node locks of its
-//!   ids, before it writes — a graph write that may change its nodes, once
-//!   it read the other store's membership of its ids, or a vector
-//!   collection's payload write to its rows, before it reads which of them
-//!   store a vector — the window no write changing that membership may
-//!   enter (`collection/core/size.rs`).
+//!   ids, before it writes — one of payloads alone once it read which of
+//!   them hold a vector, or, on a vector collection, before it does — the
+//!   window no write changing that membership may enter
+//!   (`collection/core/size.rs`).
 //! - [`pause_between_row_stores`]: a row write — an upsert, bulk or not —
-//!   once its payloads are stored and before its vectors are: the window a
-//!   delete of one of its ids must not fall into on a vector collection
-//!   (`Collection::write_rows`).
+//!   once its payloads are stored and before its vectors are, both stores'
+//!   guards held: no read or write may see that moment (`RowStores::both`).
+//! - [`pause_after_row_stores`]: the same write once it released those
+//!   guards, before its sparse vectors: a log may still refuse it.
 //! - [`pause_after_row_write`]: a row write — an upsert, bulk or not — once
 //!   it released its storage guards and before the work that follows them:
 //!   the window a reader must find every index derived from the payloads
@@ -47,6 +47,7 @@ thread_local! {
     static AFTER_TEXT_WAL: Pause = const { Slot::new() };
     static AFTER_NODE_MEMBERSHIP: Pause = const { Slot::new() };
     static BETWEEN_ROW_STORES: Pause = const { Slot::new() };
+    static AFTER_ROW_STORES: Pause = const { Slot::new() };
     static AFTER_ROW_WRITE: Pause = const { Slot::new() };
     static AFTER_INDEX_VISIBLE: Pause = const { Slot::new() };
     static AFTER_DELETE_STORES: Pause = const { Slot::new() };
@@ -100,9 +101,8 @@ pub(crate) fn after_text_wal() {
 }
 
 /// Runs `pause` in the next write on this thread that takes node locks,
-/// once it holds them: a graph write once it read the other store's
-/// membership of its ids, a vector collection's payload write to its rows
-/// before it reads which of them store a vector.
+/// once it holds them: a write of payloads alone once it read which of its
+/// ids hold a vector, or, on a vector collection, before it does.
 pub(crate) fn pause_after_node_membership(pause: impl FnOnce() + 'static) -> Armed {
     arm(
         &AFTER_NODE_MEMBERSHIP,
@@ -129,6 +129,21 @@ pub(crate) fn pause_between_row_stores(pause: impl FnOnce() + 'static) -> Armed 
 /// Runs the closure [`pause_between_row_stores`] set on this thread, once.
 pub(crate) fn between_row_stores() {
     fire(&BETWEEN_ROW_STORES);
+}
+
+/// Runs `pause` in the next row write on this thread, once it stored its
+/// rows and released their guards, before it stores its sparse vectors.
+pub(crate) fn pause_after_row_stores(pause: impl FnOnce() + 'static) -> Armed {
+    arm(
+        &AFTER_ROW_STORES,
+        "a row write between its rows and its sparse vectors",
+        pause,
+    )
+}
+
+/// Runs the closure [`pause_after_row_stores`] set on this thread, once.
+pub(crate) fn after_row_stores() {
+    fire(&AFTER_ROW_STORES);
 }
 
 /// Runs `pause` in the next row write on this thread, once it released its

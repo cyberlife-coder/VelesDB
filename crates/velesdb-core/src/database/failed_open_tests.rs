@@ -187,12 +187,13 @@ fn a_directory_removed_since_its_open_failed_is_forgotten() {
     create_c(&db).expect("the name is free");
 }
 
-/// A delete answers from what the database has looked at: a directory
-/// holding a `config.json` that no open was tried on is not removed on its
-/// name alone. (One without `config.json` is not the database's, and the
-/// delete is refused naming it: `whole_create_tests`.)
+/// A delete does not depend on whether something asked for the collection
+/// before: a directory put there while the database runs, whose `config.json`
+/// opens as no collection, is moved aside like one found at the start. (One
+/// without `config.json` is not the database's, and the delete is refused
+/// naming it: `whole_create_tests`.)
 #[test]
-fn a_delete_of_a_name_no_open_failed_on_finds_nothing_and_removes_nothing() {
+fn a_delete_moves_aside_a_directory_nothing_has_asked_for_that_cannot_be_opened() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
     let stray = dir.path().join("notes");
@@ -200,13 +201,46 @@ fn a_delete_of_a_name_no_open_failed_on_finds_nothing_and_removes_nothing() {
     std::fs::write(stray.join("config.json"), b"{}").expect("test: write");
     std::fs::write(stray.join("kept.bin"), KEPT).expect("test: write");
 
-    let deleted = db.delete_collection("notes");
+    db.delete_collection("notes").expect("moved aside");
 
-    assert!(
-        matches!(&deleted, Err(Error::CollectionNotFound(_))),
-        "{deleted:?}"
-    );
-    assert_eq!(std::fs::read(stray.join("kept.bin")).expect("left"), KEPT);
+    assert!(!stray.exists());
+    let entries = std::fs::read_dir(dir.path()).expect("test: list");
+    let aside = entries.map(|entry| entry.expect("test: entry").path());
+    let kept: Vec<_> = aside.map(|path| path.join("kept.bin")).collect();
+    let kept = kept.iter().find(|path| path.exists()).expect("kept whole");
+    assert_eq!(std::fs::read(kept).expect("test: read"), KEPT);
+}
+
+/// A collection of the data directory that nothing has asked for is deleted by
+/// its name, and by a statement that would pass over a missing one.
+#[test]
+fn a_collection_nothing_has_asked_for_is_deleted_by_its_name() {
+    let elsewhere = tempfile::tempdir().expect("test: tempdir");
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = Database::open(dir.path()).expect("test: database");
+    let deletes: [fn(&Database); 2] = [
+        |db| db.delete_collection("c").expect("deleted"),
+        |db| {
+            let drop = Query::new_ddl(DdlStatement::DropCollection(DropCollectionStatement {
+                name: "c".to_string(),
+                if_exists: true,
+            }));
+            let dropped = db.execute_query(&drop, &std::collections::HashMap::new());
+            dropped.expect("dropped");
+        },
+    ];
+    for (i, delete) in deletes.iter().enumerate() {
+        let made_in = elsewhere.path().join(i.to_string());
+        let made = Database::open(&made_in).expect("test: database");
+        create_c(&made).expect("test: collection");
+        drop(made);
+        let put = dir.path().join("c");
+        std::fs::rename(made_in.join("c"), &put).expect("test: moved in");
+
+        delete(&db);
+
+        assert!(!put.exists(), "{i}");
+    }
 }
 
 /// The failure is logged when it is found, and not again for the same

@@ -14,15 +14,11 @@ use crate::types::{
 };
 use crate::AppState;
 
-use super::outcome::{
-    build_search_response, read_refused, record_circuit_breaker, search_error_response,
-};
-use super::pipeline::validate_query_dimension;
+use super::admission::{admit_search, SearchRead};
+use super::outcome::{build_search_response, record_circuit_breaker, search_error_response};
+use super::pipeline::{has_sparse_input, validate_query_dimension};
 use crate::handlers::error_hint::FILTER_HINT;
-use crate::handlers::helpers::{
-    apply_pre_check, extract_client_id, get_vector_collection_or_404, record_query_timing,
-    scope_unsupported, worker_failure,
-};
+use crate::handlers::helpers::{record_query_timing, worker_failure};
 
 /// Batch search for multiple vectors.
 #[utoipa::path(
@@ -55,22 +51,11 @@ pub async fn batch_search(
     Json(req): Json<BatchSearchRequest>,
 ) -> impl IntoResponse {
     let start = std::time::Instant::now();
-    state.onboarding_metrics.record_search_request();
-
-    let collection = match get_vector_collection_or_404(&state, &name) {
-        Ok(c) => c,
+    let admitted = admit_search(&state, &headers, &name, &SearchRead::BATCH).await;
+    let (grant, collection) = match admitted {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
-
-    // Record query type only after confirming the collection exists, so
-    // 404s do not inflate queries_total or vector_queries.
-    state.operational_metrics.record_vector_query();
-
-    let client_id = extract_client_id(&headers);
-    if let Err(resp) = apply_pre_check(collection.guard_rails(), &client_id) {
-        state.operational_metrics.inc_rate_limited();
-        return resp;
-    }
 
     if let Err(resp) = validate_batch_queries(&state, &name, &collection, &req) {
         state.operational_metrics.inc_errors();
@@ -91,40 +76,18 @@ pub async fn batch_search(
     // worker like the other search endpoints. `spawn_blocking` needs a 'static
     // closure, so owned query vectors + filters are moved in and the `&[f32]`
     // views are rebuilt inside.
-    //
-    // The read goes through the control-plane gate (CORE-2) inside the worker,
-    // which also reports it to the observer. A denial — or a scope narrowing,
-    // which batch has no per-query channel to apply — refuses the batch (fail
-    // closed).
     let collection_for_work = collection.clone();
-    let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
     let query_vectors: Vec<Vec<f32>> = req.searches.iter().map(|s| s.vector.clone()).collect();
     let max_top_k = req.searches.iter().map(|s| s.top_k).max().unwrap_or(10);
 
-    let gated = tokio::task::spawn_blocking(move || {
+    let worker = tokio::task::spawn_blocking(move || {
         let queries: Vec<&[f32]> = query_vectors.iter().map(Vec::as_slice).collect();
-        state_for_work.db.run_gated_read(
-            &name_for_work,
-            velesdb_core::observer::QueryOperationKind::VectorSearch,
-            None,
-            None,
-            |scope| match scope {
-                None => run_batch_search(&collection_for_work, &queries, max_top_k, &filters),
-                Some(_) => Err(scope_unsupported("batch search")),
-            },
-        )
-    })
-    .await;
-    let batch_result = match gated {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(refusal)) => {
-            state.operational_metrics.inc_errors();
-            return read_refused(&refusal);
-        }
-        // A panicked worker is the engine's fault: recorded below like any.
-        Err(join_err) => Err(worker_failure("batch search", &join_err)),
-    };
+        grant.run(|_| run_batch_search(&collection_for_work, &queries, max_top_k, &filters))
+    });
+    // A panicked worker is the engine's fault: recorded below like any.
+    let batch_result = worker
+        .await
+        .unwrap_or_else(|join_err| Err(worker_failure("batch search", &join_err)));
     record_circuit_breaker(&collection, &batch_result);
 
     let all_results = match batch_result {
@@ -173,7 +136,9 @@ fn finish_batch_search(
 /// dimension, and its search mode and `ef_search`, when given, are ones the
 /// parser reads and the documented range accepts. The first bad query gets a
 /// 400 naming its index. The batch applies neither override, but a typo or an
-/// out-of-range value must not pass silently there either (#2267, #2274).
+/// out-of-range value must not pass silently there either (#2267, #2274). An
+/// entry with a sparse vector is refused: its dense half answers another
+/// question.
 #[allow(clippy::result_large_err)]
 fn validate_batch_queries(
     state: &AppState,
@@ -187,6 +152,10 @@ fn validate_batch_queries(
             validate_query_dimension(state, name, expected_dimension, &search.vector)
         {
             return Err(invalid_batch_query(idx, &error.error, error.code.clone()));
+        }
+        if has_sparse_input(search) {
+            let error = "a batch searches with 'vector' alone; send a sparse vector to '/search'";
+            return Err(invalid_batch_query(idx, error, None));
         }
         if let Some(Err(error)) = search.mode.as_deref().map(parse_search_mode) {
             return Err(invalid_batch_query(idx, &error, None));

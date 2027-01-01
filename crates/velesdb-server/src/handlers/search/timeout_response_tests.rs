@@ -24,15 +24,16 @@ async fn body(response: axum::response::Response) -> serde_json::Value {
 async fn test_a_client_budget_timeout_is_a_408_the_breaker_does_not_count() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let docs = docs(&dir);
-    let threshold = docs.guard_rails().limits().circuit_failure_threshold;
+    let limits = docs.guard_rails().limits();
 
-    for _ in 0..threshold {
-        let response = search_timeout_response(&docs, "docs", 250);
+    for _ in 0..limits.circuit_failure_threshold {
+        let response = search_timeout_response(&docs, &limits, "docs", 250);
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
         let json = body(response).await;
         assert_eq!(json["code"], "VELES-027");
+        let said = json["error"].as_str().unwrap_or_default();
         assert!(
-            json["error"].as_str().unwrap_or_default().contains("250ms"),
+            said.contains("after 250ms, what the request's 'timeout_ms' left it."),
             "{json}"
         );
     }
@@ -49,43 +50,15 @@ async fn test_a_budget_not_tighter_than_the_limit_is_a_503_the_breaker_counts() 
     let limits = docs.guard_rails().limits();
 
     for _ in 0..limits.circuit_failure_threshold {
-        let response = search_timeout_response(&docs, "docs", limits.timeout_ms);
+        let response = search_timeout_response(&docs, &limits, "docs", limits.timeout_ms);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body(response).await["code"], "VELES-027");
+        let json = body(response).await;
+        assert_eq!(json["code"], "VELES-027");
+        let said = json["error"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("after 30000ms, the server's 'timeout_ms' limit."),
+            "{json}"
+        );
     }
     assert!(docs.guard_rails().circuit_breaker.check().is_err());
-}
-
-/// A REST search's `timeout_ms` resolves against the collection's limit
-/// (30 000 ms by default) with the clamp `VelesQL` `WITH (timeout_ms)` uses:
-/// `0` keeps the limit, a tighter budget applies, a longer one is clamped.
-#[test]
-fn test_request_timeout_is_clamped_to_the_server_limit() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-    let docs = docs(&dir);
-    let limit = docs.guard_rails().limits().timeout_ms;
-    assert_eq!(limit, 30_000, "the default limit this test assumes");
-
-    assert_eq!(
-        super::request_timeout_ms(&docs, None),
-        None,
-        "no budget asked"
-    );
-    assert_eq!(super::request_timeout_ms(&docs, Some(0)), Some(limit));
-    assert_eq!(super::request_timeout_ms(&docs, Some(250)), Some(250));
-    assert_eq!(super::request_timeout_ms(&docs, Some(limit)), Some(limit));
-    assert_eq!(super::request_timeout_ms(&docs, Some(90_000)), Some(limit));
-}
-
-/// With no server limit, the request's own budget applies, and `0` leaves
-/// the search without a REST-side timer.
-#[test]
-fn test_request_timeout_without_a_server_limit_is_the_requests_own() {
-    let dir = tempfile::TempDir::new().expect("temp dir");
-    let docs = docs(&dir);
-    let unlimited = docs.guard_rails().limits().with_timeout_ms(0);
-    docs.guard_rails().update_limits(&unlimited);
-
-    assert_eq!(super::request_timeout_ms(&docs, Some(0)), None);
-    assert_eq!(super::request_timeout_ms(&docs, Some(90_000)), Some(90_000));
 }

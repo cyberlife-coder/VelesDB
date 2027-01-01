@@ -1,7 +1,10 @@
-use std::time::{Duration, Instant};
+//! A data directory is one database's: `velesdb.lock` in it is locked while
+//! the database is open.
 
-use super::{acquire_within, STARTING};
-use crate::database::Database;
+use std::time::Instant;
+
+use super::Database;
+use crate::storage::dir_lock::STARTING;
 
 fn is_refused(dir: &std::path::Path) -> bool {
     matches!(Database::open(dir), Err(e) if e.code() == "VELES-031")
@@ -36,7 +39,8 @@ fn a_database_left_to_a_forked_process_stays_locked() {
     assert!(again.is_ok(), "{:?}", again.err());
 }
 
-/// With the next test: an open waits, and what it waits for lets it in.
+/// With `storage::dir_lock`'s own test: an open waits, and what it waits for
+/// lets it in.
 #[test]
 fn an_open_is_refused_after_the_wait() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -46,26 +50,4 @@ fn an_open_is_refused_after_the_wait() {
     assert!(is_refused(dir.path()));
 
     assert!(asked.elapsed() >= STARTING);
-}
-
-/// A process being started has a copy until it runs its program.
-#[cfg(unix)]
-#[test]
-fn a_copy_about_to_be_closed_is_waited_for() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let path = dir.path().join("lock");
-    let opened = || std::fs::File::create(&path).expect("test: open");
-    let held = opened();
-    acquire_within(&held, Duration::ZERO).expect("the first holder");
-    let started = held.try_clone().expect("test: a copy");
-    drop(held);
-    let closing = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        drop(started);
-    });
-
-    let next = acquire_within(&opened(), Duration::from_secs(60));
-
-    assert!(next.is_ok(), "{:?}", next.err());
-    closing.join().expect("test: the copy is closed");
 }

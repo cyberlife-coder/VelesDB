@@ -5,6 +5,7 @@
 use colored::Colorize;
 use velesdb_core::Database;
 
+use crate::collection_helpers;
 use crate::repl_commands::{parse_flag, CommandResult};
 
 /// Display search results with a title header.
@@ -60,14 +61,12 @@ pub(crate) fn cmd_sparse_search(db: &Database, parts: &[&str]) -> CommandResult 
         Err(e) => return CommandResult::Error(e),
     };
 
-    match db.get_vector_collection(name) {
-        Some(col) => match col.sparse_search(&sparse_vec, k, index_name) {
+    match db.find_vector_collection(name) {
+        Ok(col) => match col.sparse_search(&sparse_vec, k, index_name) {
             Ok(results) => print_search_results(&results, "Sparse Search Results", ""),
             Err(e) => return CommandResult::Error(format!("Sparse search error: {e}")),
         },
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -121,8 +120,8 @@ pub(crate) fn cmd_hybrid_sparse(db: &Database, parts: &[&str]) -> CommandResult 
         Err(e) => return CommandResult::Error(e.to_string()),
     };
 
-    match db.get_vector_collection(name) {
-        Some(col) => {
+    match db.find_vector_collection(name) {
+        Ok(col) => {
             match col.hybrid_sparse_search(&dense_vector, &sparse_vec, k, &index_name, &strategy) {
                 Ok(results) => {
                     let extra = format!(", strategy={}", strategy_str.cyan());
@@ -131,9 +130,7 @@ pub(crate) fn cmd_hybrid_sparse(db: &Database, parts: &[&str]) -> CommandResult 
                 Err(e) => return CommandResult::Error(format!("Hybrid search error: {e}")),
             }
         }
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }

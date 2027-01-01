@@ -70,6 +70,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than before: `rabitq` under `cosine`, and under `euclidean` at some widths. Its
   codes hardly tell such rows apart; `full` and `sq8` do.
 
+- **BREAKING (REST server): `/match` no longer answers `404` for a
+  metadata-only collection** (2026-12-28). It answers as `/query` does: `200`
+  with no result, since the collection exists and holds no graph node, or `400`
+  `VELES-015` when the request carries a `vector`. A text that is not one `MATCH`
+  this route can run is refused with `400` before the collection is looked up,
+  so it no longer answers `404` when the collection does not exist either.
+
+- **BREAKING (REST server): a search no longer drops a sparse vector it was
+  sent** (2026-12-28). `/search` and `/search/ids` left out a sparse vector and
+  answered with the dense search alone, or with another index: they now answer
+  `400` when `sparse_index` names an index the request holds no vector for, and
+  when both `sparse_vector` and `sparse_vectors` are sent. A single entry of
+  `sparse_vectors` sent without `sparse_index` is searched in the index of its
+  name, where it was searched in the default one. `/search/batch`, which
+  searches with `vector` alone, refuses an entry with a sparse field. A caller
+  sends one sparse vector, names its index in `sparse_index` when it is not the
+  default one, and sends a sparse search to `/search`, not in a batch.
+
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not
   cut** (core, 2026-12-14). In 8.2.0 a `LIMIT`, `k` or `top_k` above
@@ -442,6 +460,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Qdrant, Pinecone, Weaviate, Milvus, ChromaDB, Supabase and Elasticsearch
   connectors return a `Result`. Before: a client with no time limit was used,
   or the program panicked. Migration: add `?`.
+- **BREAKING (core, Rust API): a collection is open through one handle at a
+  time** (2026-12-28). In 8.2.0 `VectorCollection::open`, or the `open` of a
+  graph or metadata collection, gave a second handle on a collection that was
+  open already, through a `Database` or by its path. Once both had written,
+  one returned its rows with the vectors of the other's, and the other its
+  rows with the payloads of the first's; neither saw the rows of the other.
+  After: a second `open`, or a `create` in the same directory, fails with the
+  new `Error::CollectionInUse` (`VELES-041`), in the same process or another
+  one, until every clone of the first handle is dropped. Migration: beside an
+  open `Database`, take the collection from it; elsewhere, clone the handle.
+  An open makes the empty file `collection.lock` in the collection's directory
+  and locks it: on a file system that has no lock, or in a directory that
+  cannot be written, `open` and `create` by the path fail, as `Database::open`
+  does, and the error names the file. A `Database` takes a collection from a
+  handle its own process opened by the path: writes through that handle fail
+  with `Error::CollectionDropped`. One that finds a collection open in another
+  process, or in another `Database` that a link leads to, opens without it, and
+  opens it once it is free. Until then a statement that names the collection
+  fails with `VELES-041` too (REST `503`), and so do a delete of it and, once
+  the database has found it in use, a create of its name. The getters return `None`; the new
+  `Database::find_collection`, `find_vector_collection`,
+  `find_graph_collection`, `find_metadata_collection` and
+  `find_collection_view` return the reason: `VELES-041`, or `VELES-002` when
+  there is no such collection. `Database::collection_names` gives the names of
+  the collections it has open, and of the others of its data directory, which
+  it neither opens nor waits for; `GET /collections` gives them in the new field
+  `not_open`. `Database::is_collection_open` says whether a lookup is answered
+  at once. `velesdb db snapshot` fails then instead of copying files that are
+  being written, and so does `db vacuum`. The CLI commands that list
+  collections name on stderr those that are not open.
+
 - **BREAKING (core, Rust API): a write through a handle kept from a
   database that was closed is refused once the directory is opened again**
   (core, 2026-12-24). Before: a collection handle outlives its `Database`,
@@ -465,8 +514,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   8.2.0 read as the current directory: give `.`. Migration: get the collection
   again from the new database. A handle whose database was dropped still
   writes while no other one is open on the directory, and a database opened
-  by another process then is not known to it: drop the handles with their
-  database. A Python or mobile collection object keeps its database open, so
+  by another process opens without the collection meanwhile (`VELES-041`):
+  drop the handles with their database. A Python or mobile collection object keeps its database open, so
   the second open is refused with `VELES-031`, as before.
 
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): a
@@ -637,12 +686,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the directory again first. A collection repaired in between is opened
   and registered — the create then answers `CollectionExists`, the delete
   removes it — and a directory removed in between is forgotten: the
-  delete answers `CollectionNotFound`, the create creates. A directory
-  holding `config.json` that no open was ever tried on — copied in while
-  the database runs and never asked for — is not touched by a delete,
-  which answers `CollectionNotFound` (one without `config.json` is not
-  the database's, and the delete is refused naming it: see the entry
-  above).
+  delete answers `CollectionNotFound`, the create creates. A delete does
+  so for a collection put in the data directory while the database runs, too,
+  whether something asked for it before or not. (A directory without
+  `config.json` is not the database's, and the delete is refused naming it:
+  see the entry above.) A delete by a second name, a link to another
+  collection's directory, is refused with `VELES-039` naming that collection,
+  where it answered `CollectionNotFound`. The first name is the one the
+  directory has in the data directory; for a directory elsewhere, the first of
+  the links to it by name. The same goes for a link that was open and was
+  given another collection's directory as its target since: the delete
+  removed that collection.
   Migration: a client that took 404 on the delete of such a name for the
   final answer now gets 200 (409, `VELES-039`, for a link), and the
   create's 409 carries `VELES-039` where it carried `VELES-001`; to use
@@ -4274,6 +4328,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The REST server asks the read gate before it says anything of a collection**
+  (core, REST server, 2026-12-28). Under an observer that denies a caller every
+  read, 8.2.0 still answered `404` for a collection that does not exist, and
+  `/search`, `/search/ids`, `/search/hybrid`, `/search/batch` and
+  `/search/multi` answered a query of the wrong dimension with the collection's:
+  the caller learned both. `GET /collections/{name}/indexes` did not ask the
+  gate at all. After: every read of a collection asks first, once a request, and
+  a refused caller gets the same answer whatever it names. A denied search no
+  longer counts against the collection's rate limit. It is still an `error` of
+  `velesdb_queries_total`. `timeout_ms` covers the gate's answer and the search
+  together: a gate that does not answer in time is a `408`, and so is a search
+  it left less than the server's limit. That limit bounds the search alone: with
+  a `timeout_ms` of `0`, a slow gate is waited for. A caller allowed only within
+  a scope is refused the index list with `VELES-009`, as the other metadata
+  reads are. New in core: `Database::admit_read` and `ReadGrant`,
+  `GatedRead::run_on`, `Database::has_observer`.
+
 - **BREAKING (core, every surface): a graph predicate of a `WHERE` asks the
   read gate about the graph it walks** (core, REST, Python, CLI, 2026-12-24).
   Under an observer that scopes a collection's rows, 8.2.0 refuses a `MATCH`
@@ -4608,6 +4679,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in between came back with the score of another vector, or out of order, and
   one deleted in between with an empty vector. Now a node is scored, sorted
   and returned from one read of the stores.
+
+- **A read finds a row as one write left it** (core, REST server, CLI, Python,
+  Node, mobile, Tauri, 2026-12-28). In 8.2.0 a write stored a row's payload,
+  then its vector: a `get`, a scroll, a search, a `SELECT` or a `MATCH` in
+  between returned the new payload with the old vector, a row nobody had
+  written, and could do so for a write that was then refused. Now the two are
+  stored in one step, and a write that one of them refuses is taken back in
+  that step too. A read can wait longer for a write in progress: for the syncs
+  of both logs. A write a sparse vector log refuses can still be read until it
+  is taken back.
+
+- **`ORDER BY` an indexed field returns its page in order beside a write**
+  (core, REST server, CLI, Python, Node, mobile, Tauri, 2026-12-28). The index
+  gave the order and the rows were read after it, so a row whose field a write
+  changed in between came back in its old place. Seen in 8.2.0. The index and
+  the rows are now read in one step. A write waits until the page is read;
+  under a `WHERE`, 8.2.0 let writes in every 1,024 rows.
+
+- **A row written twice in one batch is found by its last text** (core, REST
+  server, CLI, Python, Node, mobile, Tauri, 2026-12-28). In 8.2.0 a batch that
+  gave a row a text, then none, then a text again stored the last one and left
+  the row out of text search.
+
+- **A `MATCH` reads no expired point** (core, REST server, CLI, Python, Node,
+  mobile, Tauri, 2026-12-28). In 8.2.0 `POST /collections/{name}/match`,
+  `match_query_ordered`, `execute_match` and `execute_match_with_similarity`
+  returned points past their TTL. A `MATCH` statement left them out of its
+  rows, but after its `LIMIT`, so it could return fewer rows than it had to
+  give, and it still followed paths through them. Now an expired point is no
+  node of the pattern. `nodes_visited` of `EXPLAIN ANALYZE` counts the start
+  nodes a `MATCH` read: no expired one, and none that an index or the lack of
+  an edge ruled out first.
 
 - **A vector search returns the nearest rows while others wait to be
   indexed** (core, REST server, Python, Node, mobile, Tauri, 2026-12-27). With

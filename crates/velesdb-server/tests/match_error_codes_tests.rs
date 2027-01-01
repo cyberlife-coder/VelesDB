@@ -272,3 +272,51 @@ async fn test_duplicate_edge_returns_veles_019() {
     let json = body_json(dup).await;
     assert_eq!(json["code"], "VELES-019");
 }
+
+/// `/match` answers what `/query` answers: a metadata-only collection exists
+/// and holds no graph node, so nothing matches, and a statement that cannot
+/// run is refused before the collection is looked up.
+#[tokio::test]
+async fn test_match_answers_as_query_does_on_what_it_cannot_walk() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let app = create_test_app(&temp_dir);
+    let send = |uri: &'static str, body: Value| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("build request");
+            let response = app.oneshot(request).await.expect("request");
+            (response.status(), body_json(response).await)
+        }
+    };
+    let notes = json!({"collection_type": "metadata_only", "name": "notes"});
+    let (status, answer) = send("/collections", notes).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+
+    let all = json!({"query": "MATCH (n) RETURN n LIMIT 5"});
+    let (status, answer) = send("/collections/notes/match", all).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["count"], 0, "{answer}");
+    let on_query = json!({"query": "MATCH (n) RETURN n LIMIT 5", "collection": "notes"});
+    let (status, answer) = send("/query", on_query).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["results"], json!([]), "{answer}");
+
+    let scored = json!({"query": "MATCH (n) RETURN n LIMIT 5", "vector": [1.0, 0.0]});
+    let (status, answer) = send("/collections/notes/match", scored).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], "VELES-015", "{answer}");
+
+    // A parameter is looked at when the statement runs, on a collection.
+    let unbound = json!({"query": "MATCH (n) WHERE n.rank = $x RETURN n LIMIT 5"});
+    let (status, answer) = send("/collections/ghost/match", unbound).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+
+    let select = json!({"query": "SELECT * FROM ghost LIMIT 5"});
+    let (status, answer) = send("/collections/ghost/match", select).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+}

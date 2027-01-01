@@ -157,11 +157,11 @@ fn train_beside_a_delete(pool: &rayon::ThreadPool, db: &Arc<crate::Database>) {
     let docs = db.get_vector_collection("docs").expect("test: docs");
     docs.upsert((0..200).map(|id| Point::without_payload(id, vector(id))))
         .expect("test: load");
-    let life = crate::index::dir_life::registered(&crate::index::dir_life::canonical(
-        docs.inner.data_path(),
-    ))
-    .pop()
-    .expect("test: the life of an open collection");
+    let docs_dir = crate::index::dir_life::canonical(docs.inner.data_path());
+    let life = crate::index::dir_life::registered(&docs_dir, None)
+        .expect("test: asked by no database")
+        .pop()
+        .expect("test: the life of an open collection");
     let (deleted_tx, deleted_rx) = mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {

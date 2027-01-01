@@ -135,3 +135,10 @@ crates/velesdb-core/src/index/hnsw/native_inner.rs fn search_resumable
 # in another. `distance_l2_asymmetric` compares a query with codes.
 crates/velesdb-core/src/index/hnsw/native/quantization.rs fn distance_l2_quantized
 crates/velesdb-core/src/index/hnsw/native/quantization.rs fn distance_l2_quantized_slice
+
+# Moved to velesdb-core/src/database/lookup.rs, beside the `find_*` functions
+# they are made from: methods of `Database` still, not a removal.
+crates/velesdb-core/src/database/collection_ops.rs fn get_any_collection
+crates/velesdb-core/src/database/graph_ops.rs fn get_graph_collection
+crates/velesdb-core/src/database/metadata_ops.rs fn get_metadata_collection
+crates/velesdb-core/src/database/vector_ops.rs fn get_vector_collection

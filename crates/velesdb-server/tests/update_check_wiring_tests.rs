@@ -10,9 +10,10 @@
 
 #![cfg(all(feature = "persistence", feature = "update-check"))]
 
+mod one_port;
 mod update_check_support;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -20,14 +21,6 @@ use update_check_support::{isolate, write_config, ChildGuard, Endpoint};
 
 const WAIT: Duration = Duration::from_secs(60);
 const GRACE: Duration = Duration::from_secs(3);
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
-}
 
 /// Polls until a TCP connection to `port` succeeds or `within` passes.
 fn wait_for_port(port: u16, within: Duration) -> bool {
@@ -43,7 +36,7 @@ fn wait_for_port(port: u16, within: Duration) -> bool {
 
 /// Starts the server in `home` (its working directory) with `args`.
 fn start_server(home: &TempDir, args: &[&str]) -> (ChildGuard, u16) {
-    let port = free_port();
+    let port = one_port::free_port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_velesdb-server"));
     isolate(&mut command, home.path());
     command
@@ -54,7 +47,7 @@ fn start_server(home: &TempDir, args: &[&str]) -> (ChildGuard, u16) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let child = ChildGuard(command.spawn().expect("spawn velesdb-server"));
+    let child = ChildGuard(one_port::spawn(&mut command).expect("spawn velesdb-server"));
     (child, port)
 }
 

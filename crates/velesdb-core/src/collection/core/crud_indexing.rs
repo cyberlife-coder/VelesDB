@@ -281,17 +281,25 @@ impl Collection {
     /// The changes come from [`Self::payload_changes`], which resolves a
     /// repeated id inside one batch to the batch's own earlier occurrence:
     /// `old_payloads` reports `None` for a duplicate, so the pre-batch value
-    /// alone would miss that the batch had already indexed it.
+    /// alone would miss that the batch had already indexed it. Such an id is
+    /// in one of the two lists, by the last mutation it needs: the lists are
+    /// applied one after the other, not in batch order.
     fn classify_text_mutations(
         changes: &[NodePayloadChange<'_>],
     ) -> (Vec<(u64, String)>, Vec<u64>) {
+        let mut last: BTreeMap<u64, Option<String>> = BTreeMap::new();
+        for &(id, old, new) in changes {
+            let text = Self::indexable_text(new);
+            if text.is_some() || Self::indexable_text(old).is_some() {
+                last.insert(id, text);
+            }
+        }
         let mut adds: Vec<(u64, String)> = Vec::new();
         let mut removes: Vec<u64> = Vec::new();
-        for &(id, old, new) in changes {
-            match Self::indexable_text(new) {
+        for (id, text) in last {
+            match text {
                 Some(text) => adds.push((id, text)),
-                None if Self::indexable_text(old).is_some() => removes.push(id),
-                None => {}
+                None => removes.push(id),
             }
         }
         (adds, removes)

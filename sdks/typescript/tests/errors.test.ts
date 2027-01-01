@@ -49,20 +49,21 @@ import {
   QueryParameterError,
   CollectionUnopenableError,
   CollectionDroppedError,
+  CollectionInUseError,
   parseVelesError,
   VELES_ERROR_CODES,
 } from '../src/errors';
 import { VelesDBError } from '../src/types';
 
 // ============================================================================
-// Structural contract: 40 codes, 40 classes, all extend VelesError
+// Structural contract: 41 codes, 41 classes, all extend VelesError
 // ============================================================================
 
 describe('VELES error codes — structural contract', () => {
-  it('exports exactly 40 codes (VELES-001 to VELES-040)', () => {
-    expect(VELES_ERROR_CODES).toHaveLength(40);
+  it('exports exactly 41 codes (VELES-001 to VELES-041)', () => {
+    expect(VELES_ERROR_CODES).toHaveLength(41);
     expect(VELES_ERROR_CODES[0]).toBe('VELES-001');
-    expect(VELES_ERROR_CODES[38]).toBe('VELES-039');
+    expect(VELES_ERROR_CODES[40]).toBe('VELES-041');
   });
 
   it('every VELES error class extends VelesError (and VelesDBError)', () => {
@@ -132,6 +133,7 @@ describe('VELES typed classes — verbatim code preservation', () => {
     [QueryParameterError, 'VELES-038', 'QueryParameterError'],
     [CollectionUnopenableError, 'VELES-039', 'CollectionUnopenableError'],
     [CollectionDroppedError, 'VELES-040', 'CollectionDroppedError'],
+    [CollectionInUseError, 'VELES-041', 'CollectionInUseError'],
   ];
 
   it.each(cases)('%s preserves code %s and name %s', (Cls, expectedCode, expectedName) => {

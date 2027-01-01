@@ -6,7 +6,6 @@
 //! - [`metadata_ops`](super::metadata_ops) — metadata-only collection create/get
 
 use crate::collection::auto_reindex::AutoReindexManager;
-use crate::collection::AnyCollection;
 use crate::collection::Collection;
 use crate::{CollectionType, DistanceMetric, Error, Result, StorageMode};
 
@@ -16,7 +15,6 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 
 use super::name_locks::NameLock;
-use super::open_dirs::DirClaim;
 use super::registration::{Dropped, Reservation};
 use super::Database;
 
@@ -142,70 +140,15 @@ impl Database {
         drop(limits);
     }
 
-    /// The disk fallback of a `get_*_collection` whose registry held no such
-    /// name: runs `open` — which opens the collection and admits it into
-    /// its registry — unless a registry holds the name, holding the name's
-    /// lock across the look and the open (the `names` field).
-    ///
-    /// Without the lock, two getters of one name would both find it in no
-    /// registry and both open its directory: two handles over one set of
-    /// files. So would a getter and the create that is writing the
-    /// collection, or the delete that is removing it.
-    ///
-    /// The directory is claimed for the name before it is opened (the
-    /// `open_dirs` field). One that another name holds — a link to it, or
-    /// another spelling of its name on a file system that folds case — is
-    /// not opened a second time: the getter answers `None`, and says why
-    /// in the log, once for the name and its holder.
-    pub(super) fn open_once<C>(
-        &self,
-        name: &str,
-        registered: impl Fn() -> Option<C>,
-        open: impl FnOnce() -> Option<C>,
-    ) -> Option<C> {
-        let path = self.collection_dir(name).ok()?;
-        let _opening = self.names.lock(name);
-        if let Some(found) = registered() {
-            return Some(found);
-        }
-        if self.collection_exists_in_registry(name) {
-            // Registered as another kind: nothing of this kind to open.
-            return None;
-        }
-        #[cfg(test)]
-        super::open_hooks::reached(super::open_hooks::At::Claiming);
-        let claim = self.claim_or_log(name, &path)?;
-        let opened = open()?;
-        claim.keep();
-        Some(opened)
-    }
-
-    /// The directory `path` claimed for a getter of `name`. `None` when
-    /// nothing is there, or, said in the log, when another name holds it or
-    /// it cannot be looked at.
-    fn claim_or_log(&self, name: &str, path: &std::path::Path) -> Option<DirClaim<'_>> {
-        match self.open_dirs.claim(name, path) {
-            Ok(Ok(claim)) => return Some(claim),
-            Ok(Err(holder)) => self.log_refusal(name, &holder, || {
-                format!("its directory is open as collection '{holder}'")
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => self.log_refusal(name, &error.to_string(), || {
-                format!("its directory cannot be looked at: {error}")
-            }),
-        }
-        None
-    }
-
     /// Logs that `name` was not opened: `holder` has its directory open, or
     /// is the error of the look at it. Once for a name and what refused it:
-    /// a getter asked again and again — `get_any_collection` alone asks
-    /// each kind — does not fill the log.
-    fn log_refusal(&self, name: &str, holder: &str, why: impl FnOnce() -> String) {
+    /// a getter asked again and again does not fill the log.
+    pub(super) fn log_refusal(&self, name: &str, holder: &str, why: &str) {
         if self.open_dirs.refusal_is_news(name, holder) {
             #[cfg(test)]
             super::open_hooks::count(super::open_hooks::Counted::RefusalsLogged);
-            tracing::warn!(collection = name, "not opened: {}", why());
+            let path = self.data_dir.join(name);
+            tracing::error!(collection = name, path = %path.display(), "not opened: {why}");
         }
     }
 
@@ -229,7 +172,7 @@ impl Database {
 
     /// A handle on the registered collection `name`, whatever its kind, as
     /// [`Self::handles`] gives them.
-    fn handle(&self, name: &str) -> Option<Collection> {
+    pub(super) fn handle(&self, name: &str) -> Option<Collection> {
         handle_of(&self.vector_colls, name, |c| c.inner.clone())
             .or_else(|| handle_of(&self.graph_colls, name, |c| c.inner.clone()))
             .or_else(|| handle_of(&self.metadata_colls, name, |c| c.inner.clone()))
@@ -329,39 +272,6 @@ impl Database {
         storage_mode: StorageMode,
     ) -> Result<()> {
         self.create_vector_collection_with_options(name, dimension, metric, storage_mode)
-    }
-
-    /// Returns a type-erased collection handle by name.
-    ///
-    /// Checks vector → graph → metadata registries in order.
-    /// Returns `None` if no collection with the given name exists.
-    #[must_use]
-    pub fn get_any_collection(&self, name: &str) -> Option<AnyCollection> {
-        if let Some(c) = self.get_vector_collection(name) {
-            return Some(AnyCollection::Vector(c));
-        }
-        if let Some(c) = self.get_graph_collection(name) {
-            return Some(AnyCollection::Graph(c));
-        }
-        if let Some(c) = self.get_metadata_collection(name) {
-            return Some(AnyCollection::Metadata(c));
-        }
-        None
-    }
-
-    /// Any collection as a [`VectorCollection`](crate::VectorCollection) view: a vector collection as
-    /// is, a graph or metadata collection through its structural
-    /// `into_vector_view`. Gated reads resolve through it, so a graph
-    /// collection's node embeddings answer a dense search, and a metadata
-    /// collection refuses one on its dimension — never "not found" for a
-    /// collection that exists.
-    #[must_use]
-    pub fn get_collection_view(&self, name: &str) -> Option<crate::VectorCollection> {
-        Some(match self.get_any_collection(name)? {
-            AnyCollection::Vector(c) => c,
-            AnyCollection::Graph(g) => g.into_vector_view(),
-            AnyCollection::Metadata(m) => m.into_vector_view(),
-        })
     }
 
     /// Returns the write generation for a named collection, if it exists.
@@ -525,12 +435,14 @@ impl Database {
     /// # Errors
     ///
     /// - [`Error::InvalidCollectionName`] if the name is invalid.
-    /// - [`Error::CollectionNotFound`] if no registry holds the name and no
-    ///   open of its directory failed. A directory copied in while the
-    ///   database runs, which no getter has asked for yet, is not found.
+    /// - [`Error::CollectionNotFound`] if there is no collection of that name,
+    ///   in the database or in its data directory.
+    /// - [`Error::CollectionInUse`] if another process, or another database of
+    ///   this one, has it open.
     /// - [`Error::CollectionUnopenable`] if the collection cannot be opened
     ///   and its directory is a link: nothing is moved or removed, and the
-    ///   message says why the open failed. The same error if the name's
+    ///   message says why the open failed. The same error if its directory is
+    ///   another collection's, which the message names, and if the name's
     ///   directory is no collection — no `config.json`:
     ///   it is left as it is, and the message names it.
     /// - [`Error::Io`] if neither the collection's directory nor its
@@ -601,11 +513,15 @@ impl Database {
             return Ok(None);
         }
         let collection_path = self.collection_dir(name)?;
+        let _claim = self.claim_to_delete(name, &collection_path)?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Deleting);
-        let deleted = crate::index::wal_appender::forget_dir_after(&collection_path, || {
-            super::dir_moves::commit_delete(&collection_path)
-        })?;
+        let deleted = crate::index::wal_appender::forget_dir_after(
+            &collection_path,
+            Some(&self.open),
+            || super::dir_moves::commit_delete(&collection_path),
+        )
+        .map_err(|error| error.of_collection(name))?;
         #[cfg(test)]
         super::open_hooks::reached(super::open_hooks::At::Unregistering);
         let closed = self.remove_from_all_registries(name);
@@ -757,16 +673,7 @@ impl Database {
             "collection diagnostics",
             &super::read_authorization::GateDecisions::default(),
         )?;
-        if let Some(c) = self.get_vector_collection(name) {
-            return Ok(c.diagnostics());
-        }
-        if let Some(c) = self.get_graph_collection(name) {
-            return Ok(c.diagnostics());
-        }
-        if let Some(c) = self.get_metadata_collection(name) {
-            return Ok(c.diagnostics());
-        }
-        Err(Error::CollectionNotFound(name.to_string()))
+        Ok(self.find_collection(name)?.diagnostics())
     }
 }
 

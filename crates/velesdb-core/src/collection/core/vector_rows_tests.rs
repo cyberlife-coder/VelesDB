@@ -1,7 +1,7 @@
 //! A vector collection's rows are its vectors (`RowUniverse::Vectors`): no
 //! row write stores a payload for an id without one — `upsert_metadata`
 //! checks it under the id's node lock, and an upsert, bulk or not, stores
-//! both under those locks (`Collection::write_rows`), against a
+//! both under those locks (`Collection::write_rows_whole`), against a
 //! delete racing them — and no read reaches what an earlier version stored there — a
 //! payload `upsert_metadata` wrote without a vector, with its BM25 document
 //! and sparse vectors — which stays on disk, unreachable, until a delete of
@@ -14,8 +14,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::size::StoreEffect;
-use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::index::sparse::SparseVector;
@@ -39,14 +37,18 @@ fn sparse(weight: f32) -> SparseVector {
 /// histogram counts — and sparse vectors, which a bulk write could add.
 fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
     let (writes, before) = ([(id, Some(payload))], [None]);
-    collection.write_rows(RowUniverse::Vectors, &[id], |stores| {
-        stores
-            .payloads(&[id], StoreEffect::Stores, |log| log.store(id, payload))
-            .expect("test: legacy payload");
-        collection.apply_payload_text(&writes, &before, |adds, removes| {
-            stores.change_text_index(adds, removes);
-        });
-    });
+    let planted = collection.write_rows_whole(
+        &[id],
+        || false,
+        |stores| {
+            stores.payloads(|_, log| Ok(log.store(id, payload)?))?;
+            collection.apply_payload_text(&writes, &before, |adds, removes| {
+                stores.change_text_index(adds, removes);
+            });
+            Ok(())
+        },
+    );
+    planted.expect("test: legacy payload");
     collection.apply_payload_histograms(&writes, &before);
     collection
         .apply_sparse_batch_upsert([Point::sparse_only(id, sparse(10.0), None)].iter())

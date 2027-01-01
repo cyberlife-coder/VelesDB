@@ -664,10 +664,11 @@ They are durable on two paths: the edge WAL in the collection directory
 `serialize`/`snapshot` capture the relation edges between snapshotted
 memories and restore them with the points.
 
-Expiry note: `relations()` hides edges whose endpoint has expired. The
-VelesQL `MATCH` bridge filters expired ids from the *result* rows; an
-expired endpoint deeper in a pattern stops matching once `auto_expire`
-sweeps it.
+Expiry note: `relations()` hides edges whose endpoint has expired. A memory
+whose durable TTL has expired is no node of a VelesQL `MATCH`: no path starts
+from it, ends on it or passes through it. One whose in-memory TTL has expired
+is left out of the *result* rows only; deeper in a pattern it stops matching
+once `auto_expire` sweeps it.
 
 The six relation methods — `relate`, `relations`, `incoming_relations`,
 `relations_bounded`, `incoming_relations_bounded` and `unrelate` — exist on

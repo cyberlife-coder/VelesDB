@@ -276,7 +276,8 @@ pub enum Error {
     /// The name's directory holds a collection whose open failed, and that
     /// failed again when the request opened it once more: a create of the
     /// name is refused, and so is a delete of it when its directory is a
-    /// link, which the database does not rename. That open may have done
+    /// link, which the database does not rename. A delete by a second name of
+    /// another collection's directory is refused too. That open may have done
     /// what any open does — cut a torn WAL tail, kept beside the WAL, or
     /// moved a sparse index that does not decode aside — and nothing else
     /// was changed. Also the refusal of a create or a delete of a name
@@ -312,9 +313,30 @@ pub enum Error {
          handle takes no write; get the collection again from the database"
     )]
     CollectionDropped(String),
+
+    /// The collection's directory is open already (VELES-041).
+    ///
+    /// Another handle has it, one of an open `Database` included, or another
+    /// process: a second one would write the same files from its own offsets.
+    /// Use that handle or a clone of it, or drop them all first.
+    #[error(
+        "[VELES-041] The collection '{0}' is open already, through another handle or in \
+         another process; use that handle, or drop it first"
+    )]
+    CollectionInUse(String),
 }
 
 impl Error {
+    /// This error of the collection `name` of a database, whose callers know it
+    /// by that name: [`Error::CollectionInUse`] gives it, not the directory.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn of_collection(self, name: &str) -> Self {
+        match self {
+            Self::CollectionInUse(_) => Self::CollectionInUse(name.to_string()),
+            other => other,
+        }
+    }
+
     /// [`Error::QueryParameter`] for a `$name` the caller bound nothing to.
     /// Another engine binds through `velesql`'s binders, which raise it.
     #[must_use]
@@ -398,6 +420,28 @@ impl Error {
                       does not decode aside; nothing was moved or deleted otherwise. Repair the \
                       directory the link leads to, or remove the link"
                 .to_string(),
+        }
+    }
+
+    /// Why a second name of the directory of the collection `holder` is refused.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn second_name_reason(holder: &str) -> String {
+        format!("its directory is that of collection '{holder}'")
+    }
+
+    /// [`Error::CollectionUnopenable`] for a delete of `name`, a second name of
+    /// the directory of the collection `holder`.
+    #[must_use]
+    #[cfg(feature = "persistence")]
+    pub(crate) fn delete_of_second_name(name: &str, holder: &str) -> Self {
+        Self::CollectionUnopenable {
+            name: name.to_string(),
+            reason: Self::second_name_reason(holder),
+            refused: format!(
+                "the delete is refused, and nothing was changed. To delete the collection, \
+                 delete '{holder}'. If '{name}' is a link, remove it by hand to drop that name \
+                 alone"
+            ),
         }
     }
 
@@ -507,6 +551,7 @@ impl Error {
             Self::QueryParameter { .. } => "VELES-038",
             Self::CollectionUnopenable { .. } => "VELES-039",
             Self::CollectionDropped(_) => "VELES-040",
+            Self::CollectionInUse(_) => "VELES-041",
         }
     }
 
@@ -587,6 +632,7 @@ impl Error {
             | Self::TrainingFailed(_)
             | Self::SparseIndexError(_)
             | Self::DatabaseLocked(_)
+            | Self::CollectionInUse(_)
             | Self::AllocationFailed(_)
             | Self::SnapshotBuildFailed(_)
             | Self::IncompatibleSchemaVersion { .. } => false,

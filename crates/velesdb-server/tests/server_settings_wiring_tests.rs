@@ -10,8 +10,10 @@
 
 #![cfg(feature = "persistence")]
 
+mod one_port;
+
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -33,14 +35,6 @@ impl Drop for Server {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
-}
-
 fn write_config(home: &Path, toml: &str) -> PathBuf {
     let path = home.join("velesdb.toml");
     std::fs::write(&path, toml).expect("write config");
@@ -59,7 +53,7 @@ fn start(home: &TempDir, config: &str, env: &[(&str, &str)]) -> Server {
 /// [`start`] without writing a file; with `config_path: None` the server
 /// gets no `--config` and its working directory holds no `velesdb.toml`.
 fn start_with(home: &TempDir, config_path: Option<&Path>, env: &[(&str, &str)]) -> Server {
-    let port = free_port();
+    let port = one_port::free_port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_velesdb-server"));
     command
         .env("HOME", home.path())
@@ -82,7 +76,7 @@ fn start_with(home: &TempDir, config_path: Option<&Path>, env: &[(&str, &str)]) 
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let server = Server {
-        child: command.spawn().expect("spawn velesdb-server"),
+        child: one_port::spawn(&mut command).expect("spawn velesdb-server"),
         port,
     };
     let deadline = Instant::now() + WAIT;

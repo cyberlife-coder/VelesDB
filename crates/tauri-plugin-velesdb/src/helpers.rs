@@ -152,10 +152,19 @@ pub fn map_core_results(
     results.into_iter().map(map_core_result).collect()
 }
 
+/// Why a collection was not given: [`Error::CollectionNotFound`], or core's
+/// `CollectionInUse` (VELES-041) when another process has it open.
+fn why_not_given(error: velesdb_core::Error) -> Error {
+    match error {
+        velesdb_core::Error::CollectionNotFound(name) => Error::CollectionNotFound(name),
+        in_use => Error::Database(in_use),
+    }
+}
+
 /// Looks up a collection by name, returning a typed error on miss.
 ///
 /// Every command resolves a collection through this one rule, core's
-/// [`Database::get_collection_view`](velesdb_core::Database::get_collection_view):
+/// [`Database::find_collection_view`](velesdb_core::Database::find_collection_view):
 /// a vector collection as is, a graph or metadata collection through its
 /// structural vector view — the lookup core's gated reads use too. So a
 /// command never answers "not found" for a collection that exists;
@@ -165,8 +174,7 @@ pub fn require_collection(
     db: &velesdb_core::Database,
     name: &str,
 ) -> Result<velesdb_core::VectorCollection> {
-    db.get_collection_view(name)
-        .ok_or_else(|| Error::CollectionNotFound(name.to_string()))
+    db.find_collection_view(name).map_err(why_not_given)
 }
 
 /// The [`CollectionInfo`](crate::types::CollectionInfo) of a collection, read
@@ -207,9 +215,8 @@ pub fn collection_info_of(
     db: &velesdb_core::Database,
     name: &str,
 ) -> Result<crate::types::CollectionInfo> {
-    db.get_any_collection(name)
-        .map(|collection| collection_info(name.to_string(), &collection))
-        .ok_or_else(|| Error::CollectionNotFound(name.to_string()))
+    let collection = db.find_collection(name).map_err(why_not_given)?;
+    Ok(collection_info(name.to_string(), &collection))
 }
 
 /// Looks up a vector collection by name: `CollectionNotFound` for a graph or
@@ -222,8 +229,7 @@ pub fn require_vector_collection(
     db: &velesdb_core::Database,
     name: &str,
 ) -> Result<velesdb_core::VectorCollection> {
-    db.get_vector_collection(name)
-        .ok_or_else(|| Error::CollectionNotFound(name.to_string()))
+    db.find_vector_collection(name).map_err(why_not_given)
 }
 
 /// Looks up a `GraphCollection` by name.
@@ -235,11 +241,10 @@ pub fn require_graph_collection(
     db: &velesdb_core::Database,
     name: &str,
 ) -> Result<velesdb_core::GraphCollection> {
-    if let Some(graph) = db.get_graph_collection(name) {
+    if let velesdb_core::AnyCollection::Graph(graph) =
+        db.find_collection(name).map_err(why_not_given)?
+    {
         return Ok(graph);
-    }
-    if db.get_any_collection(name).is_none() {
-        return Err(Error::CollectionNotFound(name.to_string()));
     }
     Err(Error::Database(velesdb_core::Error::GraphNotSupported(
         format!(

@@ -53,7 +53,10 @@ If single-writer-at-open is ever relaxed, those tests fail first, and every
 is not stopped by it), and its semantics on network filesystems (NFS, some
 FUSE mounts) are weaker than on local disks — the same caveat any
 flock-based scheme carries. Deleting `velesdb.lock` while a holder is live
-breaks the exclusion for *future* openers; nothing in-tree does this.
+breaks the exclusion for *future* openers; nothing in-tree does this. The same
+goes for the `collection.lock` of a collection that is open: whoever opens it
+next takes it, and the handle that had it is refused, or, its directory renamed
+too, writes beside the new one.
 
 ## Collection Names: Create, Delete, Lazy Open, Load
 
@@ -86,7 +89,8 @@ after the name's lock is released: an observer that calls back into the
 database does not find the name locked, and a getter can see a created
 collection before the observer hears of it.
 
-Names do not wait for each other, and a registry's write lock is held for
+Names do not wait for each other, but for the look at a directory that ends
+in its claim ("Accepted limits" below), and a registry's write lock is held for
 the map update only — never across the write of a collection's files.
 
 **Lock order.** A name's lock is taken before every other lock of the
@@ -100,8 +104,8 @@ reentrant. Under it:
   under it `creating`, and under that its registry's write lock — the
   create's place under `limits.max_collections` moves from `creating` to
   the registry in one step;
-- a delete takes `open_dirs` when no registry holds the name (was an open
-  of this directory tried, and did it fail?), then, one at a time, the
+- a delete takes `open_dirs` (was an open of this directory tried, and did
+  it fail? is it another collection's by now?), then, one at a time, the
   write locks of the three registries, `collection_stats` and
   `join_store_cache`, and `open_dirs` again to give the claim back; what
   the collection held of the caller's — the callback of its auto-reindex
@@ -126,15 +130,31 @@ on Unix, the canonical path elsewhere). A create makes its directory and
 claims it in one step under the claims' lock, so a getter of another name
 never finds the directory there and unclaimed; a getter whose directory is
 claimed by another name is refused — it answers `None` — and the refusal
-is logged once per name. A claim is given back by the delete of the name
-that holds it, or by the operation that took it when its open fails.
+is logged once per name. A directory nobody has claimed is claimed under its
+first name only (`Database::first_name`): the one it has in the data
+directory, or the first link to it by name. It is looked for with the claims
+unlocked, since a link of the data directory can lead to a slow disk, and
+again when the directory is claimed or replaced meanwhile. A delete asks the
+same of an open name, whose path may lead to another collection by then: a
+link given another target, another directory mounted there. It is refused,
+unless the path is a directory moved there by hand, which the name that has it
+open leads to no more. A claim is given back by the delete of the name that holds it, or by the
+operation that took it when its open fails.
 
-**Accepted limit.** A directory's identity is read once, when it is
+**Accepted limits.** A directory's identity is read once, when it is
 claimed. A file system that gives a new directory the inode number of a
 removed one (synthetic inodes, some network and FUSE mounts) can make a
 directory made later look claimed; the getter of that name is then
 refused until the holder's collection is deleted or the database is
-reopened. Nothing is opened twice.
+reopened. Nothing is opened twice. The look that ends in a claim is made with
+the claims locked: a getter of a link to a disk that does not answer makes the
+creates, the deletes and the other opens wait. Directories moved by hand under an open
+database stay open under their former names: after two are exchanged and one
+is deleted, the other name answers from the files deleted, and refuses writes,
+until it is deleted or the database is reopened. A directory mounted over an
+open collection's is taken for one moved there by hand once the name that has
+it open leads elsewhere: a delete by the name of the mount then removes what is
+mounted.
 
 **A collection that cannot be opened** is in no registry. Its failed
 open — at start-up or on a getter's path, a `config.json` that cannot be
@@ -459,7 +479,7 @@ taken with no other collection lock held).
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
 | 1a | `text_wal` | BM25 WAL append and apply against the BM25 snapshot; see below |
 | 1b | `payload_mirror` | Held while taking 2 and 3 during the lazy build |
-| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete; a graph's writes that may change its nodes; a vector collection's payload write to its rows. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
+| 1c | `node_locks` | Every row write, from its first store through its sparse vectors, and every delete. Held while taking 2, 3 and 9 (`collection/core/size.rs`) |
 | 2 | `vector_storage` | |
 | 3 | `payload_storage` | |
 | 3b | `edge_wal_lock` | Taken under the read or write guards of 2 and 3, or with no other collection lock held; see below |
@@ -489,7 +509,7 @@ and its in-memory apply, always with no collection lock held
 (`Collection::text_wal_shared` checks it in every unit test): by every row
 write and by a delete before their node locks and storage guards (1c, 2, 3,
 4, 7, 9), which they take under it and release before they release
-`text_wal` (`Collection::write_rows`). `flush_full` takes it exclusively,
+`text_wal` (`Collection::write_rows_whole`). `flush_full` takes it exclusively,
 holding no other collection lock, across the payload log position it records
 (read under `payload_storage`, 3, released at once), the BM25 snapshot and
 the WAL truncate. So a write waiting for that snapshot holds no guard a
@@ -540,9 +560,9 @@ index's own locks.
 A row write and a delete each change the sparse vectors of their ids last,
 under the node locks (1c) of those ids. A row write — of a vector row, a
 bulk write, a metadata row or a graph node, embedded or not — holds them
-from its payload store through its sparse change (`Collection::write_rows`):
-`text_wal(1a) → node_locks(1c) → payload_storage(3), released →
-vector_storage(2), released → sparse_indexes(9) → sparse_wal(9a)`. A delete
+from its stores through its sparse change (`Collection::write_rows_whole`):
+`text_wal(1a) → node_locks(1c) → vector_storage(2) → payload_storage(3), both
+released → sparse_indexes(9) → sparse_wal(9a)`. A delete
 removes the sparse vectors under them and its storage write guards
 (`delete_from_sparse_indexes`): `text_wal(1a) → node_locks(1c) →
 vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
@@ -717,6 +737,14 @@ prefilter bitmap relies on
 it in place under `secondary_indexes` (6) write while it still holds it, so no
 write lands meanwhile and no reader sees the index before it holds every row
 (`a_secondary_index_is_seen_only_once_it_holds_every_row`).
+A read takes the ids an index holds under `payload_storage` (3) read
+(`Collection::read_indexes`, `Collection::build_prefilter_bitmap`), so it
+finds nothing there of a write that is taken back
+(`an_index_answers_nothing_of_a_refused_write`,
+`an_index_names_every_row_of_a_key_beside_a_refused_write`). An `ORDER BY` an index serves
+reads the index and the rows in one hold of the stores
+(`collection/core/held_rows.rs`): the order is that of the rows it returns
+(`an_order_an_index_gives_is_that_of_the_rows_returned`).
 BM25 and the histograms are still updated after that guard is released.
 
 **BM25 and its snapshot: `text_wal` (position 1a).** A BM25 change is
@@ -750,7 +778,8 @@ acquired while `text_wal` is held but what a row write or a delete takes
 after it, that read, and the BM25 index's own locks.
 A text or sparse search scores its candidates holding only its index's own
 locks (and `sparse_indexes`, 9, for a sparse one), sets aside those a
-filter's prefilter bitmap rules out under `secondary_indexes` (6) alone —
+filter's prefilter bitmap rules out under `payload_storage` (3) read and
+`secondary_indexes` (6) —
 having read the stores' revision under `vector_storage` (2) and
 `payload_storage` (3) read just before, released — then takes
 `vector_storage` (2) and `payload_storage` (3) read to admit the best of
@@ -825,15 +854,14 @@ while a full flush runs, and finds the change after a reopen.
 **The size counter.** A collection's size (`len`, `is_empty`,
 `config().point_count`) is a lock-free counter beside the storages, moved by
 every write that changes which ids a store holds while that write's storage
-guard is held (`collection/core/size.rs`). On a vector or metadata
-collection a write to one store takes no guard of the other. Every
+guards are held (`collection/core/size.rs`). Every
 collection's row writes follow one rule of **node locks** (position
 **1c**): a row write — `upsert`, `write_back`, `upsert_bulk`,
 `upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
 the DML writes that run through them, on every kind of collection — takes
 `text_wal` (1a) shared, then the node locks of its ids, and holds both
-across its payload store, its vector store (payloads first), its sparse
-vectors and its BM25 change (`Collection::write_rows`); on a vector
+across its stores, its sparse
+vectors and its BM25 change (`Collection::write_rows_whole`); on a vector
 collection a row write of payloads alone (`upsert_metadata`) checks that its
 ids store vectors through the vector store's shared id index under those
 locks, and changes its BM25 documents under them
@@ -841,10 +869,18 @@ locks, and changes its BM25 documents under them
 takes them before its storage guards. So a delete of an id lands wholly before or
 after a write of it — the row keeps its vector, its payload and its sparse
 vectors or loses them all, and its BM25 document follows whichever came last
-(`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`) — while no
-vector guard is held across a payload store and sync. The histograms are
-changed once the node locks are released: their I/O lock (12) is taken with
-no other lock held.
+(`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`). The
+histograms are changed once the node locks are released: their I/O lock (12)
+is taken with no other lock held.
+
+**A row is read as one write left it.** A write of rows with vectors stores
+their payloads, then their vectors, in one hold of both write guards
+(`RowStores::both`), and a read that returns a vector and a payload takes both
+read guards for the row: it never finds the vector of one write beside the
+payload of another (`whole_row_read_tests`). Such a read therefore waits for
+the two logs' syncs, and so does one that returns ids and scores only. A write
+of payloads alone holds no vector guard: no search waits on `vector_storage`
+behind it.
 
 **A row write is whole or not there.** The payload log, the vector log and
 the sparse logs each take their part of a row write in one append, or refuse
@@ -861,9 +897,11 @@ before the cut or after it. A disk that refuses that too leaves a log that owes 
 writes it, or makes its cut, before it accepts anything more, at a flush and
 when it is closed (`storage::append_log`), and only a stop or a power cut
 before that can show a part of the failed write at the next open. What is
-owed is therefore before every later write of these ids. A read running
-meanwhile may see the rows of a write that is then refused, as it may see
-those of one not yet acknowledged. The BM25 WAL refuses no write: the texts
+owed is therefore before every later write of these ids. A write one of the
+two stores refuses is taken back under the guards it was made under: no read
+sees any of it. One that a sparse log refuses comes later: a read running
+meanwhile may see its rows, as it may see those of a write not yet
+acknowledged. The BM25 WAL refuses no write: the texts
 are in the payload log, and an open indexes the ones the WAL does not hold.
 
 **What a row write is after a crash.** No record spans the logs. An
@@ -888,25 +926,17 @@ The open brings in line with the logs everything derived from them: the HNSW
 index, the text index, the label, property and range indexes. Writing such a
 batch again, or repeating the delete, leaves it whole.
 
-On a graph,
-whose size is `|vectors ∪ payloads|`, a write that only stores into ids its
-store already holds — an overwrite of existing nodes — cannot change the
-size and runs under its store's write guard alone (`StoreEffect::Stores`).
-Any other graph write first takes the **node locks** of its ids (position
-**1c**: 64 stripes, taken in ascending stripe order) — a row write holds
-them already, and its stores do not take them again — reads which of those
-ids the other store holds through that store's shared id index (the
-index's own internal lock — no store guard), then takes its own store's
-write guard and counts the nodes among its ids before and after writing. Every write that can change an id's
-membership of either store holds that id's node lock while it does — a
-delete takes them before both write guards — so the membership it read
-stays true until the size has moved, and two writes that can change the
-same part of the size never measure it at the same time. No graph write
-takes the other store's guard at all: its payload writers and vector
-writers wait on each other only where their ids share a stripe. On no kind
-of collection does a payload write hold a vector guard, so a search never
-waits on `vector_storage` behind one. A writer of an overwrite first takes its store's write guard to
-check, and releases it before taking the node locks when the check fails.
+The **node locks** (position **1c**) are 64 stripes, taken in ascending
+stripe order. A write of rows with vectors, and a delete, hold both stores'
+guards, so they count what they change directly. A write of payloads alone
+changes the size of a graph, `|vectors ∪ payloads|`, where it stores the
+payload of an id that was no node: it reads which of its ids the vector store
+holds through that store's shared id index (the index's own internal lock —
+no store guard), then counts the nodes among its ids before and after it
+writes, under the payload store's write guard. Every write that can change an
+id's membership of either store holds that id's node lock while it does, so
+the membership it read stays true until the size has moved, and two writes
+that can change the same part of the size never measure it at the same time.
 A flush takes each store's write guard in turn to flush it.
 
 **Pending points: async index builder, deferred indexer.** Their locks
@@ -1092,8 +1122,8 @@ for a stream insert, `false` for `remove_edge` and `drop_secondary_index` —
 and touches no file. A database ends the life of a directory before it
 opens the collection there (`database/persistence.rs`, `take_over`), the
 same way, and gets a new one: it holds `velesdb.lock` and no handle on the
-collection, so a handle that is kept is one of a database closed since. It
-is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
+collection, so a handle that is kept was opened by the path, or is one of a
+database closed since. It is refused every write (`a_handle_kept_over_a_reopen_writes_nothing`), and its
 stores, when they are closed or have to flush a record to read it, ask the life
 first (`DirLife::enter_to_close`): they write nothing to the files, and cut
 nothing off them, once it ended
@@ -1115,9 +1145,42 @@ so in that other one. A create ends the life
 of what was under its name, in a directory removed or moved since, in the step
 that puts the collection there: a handle kept on that writes by the same paths
 (`a_collection_made_in_the_place_of_another_is_its_own`). `Collection::open` by path
-ends no life: it holds no lock that says it is alone. And a life is known in
-its process only: a database that another process opens while a handle is
-kept after its `Database` was dropped is written through that handle.
+ends no life of a collection in use: it is refused.
+
+**One handle on a directory.** A handle writes from the offsets and the maps
+it keeps of the files, so two of them opened on one directory write over each
+other. Each handle and its clones share a claim on the directory
+(`index/dir_life/claim.rs`), taken before anything in it is read and given
+back once every store in it is closed: a flag beside the life for the handles
+of the process, which knows the directory by its device and inode, and a lock
+on the file `collection.lock` in the directory for the other processes. An
+open or a create that finds the directory claimed fails with
+`Error::CollectionInUse` (`VELES-041`), and the handle that has it goes on.
+The collection is loaded, or made, with the life entered (`Claim::load`): its
+stores all take the same life, and a database that ends it waits until the last
+one is open (`a_directory_is_taken_over_once_its_collection_is_loaded`). When
+another directory was put at the path meanwhile, some of the stores may be open
+in that one: the open is refused, and what it opened closed before anyone else
+goes on (`a_collection_moved_while_it_is_loaded_is_not_opened`).
+Only a `Database` takes a directory over, from a handle kept in its own
+process: ending the life drops the claim. The claim says from its first moment
+which database it is of, and the look at it and the choice of the lives to end
+are one step (`dir_life::registered`), so of two databases that open at once one
+has the collection. It leaves a collection to another
+process, and to another database of its process that is open, whose data
+directory a link leads to: it opens without the collection, refuses what needs
+it with the same error, a delete and a create of its name included, and opens it
+at the first request that finds it free. A lookup answers in one step, under the
+name's lock, that it is given, in use or not there (`database/lookup.rs`): asked
+why a getter gave none, a database that opened the collection in between would
+answer that it is not there
+(`a_collection_let_go_while_many_ask_for_it_is_never_said_to_be_missing`). The
+list of the names opens nothing: a collection may be on its way to the data
+directory, and opened then, it would be written to under the copy
+(`every_collection_of_the_directory_is_named_once_and_none_is_opened`). The lock
+of another process is waited for at most 250 ms, by the first who ask, and once
+for all the collections a database finds held as it opens: a process being
+started keeps a copy of a lock just closed that long (`storage/dir_lock.rs`).
 
 **The end of a stream.** The points of a stream wait in a queue
 (`StreamQueue`, `collection/streaming/ingester.rs`) that owns them until the

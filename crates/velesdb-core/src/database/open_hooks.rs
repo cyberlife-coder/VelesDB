@@ -51,9 +51,11 @@ pub(crate) enum Counted {
     ConfigReads,
     /// A failed open logged at error level.
     FailuresLogged,
-    /// A getter refused because its directory is open under another name,
-    /// logged.
+    /// A lookup refused because its directory is another collection's, or
+    /// cannot be looked at, logged.
     RefusalsLogged,
+    /// A directory whose name no collection can have, logged as skipped.
+    NamesSkipped,
 }
 
 /// A step on disk a test makes fail.
@@ -71,7 +73,7 @@ pub(crate) enum Step {
 thread_local! {
     static FAIL: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
     static HOOK: Slot<(At, Box<dyn FnOnce()>)> = const { Slot::new() };
-    static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+    static COUNTS: Cell<[usize; 4]> = const { Cell::new([0; 4]) };
 }
 
 /// Arms `hook` to run once, on this thread, when an operation reaches
@@ -131,5 +133,5 @@ pub(crate) fn counted(what: Counted) -> usize {
 }
 
 pub(crate) fn reset_counts() {
-    COUNTS.with(|counts| counts.set([0; 3]));
+    COUNTS.with(|counts| counts.set([0; 4]));
 }

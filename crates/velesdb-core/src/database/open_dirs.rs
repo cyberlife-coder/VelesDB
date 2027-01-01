@@ -7,11 +7,12 @@
 //! over one set of files, each appending to the same WALs from its own
 //! offsets. A directory is therefore claimed, by its identity, for the
 //! name that opens it, and a getter of another name that leads to it is
-//! refused.
+//! refused. Only its first name can claim it (`Database::first_name`):
+//! claimed by whichever is asked for first, a link would take a collection
+//! from its own name, and its delete remove it.
 //!
 //! The same identity keys what is remembered of a directory whose open
-//! failed: why, for a create of its name to say, and so that a delete of
-//! the name knows the directory holds a collection (`registration`).
+//! failed: why, for a create of its name to say (`registration`).
 //!
 //! # One lock for the look and the claim
 //!
@@ -36,6 +37,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::Error;
+
 /// How many refusals are remembered as logged before the memory is
 /// emptied: a bound, not a cache — past it a refusal is logged once more.
 const REFUSALS_KEPT: usize = 64;
@@ -49,23 +52,42 @@ pub(super) struct DirId((u64, u64));
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct DirId(PathBuf);
 
+/// The identity of the directory `dir` leads to.
 #[cfg(unix)]
-fn dir_id(dir: &Path) -> std::io::Result<DirId> {
+pub(super) fn dir_id(dir: &Path) -> std::io::Result<DirId> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(dir)?;
     Ok(DirId((meta.dev(), meta.ino())))
 }
 
 #[cfg(not(unix))]
-fn dir_id(dir: &Path) -> std::io::Result<DirId> {
+pub(super) fn dir_id(dir: &Path) -> std::io::Result<DirId> {
     std::fs::canonicalize(dir).map(DirId)
+}
+
+/// Why the collection in a directory could not be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Unopened {
+    /// Another process has it open, or another database of this one.
+    InUse,
+    /// It cannot be read, for this reason.
+    Damaged(String),
+}
+
+impl From<&Error> for Unopened {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::CollectionInUse(_) => Self::InUse,
+            error => Self::Damaged(error.to_string()),
+        }
+    }
 }
 
 /// A directory whose open failed: where it was found, and why it failed.
 #[derive(Debug)]
 struct Failed {
     dir: PathBuf,
-    reason: String,
+    why: Unopened,
 }
 
 /// The directories open, each under the name that claimed it, the
@@ -98,30 +120,66 @@ pub(super) struct Remembered<'a> {
 }
 
 impl OpenDirs {
-    /// Claims `dir` for `name`: `Ok(Err(holder))` when another name holds
-    /// it, an I/O error when the directory cannot be looked at — `NotFound`
+    /// Claims `dir` for `name`: `Ok(Err(other))` when another name holds it,
+    /// or when `first_name` gives another for a directory nobody holds; an
+    /// I/O error when the directory cannot be looked at — `NotFound`
     /// when it is not there. A directory `name` holds already is claimed
     /// again, and stays held whatever becomes of the claim.
     ///
-    /// The directory is looked at under the lock of the claims (module
-    /// documentation).
+    /// `first_name` is asked with the claims unlocked: it looks at the whole
+    /// data directory, whose links may lead to a slow disk, and the other names
+    /// would wait. When another name has claimed the directory meanwhile, or
+    /// another directory is in its place, all is asked again.
     pub(super) fn claim<'a>(
         &'a self,
         name: &str,
         dir: &Path,
+        first_name: impl Fn(&DirId) -> std::io::Result<Option<String>>,
     ) -> std::io::Result<Result<DirClaim<'a>, String>> {
-        let mut by_dir = self.by_dir.lock();
-        let id = dir_id(dir)?;
-        let given_back_on_drop = match by_dir.get(&id) {
-            Some(holder) if holder != name => return Ok(Err(holder.clone())),
-            Some(_) => false,
-            None => {
-                by_dir.insert(id.clone(), name.to_string());
-                true
+        loop {
+            let id = dir_id(dir)?;
+            if let Some(other) = self.other_name(name, &id, &first_name)? {
+                return Ok(Err(other));
             }
-        };
+            if let Some(claim) = self.claim_unless_changed(name, dir, id)? {
+                return Ok(Ok(claim));
+            }
+        }
+    }
+
+    /// The name, other than `name`, that holds the directory `id`, or that
+    /// `first_name` gives when nobody does.
+    fn other_name(
+        &self,
+        name: &str,
+        id: &DirId,
+        first_name: impl Fn(&DirId) -> std::io::Result<Option<String>>,
+    ) -> std::io::Result<Option<String>> {
+        let holder = self.by_dir.lock().get(id).cloned();
+        match holder {
+            Some(holder) => Ok((holder != name).then_some(holder)),
+            None => first_name(id),
+        }
+    }
+
+    /// Claims the directory `id` for `name`, in one step with a last look at
+    /// it (module documentation); `None` when `dir` leads to another by now, or
+    /// when another name holds it.
+    fn claim_unless_changed(
+        &self,
+        name: &str,
+        dir: &Path,
+        id: DirId,
+    ) -> std::io::Result<Option<DirClaim<'_>>> {
+        let mut by_dir = self.by_dir.lock();
+        if dir_id(dir)? != id {
+            return Ok(None);
+        }
+        let given_back_on_drop = !by_dir.contains_key(&id);
+        let holder = by_dir.entry(id.clone()).or_insert_with(|| name.to_string());
+        let is_ours = holder == name;
         drop(by_dir);
-        Ok(Ok(self.claimed(id, name, given_back_on_drop)))
+        Ok(is_ours.then(|| self.claimed(id, name, given_back_on_drop)))
     }
 
     /// Makes the directory `dir` and claims it for `name`, in one step
@@ -220,18 +278,18 @@ impl OpenDirs {
     /// What it remembered of directories that are gone, or replaced, is
     /// dropped here, so the memory holds only directories on disk as of
     /// the last failure.
-    pub(super) fn open_failed(&self, dir: &Path, reason: &str) -> bool {
+    pub(super) fn open_failed(&self, dir: &Path, why: &Unopened) -> bool {
         let Ok(id) = dir_id(dir) else {
             return true;
         };
         let mut failed = self.failed.lock();
         failed.retain(|known, failure| dir_id(&failure.dir).is_ok_and(|now| now == *known));
-        let news = failed.get(&id).is_none_or(|known| known.reason != reason);
+        let news = failed.get(&id).is_none_or(|known| known.why != *why);
         failed.insert(
             id,
             Failed {
                 dir: dir.to_path_buf(),
-                reason: reason.to_string(),
+                why: why.clone(),
             },
         );
         news

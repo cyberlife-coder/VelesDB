@@ -2,7 +2,7 @@
 //!
 //! `PATCH /collections/{name}/points/{id}/ttl` with `ttl_seconds: 0` expires
 //! a point immediately: it must vanish from GET point, POST search, scroll,
-//! and `/query` SELECT, and refreshing its TTL again must return 404.
+//! `/match` and `/query` SELECT, and refreshing its TTL again must return 404.
 
 mod common;
 
@@ -131,6 +131,25 @@ async fn test_expired_point_absent_from_search() {
         !ids.contains(&"2".to_string()),
         "expired point must be absent from search: {ids:?}"
     );
+}
+
+#[tokio::test]
+async fn test_expired_point_absent_from_match() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let app = create_test_app(&temp_dir);
+    setup_expired_point(&app).await;
+
+    let scored = json!({
+        "query": "MATCH (n) RETURN n LIMIT 10", "vector": [0.9, 0.1, 0.0, 0.0], "params": {}
+    });
+    let plain = json!({"query": "MATCH (n) RETURN n LIMIT 10", "params": {}});
+    for request in [plain, scored] {
+        let uri = "/collections/ttl_coll/match";
+        let (status, body) = send_json(&app, "POST", uri, Some(request.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body["results"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{request}: {body}");
+    }
 }
 
 #[tokio::test]

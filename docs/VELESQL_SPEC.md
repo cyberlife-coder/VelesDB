@@ -2647,6 +2647,9 @@ SELECT * FROM a UNION SELECT * FROM b INTERSECT SELECT * FROM c
 
 Execute graph pattern matching queries with optional vector similarity filtering.
 
+A point past its TTL is no node: no path starts from it, ends on it or passes
+through it.
+
 ### Syntax
 
 ```text
@@ -2922,7 +2925,9 @@ Content-Type: application/json
 
 ### SHOW COLLECTIONS
 
-Lists all collections in the database with their names and types.
+Lists the collections the database has open, with their names and types. One
+that another process has open is not among them; `GET /collections` names it in
+`not_open`, and the CLI lists do on stderr.
 
 ```sql
 -- List all collections
@@ -3208,15 +3213,15 @@ The result includes the estimated plan (identical to `EXPLAIN`) plus:
 | `actual_rows` | u64 | Number of rows returned by execution |
 | `actual_time_ms` | f64 | Wall-clock execution time in milliseconds |
 | `loops` | u64 | Number of execution iterations (always 1) |
-| `nodes_visited` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) graph-traversal node count (start nodes examined + nodes reached by following edges); 0 for non-MATCH queries |
+| `nodes_visited` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) graph-traversal node count (start nodes read + nodes reached by following edges); 0 for non-MATCH queries |
 | `edges_traversed` | u64 | For MATCH queries, an approximate (best-effort, lower-bound) count of edges followed during traversal; 0 for non-MATCH queries |
 | `traversal_counters_approximate` | bool | `true` when `nodes_visited` / `edges_traversed` are strategy-dependent approximations (a lower bound), not exact measured counts; `false` for non-graph queries where both counters are 0. |
 | `executed_filter_strategy` | string \| absent | The filter strategy the executor **actually ran**, recorded at the dispatch site itself: `"pre-filtering (high selectivity)"` (the index search restricted to the bitmap of the rows the filter's secondary indexes match), `"pre-filtering (exact, brute-force scan)"` (the rows of that bitmap scored exactly, no index search: the bitmap is that small), `"post-filtering (low selectivity)"` (the index search, the filter checked on its candidates), or `"filter-first (exact scan of the rows the filter passes)"` — the filter evaluated on every row, only the rows it passes scored, which runs when the cost model finds that cheaper than an index search (a small collection, a selective filter) and when a filtered search's index answers fall short of its `LIMIT`. **The rule** (every surface's field links here): present exactly when a single SELECT ran a vector search whose rows a predicate decides — a metadata filter, the anchors of a graph `MATCH` predicate (the anchors are the bitmap), a `similarity()` threshold the index search ranks (its candidates post-filtered), and the base read of a JOIN, whose `NEAR` is post-filtered by a `WHERE` the joined rows answer — at every collection size, an empty one included. **Omitted** when none ran: a SELECT without `NEAR` or with an exact `similarity()` scan, a `NEAR` without a filter, a `NEAR` fused with a text `MATCH` and no other filter (the `MATCH` boosts the fusion, it filters nothing), an aggregation (a `NEAR` ranks nothing there, no vector search runs), a `NEAR` whose rows an `ORDER BY` reads by scanning them in order rather than by a filtered search, a MATCH, a compound query (several SELECTs, no single strategy). Unlike the plan's `filter_strategy` (an estimate), this is ground truth: comparing the two surfaces plan/execution divergence. |
 
 > **Note:** `nodes_visited` / `edges_traversed` are an **approximate, best-effort
 > lower bound** on the graph traversal across all MATCH strategies — not exact
-> figures. For **GraphFirst** they are the start nodes examined plus the
-> edges/nodes reached; for the similarity-anchored **VectorFirst** strategy
+> figures. For **GraphFirst** they are the start nodes read, not those an
+> index or the lack of an edge rules out, plus the edges/nodes reached; for the similarity-anchored **VectorFirst** strategy
 > they are the same counts over the seeded walk (its seeds as start nodes).
 
 **`feedback_calibration` fields (v1.15.0+, EXPLAIN ANALYZE only):**

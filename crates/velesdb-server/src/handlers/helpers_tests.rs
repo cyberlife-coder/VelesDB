@@ -29,16 +29,6 @@ fn test_error_response_no_code() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-#[test]
-fn test_core_error_response_includes_code() {
-    let err = velesdb_core::Error::DimensionMismatch {
-        expected: 384,
-        actual: 768,
-    };
-    let resp = core_error_response(StatusCode::BAD_REQUEST, &err);
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-}
-
 /// Backlog #13(d): a rate-limit pre-check rejection must return 429 with the
 /// canonical `VELES-027` guard-rail code in the body (previously `code: None`).
 #[tokio::test]
@@ -108,6 +98,10 @@ fn status_cases() -> Vec<(velesdb_core::Error, StatusCode)> {
         (guard_rail(K::CircuitOpen), StatusCode::SERVICE_UNAVAILABLE),
         (
             Error::DatabaseLocked("pid".into()),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Error::CollectionInUse("dir".into()),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (

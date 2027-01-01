@@ -108,8 +108,8 @@ impl Collection {
     /// Returns an error if the named sparse index does not exist.
     ///
     /// LOCK ORDER: config(1), released; sparse_indexes(9) alone across the
-    /// scoring, released; secondary_indexes(6) alone for the prefilter,
-    /// released; then vector_storage(2) → payload_storage(3), both read, per
+    /// scoring, released; payload_storage(3), read → secondary_indexes(6)
+    /// for the prefilter, released; then vector_storage(2) → payload_storage(3), both read, per
     /// batch of the walk ([`Collection::ranked_hits`]).
     pub(crate) fn sparse_hits(
         &self,
@@ -140,8 +140,8 @@ impl Collection {
     /// Returns an error if the named sparse index does not exist.
     ///
     /// LOCK ORDER: config(1), released; sparse_indexes(9) alone across the
-    /// scoring, released; secondary_indexes(6) alone for the prefilter,
-    /// released; then vector_storage(2) → payload_storage(3), both read, per
+    /// scoring, released; payload_storage(3), read → secondary_indexes(6)
+    /// for the prefilter, released; then vector_storage(2) → payload_storage(3), both read, per
     /// batch of the walk ([`Collection::ranked_rows`]).
     pub(crate) fn sparse_rows(
         &self,

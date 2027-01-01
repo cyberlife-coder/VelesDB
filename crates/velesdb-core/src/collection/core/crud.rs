@@ -9,7 +9,7 @@ use super::crud_helpers::DedupMap;
 use super::graph_api_node_payload::NodePayloads;
 use super::row_reads::old_payloads;
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
-use super::size::{RowStores, StoreEffect};
+use super::size::RowStores;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::{Report, Untold};
@@ -299,7 +299,7 @@ impl Collection {
         let ids: Vec<u64> = rows().map(|p| p.id).collect();
         let writes = payload_writes(points);
         let nodes = NodeRows::of(beside);
-        let sparse = self.changes_sparse(rows(), absent);
+        let sparse = || self.changes_sparse(rows(), absent);
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
@@ -327,137 +327,36 @@ impl Collection {
         Ok(())
     }
 
-    /// Phase 1: Batch-stores payloads, then vectors, through `stores`.
+    /// Phase 1: stores the batch's payloads — the rows without a vector with
+    /// the others' — then its vectors, in one hold of both stores
+    /// ([`RowStores::both`]), each paying one barrier. Of a repeated id only
+    /// the last occurrence is written. Returns the old payloads for phase 2,
+    /// and what `nodes` wrote.
     ///
-    /// Pre-collects old payloads (needed for secondary index updates),
-    /// then writes all payloads and vectors in single batch calls (1 fsync each).
-    ///
-    /// Deduplicates intra-batch duplicate IDs using last-writer-wins semantics:
-    /// only the final occurrence per ID is written to the WAL, avoiding wasteful
-    /// intermediate entries that would bloat the log and slow replay.
-    ///
-    /// After this method returns, vectors and payloads are durable on disk.
-    /// A crash before Phase 3 (HNSW insertion) is recovered by gap detection
-    /// on the next `Collection::open()`.
-    ///
-    /// # Sequential I/O (was Parallel I/O via `rayon::join`, Issue #424 — reverted)
-    ///
-    /// Payload and vector writes run **sequentially**. They previously ran
-    /// concurrently via `rayon::join` (Issue #424); that was reverted because
-    /// it deadlocked the whole process under concurrent multi-caller load —
-    /// see `tests/tokio_blocking_lock_contention_repro.rs` for the isolated
-    /// reproduction and mechanism.
-    ///
-    /// `rayon::join`, called here from a foreign thread (i.e. a
-    /// `tokio::task::spawn_blocking` worker, not a rayon pool thread —
-    /// exactly how every `velesdb-memory` MCP tool call reaches this code:
-    /// `crates/velesdb-memory/src/mcp.rs:172,199`), dispatches the second
-    /// closure onto rayon's small **global** thread pool (sized to
-    /// `num_cpus`), a pool shared process-wide with unrelated parallel work
-    /// (HNSW bulk indexing, quantization). `parking_lot::RwLock::write()` is
-    /// a genuine OS-level blocking wait — not cooperative with rayon's
-    /// scheduler — so once enough concurrent callers (e.g. 20+ concurrent
-    /// `remember`s hitting the same collection) each occupy a rayon worker
-    /// blocked on this method's `RwLock`, the global pool can be fully
-    /// exhausted by jobs that are themselves waiting on each other's
-    /// progress, wedging not just this collection but every consumer of the
-    /// shared rayon pool in the process — severely enough in the
-    /// investigation's reproduction to also stall `tokio`'s own timer wheel,
-    /// defeating an external `tokio::time::timeout` guard.
-    ///
-    /// The two writes are independent (payload and vector storage use
-    /// separate `RwLock`s — positions 3 and 2 in the lock order) and each is
-    /// a single small write + fsync, so the parallelism this bought was
-    /// marginal against the deadlock risk it introduced. Sequential
-    /// execution removes the shared-pool interaction entirely and cannot
-    /// deadlock this way.
-    ///
-    /// - Neither store takes both write guards. On a vector collection the
-    ///   row write holds the node locks of the batch's ids across both
-    ///   ([`Self::write_rows`]); on a graph a store that may change its nodes
-    ///   takes their node locks itself, so it can count the nodes it changes
-    ///   (`size.rs`).
-    /// - The payload store comes first: a crash between the two leaves a
-    ///   payload without a vector, no row, which gap detection and the next
-    ///   write of the id resolve.
-    /// - The payload write holds the payload lock from reading the old
-    ///   payloads to updating the label and range indexes, and releases it
-    ///   before the vector write.
-    ///
-    /// The rows without a vector store their payloads with the others',
-    /// before any vector.
-    ///
-    /// Returns the old payloads for Phase 2, and what `nodes` wrote.
+    /// The two are written one after the other, on this thread: as the halves
+    /// of a `rayon::join` they deadlocked the process under concurrent
+    /// callers, whose jobs filled the global pool waiting on each other's
+    /// guards (`tests/tokio_blocking_lock_contention_repro.rs`).
     fn batch_store_all<'n>(
         &self,
         stores: &RowStores<'_>,
         points: &[Point],
         nodes: &'n NodeRows<'_>,
     ) -> Result<(Vec<Option<serde_json::Value>>, NodePayloads<'n>)> {
-        // Issue #425: Build the dedup map once and share it across both
-        // write paths, avoiding redundant HashMap construction.
-        let dedup_map = Self::build_dedup_map(points);
-
-        // Sequential: see the "Sequential I/O" doc section above for why this
-        // is no longer `rayon::join` (deadlock under concurrent load).
-        let old_payloads = self.write_payloads(stores, points, &dedup_map)?;
-        let written = nodes.store(self, stores)?;
-        #[cfg(test)]
-        super::write_hooks::between_row_stores();
-        Self::write_deduped_vectors(stores, points, &dedup_map)?;
-
-        Ok((old_payloads, written))
-    }
-
-    /// Writes deduped payloads and brings the secondary, label and range
-    /// indexes in line with what it stored; returns the old payloads.
-    ///
-    /// Called sequentially from [`Self::batch_store_all`] (previously via
-    /// `rayon::join`, reverted — see that method's doc comment). One
-    /// `payload_storage` write guard spans the old-payload read, the write and
-    /// the index update, so a concurrent writer cannot store a payload for
-    /// these ids in between: the indexes end up describing what storage holds.
-    /// A payload-less point deletes the stored payload here, and the indexes
-    /// follow. A refused write stored nothing (`LogPayloadStorage::write_rows`),
-    /// and leaves them as they are.
-    ///
-    /// Issue #425: Accepts a pre-computed `dedup_map` to avoid rebuilding
-    /// the last-writer-wins map redundantly.
-    ///
-    /// The write moves the collection's size by what it changed
-    /// ([`RowStores::payloads`]).
-    ///
-    /// LOCK ORDER: as [`RowStores::payloads`]: payload_storage(3)
-    /// → as [`Self::index_payload_writes`].
-    fn write_payloads(
-        &self,
-        stores: &RowStores<'_>,
-        points: &[Point],
-        dedup_map: &DedupMap,
-    ) -> Result<Vec<Option<serde_json::Value>>> {
-        let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
-        // A point without a payload deletes the stored one.
-        let effect = if points.iter().all(|p| p.payload.is_some()) {
-            StoreEffect::Stores
-        } else {
-            StoreEffect::StoresOrRemoves
-        };
-        stores.payloads(&ids, effect, |payload_storage| {
-            let old_payloads = old_payloads(points.iter().map(|p| p.id), payload_storage)?;
-            Self::write_deduped_payloads(points, payload_storage, dedup_map)?;
-            self.index_payload_writes(
-                points.iter().map(|p| (p.id, p.payload.as_ref())),
-                &old_payloads,
-            );
-            Ok(old_payloads)
+        let last = Self::build_dedup_map(points);
+        stores.both(|vectors, payloads| {
+            let old_payloads = self.store_row_payloads(points, &last, payloads)?;
+            let written = nodes.store(self, &|id| vectors.contains(id), payloads)?;
+            #[cfg(test)]
+            super::write_hooks::between_row_stores();
+            vectors.store_rows(&last_vectors(points, &last))?;
+            Ok((old_payloads, written))
         })
     }
 
     /// Builds a last-writer-wins dedup map: `point_id -> index_of_last_occurrence`.
     ///
-    /// Issue #425: Computed once in `batch_store_all` and shared by both
-    /// `write_deduped_payloads` and `write_deduped_vectors` to avoid
-    /// redundant `HashMap` construction.
+    /// Issue #425: computed once per batch, for its payloads and its vectors.
     pub(super) fn build_dedup_map(points: &[Point]) -> DedupMap {
         let mut map = HashMap::with_capacity(points.len());
         for (i, p) in points.iter().enumerate() {
@@ -494,35 +393,12 @@ impl Collection {
         Ok(storage.write_rows(&deduped, &final_deletes)?)
     }
 
-    /// Writes only the last vector per ID to vector storage, through
-    /// `stores` ([`RowStores::vectors`]).
-    ///
-    /// Issue #425: Accepts a pre-computed `dedup_map` instead of building
-    /// its own, consolidating the two redundant maps into one.
-    fn write_deduped_vectors(
-        stores: &RowStores<'_>,
-        points: &[Point],
-        dedup_map: &DedupMap,
-    ) -> Result<()> {
-        let deduped: Vec<(u64, &[f32])> = points
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i))
-            .map(|(_, p)| (p.id, p.vector.as_slice()))
-            .collect();
-
-        let ids: Vec<u64> = deduped.iter().map(|&(id, _)| id).collect();
-        stores.vectors(&ids, |vector_storage| {
-            Ok(vector_storage.store_rows(&deduped)?)
-        })
-    }
-
     /// Phase 2: the per-point work that needs no storage write lock — the PQ
     /// code of each point, in product-quantization mode only, the one mode
     /// with per-upsert quantization work. Its quantizer carries shared
     /// lazy-training state, so points run sequentially under one cache
     /// guard. The secondary, label and range indexes are not phase-2 work:
-    /// `write_payloads` updates them under the payload lock; nor
+    /// `store_row_payloads` updates them under the payload lock; nor
     /// is BM25, changed under the row write's locks, or the histograms
     /// ([`Self::apply_payload_histograms`]).
     fn per_point_updates(&self, points: &[Point], storage_mode: StorageMode) {
@@ -604,14 +480,14 @@ impl Collection {
     /// payloads of points that store a vector, after refusing a batch that
     /// carries one (it writes none) and the runtime limits.
     ///
-    /// A row write ([`Self::write_rows`]) of one store: the batch's payloads
+    /// A row write ([`Self::write_rows_whole`]) of one store: the batch's payloads
     /// and its BM25 change are made under one hold of `text_wal` and of the
     /// node locks, and the whole batch is refused, before anything is
     /// written, when one id stores no vector — a payload there would be no
     /// row. Every write that may remove a vector takes those locks first, so
     /// that stays true while the payloads are stored. A refused write stored
-    /// nothing. No vector guard is taken: a vector write or a search never
-    /// waits for this write's store and sync. The histograms follow once the
+    /// nothing. No vector guard is held while they are ([`RowStores::payloads`]):
+    /// a vector write or a search never waits for this write's store and sync. The histograms follow once the
     /// locks are released.
     fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<(Report, ())> {
         let name = self.storage.config.read().name.clone();
@@ -621,34 +497,43 @@ impl Collection {
         self.enforce_upsert_limits(points)?;
         let ids: Vec<u64> = points.iter().map(|p| p.id).collect();
         let writes = payload_writes(points);
-        let old_payloads = self.write_rows(RowUniverse::Vectors, &ids, |stores| {
-            #[cfg(test)]
-            super::write_hooks::after_node_membership();
-            let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
-            if !ids.iter().all(stores_vector) {
-                return Err(crate::Error::VectorRequired(name));
-            }
-            let old_payloads = stores.payloads(&ids, StoreEffect::StoresOrRemoves, |storage| {
-                self.store_row_payloads(points, storage)
-            })?;
-            self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
-                stores.change_text_index(adds, removes);
-            });
-            Ok(old_payloads)
-        })?;
+        let old_payloads = self.write_rows_whole(
+            &ids,
+            || false,
+            |stores| {
+                #[cfg(test)]
+                super::write_hooks::after_node_membership();
+                let stores_vector = |&id: &u64| self.storage.held_vector_ids.contains(id);
+                if !ids.iter().all(stores_vector) {
+                    return Err(crate::Error::VectorRequired(name));
+                }
+                let last = Self::build_dedup_map(points);
+                let old_payloads = stores
+                    .payloads(|_, storage| self.store_row_payloads(points, &last, storage))?;
+                self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
+                    stores.change_text_index(adds, removes);
+                });
+                Ok(old_payloads)
+            },
+        )?;
         self.apply_payload_histograms(&writes, &old_payloads);
         self.bump_generation_with_mirror_upserts(points);
         Ok((Report::Upserted(points.len()), ()))
     }
 
-    /// Stores the payloads of `points` in `storage` and brings the secondary,
-    /// label and range indexes in line with them; returns each point's
-    /// pre-batch payload ([`old_payloads`]). A point without a payload
-    /// deletes the stored one. A refused write leaves the indexes as they
-    /// are.
+    /// Stores the payloads of `points` in `storage`, the last of each id
+    /// (`last`), and brings the secondary, label and range indexes in line
+    /// with them, under the caller's guard, so they end up describing what
+    /// storage holds; returns each point's pre-batch payload
+    /// ([`old_payloads`]). A point without a payload deletes the stored one. A
+    /// refused write leaves the indexes as they are.
+    ///
+    /// LOCK ORDER: payload_storage(3, held by the caller) → as
+    /// [`Self::index_payload_writes`].
     fn store_row_payloads(
         &self,
         points: &[Point],
+        last: &DedupMap,
         storage: &mut LogPayloadStorage,
     ) -> Result<Vec<Option<serde_json::Value>>> {
         // Bug #46: only the first occurrence of an id reads its pre-batch
@@ -656,14 +541,20 @@ impl Collection {
         // once and the indexes resolve it to the batch's own previous
         // occurrence (`payload_changes`).
         let old_payloads = old_payloads(points.iter().map(|p| p.id), storage)?;
-        // Last-writer-wins deduped, under one barrier.
-        Self::write_deduped_payloads(points, storage, &Self::build_dedup_map(points))?;
+        Self::write_deduped_payloads(points, storage, last)?;
         self.index_payload_writes(
             points.iter().map(|p| (p.id, p.payload.as_ref())),
             &old_payloads,
         );
         Ok(old_payloads)
     }
+}
+
+/// The vector of the last occurrence (`last`) of each id of `points`.
+fn last_vectors<'p>(points: &'p [Point], last: &DedupMap) -> Vec<(u64, &'p [f32])> {
+    let is_last = |&(i, p): &(usize, &Point)| last.get(&p.id) == Some(&i);
+    let rows = points.iter().enumerate().filter(is_last);
+    rows.map(|(_, p)| (p.id, p.vector.as_slice())).collect()
 }
 
 /// Each point's `(id, payload)` write, in batch order: `None` where the
