@@ -92,6 +92,10 @@ A search that ends among such rows starts again on the f32 vectors. The codes ar
 tried on some rows to learn how wide a search must be to reach past them: a narrower one
 goes by the vectors at once, and the codes save it no time.
 
+Only the rows of the page are looked at this way. Where a condition on a field without an
+index, or the expiry of rows, then takes some out, those that replace them are the best
+the codes found. A wider search, or an index on the field, makes the gap smaller.
+
 ### Rust Example
 
 ```rust

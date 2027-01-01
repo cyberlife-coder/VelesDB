@@ -4446,6 +4446,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and twice as wide as its page at least. A search of a `rabitq` collection is
   narrower too with a filter or a small `ef_search`, where it may find less than
   before; so may an `autotune` search of a `full` collection, by a little.
+  Where a condition on a field without an index, or the expiry of rows, takes rows
+  out of the page, a narrow `sq8` search may still find a little less than `full`.
   Migration: where you relied on the recall these had, raise `ef_search` until they
   find as much; twice the value is a start.
   `HnswIndex::search_with_rerank` ranks as many candidates as its `rerank_k`
@@ -9488,10 +9490,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the same compact copy as one by the vectors. Over 20,000 random rows of 128
   dimensions under Cosine, on one thread at `balanced`, `sq8` takes a quarter less
   time than `full`, and a third less with a filter that admits one row in ten. With
-  one that admits half of 20,000 rows of 64 dimensions, a sixth less. Among
-  near-duplicates, or beside a dimension some hundred times wider than the others, it
-  takes as long as `full` or a little less. It takes about twice as long when a
-  minority of the rows are near-duplicates and every search is for those.
+  one that admits half of 20,000 rows of 64 dimensions, a sixth less. Beside a
+  dimension some hundred times wider than the others, it takes as long as `full` or a
+  little less. Where all rows are near-duplicates, it takes as long as `full` or up to
+  a quarter longer, the most for a page of 50. When a minority of them are and every
+  search is for those, it takes up to three times as long.
   Under Cosine, with 300 copies of each row, `full` and `rabitq` take about a fifth
   longer than before: the copies at the cut are all scored.
 

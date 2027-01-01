@@ -137,11 +137,28 @@ fn an_sq8_search_of_every_node_goes_by_the_codes() {
 #[test]
 fn a_search_too_narrow_for_the_codes_goes_by_the_vectors() {
     let rows = even_rows::<Sq8Codec>(1);
-    rows.0.least_widths.set(200);
+    rows.0.least_widths.set(200, 2_000);
     let by_codes = read_among(&rows, 200, |_| true);
-    rows.0.least_widths.set(201);
+    rows.0.least_widths.set(201, 2_000);
     let by_vectors = read_among(&rows, 200, |_| true);
     assert!(by_vectors > 4 * by_codes, "{by_vectors}, {by_codes}");
+    // The graph has twice the rows it had at these trials.
+    rows.0.least_widths.set(100, 1_000);
+    assert_eq!(read_among(&rows, 200, |_| true), by_codes);
+    rows.0.least_widths.set(101, 1_000);
+    assert_eq!(read_among(&rows, 200, |_| true), by_vectors);
+}
+
+/// No row passes the filter, which leaves every search by the codes in doubt. The one by
+/// the vectors that follows is as wide, twice the rows asked for and not `ef_search`.
+#[test]
+fn a_search_in_doubt_goes_again_as_wide_by_the_vectors() {
+    let (graph, queries) = even_rows::<Sq8Codec>(1);
+    for query in &queries {
+        let again = graph.search_within((2, 0), query, Cut::At(50), Sure::of(50), 64, |_| false);
+        let wide = graph.search_by_vectors(query, Cut::At(50), 100, |_| false);
+        assert_eq!(again.reached, wide.reached);
+    }
 }
 
 /// The walk by codes reads the links from the snapshot of the graph, which it first brings

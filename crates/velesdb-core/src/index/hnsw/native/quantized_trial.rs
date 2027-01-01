@@ -20,23 +20,32 @@ const TRIAL_WIDTH: usize = 512;
 const PAGES: [usize; 2] = [10, 50];
 
 /// A search is wide enough when one trial in so many, at most, would end in doubt at its
-/// width. A search in doubt is done twice, and one by the codes takes about two thirds of
-/// the time of one by the vectors.
-const DOUBTFUL: usize = 3;
+/// width. A search in doubt is done twice, and one by the codes takes about three quarters
+/// of the time of one by the vectors.
+const DOUBTFUL: usize = 4;
 
-/// The least width of a search by codes, for each of [`PAGES`]: `usize::MAX` when the
-/// trials found none.
-pub(super) struct LeastWidths([AtomicUsize; PAGES.len()]);
+/// How wide the searches by codes must be.
+pub(super) struct LeastWidths {
+    /// The least width for each of [`PAGES`]: `usize::MAX` when the trials found none.
+    widths: [AtomicUsize; PAGES.len()],
+    /// How many rows the graph had then.
+    rows: AtomicUsize,
+}
 
 impl LeastWidths {
     /// Those of codes not tried yet: any will do.
     pub(super) const fn untried() -> Self {
-        Self([AtomicUsize::new(0), AtomicUsize::new(0)])
+        Self {
+            widths: [AtomicUsize::new(0), AtomicUsize::new(0)],
+            rows: AtomicUsize::new(0),
+        }
     }
 
-    /// Keeps, for each page, the width that settles enough of the `trials`.
-    fn settle(&self, trials: &[[usize; PAGES.len()]]) {
-        for (at, least) in self.0.iter().enumerate() {
+    /// Keeps, for each page, the width that settles enough of the `trials`, done on a
+    /// graph of `rows` rows.
+    fn settle(&self, trials: &[[usize; PAGES.len()]], rows: usize) {
+        self.rows.store(rows, Ordering::Relaxed);
+        for (at, least) in self.widths.iter().enumerate() {
             let mut widths: Vec<usize> = trials.iter().map(|widths| widths[at]).collect();
             widths.sort_unstable_by(|a, b| b.cmp(a));
             let enough = widths.get(widths.len() / DOUBTFUL).copied();
@@ -44,11 +53,23 @@ impl LeastWidths {
         }
     }
 
-    /// The least width for a page of `k`: between those of two pages in proportion, and
-    /// past the longest as many times `k` as there.
-    pub(super) fn of(&self, k: usize) -> usize {
+    /// The least width for a page of `k` in a graph of `rows` rows now. Those the codes
+    /// confuse with the page grow in number as the graph does, until the next trials.
+    pub(super) fn of(&self, k: usize, rows: usize) -> usize {
+        let least = self.when_tried(k);
+        let tried = self.rows.load(Ordering::Relaxed);
+        if rows <= tried || tried == 0 {
+            return least;
+        }
+        let grown = least as u128 * rows as u128 / tried as u128;
+        usize::try_from(grown).unwrap_or(usize::MAX)
+    }
+
+    /// The least width for a page of `k` at the trials: between those of two pages in
+    /// proportion, and past the longest as many times `k` as there.
+    fn when_tried(&self, k: usize) -> usize {
         let [short, long] = PAGES;
-        let [for_short, for_long] = [&self.0[0], &self.0[1]].map(|w| w.load(Ordering::Relaxed));
+        let [for_short, for_long] = [0, 1].map(|at: usize| self.widths[at].load(Ordering::Relaxed));
         if k > long {
             return for_long.saturating_mul(k) / long;
         }
@@ -57,10 +78,10 @@ impl LeastWidths {
         for_short.saturating_add(more.saturating_mul(past_short) / (long - short))
     }
 
-    /// As if the trials had given `width` for every page.
+    /// As if the trials had given `width` for every page, on a graph of `rows` rows.
     #[cfg(test)]
-    pub(super) fn set(&self, width: usize) {
-        self.settle(&[[width; PAGES.len()]]);
+    pub(super) fn set(&self, width: usize, rows: usize) {
+        self.settle(&[[width; PAGES.len()]], rows);
     }
 }
 
@@ -69,10 +90,12 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     pub(super) fn try_codes(&self) {
         let asked = self.sample(TRIALS);
         let widths = asked.iter().map(|row| self.widths_beside(row));
-        self.least_widths.settle(&widths.collect::<Vec<_>>());
+        self.least_widths
+            .settle(&widths.collect::<Vec<_>>(), self.inner.len());
     }
 
-    /// The least width at which a search by codes beside `row` settles each of [`PAGES`].
+    /// The least width at which a search by codes beside `row` settles each of [`PAGES`],
+    /// not counting `row`, which it finds too.
     fn widths_beside(&self, row: &[f32]) -> [usize; PAGES.len()] {
         let widths = self.with_codes(row, |query, codes| {
             let found = self.search_layer_quantized(query, codes, TRIAL_WIDTH);
@@ -81,7 +104,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             self.inner.distance.metric().sort_results(&mut scores);
             Some(PAGES.map(|page| {
                 let may_miss = |end: &DistNode<C::Dist>| {
-                    self.may_miss(codes.query, end.dist, &scores, Sure::of(page))
+                    self.may_miss(codes.query, end.dist, &scores, Sure::of(page + 1))
                 };
                 let settled = found.partition_point(may_miss);
                 if settled < TRIAL_WIDTH {

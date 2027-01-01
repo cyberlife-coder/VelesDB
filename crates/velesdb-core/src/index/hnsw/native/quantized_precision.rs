@@ -491,9 +491,13 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         ef_search: usize,
         admits: impl Fn(NodeId) -> bool,
     ) -> Admitted {
-        self.width_by_codes((oversampling_ratio, min_index_size), cut, ef_search)
+        let by_codes = self.width_by_codes((oversampling_ratio, min_index_size), cut, ef_search);
+        // The search by the vectors is as wide as that by the codes it stands in for:
+        // `width` told the caller how many rows to expect of it.
+        let width = by_codes.unwrap_or_else(|| cut.width(ef_search));
+        by_codes
             .and_then(|width| self.search_by_codes(query, (cut, sure), width, &admits))
-            .unwrap_or_else(|| self.search_by_vectors(query, cut, ef_search, admits))
+            .unwrap_or_else(|| self.search_by_vectors(query, cut, width, admits))
     }
 
     /// How wide a search by the codes is, `None` when it goes by the vectors from the
@@ -508,7 +512,8 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         let width = cut.width(ef_search.saturating_mul(C::WIDENING).max(least));
         let goes_by_codes = self.codec_enabled
             && self.inner.len() >= min_index_size
-            && width >= self.least_widths.of(cut.k());
+            && self.is_quantizer_trained()
+            && width >= self.least_widths.of(cut.k(), self.inner.len());
         goes_by_codes.then_some(width)
     }
 
@@ -520,7 +525,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     }
 
     /// The search of the graph by its vectors, with the scores of the metric.
-    fn search_by_vectors(
+    pub(super) fn search_by_vectors(
         &self,
         query: &[f32],
         cut: Cut,
@@ -652,7 +657,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     ///
     /// `None` when there are no codes, when they cannot be compared with the query, or
     /// when they may have hidden a nearer row ([`Self::may_miss`]).
-    fn search_by_codes(
+    pub(super) fn search_by_codes(
         &self,
         query: &[f32],
         (cut, sure): (Cut, Sure),

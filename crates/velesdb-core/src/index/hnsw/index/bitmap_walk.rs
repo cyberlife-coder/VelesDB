@@ -152,25 +152,13 @@ impl HnswIndex {
             walked = first_walk(ef_search);
         }
 
-        // Too few rows passed the filter: walk once more, twice as wide.
+        // Too few rows passed the filter: walk once more, twice as wide. The rows of the
+        // first walk are dropped, for no one has asked whether they are the nearest: with
+        // them, a page would look full that the wider walk did not fill.
         if walked.rows.len() < self.asked_again_below(k, ef_search) {
-            let retry = walk(sure, deeper(ef_search));
-            walked = self.merged(walked, retry);
+            walked = walk(sure, deeper(ef_search));
         }
         walked
-    }
-
-    /// The rows of a walk and of its deeper retry, each id once, best first
-    /// by the graph's score, cut where the retry was.
-    fn merged(&self, first: Walked, retry: Walked) -> Walked {
-        let mut rows = first.rows;
-        let seen: rustc_hash::FxHashSet<u64> = rows.iter().map(|row| row.id).collect();
-        rows.extend(retry.rows.into_iter().filter(|row| !seen.contains(&row.id)));
-        self.metric.sort_scored_results(&mut rows);
-        Walked {
-            rows,
-            cut: retry.cut,
-        }
     }
 }
 
