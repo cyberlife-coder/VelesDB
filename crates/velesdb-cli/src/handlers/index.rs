@@ -39,11 +39,7 @@ fn handle_index_create(
     label: Option<&str>,
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db.find_vector_collection(collection)?;
 
     match index_type {
         IndexTypeArg::Secondary => {
@@ -92,11 +88,7 @@ fn handle_index_drop(
     property: &str,
 ) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db.find_vector_collection(collection)?;
 
     // `index list` reports btree payload indexes under the `secondary` label;
     // `drop_index` only covers property and range indexes, so route those here.
@@ -130,11 +122,7 @@ fn handle_index_drop(
 /// Lists all indexes on a collection.
 fn handle_index_list(path: &std::path::Path, collection: &str, format: &str) -> Result<()> {
     let db = crate::helpers::open_database(path)?;
-    let col = db.get_vector_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })?;
+    let col = db.find_vector_collection(collection)?;
 
     let indexes = col.list_indexes();
 

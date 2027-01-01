@@ -32,7 +32,7 @@ use velesdb_core::observer::QueryOperationKind;
 use velesdb_core::Point;
 
 use crate::handlers::helpers::{
-    and_scope, auto_core_error_response, error_response, get_vector_collection_or_404,
+    admit_read, and_scope, auto_core_error_response, error_response, get_vector_collection_or_404,
     run_blocking, worker_failure,
 };
 
@@ -133,7 +133,7 @@ pub async fn upsert_points(
         );
     }
 
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -205,26 +205,20 @@ pub async fn get_point(
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, u64)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
-        Ok(c) => c,
+    let (scope, collection) = match admit_rows_read(&state, &name).await {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
 
-    // The read gate and the point lookup (storage read locks) both run on
-    // the blocking pool. A denial refuses the read; a scope hides a point
-    // outside it, which then reads as not found.
-    let gate_state = Arc::clone(&state);
-    let read = run_blocking(move || -> velesdb_core::Result<Option<Point>> {
-        let scope = gate_state
-            .db
-            .authorize_read(&name, QueryOperationKind::Select, None, None)?;
+    // The lookup takes storage read locks. A scope hides a point outside it,
+    // which then reads as not found.
+    let read = run_blocking(move || {
         let point = collection.get(&[id]).into_iter().next().flatten();
-        Ok(point.filter(|p| in_scope(p, scope.as_ref())))
+        point.filter(|p| in_scope(p, scope.as_ref()))
     })
     .await;
     let point = match read {
-        Ok(Ok(point)) => point,
-        Ok(Err(refusal)) => return auto_core_error_response(&refusal),
+        Ok(point) => point,
         Err(resp) => return resp,
     };
 
@@ -267,7 +261,7 @@ pub async fn delete_point(
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, u64)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -312,8 +306,8 @@ pub async fn scroll_points(
     Path(name): Path<String>,
     Json(req): Json<ScrollRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
-        Ok(c) => c,
+    let (scope, collection) = match admit_rows_read(&state, &name).await {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
 
@@ -325,9 +319,10 @@ pub async fn scroll_points(
     let batch_size = state.db.config().search.scroll_batch_size(req.page_size());
     let cursor = req.cursor;
 
-    // The read gate and scroll_batch (storage reads) are blocking.
+    // The scope can only narrow the page. `scroll_batch` reads the storages.
+    let effective = and_scope(filter, scope);
     let result = tokio::task::spawn_blocking(move || {
-        scroll_gated(&state, &name, &collection, cursor, batch_size, filter)
+        collection.scroll_batch(cursor, batch_size, effective.as_ref())
     })
     .await;
 
@@ -338,21 +333,23 @@ pub async fn scroll_points(
     }
 }
 
-/// One scroll page through the read gate: a denial refuses it, and a scope
-/// is AND-composed with the caller's filter, so it can only narrow the page.
-fn scroll_gated(
-    state: &AppState,
+/// The preamble of a route that reads rows by id or by page: the read gate,
+/// then the collection, with the scope the rows read must fall in.
+async fn admit_rows_read(
+    state: &Arc<AppState>,
     name: &str,
-    collection: &velesdb_core::collection::VectorCollection,
-    cursor: Option<u64>,
-    batch_size: usize,
-    filter: Option<velesdb_core::Filter>,
-) -> velesdb_core::Result<velesdb_core::ScrollBatch> {
-    let scope = state
-        .db
-        .authorize_read(name, QueryOperationKind::Select, None, None)?;
-    let effective = and_scope(filter, scope);
-    collection.scroll_batch(cursor, batch_size, effective.as_ref())
+) -> Result<
+    (
+        Option<velesdb_core::Filter>,
+        velesdb_core::collection::VectorCollection,
+    ),
+    axum::response::Response,
+> {
+    let grant = admit_read(state, name, QueryOperationKind::Select)
+        .await
+        .map_err(|refusal| auto_core_error_response(&refusal))?;
+    let collection = get_vector_collection_or_404(state, name).await?;
+    Ok((grant.into_scope(), collection))
 }
 
 /// Whether a point falls inside a read scope: always without one, and only
@@ -462,7 +459,7 @@ pub async fn bulk_delete_points(
         );
     }
 
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

@@ -95,6 +95,7 @@ export {
   QueryParameterError,
   CollectionUnopenableError,
   CollectionDroppedError,
+  CollectionInUseError,
   VELESQL_PARAMETER_ERROR,
   parseVelesError,
   VELES_ERROR_CODES,

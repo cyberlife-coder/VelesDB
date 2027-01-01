@@ -322,6 +322,31 @@ fn test_require_collection_still_rejects_missing_collection() {
     );
 }
 
+/// "Not found" would have the front end create it again.
+#[cfg(feature = "persistence")]
+#[test]
+fn test_every_lookup_says_that_another_process_has_the_collection() {
+    let tmp = tempfile::TempDir::new().expect("test: create temp dir");
+    let open = || velesdb_core::Database::open(tmp.path()).expect("test: open db");
+    let created = open().create_collection("docs", 2, velesdb_core::DistanceMetric::Cosine);
+    created.expect("test: create");
+    let lock = std::fs::File::create(tmp.path().join("docs").join("collection.lock"));
+    let lock = lock.expect("test: lock file");
+    lock.lock().expect("test: lock");
+    let db = open();
+
+    let refusals = [
+        require_collection(&db, "docs").map(drop),
+        require_graph_collection(&db, "docs").map(drop),
+        collection_info_of(&db, "docs").map(drop),
+    ];
+
+    for refusal in refusals {
+        let error = refusal.expect_err("test: held");
+        assert_eq!(crate::error::CommandError::from(error).code, "VELES-041");
+    }
+}
+
 #[cfg(not(feature = "persistence"))]
 #[test]
 fn reject_unsupported_quality_refuses_a_value_and_allows_none() {

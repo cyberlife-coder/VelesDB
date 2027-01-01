@@ -622,16 +622,21 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`Error::CollectionNotFound`] for the first one that does not exist.
+    /// [`Error::CollectionNotFound`] for the first one that does not exist,
+    /// [`Error::CollectionInUse`] for one another process has open.
     pub(super) fn resolve_read_sources(
         &self,
         query: &crate::velesql::Query,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<()> {
         let written = |name: &str| query.read_sites().iter().any(|site| site.is_written(name));
-        query.ensure_reads_exist(params, |read| {
-            self.resolve_collection(read.collection).is_ok() || written(read.collection)
-        })
+        let refusal = std::cell::OnceCell::new();
+        let known = query.ensure_reads_exist(params, |read| {
+            let found = self.resolve_collection(read.collection);
+            let refused = found.err().filter(|_| !written(read.collection));
+            refused.is_none_or(|error| refusal.set(error).is_err())
+        });
+        known.map_err(|error| refusal.into_inner().unwrap_or(error))
     }
 
     /// The collections `clause`'s `@collection` annotations name, resolved
@@ -654,23 +659,6 @@ impl Database {
                 )
             },
         )
-    }
-
-    /// Resolves a collection by name from all typed registries.
-    ///
-    /// Priority: vector collections first, then graph, then metadata.
-    /// Returns the inner `Collection` for query execution.
-    pub(super) fn resolve_collection(&self, name: &str) -> Result<crate::collection::Collection> {
-        if let Some(vc) = self.get_vector_collection(name) {
-            return Ok(vc.inner);
-        }
-        if let Some(gc) = self.get_graph_collection(name) {
-            return Ok(gc.inner);
-        }
-        if let Some(mc) = self.get_metadata_collection(name) {
-            return Ok(mc.inner);
-        }
-        Err(Error::CollectionNotFound(name.to_string()))
     }
 
     /// Resolves a collection that supports write operations (INSERT/UPDATE/TRAIN).

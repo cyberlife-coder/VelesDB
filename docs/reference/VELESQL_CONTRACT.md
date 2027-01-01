@@ -286,9 +286,8 @@ checked against the collection before traversal too (core's
 `NEAR_FUSED` and `similarity()` query vector of a statement): `VELES-015` for a
 graph without embeddings, which stores no vectors, then `VELES-004` for another
 dimension — a walk that would find no row does not turn either into an empty
-result. A metadata collection is no `/match` target at all — it has no graph to
-traverse — and answers `VELES-002` (`404`) before the query is read, as a
-missing collection does.
+result. A metadata collection stores no vector either and answers `VELES-015` to
+a `vector`; without one it answers an empty `200`, having no node to match.
 
 Syntax errors still use parser-specific payload (`QueryErrorResponse` with `type/message/position/query`).
 

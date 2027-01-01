@@ -12,7 +12,8 @@ use crate::types::{CreateIndexRequest, ErrorResponse, IndexResponse, ListIndexes
 use crate::AppState;
 
 use super::helpers::{
-    auto_core_error_response, error_response, get_vector_collection_or_404, run_blocking,
+    authorize_unscoped_read, auto_core_error_response, error_response,
+    get_vector_collection_or_404, run_blocking,
 };
 
 /// Create a property index on a vector collection.
@@ -41,7 +42,7 @@ pub async fn create_index(
     Path(name): Path<String>,
     Json(req): Json<CreateIndexRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -126,7 +127,12 @@ pub async fn list_indexes(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let operation = velesdb_core::observer::QueryOperationKind::Select;
+    let what = "collection metadata reads";
+    if let Err(refusal) = authorize_unscoped_read(&state, &name, operation, what).await {
+        return auto_core_error_response(&refusal);
+    }
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -177,7 +183,7 @@ pub async fn delete_index(
     State(state): State<Arc<AppState>>,
     Path((name, label, property)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

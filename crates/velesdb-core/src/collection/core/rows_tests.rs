@@ -272,6 +272,27 @@ fn a_payload_write_indexes_its_text_for_full_text_search() {
     }
 }
 
+/// Its text goes, then comes back: the last row of the batch decides.
+#[test]
+fn a_repeated_id_is_found_by_the_text_of_its_last_row() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(dir.path().join("c"), 2, DistanceMetric::Euclidean)
+        .expect("test: create");
+    let row = |text: Option<&str>| {
+        Point::new(1, vec![1.0, 1.0], text.map(|text| json!({ "text": text })))
+    };
+    collection
+        .upsert([row(Some("apple")), row(None), row(Some("banana"))])
+        .expect("test: upsert");
+    assert_eq!(text_ids(&collection, "banana"), [1]);
+    assert!(text_ids(&collection, "apple").is_empty());
+    collection
+        .upsert([row(Some("cherry")), row(None)])
+        .expect("test: upsert");
+    assert!(text_ids(&collection, "banana").is_empty());
+    assert!(text_ids(&collection, "cherry").is_empty());
+}
+
 /// A payload write over an embedded node replaces its terms, as the vector
 /// upsert does: the old text no longer matches, the new one does, and the
 /// embedding stays.

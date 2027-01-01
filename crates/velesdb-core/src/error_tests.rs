@@ -73,6 +73,7 @@ fn every_variant() -> Vec<Error> {
         },
         Error::CollectionDropped("c".into()),
         Error::InvalidQuery(crate::velesql::ValidationError::multiple_similarity("x")),
+        Error::CollectionInUse("c".into()),
     ]
 }
 
@@ -123,6 +124,7 @@ fn variant_index(err: &Error) -> usize {
         Error::CollectionUnopenable { .. } => 38,
         Error::CollectionDropped(_) => 39,
         Error::InvalidQuery(_) => 40,
+        Error::CollectionInUse(_) => 41,
     }
 }
 
@@ -134,7 +136,7 @@ fn test_every_variant_is_listed() {
         indices, expected,
         "every_variant lists each variant once, in order"
     );
-    assert_eq!(indices.len(), 41, "a variant is missing from every_variant");
+    assert_eq!(indices.len(), 42, "a variant is missing from every_variant");
 }
 
 /// One code per variant, `InvalidQuery` apart: it is a `Query` error whose

@@ -10,12 +10,11 @@
 
 use super::{parse_projection_item, MatchCall, MatchResult, ProjectionItem};
 use crate::api_types::serde_id;
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::types::Collection;
 use crate::distance::rank_scores;
 use crate::error::Result;
 use crate::point::SearchResult;
-use crate::storage::{PayloadStorage, VectorStorage};
+use crate::storage::VectorStorage;
 use std::collections::HashMap;
 
 /// Bundled invariant state for projecting one match result's RETURN items.
@@ -376,7 +375,7 @@ impl Collection {
     }
 
     /// The first `limit` of `rows` as search results, read by the guards
-    /// that matched them. An expired node is no result.
+    /// that matched them.
     ///
     /// # Errors
     ///
@@ -387,20 +386,13 @@ impl Collection {
         guards: &super::MatchStorageGuards<'_>,
     ) -> Result<Vec<SearchResult>> {
         let mut results = Vec::new();
-        let now_secs = now_unix_secs();
-        for mr in rows {
-            if limit.is_some_and(|limit| results.len() >= limit) {
-                break;
-            }
-            let base = guards.payload_guard.retrieve(mr.node_id).ok().flatten();
-            if is_payload_expired(base.as_ref(), now_secs) {
-                continue;
-            }
+        for mr in rows.into_iter().take(limit.unwrap_or(usize::MAX)) {
+            let base = guards.payload_memo.get(mr.node_id);
             let vector = guards
                 .vector_guard
                 .retrieve(mr.node_id)?
                 .unwrap_or_else(Vec::new);
-            let payload = Some(build_match_payload(base, &mr));
+            let payload = Some(build_match_payload(base.as_deref(), &mr));
 
             let point = crate::Point {
                 id: mr.node_id,
@@ -428,14 +420,14 @@ impl Collection {
 }
 
 fn build_match_payload(
-    base_payload: Option<serde_json::Value>,
+    base_payload: Option<&serde_json::Value>,
     result: &MatchResult,
 ) -> serde_json::Value {
     let mut object = match base_payload {
-        Some(serde_json::Value::Object(map)) => map,
+        Some(serde_json::Value::Object(map)) => map.clone(),
         Some(value) => {
             let mut map = serde_json::Map::new();
-            map.insert("_payload".to_string(), value);
+            map.insert("_payload".to_string(), value.clone());
             map
         }
         None => serde_json::Map::new(),

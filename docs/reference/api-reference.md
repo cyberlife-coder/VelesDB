@@ -91,12 +91,18 @@ that. Use `/health` for liveness and `/ready` for load-balancer readiness gates.
 
 ### GET /collections
 
-List all collections.
+List all collections: in `collections`, those the server has open, and in
+`not_open`, the others of its data directory. A request for one of these opens it,
+or answers `503` (`VELES-041`) while another process has it open, and `404` when
+its files cannot be opened, which the log explains. To bring a
+collection into the data directory of a running server, copy it next to that
+directory and move it in whole: a request that names it opens the files it finds.
 
 **Response:**
 ```json
 {
-  "collections": ["documents", "products", "images"]
+  "collections": ["documents", "products", "images"],
+  "not_open": []
 }
 ```
 
@@ -249,7 +255,9 @@ Get collection details.
 
 ### DELETE /collections/:name
 
-Delete a collection and all its data.
+Delete a collection and all its data, whether the server has it open or only
+finds it in its data directory. One whose files cannot be opened is moved aside
+whole, and one another process has open is refused with `503` (`VELES-041`).
 
 **Response:**
 ```json
@@ -314,7 +322,8 @@ Returns a status object (`200`) or `404`.
 ### GET /collections/:name/stats
 
 Get **cached** collection statistics computed by the last `ANALYZE`. Returns `404`
-if the collection was never analyzed — run `POST /collections/:name/analyze` first.
+if the collection does not exist (`VELES-002`), or was never analyzed: run
+`POST /collections/:name/analyze` first.
 
 **Response** (`CollectionStatsResponse`):
 ```json
@@ -618,10 +627,10 @@ Search for similar vectors.
 | filter | object | No | Optional metadata filter (see shape below) |
 | mode | string | No | Search quality, in any letter case: `fast`, `balanced`, `accurate`, `perfect`, `autotune` (aliases `auto_tune`, `auto`), `custom:<ef>` or `adaptive:<min_ef>:<max_ef>` (`min_ef` ≤ `max_ef`, each ef in `[16, 4096]`). Any other value gets a `400` naming the accepted forms (#2267, #2275). Applied only to a dense search with neither `filter` nor `ef_search` |
 | ef_search | integer | No | HNSW `ef_search`, in `[16, 4096]`; outside it, a `400` naming the value (#2274). Wins over `mode` for an unfiltered dense search; a filtered search applies neither |
-| timeout_ms | integer | No | Per-request time budget in milliseconds |
+| timeout_ms | integer | No | Time budget in milliseconds for the access gate's answer and the search together. `0` sets none and gives the search the server's limit. Left out, the search runs to its end |
 | sparse_vector | object | No | Sparse query vector, `{"indices": [...], "values": [...]}` or `{"<term id>": weight}`. Alone: a sparse search; with `vector`: a hybrid search |
-| sparse_vectors | object | No | Named sparse query vectors, `{"<index name>": <sparse vector>}` |
-| sparse_index | string | No | Which named sparse index to search |
+| sparse_vectors | object | No | Named sparse query vectors, `{"<index name>": <sparse vector>}`. One is searched with: the one `sparse_index` names, or the only one, in the index of its name. Not together with `sparse_vector` (`400`) |
+| sparse_index | string | No | The sparse index to search, for `sparse_vector` or one of `sparse_vectors` (default: the unnamed index). Refused with a `400` when the request holds no sparse vector for it |
 | fusion | object | No | Hybrid fusion: `{"strategy": "rrf" \| "rsf" \| ..., ...}`; schema in [`openapi.yaml`](../openapi.yaml) (`FusionRequest`) |
 
 **Example:**
@@ -788,11 +797,13 @@ containing the structured VELES-XXX error code (when applicable):
 The `code` field is omitted when no structured error code applies (e.g., generic
 validation errors). See [ERROR_CODES.md](ERROR_CODES.md) for the full list of codes.
 
-For VelesQL semantic/runtime errors (`/query`, `/aggregate`, `/query/explain`), payload is standardized. A statement that fails during execution answers `422` when the failure is the client's, and the engine's own status otherwise (`500` for a storage, I/O or internal fault, `503` for a timeout under the server's limit, the memory budget, an open circuit breaker or a locked database). A `WITH (timeout_ms = N)` tighter than the server's limit that runs out is the client's own budget: `422` with `VELESQL_EXECUTION_ERROR` (code `VELES-027` in the message), not `408`.
+For VelesQL semantic/runtime errors (`/query`, `/aggregate`, `/query/explain`), payload is standardized. A statement that fails during execution answers `422` when the failure is the client's, and the engine's own status otherwise (`500` for a storage, I/O or internal fault, `503` for a timeout under the server's limit, the memory budget, an open circuit breaker or a locked database or collection). A `WITH (timeout_ms = N)` tighter than the server's limit that runs out is the client's own budget: `422` with `VELESQL_EXECUTION_ERROR` (code `VELES-027` in the message), not `408`.
 
-The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`, `/search/batch`, `/search/multi`, `/search/multi/ids`) answer a failed search, and a read the access gate denied, with the error's canonical status: `4xx` for the client's errors, `5xx` for the engine's. A search's `timeout_ms` can shorten the server's `timeout_ms`, never lengthen it, and `0` keeps the server's limit (the same resolution as VelesQL `WITH (timeout_ms = N)`); one strictly tighter than the server's limit that runs out answers `408`, the server's limit running out answers `503`.
+The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`, `/search/batch`, `/search/multi`, `/search/multi/ids`) answer a failed search, and a read the access gate denied, with the error's canonical status: `4xx` for the client's errors, `5xx` for the engine's. A search's `timeout_ms` can shorten the server's `timeout_ms`, never lengthen it, and `0` keeps the server's limit (the same resolution as VelesQL `WITH (timeout_ms = N)`); a search sent without one has no time limit. The server's limit is the search's alone; the request's budget also pays for the access gate's answer. A search that ran as long as the server's limit answers `503`. One stopped sooner answers `408`, as does a gate that did not answer within the budget.
 
 The graph endpoints answer a core error, and a read the access gate denied, the same way: the error's canonical status and its `VELES-NNN` code. A scope narrowing that batch search, multi-query search or a graph read cannot apply answers `400` `VELES-009`.
+
+Every read endpoint asks the access gate before it looks the collection up. A caller the gate refuses gets the same answer for a collection that exists, one that does not, and a query of the wrong dimension. `GET /collections` and `SHOW COLLECTIONS` answer the same to everyone: the gate decides on one collection at a time and is not asked about the list.
 
 ```json
 {
@@ -818,7 +829,7 @@ The graph endpoints answer a core error, and a read the access gate denied, the 
 | 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |
-| 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, the memory budget) |
+| 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, the memory budget, a database or a collection another process holds) |
 
 ---
 
@@ -836,6 +847,8 @@ Execute multiple searches in a single request.
 | searches[].vector | array[float] | Yes | Query vector |
 | searches[].top_k | integer | No | Results per query (default: 10) |
 | searches[].filter | object | No | Per-entry metadata filter (same shape as `/search`) |
+| searches[].timeout_ms, searches[].fusion | integer, object | No | Not applied |
+| searches[].sparse_vector, searches[].sparse_vectors, searches[].sparse_index | object, object, string | No | Refused with a `400`: a batch searches with `vector` alone |
 | searches[].mode, searches[].ef_search | string, integer | No | **Validated, not applied**: an invalid value refuses the whole batch with a `400`, a valid one is ignored — every entry runs at the collection's default quality |
 
 **Example:**
@@ -1015,6 +1028,8 @@ single-column `USING`), set operations (`UNION` / `INTERSECT` / `EXCEPT`),
 ### POST /collections/:name/match
 
 Execute collection-scoped graph `MATCH` queries.
+
+A metadata-only collection holds no graph node: the answer is an empty `200`, as on `/query`, or `400` `VELES-015` with a `vector`. A text that is not one `MATCH` this route can run is refused with `400` before the collection is looked up. A `$name` left without a value is refused when the statement runs, so `404` comes first.
 
 **Request Body:**
 

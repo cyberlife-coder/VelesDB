@@ -191,8 +191,8 @@ impl Collection {
     ///
     /// The node locks of `ids` are held throughout, as every delete holds
     /// them ([`Self::write_both_stores`]): a row write of one of them, which
-    /// holds them from its payload store through its sparse vectors
-    /// ([`Self::write_rows`]), lands wholly before or after the delete.
+    /// holds them from before its stores through its BM25 change
+    /// ([`Self::write_rows_whole`]), lands wholly before or after the delete.
     ///
     /// LOCK ORDER: text_wal(1a, shared, held by the caller) →
     /// node_locks(1c) → vector_storage(2) → payload_storage(3) →

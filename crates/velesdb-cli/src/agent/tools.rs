@@ -3,6 +3,10 @@
 
 use velesdb_core::{collection::graph::TraversalConfig, Database};
 
+use crate::collection_helpers::{
+    find_collection, note_of_those_not_open, why_not_given, TypedCollection,
+};
+
 /// The whitelist, in help order. Anything outside it is refused.
 pub const TOOL_NAMES: &[&str] = &[
     "list",
@@ -30,7 +34,7 @@ graph(<graph> <node_id>)                -> BFS traversal from the node";
 pub fn call(db: &Database, tool: &str, args: &str) -> Result<String, String> {
     let a: Vec<&str> = args.split_whitespace().collect();
     match tool {
-        "list" => Ok(list(db)),
+        "list" => list(db),
         "describe" => describe(db, a.first().copied().unwrap_or("")),
         "search" => query_tool(db, &a, false),
         "hybrid" => query_tool(db, &a, true),
@@ -44,26 +48,31 @@ pub fn call(db: &Database, tool: &str, args: &str) -> Result<String, String> {
     }
 }
 
-fn list(db: &Database) -> String {
-    let names = db.list_collections();
-    if names.is_empty() {
+fn list(db: &Database) -> Result<String, String> {
+    let names = db.collection_names().map_err(|error| error.to_string())?;
+    let open = if names.open.is_empty() {
         "no collections".to_string()
     } else {
-        format!("{} collection(s): {}", names.len(), names.join(", "))
-    }
+        format!(
+            "{} collection(s): {}",
+            names.open.len(),
+            names.open.join(", ")
+        )
+    };
+    Ok(match note_of_those_not_open(&names) {
+        Some(note) => format!("{open}. {note}"),
+        None => open,
+    })
 }
 
 fn describe(db: &Database, name: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("describe needs a collection name".to_string());
     }
-    if !db.list_collections().iter().any(|n| n == name) {
-        return Err(format!("collection '{name}' not found"));
-    }
-    let kind = if db.get_graph_collection(name).is_some() {
-        "graph"
-    } else {
-        "vector/metadata"
+    let found = find_collection(db, name).map_err(|e| why_not_given(&e, "collection"))?;
+    let kind = match found {
+        TypedCollection::Graph(_) => "graph",
+        TypedCollection::Vector(_) | TypedCollection::Metadata(_) => "vector/metadata",
     };
     match db.get_collection_stats(name) {
         Ok(Some(s)) => Ok(format!("{name}: kind={kind} stats={s:?}")),
@@ -144,8 +153,8 @@ fn graph(db: &Database, a: &[&str]) -> Result<String, String> {
         .parse()
         .map_err(|_| format!("graph node '{node}' is not a u64"))?;
     let col = db
-        .get_graph_collection(name)
-        .ok_or_else(|| format!("graph '{name}' not found"))?;
+        .find_graph_collection(name)
+        .map_err(|error| why_not_given(&error, "graph"))?;
     let cfg = TraversalConfig {
         min_depth: 1,
         max_depth: 2,

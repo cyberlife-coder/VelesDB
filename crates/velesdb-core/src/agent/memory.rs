@@ -20,7 +20,7 @@
 #![allow(clippy::cast_sign_loss)]
 
 use super::memory_helpers::OnMissing;
-use crate::Database;
+use crate::{Database, Error};
 use std::sync::Arc;
 
 pub use super::episodic_memory::EpisodicMemory;
@@ -94,9 +94,10 @@ impl AgentMemory {
     /// # Errors
     ///
     /// Returns [`AgentMemoryError::NotFound`] when only some of the three
-    /// exist — the absent ones are refused, not created — and
+    /// exist — the absent ones are refused, not created —,
     /// [`AgentMemoryError::DimensionMismatch`] when they hold another
-    /// dimension than `dimension`.
+    /// dimension than `dimension`, and [`AgentMemoryError::DatabaseError`]
+    /// when another process has one open.
     pub fn open_existing(
         db: Arc<Database>,
         dimension: usize,
@@ -106,10 +107,13 @@ impl AgentMemory {
             EpisodicMemory::COLLECTION_NAME,
             ProceduralMemory::COLLECTION_NAME,
         ];
-        if names
-            .iter()
-            .all(|name| db.get_vector_collection(name).is_none())
-        {
+        let absent = |name: &&str| {
+            matches!(
+                db.find_vector_collection(name),
+                Err(Error::CollectionNotFound(_))
+            )
+        };
+        if names.iter().all(absent) {
             return Ok(None);
         }
         Self::open(db, dimension, OnMissing::Refuse).map(Some)

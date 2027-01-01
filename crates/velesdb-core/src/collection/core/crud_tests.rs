@@ -293,6 +293,7 @@ fn test_u32_max_term_id() {
 
     // Verify persistence roundtrip: flush and reload
     coll.flush().unwrap();
+    drop(coll);
     let coll2 = Collection::open(dir.path().to_path_buf()).unwrap();
     {
         let indexes = coll2.sparse_indexes().read();

@@ -3,8 +3,9 @@
 //! Handles FLUSH statements by delegating to existing [`Database`]
 //! and collection flush APIs.
 
+use crate::collection::AnyCollection;
 use crate::velesql::{AdminStatement, FlushStatement};
-use crate::{Error, Result, SearchResult};
+use crate::{Result, SearchResult};
 
 use super::Database;
 
@@ -69,16 +70,11 @@ impl Database {
     ///
     /// Returns `CollectionNotFound` if the name does not match any registry.
     fn flush_single_collection(&self, name: &str, full: bool) -> Result<()> {
-        if let Some(vc) = self.get_vector_collection(name) {
-            return flush_dispatch!(vc, full);
+        match self.find_collection(name)? {
+            AnyCollection::Vector(c) => flush_dispatch!(c, full),
+            AnyCollection::Graph(c) => flush_dispatch!(c, full),
+            AnyCollection::Metadata(c) => flush_dispatch!(c, full),
         }
-        if let Some(gc) = self.get_graph_collection(name) {
-            return flush_dispatch!(gc, full);
-        }
-        if let Some(mc) = self.get_metadata_collection(name) {
-            return flush_dispatch!(mc, full);
-        }
-        Err(Error::CollectionNotFound(name.to_string()))
     }
 
     /// Flushes all collections across all registries, fast or in full, every

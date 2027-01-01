@@ -19,8 +19,8 @@ contract; this file holds what only applies here.
 - **Handlers fire no observer telemetry.** Core reports every write to a
   registered collection (`on_upsert`) and every completed search or VelesQL
   read (`on_query`) itself; a handler that also calls the deprecated
-  `notify_upsert`/`notify_query` double-counts. A search with no `GatedRead`
-  leaf runs through `Database::run_gated_read`, never `authorize_read` plus
-  its own timing. A missing event is a core defect, fixed in core.
+  `notify_upsert`/`notify_query` double-counts. A search route asks
+  the gate through `admit_search` before it looks the collection up, and runs
+  through the `ReadGrant` it gets, never `authorize_read` plus its own timing. A missing event is a core defect, fixed in core.
 - **Tests:** unit tests beside their module as `*_tests.rs`, integration
   suites in `tests/` — run single-threaded (`--test-threads=1`).

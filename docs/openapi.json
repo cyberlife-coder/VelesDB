@@ -111,11 +111,21 @@
         "operationId": "list_collections",
         "responses": {
           "200": {
-            "description": "List of collections",
+            "description": "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened. A request for one opens it, or answers 503 in the first case and 404 in the last",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The data directory cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -171,6 +181,16 @@
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -206,6 +226,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -255,7 +285,7 @@
             }
           },
           "409": {
-            "description": "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)",
+            "description": "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is another collection's, which the message names, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)",
             "content": {
               "application/json": {
                 "schema": {
@@ -266,6 +296,16 @@
           },
           "500": {
             "description": "The collection's directory could not be moved aside; the collection is as it was, and writable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -345,6 +385,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -408,6 +458,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -443,6 +503,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -492,6 +562,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -527,6 +607,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -589,6 +679,16 @@
           },
           "500": {
             "description": "Flush failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -674,6 +774,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -735,6 +845,16 @@
           },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -819,6 +939,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -884,6 +1014,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -935,6 +1075,16 @@
           },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1000,6 +1150,16 @@
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1075,6 +1235,16 @@
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1180,6 +1350,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1255,6 +1435,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -1317,6 +1507,16 @@
           },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1401,6 +1601,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1478,6 +1688,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1548,6 +1768,16 @@
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1661,6 +1891,16 @@
           },
           "409": {
             "$ref": "#/components/responses/NotAGraphCollection"
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1724,6 +1964,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1760,6 +2010,16 @@
           },
           "404": {
             "description": "Collection not found, or not a vector collection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1841,6 +2101,16 @@
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1912,6 +2182,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1975,6 +2255,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2020,7 +2310,7 @@
             }
           },
           "400": {
-            "description": "Parse error or invalid query (VELES-010), or a `$name` parameter unbound or of the wrong type (VELES-038)",
+            "description": "Parse error or invalid query (VELES-010), a `$name` parameter unbound or of the wrong type (VELES-038), or a `vector` for a collection that stores none (VELES-015) or has another dimension (VELES-004)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2063,7 +2353,7 @@
             }
           },
           "503": {
-            "description": "The database is locked, the circuit breaker is open, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the query",
+            "description": "The database is locked, the circuit breaker is open, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the query; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -2146,6 +2436,16 @@
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2225,6 +2525,16 @@
           },
           "500": {
             "description": "Delete failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -2316,6 +2626,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2392,6 +2712,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2449,6 +2779,16 @@
           },
           "415": {
             "description": "Content-Type is not application/x-ndjson",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -2528,6 +2868,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -2582,6 +2932,16 @@
           },
           "409": {
             "description": "The collection was deleted since it was looked up (`VELES-040`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -2654,6 +3014,16 @@
           },
           "500": {
             "description": "An engine fault, or a read the access gate denied with an engine error (its own code)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -2750,6 +3120,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2836,6 +3216,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2901,6 +3291,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2936,6 +3336,16 @@
           },
           "404": {
             "description": "Collection not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3048,7 +3458,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3150,7 +3560,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3245,7 +3655,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3358,7 +3768,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3453,7 +3863,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3549,7 +3959,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3644,7 +4054,7 @@
             }
           },
           "503": {
-            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search",
+            "description": "The circuit breaker is open, or a guard rail the engine could not carry stopped the search; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3686,7 +4096,7 @@
             }
           },
           "404": {
-            "description": "No statistics available",
+            "description": "Collection not found (`VELES-002`), or never analyzed",
             "content": {
               "application/json": {
                 "schema": {
@@ -3697,6 +4107,16 @@
           },
           "500": {
             "description": "Failed to read stats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3780,6 +4200,16 @@
           },
           "422": {
             "$ref": "#/components/responses/MalformedBody"
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -3861,7 +4291,7 @@
             }
           },
           "503": {
-            "description": "Streaming drain task has exited — collection must be reconfigured",
+            "description": "Streaming drain task has exited — collection must be reconfigured; or another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -3925,6 +4355,16 @@
           },
           "500": {
             "description": "Vacuum failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process has the collection open (VELES-041): try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4242,7 +4682,7 @@
     "schemas": {
       "ActualStatsResponse": {
         "type": "object",
-        "description": "Actual execution statistics for EXPLAIN ANALYZE responses.\n\n`actual_rows`, `actual_time_ms`, and `loops` are measured. The graph\ntraversal counters `nodes_visited` / `edges_traversed` are **strategy-\ndependent approximations** (a lower bound, not an exact figure):\n`VectorFirst` undercounts via its `limit(1)` existence-BFS frontier and\n`Parallel` double-counts a node touched by both legs. The\n`traversal_counters_approximate` flag exposes this honesty contract in a\nmachine-readable form (backlog #26), mirroring the `estimated` flag of\n`NodeStatsResponse`.",
+        "description": "Actual execution statistics for EXPLAIN ANALYZE responses.\n\n`actual_rows`, `actual_time_ms`, and `loops` are measured. The graph\ntraversal counters `nodes_visited` / `edges_traversed` are approximate (a\nlower bound, not an exact figure): the start nodes read, plus the edges\nfollowed and the node each one reaches. `traversal_counters_approximate`\nsays so to a program, as `estimated` does in `NodeStatsResponse`.",
         "required": [
           "actual_rows",
           "actual_time_ms",
@@ -6676,13 +7116,13 @@
               "string",
               "null"
             ],
-            "description": "Which named sparse index to search."
+            "description": "Name of the sparse index to search. Refused with a `400` when the\nrequest holds no sparse vector for it."
           },
           "sparse_vector": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SparseVectorInput",
-                "description": "Single sparse query vector."
+                "description": "Sparse query vector, searched in the index `sparse_index` names, or in\nthe default one. Sent with `sparse_vectors`, it is refused with a `400`,\nand so is any sparse field in a batch entry."
               },
               {
                 "type": "null"
@@ -6694,7 +7134,7 @@
               "object",
               "null"
             ],
-            "description": "Named sparse query vectors map.",
+            "description": "Sparse query vectors by the name of their index. One is searched with:\nthe one `sparse_index` names, or the only one.",
             "additionalProperties": {
               "$ref": "#/components/schemas/SparseVectorInput"
             },
@@ -6708,7 +7148,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Query timeout in milliseconds. It can shorten the server's\n`timeout_ms` limit, never lengthen it; `0` keeps the server's limit.\nRunning out of a budget strictly tighter than the limit answers `408`;\nrunning out of the limit itself answers `503`.",
+            "description": "Time budget in milliseconds, for the access gate's answer and the search\ntogether. It can shorten the server's `timeout_ms` limit for the search,\nnever lengthen it; `0` sets no budget and gives the search that limit. Left\nout, the search runs to its end. A search stopped before it ran that long,\nor a gate that did not answer in time, is a `408`; a search that ran as\nlong as the server's limit is a `503`. A batch entry's is not applied.",
             "example": 30000,
             "minimum": 0
           },

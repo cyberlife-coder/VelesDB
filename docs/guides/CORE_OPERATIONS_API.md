@@ -29,11 +29,11 @@ a single `Option` check per hook.
 |------|---------------|------------|
 | `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER` | yes, by returning `Err` |
 | `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
-| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, and on every `gated_search` / `authorize_read` call | yes, through `AccessDecision` |
+| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, and on every `gated_search`, `run_gated_read`, `admit_read` and `authorize_read` call | yes, through `AccessDecision` |
 | `on_collection_created`, `on_collection_deleted` | after a collection is created or deleted, through VelesQL or the Rust API | no (telemetry) |
 | `on_upsert(collection, count)` | after every completed write to a registered collection, whatever surface made it: a VelesQL `INSERT` / `UPSERT`, `upsert`, `upsert_metadata`, `upsert_bulk`, a graph node payload | no (telemetry) |
 | `on_delete(collection, count)` | after every completed point delete from a registered collection: a VelesQL `DELETE` or a direct `delete` call | no (telemetry) |
-| `on_query(collection, duration_us)` | after every completed read core runs or gates: `execute_query`, `execute_aggregate`, `match_query`, `gated_search`, `run_gated_read` | no (telemetry) |
+| `on_query(collection, duration_us)` | after every completed read core runs or gates: `execute_query`, `execute_aggregate`, `match_query`, `gated_search`, `run_gated_read`, `ReadGrant::run` | no (telemetry) |
 
 The two mutation gates cover statements that go through VelesQL
 (`Database::execute_query`): a direct Rust call — `Database::create_collection`,
@@ -197,6 +197,27 @@ match db.authorize_read("kg", QueryOperationKind::GraphTraversal, Some("user-42"
     Some(_scope_filter) => { /* traversal cannot filter: refuse */ }
 }
 ```
+
+`admit_read` takes the same arguments and returns a `ReadGrant`: the right to
+run one read, later and on another thread if need be. Ask for it first, before
+you look the collection up or check the query against it, so that a refused
+caller is not told whether the collection exists or what its dimension is. The
+REST server does this on every read route.
+
+```rust
+use velesdb_core::{Error, QueryOperationKind};
+
+let grant = db
+    .admit_read("docs", QueryOperationKind::VectorSearch, Some("user-42"), None)?
+    .unscoped("batch search")?; // this read cannot apply a scope: refuse one
+let docs = db
+    .get_vector_collection("docs")
+    .ok_or_else(|| Error::CollectionNotFound("docs".into()))?;
+let hits = grant.run(|_| docs.search_batch_parallel(&queries, 10))?;
+```
+
+`run` hands the scope's filter to the read, `None` when there is none, and
+reports the read to `on_query` once it succeeds.
 
 Which bindings route their reads through this gate is tracked in
 [ECOSYSTEM_PARITY.md](../reference/ECOSYSTEM_PARITY.md) (read-path gate parity).

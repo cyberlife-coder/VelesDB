@@ -5,11 +5,13 @@
 
 #![cfg(all(unix, feature = "persistence"))]
 
+mod one_port;
+
 use rustls::{
     pki_types::CertificateDer, ClientConfig, ClientConnection, RootCertStore, StreamOwned,
 };
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -42,8 +44,9 @@ impl Server {
     fn start() -> Self {
         let home = TempDir::new().expect("tempdir");
         let certificate = write_certificate(home.path());
-        let port = free_port();
-        let child = Command::new(env!("CARGO_BIN_EXE_velesdb-server"))
+        let port = one_port::free_port();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_velesdb-server"));
+        command
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--tls-cert", "cert.pem", "--tls-key", "key.pem"])
             .args(["--data-dir", "data"])
@@ -52,9 +55,8 @@ impl Server {
             .env("VELESDB_NO_UPDATE_CHECK", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn velesdb-server");
+            .stderr(Stdio::null());
+        let child = one_port::spawn(&mut command).expect("spawn velesdb-server");
         let server = Self {
             child,
             port,
@@ -94,11 +96,9 @@ impl Server {
     }
 
     fn terminate(&self) {
-        let sent = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
-            .status()
-            .expect("kill");
-        assert!(sent.success());
+        let pid = self.child.id().to_string();
+        let mut kill = one_port::spawn(Command::new("kill").args(["-TERM", &pid])).expect("kill");
+        assert!(kill.wait().expect("kill").success());
     }
 
     /// How the server ended, within [`STOP`].
@@ -119,11 +119,6 @@ fn write_certificate(dir: &Path) -> CertificateDer<'static> {
     std::fs::write(dir.join("cert.pem"), made.cert.pem()).expect("cert.pem");
     std::fs::write(dir.join("key.pem"), made.signing_key.serialize_pem()).expect("key.pem");
     made.cert.der().clone()
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 fn send(client: &mut TlsClient, bytes: &str) {

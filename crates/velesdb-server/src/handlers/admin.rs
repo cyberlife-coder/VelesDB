@@ -17,7 +17,7 @@ use crate::AppState;
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
-    get_vector_collection_or_404, worker_failure,
+    get_vector_collection_or_404, run_blocking, worker_failure,
 };
 
 /// Get detailed collection configuration (HNSW params, storage mode, schema, etc.).
@@ -37,18 +37,20 @@ pub async fn get_collection_config(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     let config = collection.config();
     let graph_schema = config
@@ -118,7 +120,7 @@ pub async fn rebuild_index(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -165,7 +167,7 @@ pub async fn vacuum_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -209,7 +211,7 @@ pub async fn compact_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -255,7 +257,7 @@ pub async fn reorder_for_locality(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -319,7 +321,7 @@ pub async fn analyze_collection(
     ),
     responses(
         (status = 200, description = "Collection statistics", body = CollectionStatsResponse),
-        (status = 404, description = "No statistics available", body = ErrorResponse),
+        (status = 404, description = "Collection not found (`VELES-002`), or never analyzed", body = ErrorResponse),
         (status = 500, description = "Failed to read stats", body = ErrorResponse)
     )
 )]
@@ -332,8 +334,13 @@ pub async fn get_collection_stats(
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
+    }
+    if let Err(missing) = get_collection_or_404(&state, &name).await {
+        return missing;
     }
     match state.db.get_collection_stats(&name) {
         Ok(Some(stats)) => {
@@ -365,17 +372,12 @@ pub async fn collection_diagnostics(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(refusal) = authorize_unscoped_read(
-        &state,
-        &name,
-        velesdb_core::observer::QueryOperationKind::Select,
-        "collection metadata reads",
-    ) {
-        return auto_core_error_response(&refusal);
-    }
-    match state.db.collection_diagnostics(&name) {
-        Ok(diag) => (StatusCode::OK, Json(diagnostics_to_response(&diag))).into_response(),
-        Err(e) => auto_core_error_response(&e),
+    // Core asks the read gate itself, before it looks the collection up; the
+    // observer may block, hence the blocking pool.
+    match run_blocking(move || state.db.collection_diagnostics(&name)).await {
+        Ok(Ok(diag)) => (StatusCode::OK, Json(diagnostics_to_response(&diag))).into_response(),
+        Ok(Err(e)) => auto_core_error_response(&e),
+        Err(worker_died) => worker_died,
     }
 }
 

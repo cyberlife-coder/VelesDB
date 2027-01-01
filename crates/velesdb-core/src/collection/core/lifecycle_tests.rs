@@ -60,7 +60,7 @@ fn test_reopen_collection_uses_persisted_hnsw_params() {
     let params = HnswParams::custom(64, 400, 50_000);
 
     // Create collection with custom params (no vectors inserted, so no hnsw.bin)
-    let _collection = Collection::create_with_hnsw_params(
+    let collection = Collection::create_with_hnsw_params(
         PathBuf::from(temp_dir.path()),
         128,
         DistanceMetric::Cosine,
@@ -68,6 +68,7 @@ fn test_reopen_collection_uses_persisted_hnsw_params() {
         params,
     )
     .expect("collection should be created");
+    drop(collection);
 
     // Ensure hnsw.bin does NOT exist (empty collection)
     assert!(

@@ -24,12 +24,19 @@ use super::helpers::{
     path = "/collections",
     tag = "collections",
     responses(
-        (status = 200, description = "List of collections", body = Object)
+        (status = 200, description = "`collections`: the names of the collections the server has open. `not_open`: the others of its data directory. Another process has it open, nothing has asked for it yet, or its files cannot be opened. A request for one opens it, or answers 503 in the first case and 404 in the last", body = Object),
+        (status = 500, description = "The data directory cannot be read", body = ErrorResponse)
     )
 )]
 pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let collections = state.db.list_collections();
-    Json(serde_json::json!({ "collections": collections }))
+    match run_blocking(move || state.db.collection_names()).await {
+        Ok(Ok(names)) => {
+            Json(serde_json::json!({ "collections": names.open, "not_open": names.not_open }))
+                .into_response()
+        }
+        Ok(Err(error)) => auto_core_error_response(&error),
+        Err(failed) => failed,
+    }
 }
 
 /// Create a new collection.
@@ -218,19 +225,20 @@ pub async fn get_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     let config = collection.config();
     Json(CollectionResponse {
@@ -260,19 +268,20 @@ pub async fn collection_sanity(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     let config = collection.config();
     build_sanity_response(&state, &config, &collection)
@@ -345,7 +354,7 @@ fn sanity_hints(
     responses(
         (status = 200, description = "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
         (status = 404, description = "Collection not found", body = ErrorResponse),
-        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
+        (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is another collection's, which the message names, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
         (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
     )
 )]
@@ -385,19 +394,20 @@ pub async fn is_empty(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
     if let Err(refusal) = authorize_unscoped_read(
         &state,
         &name,
         velesdb_core::observer::QueryOperationKind::Select,
         "collection metadata reads",
-    ) {
+    )
+    .await
+    {
         return auto_core_error_response(&refusal);
     }
+    let collection = match get_collection_or_404(&state, &name).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
 
     Json(serde_json::json!({
         "is_empty": collection.is_empty()
@@ -424,7 +434,7 @@ pub async fn flush_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_collection_or_404(&state, &name) {
+    let collection = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

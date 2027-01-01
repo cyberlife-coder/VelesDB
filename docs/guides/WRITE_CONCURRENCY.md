@@ -234,15 +234,29 @@ on Windows) to ensure a single process owns a data directory. See
 
 ### What if I have a read-heavy workload with occasional writes?
 
-You are in the sweet spot for Community Edition. Reads scale fully
-across threads and do not contend with the writer lock. The writer
-lock only blocks mutations, not searches.
+You are in the sweet spot for Community Edition. Reads run in parallel with
+each other, and wait only while a write stores rows in the same collection.
 
 ### Does the writer lock affect queries?
 
-No. Queries (vector search, text search, hybrid search, graph match,
-scroll) take **read** locks and run fully in parallel with other
-readers. A single writer does not block readers.
+Yes, for as long as a write stores its rows. Queries (vector search, text
+search, hybrid search, graph match, scroll) take **read** locks and run in
+parallel with other readers, but one that reads rows waits for the write that
+is storing some in the same collection, its `fsync` included, so it never
+reads a row half written. The secondary, label and range indexes are changed in
+that same wait. Building the vector index entries is not in it: it blocks no
+query.
+
+A write waits for the reads too. An `ORDER BY` on an indexed field holds the
+rows of its collection until its page is read, so the page is of one moment. The
+longest waits come from a page that reads many rows to find its own: a large
+`OFFSET`, a `WHERE` that rejects most of the first rows, or, without `ORDER BY`,
+a filter no index answers.
+
+Other `SELECT`s read a large collection in several steps: an `ORDER BY` on a
+field without an index, or a filter an index answers. A write can come between
+two steps, so two rows of one page may show the collection before and after it.
+Each row is still whole.
 
 ### Why not just use more collections?
 

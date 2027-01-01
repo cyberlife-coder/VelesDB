@@ -244,7 +244,7 @@ fn an_order_ranks_every_admitted_row_past_the_ceiling() {
     assert!(deep_pages_refused(), "unindexed");
     col.create_index("price").expect("test: backfill price");
     assert_eq!(
-        col.ordered_ids_if_covered("price", true, 0..1),
+        col.hold_rows().ordered_ids("price", true, 0..1),
         Some(vec![top])
     );
     assert!(deep_pages_refused(), "covering index");

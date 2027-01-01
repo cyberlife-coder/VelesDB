@@ -20,6 +20,7 @@ pub mod async_ops;
 pub(crate) mod atomic_write;
 mod change_log;
 mod compaction;
+pub(crate) mod dir_lock;
 mod guard;
 mod histogram;
 pub(crate) mod index_recheck;
@@ -92,7 +93,6 @@ mod wal_recovery_tests;
 // Re-export public types
 pub(crate) use change_log::ChangeLog;
 pub use guard::VectorSliceGuard;
-pub(crate) use log_payload::HeldPayloadIds;
 pub use log_payload::{DurabilityMode, LogPayloadStorage};
 pub use metrics::{LatencyStats, StorageMetrics};
 pub(crate) use mmap::HeldVectorIds;

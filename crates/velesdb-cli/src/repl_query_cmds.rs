@@ -9,6 +9,7 @@ use colored::Colorize;
 use velesdb_core::collection::stats::{ColumnStats, IndexStats};
 use velesdb_core::Database;
 
+use crate::collection_helpers;
 use crate::repl_commands::{parse_flag, CommandResult};
 
 pub(crate) fn cmd_explain(db: &Database, parts: &[&str]) -> CommandResult {
@@ -262,8 +263,8 @@ pub(crate) fn cmd_indexes(db: &Database, parts: &[&str]) -> CommandResult {
     }
     let name = parts[1];
 
-    match db.get_vector_collection(name) {
-        Some(col) => {
+    match db.find_vector_collection(name) {
+        Ok(col) => {
             let indexes = col.list_indexes();
             if indexes.is_empty() {
                 println!("No indexes on collection '{}'.\n", name.green());
@@ -282,9 +283,7 @@ pub(crate) fn cmd_indexes(db: &Database, parts: &[&str]) -> CommandResult {
                 println!("\n  Total: {} index(es)\n", indexes.len());
             }
         }
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -304,8 +303,8 @@ pub(crate) fn cmd_delete(db: &Database, parts: &[&str]) -> CommandResult {
         }
     }
 
-    match db.get_vector_collection(name) {
-        Some(col) => match col.delete(&ids) {
+    match db.find_vector_collection(name) {
+        Ok(col) => match col.delete(&ids) {
             Ok(()) => {
                 println!(
                     "{} Deleted {} point(s) from {}\n",
@@ -316,9 +315,7 @@ pub(crate) fn cmd_delete(db: &Database, parts: &[&str]) -> CommandResult {
             }
             Err(e) => return CommandResult::Error(format!("Delete error: {e}")),
         },
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -330,8 +327,8 @@ pub(crate) fn cmd_flush(db: &Database, parts: &[&str]) -> CommandResult {
     }
     let name = parts[1];
 
-    match db.get_vector_collection(name) {
-        Some(col) => match col.flush() {
+    match db.find_vector_collection(name) {
+        Ok(col) => match col.flush() {
             Ok(()) => {
                 println!(
                     "{} Collection '{}' flushed to disk.\n",
@@ -341,9 +338,7 @@ pub(crate) fn cmd_flush(db: &Database, parts: &[&str]) -> CommandResult {
             }
             Err(e) => return CommandResult::Error(format!("Flush error: {e}")),
         },
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -357,8 +352,8 @@ pub(crate) fn cmd_create_index(db: &Database, parts: &[&str]) -> CommandResult {
     let field = parts[2];
     let idx_type = parse_flag(parts, "--type").unwrap_or_else(|| "secondary".to_string());
 
-    match db.get_vector_collection(name) {
-        Some(col) => {
+    match db.find_vector_collection(name) {
+        Ok(col) => {
             let result = match idx_type.as_str() {
                 "property" | "hash" => col.create_property_index(field, field),
                 "range" => col.create_range_index(field, field),
@@ -377,9 +372,7 @@ pub(crate) fn cmd_create_index(db: &Database, parts: &[&str]) -> CommandResult {
                 Err(e) => return CommandResult::Error(format!("Create index error: {e}")),
             }
         }
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }
@@ -393,8 +386,8 @@ pub(crate) fn cmd_drop_index(db: &Database, parts: &[&str]) -> CommandResult {
     let label = parts[2];
     let property = parts[3];
 
-    match db.get_vector_collection(name) {
-        Some(col) => match col.drop_index(label, property) {
+    match db.find_vector_collection(name) {
+        Ok(col) => match col.drop_index(label, property) {
             Ok(true) => {
                 println!(
                     "{} Dropped index {}.{} from {}\n",
@@ -414,9 +407,7 @@ pub(crate) fn cmd_drop_index(db: &Database, parts: &[&str]) -> CommandResult {
             }
             Err(e) => return CommandResult::Error(format!("Drop index error: {e}")),
         },
-        None => {
-            return CommandResult::Error(format!("Collection '{name}' not found"));
-        }
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
 }

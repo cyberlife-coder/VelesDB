@@ -54,13 +54,10 @@ pub struct ExplainResponse {
 /// Actual execution statistics for EXPLAIN ANALYZE responses.
 ///
 /// `actual_rows`, `actual_time_ms`, and `loops` are measured. The graph
-/// traversal counters `nodes_visited` / `edges_traversed` are **strategy-
-/// dependent approximations** (a lower bound, not an exact figure):
-/// `VectorFirst` undercounts via its `limit(1)` existence-BFS frontier and
-/// `Parallel` double-counts a node touched by both legs. The
-/// `traversal_counters_approximate` flag exposes this honesty contract in a
-/// machine-readable form (backlog #26), mirroring the `estimated` flag of
-/// `NodeStatsResponse`.
+/// traversal counters `nodes_visited` / `edges_traversed` are approximate (a
+/// lower bound, not an exact figure): the start nodes read, plus the edges
+/// followed and the node each one reaches. `traversal_counters_approximate`
+/// says so to a program, as `estimated` does in `NodeStatsResponse`.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ActualStatsResponse {

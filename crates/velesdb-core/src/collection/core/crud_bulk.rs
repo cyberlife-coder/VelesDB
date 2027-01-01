@@ -13,7 +13,6 @@
 
 use super::row_reads::old_payloads;
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
-use super::size::{RowStores, StoreEffect};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
@@ -248,17 +247,15 @@ impl Collection {
     /// after, and no payload is left that no row owns, for a later
     /// payload-less bulk write of the id to bring back.
     ///
-    /// The stores run one after the other, on this thread. Each holds its
-    /// storage's write guard while it writes, and no job on a rayon pool may
-    /// take a collection lock (`docs/CONCURRENCY_MODEL.md`, "Collection
-    /// locks and rayon"): they ran as the two halves of a global-pool
-    /// `rayon::join` once, the shape `upsert` reverted for deadlocking.
+    /// The stores run one after the other, on this thread, in one hold of
+    /// both storage guards ([`RowStores::both`](super::size::RowStores::both)).
+    /// No job on a rayon pool may take a collection lock
+    /// (`docs/CONCURRENCY_MODEL.md`, "Collection locks and rayon"): they ran
+    /// as the two halves of a global-pool `rayon::join` once, the shape
+    /// `upsert` reverted for deadlocking.
     ///
-    /// LOCK ORDER: as [`Self::write_rows`] — text_wal(1a) → node_locks(1c)
-    /// → payload_storage(3) → as [`Self::index_payload_writes`], all but the
-    /// first two released; vector_storage(2), released; sparse_indexes(9) →
-    /// sparse_wal(9a), released; the BM25 index — then, with every one of
-    /// them released, stats_io_mutex(12).
+    /// LOCK ORDER: as [`Self::write_rows_whole`]; then, with every lock
+    /// released, stats_io_mutex(12).
     pub(super) fn store_vectors_and_payloads(
         &self,
         vector_refs: &[(u64, &[f32])],
@@ -272,20 +269,26 @@ impl Collection {
             .chain(nodes.ids())
             .collect();
         let writes = stored_writes(entries);
-        let (old_payloads, written) =
-            self.write_rows_whole(&ids, !sparse_batch.is_empty(), |stores| {
-                let old_payloads = self.store_payload_entries(stores, entries)?;
-                let written = nodes.store(self, stores)?;
-                #[cfg(test)]
-                super::write_hooks::between_row_stores();
-                Self::bulk_store_vectors(stores, vector_refs)?;
+        let (old_payloads, written) = self.write_rows_whole(
+            &ids,
+            || !sparse_batch.is_empty(),
+            |stores| {
+                let (old_payloads, written) = stores.both(|vectors, payloads| {
+                    let old_payloads = self.store_payload_entries(payloads, entries)?;
+                    let written = nodes.store(self, &|id| vectors.contains(id), payloads)?;
+                    #[cfg(test)]
+                    super::write_hooks::between_row_stores();
+                    vectors.store_rows(vector_refs)?;
+                    Ok((old_payloads, written))
+                })?;
                 self.apply_sparse_batch_bulk(sparse_batch)?;
                 self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                     stores.change_text_index(adds, removes);
                 });
                 self.change_node_text(stores, &written);
                 Ok((old_payloads, written))
-            })?;
+            },
+        )?;
         #[cfg(test)]
         super::write_hooks::after_row_write();
         self.apply_payload_histograms(&writes, &old_payloads);
@@ -322,19 +325,11 @@ impl Collection {
         Ok(batch)
     }
 
-    /// Stores vectors in bulk via batch WAL + mmap write, through `stores`,
-    /// moving the collection's size by what it changed
-    /// ([`RowStores::vectors`]).
-    pub(super) fn bulk_store_vectors(
-        stores: &RowStores<'_>,
-        vectors: &[(u64, &[f32])],
-    ) -> Result<()> {
-        let ids: Vec<u64> = vectors.iter().map(|&(id, _)| id).collect();
-        stores.vectors(&ids, |storage| Ok(storage.store_rows(vectors)?))
-    }
-
-    /// Stores bulk payload entries through `stores` and updates the label
-    /// and range indexes, returning each one's pre-batch payload (the first
+    /// Stores bulk payload entries in `storage`, under the caller's guard and
+    /// one barrier, and brings the secondary, label and range indexes in line
+    /// with them, so they end up describing what storage holds: an
+    /// overwritten payload's entries are removed before the new one's are
+    /// added (Issue #486). Returns each one's pre-batch payload (the first
     /// occurrence of an id gets it, a repeat gets `None`, as
     /// [`old_payloads`] does).
     ///
@@ -342,43 +337,16 @@ impl Collection {
     /// the points that carry a payload: one without a payload stores nothing,
     /// so it keeps its payload and every index entry derived from it.
     ///
-    /// Uses `LogPayloadStorage::store_batch()` for a single WAL sync instead
-    /// of per-point fsync: a batch pays one sync, not one per point.
-    ///
-    /// One `payload_storage` write guard spans the old-payload read, the write
-    /// and the index update, so a concurrent writer cannot store a payload for
-    /// these ids in between. Overwritten payloads have their labels and range
-    /// entries removed before the new ones are indexed (Issue #486 and its
-    /// follow-up: indexing only the incoming payloads left an overwritten
-    /// point listed under its old labels too).
-    ///
-    /// The write moves the collection's size by what it changed
-    /// ([`RowStores::payloads`]).
-    ///
-    /// LOCK ORDER: payload_storage(3) → label_index(7), released →
-    /// graph_range_indexes(7).
-    pub(super) fn store_payload_entries(
+    /// LOCK ORDER: payload_storage(3, held by the caller) → as
+    /// [`Self::index_payload_writes`].
+    fn store_payload_entries(
         &self,
-        stores: &RowStores<'_>,
+        storage: &mut crate::storage::LogPayloadStorage,
         entries: &[(u64, &serde_json::Value)],
     ) -> Result<Vec<Option<serde_json::Value>>> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let ids: Vec<u64> = entries.iter().map(|&(id, _)| id).collect();
-        stores.payloads(&ids, StoreEffect::Stores, |storage| {
-            self.store_entries_in(storage, entries)
-        })
-    }
-
-    /// Stores `entries` in `storage`, under the caller's write guard, and
-    /// updates the secondary, label and range indexes; returns each entry's
-    /// pre-batch payload ([`Self::store_payload_entries`]).
-    fn store_entries_in(
-        &self,
-        storage: &mut crate::storage::LogPayloadStorage,
-        entries: &[(u64, &serde_json::Value)],
-    ) -> Result<Vec<Option<serde_json::Value>>> {
         let old_payloads = old_payloads(entries.iter().map(|&(id, _)| id), storage)?;
         // Refused, nothing of the batch is stored: the indexes stay.
         storage.store_batch(entries)?;

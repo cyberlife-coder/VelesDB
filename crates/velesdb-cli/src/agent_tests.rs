@@ -357,3 +357,55 @@ fn concurrent_runs_each_use_their_own_endpoint() {
         }
     }
 }
+
+/// `demo_db`, whose collection `docs` another process has open.
+fn demo_db_held() -> (TempDir, Database, std::fs::File) {
+    let (dir, db) = demo_db();
+    db.create_collection("others", 4, velesdb_core::DistanceMetric::Cosine)
+        .expect("create others");
+    drop(db);
+    let lock =
+        std::fs::File::create(dir.path().join("docs").join("collection.lock")).expect("lock file");
+    lock.lock().expect("lock");
+    let db = Database::open(dir.path()).expect("open");
+    (dir, db, lock)
+}
+
+/// The model takes the list for whole: it is told what is left out.
+#[test]
+fn the_list_given_to_the_model_leaves_no_collection_out_in_silence() {
+    let (_dir, db, _theirs) = demo_db_held();
+
+    let list = tools::call(&db, "list", "").expect("list");
+
+    let expected = "1 collection(s): others. Not shown: docs. Open in another process, not opened \
+                    yet, or damaged: ask for one by its name";
+    assert_eq!(list, expected);
+}
+
+/// A question that names a collection is answered on that one: not on another
+/// because it was not open when the question came.
+#[test]
+fn an_offline_run_describes_the_collection_named_in_use_or_let_go() {
+    let (_dir, db, theirs) = demo_db_held();
+    let ask = || run(&db, "describe docs", MaxIterations::default(), &offline());
+
+    let held = ask().iterations.remove(1);
+    drop(theirs);
+    let free = ask().iterations.remove(1);
+
+    assert_eq!(
+        (&*held.action, &*free.action),
+        ("describe(docs)", "describe(docs)")
+    );
+    assert!(
+        held.observation.contains("VELES-041"),
+        "{}",
+        held.observation
+    );
+    assert!(
+        !free.observation.contains("VELES-041"),
+        "{}",
+        free.observation
+    );
+}
