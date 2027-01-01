@@ -31,7 +31,7 @@ use super::quantized_fit::{Encoded, SAMPLE};
 use super::quantized_traversal::Codes;
 use crate::DistanceMetric;
 use parking_lot::RwLock;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Encoding + traversal-distance provider for [`QuantizedPrecisionHnsw`].
@@ -67,8 +67,7 @@ pub trait TraversalCodec: Send + Sync + 'static {
     /// How many times as wide as its `ef_search` a search by codes walks, to find
     /// what one by the vectors would.
     const WIDENING: usize = 1;
-    /// Default oversampling ratio: a search finds at least `k * ratio` rows, and
-    /// ranks as many by their vectors.
+    /// Default oversampling ratio: a search by codes walks at least `k * ratio` wide.
     const DEFAULT_OVERSAMPLING: usize;
     /// Default minimum index size before quantized traversal activates —
     /// below it the encode/prepare overhead dominates and search falls back
@@ -164,21 +163,16 @@ pub trait TraversalCodec: Send + Sync + 'static {
         node: NodeId,
     ) -> Option<Self::Dist>;
 
-    /// The best score under `metric` that a row at `distance` by the codes can have
-    /// by its vector, no worse for a row at a greater one. `None` when the codes do
-    /// not bound it: every row found is then ranked by its vector.
+    /// The best score under `metric` that a row at `distance` by the codes has by its
+    /// vector, but by exception. It is no better for a row at a greater distance.
+    /// `None` when the codes do not bound it: every row found is then ranked by its
+    /// vector.
     fn best_score(
         _query: &Self::Prepared,
         _metric: DistanceMetric,
         _distance: Self::Dist,
     ) -> Option<f32> {
         None
-    }
-
-    /// Whether the codes tell a row of this `score` from one nearer to the query. When
-    /// they do not, those a walk by them returned last may hide better ones.
-    fn measures(_query: &Self::Prepared, _metric: DistanceMetric, _score: f32) -> bool {
-        true
     }
 }
 
@@ -197,6 +191,9 @@ pub struct QuantizedPrecisionHnsw<D: DistanceEngine, C: TraversalCodec> {
     pub(super) dimension: usize,
     /// The size of the graph at which to hold the quantizer against its rows.
     pub(super) next_look: AtomicUsize,
+    /// Whether searches go by the vectors though there are codes: on most rows these
+    /// were tried on, they left the search in doubt.
+    pub(super) are_codes_aside: AtomicBool,
     /// Held for reading by an insertion, and for writing by what codes every row:
     /// the codes are positional, and one row missed would shift all the next.
     pub(super) install_gate: RwLock<()>,
@@ -295,6 +292,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             codes: RwLock::new(None),
             dimension,
             next_look: AtomicUsize::new(SAMPLE.min(max_elements)),
+            are_codes_aside: AtomicBool::new(false),
             install_gate: RwLock::new(()),
             codec_enabled,
         })
@@ -355,6 +353,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             codes: RwLock::new(None),
             dimension,
             next_look: AtomicUsize::new(SAMPLE),
+            are_codes_aside: AtomicBool::new(false),
             install_gate: RwLock::new(()),
             codec_enabled,
         }
@@ -478,11 +477,10 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
 
     /// Searches by the codes, `k * oversampling_ratio` wide at least.
     ///
-    /// Falls back to exact f32 search when the codec does not support the
-    /// metric, the quantizer is untrained, or the index holds fewer than
-    /// `min_index_size` vectors (the prepare/encode overhead dominates at
-    /// low vector counts).
-    /// So it does when the codes cannot tell the rows it found from nearer ones.
+    /// Searches by the vectors when the codec does not support the metric, the
+    /// quantizer is untrained, the index holds fewer than `min_index_size` vectors (the
+    /// prepare/encode overhead dominates at low vector counts), or the codes leave too
+    /// many searches in doubt. So it does when they leave this one in doubt.
     pub(super) fn search_within(
         &self,
         (oversampling_ratio, min_index_size): (usize, usize),
@@ -491,13 +489,14 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         ef_search: usize,
         admits: impl Fn(NodeId) -> bool,
     ) -> Admitted {
-        if !self.codec_enabled || !self.is_quantizer_trained() || self.inner.len() < min_index_size
-        {
-            return self.search_by_vectors(query, cut, ef_search, admits);
-        }
-
+        let goes_by_codes = self.codec_enabled
+            && self.inner.len() >= min_index_size
+            && !self.are_codes_aside.load(Ordering::Relaxed);
         let least = cut.k().saturating_mul(oversampling_ratio);
-        self.search_quantized(query, cut, (ef_search, least), admits)
+        goes_by_codes
+            .then(|| self.search_by_codes(query, cut, (ef_search, least), &admits))
+            .flatten()
+            .unwrap_or_else(|| self.search_by_vectors(query, cut, ef_search, admits))
     }
 
     /// The search of the graph by its vectors, with the scores of the metric.
@@ -529,7 +528,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         if self.is_quantizer_trained() || self.is_empty() {
             return Ok(());
         }
-        self.code_rows_by(Arc::new(C::train(&self.sample())?))
+        self.code_rows_by(Arc::new(C::train(&self.sample(SAMPLE))?))
     }
 
     /// Returns the trained quantizer, if any.
@@ -574,7 +573,7 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         let better = if self.len() < SAMPLE {
             None
         } else {
-            C::retrained(&quantizer, &self.sample())?
+            C::retrained(&quantizer, &self.sample(SAMPLE))?
         };
         self.code_rows_by(better.map_or(quantizer, Arc::new))?;
         Ok(true)
@@ -628,47 +627,50 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         Ok(Some(old_to_new))
     }
 
-    /// Quantized-precision search: codec traversal + f32 re-ranking.
+    /// The search of the graph by its codes, what it found ranked by the vectors. It
+    /// walks `least` wide at least.
+    ///
+    /// `None` when there are no codes, when they cannot be compared with the query, or
+    /// when they may have hidden a nearer row ([`Self::may_miss`]).
     // The codes are read-locked for the whole traversal: a fit or a reorder would
     // otherwise swap them mid-search.
-    fn search_quantized(
+    #[expect(clippy::significant_drop_tightening)]
+    pub(super) fn search_by_codes(
         &self,
         query: &[f32],
         cut: Cut,
         (ef_search, least): (usize, usize),
-        admits: impl Fn(NodeId) -> bool,
-    ) -> Admitted {
+        admits: &impl Fn(NodeId) -> bool,
+    ) -> Option<Admitted> {
         let codes_guard = self.codes.read();
-        let Some(encoded) = codes_guard.as_ref() else {
-            drop(codes_guard);
-            return self.search_by_vectors(query, cut, ef_search, admits);
-        };
+        let encoded = codes_guard.as_ref()?;
 
         // Stored cosine vectors are unit-norm (pre-normalized engine), so
         // the query must be prepared the same way for both the codec and the
-        // exact re-rank — `prepare_query` is a zero-cost pass-through for
+        // exact re-rank: `prepare_query` is a zero-cost pass-through for
         // every other metric.
         let prepared_f32 = self.inner.prepare_query(query);
         let (quantizer, store) = (encoded.quantizer.as_ref(), &encoded.store);
-        let Some(prepared) = C::prepare(quantizer, store, query, &prepared_f32) else {
-            drop(codes_guard);
-            return self.search_by_vectors(query, cut, ef_search, admits);
-        };
-
+        let prepared = C::prepare(quantizer, store, query, &prepared_f32)?;
         let codes = Codes {
             quantizer,
             store,
             query: &prepared,
         };
-        let width = ef_search.saturating_mul(C::WIDENING).max(least);
+        let width = cut.width(ef_search.saturating_mul(C::WIDENING).max(least));
         let found = self.search_layer_quantized(&prepared_f32, &codes, width);
-        let walked = found.len();
+        let (walked, end) = (found.len(), found.last().map(|found| found.dist));
         let admitted = found.into_iter().filter(|found| admits(found.node));
-        let ranked = self.ranked_by_vectors((&prepared_f32, &prepared), admitted, cut, least);
-        if walked >= width && ranked.is_in_doubt {
-            drop(codes_guard);
-            return self.search_by_vectors(query, cut, ef_search, admits);
+        let ranked = self.ranked_by_vectors((&prepared_f32, &prepared), admitted, cut);
+        let may_miss = |end| self.may_miss(&prepared, end, &ranked.best, cut);
+        if walked >= width && end.is_some_and(may_miss) {
+            return None;
         }
-        Admitted::settled(ranked.best, ranked.reached, cut, (walked, width))
+        Some(Admitted::settled(
+            ranked.best,
+            ranked.reached,
+            cut,
+            (walked, width),
+        ))
     }
 }

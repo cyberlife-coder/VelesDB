@@ -37,22 +37,29 @@ fn score(metric: DistanceMetric, a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// Whatever the widths of the dimensions, the true distance is within the doubt of the
-/// one by the codes, and no row scores better than its distance allows.
-#[test]
-fn a_row_is_never_better_than_its_code_allows() {
+/// 400 rows of 70 dimensions, a part of them narrow, and the quantizer of their range.
+fn rows_of_many_widths() -> (ScalarQuantizer, Vec<Vec<f32>>) {
     let mut draw = StdRng::seed_from_u64(5);
     let widths: Vec<f32> = (0..70).map(|d| [0.001, 0.1, 1.0, 1.0][d % 4]).collect();
     let mut row = || -> Vec<f32> { widths.iter().map(|w| w * draw.random::<f32>()).collect() };
-    let rows: Vec<Vec<f32>> = (0..400).map(|_| row()).collect();
+    let rows = (0..400).map(|_| row()).collect();
+    let steps: Vec<f32> = widths.iter().map(|width| width / 255.0).collect();
+    (by_steps(&steps), rows)
+}
+
+/// A distance by the codes is off by what stands apart at most, and hardly a row scores
+/// better than its distance allows: one in a thousand, not none, or the bound would be
+/// wider than it says.
+#[test]
+fn hardly_a_row_is_better_than_its_code_allows() {
+    let (quantizer, rows) = rows_of_many_widths();
     let units: Vec<Vec<f32>> = rows.iter().map(|row| unit_length(row)).collect();
     for (metric, rows) in [
         (DistanceMetric::Euclidean, rows),
         (DistanceMetric::Cosine, units),
     ] {
-        let steps: Vec<f32> = widths.iter().map(|width| width / 255.0).collect();
-        let quantizer = by_steps(&steps);
-        for asked in &rows[..20] {
+        let mut better = 0;
+        for asked in &rows[..100] {
             let query = query(&quantizer, asked);
             for row in &rows {
                 let codes = quantizer.quantize(row).data;
@@ -60,27 +67,66 @@ fn a_row_is_never_better_than_its_code_allows() {
                 let by_codes = query.to_codes(&codes);
                 #[allow(clippy::cast_precision_loss)]
                 let measured = (by_codes as f64).sqrt() * query.unit;
-                assert!((measured - distance(asked, row)).abs() <= query.doubt);
+                assert!((measured - distance(asked, row)).abs() <= query.apart);
                 let best = query.best_score(metric, by_codes).expect("test: a bound");
                 let order = rank_scores(best, score(metric, asked, row), metric.higher_is_better());
-                assert!(order.is_le(), "{metric:?}: {best} at {measured}");
+                better += usize::from(order.is_gt());
             }
         }
+        assert!(
+            (4..=100).contains(&better),
+            "{metric:?}: {better} of 40,000"
+        );
     }
 }
 
-/// A row half a step from its code in every dimension, on the side of the query: the
-/// bound leaves no less than that.
+/// Rows a few steps from the query, where what the codes round off across the line is
+/// most of the distance: the bound stays below the true distance.
 #[test]
-fn the_bound_holds_for_the_row_farthest_from_its_code() {
-    let quantizer = by_steps(&[1.0; 64]);
-    let (asked, row) = ([200.0; 64], [100.49; 64]);
-    let query = query(&quantizer, &asked);
-    let by_codes = query.to_codes(&quantizer.quantize(&row).data);
+fn hardly_a_near_row_is_better_than_its_code_allows() {
+    let (quantizer, rows) = rows_of_many_widths();
+    let mut draw = StdRng::seed_from_u64(6);
+    let (mut better, mut sum) = (0, 0.0);
+    for row in &rows {
+        let asked: Vec<f32> = (row.iter().enumerate())
+            .map(|(d, x)| x + [0.0, 0.0, 0.01, 0.01][d % 4] * draw.random_range(-1.0..1.0))
+            .collect();
+        let query = query(&quantizer, &asked);
+        let by_codes = query.to_codes(&quantizer.quantize(row).data);
+        let best = query.best_score(DistanceMetric::Euclidean, by_codes);
+        let best = f64::from(best.expect("test: a bound"));
+        better += usize::from(best > distance(&asked, row));
+        sum += best / distance(&asked, row);
+    }
+    assert!(better <= 2, "{better} of 400");
+    let share = sum / 400.0;
+    assert!((0.5..0.95).contains(&share), "{share} of the distance");
+}
+
+/// With few dimensions the roundings do not cancel: the bound is what a row and its code
+/// can be apart.
+#[test]
+fn the_bound_in_one_dimension_is_half_a_step() {
+    let quantizer = by_steps(&[1.0]);
+    let query = query(&quantizer, &[200.0]);
+    let by_codes = query.to_codes(&quantizer.quantize(&[100.49]).data);
     let best = query.best_score(DistanceMetric::Euclidean, by_codes);
     let best = f64::from(best.expect("test: a bound"));
-    let apart = distance(&asked, &row);
-    assert!(best <= apart && best > apart - 2.0, "{best} for {apart}");
+    assert!((99.3..=99.51).contains(&best), "{best} for 99.51");
+}
+
+/// What the query loses in units counts: rows half a unit from the query by every one of
+/// 64 dimensions are not farther than they are.
+#[test]
+fn the_bound_counts_what_the_query_is_rounded_by() {
+    let quantizer = by_steps(&[1.0; 64]);
+    let units = Units::of(&quantizer);
+    #[allow(clippy::cast_possible_truncation)]
+    let half = units.unit as f32 / 2.0;
+    let on_a_unit = query(&quantizer, &[half; 64]);
+    let off_by_half = query(&quantizer, &[2.0 * half; 64]);
+    let lost = off_by_half.apart - on_a_unit.apart;
+    assert!((lost - 4.0 * units.unit).abs() < 0.1 * units.unit, "{lost}");
 }
 
 /// Metrics that do not rank as L2 does have no bound.
@@ -138,22 +184,5 @@ fn a_dimension_without_weight_adds_the_same_to_every_row() {
         #[allow(clippy::cast_precision_loss)]
         let apart = (query.to_codes(&[10, code]) as f64).sqrt() * query.unit;
         assert!((apart - 5_000.0).abs() < 1.0, "{apart}");
-    }
-}
-
-/// Rows nearer than the codes are off are not told from nearer ones.
-#[test]
-fn the_codes_do_not_measure_a_distance_under_their_doubt() {
-    let quantizer = by_steps(&[0.01; 4]);
-    let query = query(&quantizer, &[0.5; 4]);
-    #[allow(clippy::cast_possible_truncation)]
-    let doubt = query.doubt as f32;
-    assert!((0.01..0.012).contains(&doubt), "{doubt}");
-    for (metric, at) in [
-        (DistanceMetric::Euclidean, (|apart| apart) as fn(f32) -> f32),
-        (DistanceMetric::Cosine, |apart| 1.0 - apart * apart / 2.0),
-    ] {
-        assert!(!query.measures(metric, at(0.9 * doubt)), "{metric:?}");
-        assert!(query.measures(metric, at(1.1 * doubt)), "{metric:?}");
     }
 }

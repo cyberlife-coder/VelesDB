@@ -81,6 +81,23 @@ fn a_sparse_dimension_has_the_range_of_its_other_values() {
     assert!(rows_apart(&quantizer, &slices(&rows)) < 10);
 }
 
+/// One dimension some thousands of times wider than the others, a price beside an
+/// embedding: the codes have no weight in these, and stand for the rows all the same.
+#[test]
+fn a_very_wide_dimension_leaves_the_rows_their_codes() {
+    for wide in [1_000.0, 10_000.0, 1e6] {
+        let mut draw = StdRng::seed_from_u64(2);
+        let mut row = || -> Vec<f32> { (0..1_536).map(|_| draw.random()).collect() };
+        let mut rows: Vec<Vec<f32>> = (0..300).map(|_| row()).collect();
+        for row in &mut rows {
+            row[9] *= wide;
+        }
+        let apart = rows_apart(&trained(&rows), &slices(&rows));
+        // But by exception: a value may be rounded at its worst twice.
+        assert!(apart < 10, "{wide} times as wide: {apart} of 300");
+    }
+}
+
 /// Values at the ends of what an `f32` holds, all alike or a hair apart: the scales are
 /// finite and positive, or the quantizer could be saved and not read back.
 #[test]

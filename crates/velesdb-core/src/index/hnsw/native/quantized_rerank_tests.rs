@@ -86,6 +86,19 @@ fn an_sq8_search_reads_no_more_vectors_than_its_codes_leave_in_doubt() {
     assert!((40..=160).contains(&read), "{read} vectors a search");
 }
 
+/// A search for all the rows it is wide for leaves room past the last of them: the codes
+/// settle it without a second search by the vectors.
+#[test]
+fn an_sq8_search_as_wide_as_its_page_goes_by_the_codes() {
+    let (graph, queries) = even_rows::<Sq8Codec>(1);
+    graph.inner.distance.asked.store(0, Ordering::Relaxed);
+    for query in &queries {
+        assert_eq!(graph.search_bounded(query, 50, 50, 2, 0).len(), 50);
+    }
+    let read = graph.inner.distance.asked.load(Ordering::Relaxed) / queries.len();
+    assert!((50..=170).contains(&read), "{read} vectors a search");
+}
+
 /// Ten copies of the query are nearer than the codes can measure, and the walk ends
 /// far from them: nothing is left in doubt, and the graph is not searched again.
 #[test]

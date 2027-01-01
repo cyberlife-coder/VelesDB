@@ -172,6 +172,71 @@ fn sq8_ranks_the_narrow_rows_of_a_wide_graph() {
     assert_ranked("four rows in five are wide", &rows);
 }
 
+/// `count` rows in ten groups, nearer to each other in a group than the codes tell apart.
+fn tight_groups(count: usize) -> Vec<Vec<f32>> {
+    let centres = rows_within(&[1.0; DIMENSION], 10);
+    let apart = rows_within(&[0.01; DIMENSION], count);
+    let beside = |(at, row): (usize, &Vec<f32>)| -> Vec<f32> {
+        row.iter()
+            .zip(&centres[at % 10])
+            .map(|(x, c)| x + c)
+            .collect()
+    };
+    apart.iter().enumerate().map(beside).collect()
+}
+
+/// Which of a tight group are the nearest is for the vectors to say.
+#[test]
+fn sq8_ranks_rows_of_tight_groups() {
+    assert_ranked("groups of 300", &tight_groups(3_000));
+}
+
+/// Codes that leave most searches in doubt are left aside, and only those.
+#[test]
+fn sq8_leaves_its_codes_aside_when_they_tell_no_row_apart() {
+    for (rows, aside) in [
+        (tight_groups(3_000), true),
+        (rows_within(&[1.0; DIMENSION], 3_000), false),
+    ] {
+        let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows);
+        // Too few rows for the codes to serve: they have not been tried.
+        assert!(!graph.are_codes_aside.load(Ordering::Relaxed));
+        graph.try_codes();
+        assert_eq!(graph.are_codes_aside.load(Ordering::Relaxed), aside);
+    }
+}
+
+/// The codes are tried when the graph is large enough for them to serve, and when they
+/// are made for one that is.
+#[test]
+fn sq8_tries_its_codes_from_the_size_they_serve_at() {
+    let least = Sq8Codec::DEFAULT_MIN_INDEX_SIZE;
+    let engine = CachedSimdDistance::new(DistanceMetric::Euclidean, DIMENSION);
+    let graph = NativeHnsw::new(engine, 4, 16, least);
+    let graph = Backend::<Sq8Codec>::from_inner(graph, DIMENSION);
+    let rows = tight_groups(least);
+    for row in &rows[..least - 1] {
+        graph.insert(row).expect("test: inserted");
+    }
+    assert!(!graph.are_codes_aside.load(Ordering::Relaxed));
+    graph.insert(&rows[least - 1]).expect("test: inserted");
+    assert!(graph.are_codes_aside.load(Ordering::Relaxed));
+
+    let quantizer = graph.trained_quantizer().expect("test: trained");
+    graph.are_codes_aside.store(false, Ordering::Relaxed);
+    assert!(graph.install_trained_sq8(quantizer).expect("test: coded"));
+    assert!(graph.are_codes_aside.load(Ordering::Relaxed));
+}
+
+/// One dimension, a date for one, varies a thousand times more than the others: a step
+/// of it is as wide as they are.
+#[test]
+fn sq8_ranks_rows_spread_along_one_dimension() {
+    let mut widths = [1.0; DIMENSION];
+    widths[0] = 1_000.0;
+    assert_ranked("one wide dimension", &rows_within(&widths, 4_000));
+}
+
 /// One dimension moves on, the others stay.
 #[test]
 fn sq8_ranks_rows_that_drift_in_one_dimension() {
@@ -253,6 +318,46 @@ fn sq8_codes_rows_again_only_when_they_leave_the_range() {
         (2..=at_most).contains(&fits),
         "{fits} fits, {at_most} looks"
     );
+}
+
+/// The quantizer is held against the rows once more at each quarter of growth.
+#[test]
+fn the_rows_are_looked_at_again_at_each_quarter_of_growth() {
+    let rows = rows_within(&[1.0; DIMENSION], 1_250);
+    let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows[..1_249]);
+    assert_eq!(graph.next_look.load(Ordering::Relaxed), 1_250);
+    graph.insert(&rows[1_249]).expect("test: inserted");
+    assert_eq!(graph.next_look.load(Ordering::Relaxed), 1_562);
+}
+
+#[test]
+fn a_graph_is_looked_at_when_its_codes_begin_to_serve() {
+    for (rows, next) in [
+        (500, 1_000),
+        (1_000, 1_250),
+        (9_000, 10_000),
+        (10_000, 12_500),
+    ] {
+        assert_eq!(super::look_after(rows, 10_000), next, "after {rows}");
+    }
+    assert_eq!(super::look_after(0, 0), 1_000);
+}
+
+/// One row in four comes from a source of its own: so does one in four of the sample,
+/// where rows at a regular distance would all be of one source.
+#[test]
+fn a_sample_holds_each_source_in_proportion() {
+    let mut rows = rows_within(&[1.0; DIMENSION], 4_000);
+    for row in rows.iter_mut().step_by(4) {
+        widen(row);
+    }
+    let sample = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows).sample(super::SAMPLE);
+    let wide = sample
+        .iter()
+        .filter(|row| row.iter().any(|x| x.abs() > 1.0));
+    let wide = wide.count();
+    assert_eq!(sample.len(), 1_000);
+    assert!((200..=300).contains(&wide), "{wide} of 1,000");
 }
 
 /// The quantizer in use once `installed` is, on a graph of `rows`.

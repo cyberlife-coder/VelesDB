@@ -1,7 +1,7 @@
-//! The bitmap under-fill retry: it must widen `ef`, not just
-//! `candidates_k`, because the graph's result heap is bounded by `ef`.
+//! A filtered walk that finds too few rows runs once more, twice as wide.
 
 use super::*;
+use crate::index::hnsw::native::admitted::Cut;
 
 /// The under-fill fixture: 1,500 cosine rows and a bitmap admitting only a
 /// mid-far band of the query's ranking (places 300..380), mostly outside the
@@ -41,47 +41,23 @@ fn underfill_band() -> UnderfillBand {
 }
 
 impl UnderfillBand {
-    /// The ids a Balanced bitmap search's base-ef walk returns, its
-    /// `candidates_k` multiplied by `widen_k` (1: the base pass itself).
-    fn base_pass(&self, widen_k: usize) -> Vec<u64> {
+    /// The ids the first walk of a Balanced search among the band returns.
+    fn base_pass(&self) -> Vec<u64> {
         let ef = SearchQuality::Balanced.ef_search_for_scale(UNDERFILL_K, self.index.len());
-        let candidates_k = UNDERFILL_K.saturating_mul(4).max(ef) * widen_k;
-        self.index
-            .search_hnsw_only_filtered(&self.query, candidates_k, ef, &self.bitmap)
-            .rows
-            .iter()
-            .map(|r| r.id)
-            .collect()
+        let cut = Cut::At(UNDERFILL_K);
+        let walked = self
+            .index
+            .search_hnsw_only_filtered(&self.query, cut, ef, &self.bitmap);
+        walked.rows.iter().map(|row| row.id).collect()
     }
 }
 
-/// Mechanism pin: the graph's result heap is bounded by `ef`, so doubling
-/// `candidates_k` at the same `ef` re-runs the identical traversal and
-/// returns the identical survivors; and the band under-fills the base pass,
-/// so the retry under test runs.
-#[test]
-fn a_same_ef_retry_returns_the_same_survivors() {
-    let band = underfill_band();
-    let base = band.base_pass(1);
-    assert_eq!(
-        base,
-        band.base_pass(2),
-        "same-ef retry must be a no-op: candidates_k is not the exploration knob"
-    );
-    assert!(
-        base.len() < UNDERFILL_K,
-        "test setup: base pass must under-fill (got {} >= K={UNDERFILL_K})",
-        base.len()
-    );
-}
-
-/// Fix pin: the bitmap under-fill retry widens `ef`, not just
-/// `candidates_k`, so the full path (base pass and widened retry) surfaces
-/// strictly more allowed matches than the base pass alone.
+/// The first walk leaves the page short, and the search finds more rows than it.
 #[test]
 fn the_underfill_retry_widens_ef_and_finds_more_matches() {
     let band = underfill_band();
-    let base = band.base_pass(1);
+    let base = band.base_pass();
+    assert!(base.len() < UNDERFILL_K, "PREMISE: {} rows", base.len());
     let full = band
         .index
         .search_with_quality_and_bitmap(

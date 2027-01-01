@@ -119,7 +119,7 @@ impl HnswIndex {
     }
 
     /// The rows of the nodes `found`. A node that lost its id since the walk is dropped.
-    fn walked(&self, found: &Admitted) -> Walked {
+    pub(super) fn walked(&self, found: &Admitted) -> Walked {
         let row = |&(node, score): &(usize, f32)| {
             let id = self.mappings.get_id(node)?;
             Some(ScoredResult::new(id, score))
@@ -178,10 +178,8 @@ impl HnswIndex {
     /// rows by stored score among those read — every row of the tie when
     /// the walk reached its end, an approximation otherwise.
     ///
-    /// Over-fetches candidates (4× `k`) from the HNSW graph to compensate
-    /// for bitmap filtering. If the initial search yields fewer than `k`
-    /// bitmap-matching results, retries once with doubled `candidates_k`
-    /// (capped at 10 000) to explore deeper into the HNSW graph.
+    /// A walk that finds fewer than `k` rows of the bitmap runs once more, twice as
+    /// wide (10,000 at most).
     ///
     /// # Errors
     ///
@@ -413,7 +411,7 @@ impl HnswIndex {
     }
 
     /// Whether the scores of `rows`, the best first, mark a hard query.
-    fn are_scattered(&self, rows: &[ScoredResult]) -> bool {
+    pub(super) fn are_scattered(&self, rows: &[ScoredResult]) -> bool {
         match rows {
             [first, .., last] => should_escalate(self.metric, first.score, last.score),
             _ => false,
@@ -452,7 +450,7 @@ const ESCALATION_SPREAD_THRESHOLD: f32 = 2.0;
 /// all. Restoring cosine's sign is what makes the baseline matter, and taking
 /// the floor from [`DistanceMetric::score_range`] keeps easy queries cheap
 /// while letting a genuinely heterogeneous neighbourhood escalate.
-pub(super) fn should_escalate(metric: DistanceMetric, first: f32, last: f32) -> bool {
+fn should_escalate(metric: DistanceMetric, first: f32, last: f32) -> bool {
     let diff = (first - last).abs();
     let baseline = match metric.score_range() {
         Some((low, _)) => first.min(last) - low,

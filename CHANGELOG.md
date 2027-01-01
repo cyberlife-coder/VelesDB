@@ -4442,16 +4442,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (core, REST server, CLI, Python, Node, mobile, Tauri): at the same
   `ef_search`, `sq8` finds what `full` finds** (2026-12-31). A search of an `sq8`
   collection walked the graph wider than `ef_search` asked for, and
-  took longer than its name said. It is now as wide as that of a `full` collection.
-  Migration: where you relied on the recall `sq8` had above `full`, raise
-  `ef_search` until it finds as much; twice the value is a start.
+  took longer than its name said. It is now as wide as that of a `full` collection,
+  and twice as wide as its page at least. A search of a `rabitq` collection is
+  narrower too with a filter or a small `ef_search`, where it may find less than
+  before; so may an `autotune` search of a `full` collection, by a little.
+  Migration: where you relied on the recall these had, raise `ef_search` until they
+  find as much; twice the value is a start.
   `HnswIndex::search_with_rerank` ranks as many candidates as its `rerank_k`
   says.
 
 - **BREAKING (core): a codec of your own for a quantized graph has other methods**
   (2026-12-31). In `velesdb_core::index::hnsw::native::TraversalCodec`, `prepare`
-  also takes the store of the codes. `retrained`, `best_score` and `measures` are
-  new, with defaults. `Sq8Codec` counts its distances in `u64` and prepares a query
+  also takes the store of the codes. `retrained`, `best_score` and `WIDENING` are
+  new, with defaults. The default `oversampling_ratio` of `Sq8PrecisionConfig` is 2
+  instead of 4. `Sq8Codec` counts its distances in `u64` and prepares a query
   as a type of its own.
 
 ### Removed
@@ -4494,10 +4498,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row far outside it is compared by its vector, kept in memory beside the codes. The
   quantizer is held against the rows each time the collection has grown by a
   quarter. When it no longer suits them it is trained again and every row is encoded
-  again: insertions wait for it, searches do not. A search whose best rows are
-  closer than the codes can measure goes by the vectors. The quantizer in the
-  `sq8.idx` of an earlier version is held against the rows when the collection
-  opens, and the file is written again at the next full flush if it was replaced.
+  again: insertions wait for it, searches do not. A search the codes may have hidden
+  a nearer row from starts again by the vectors, and where most searches would, they
+  all go by the vectors from the start. The quantizer in the `sq8.idx` of an earlier
+  version is held against the rows when the collection opens, and the file is written
+  again at the next full flush if it was replaced. A collection whose `sq8.idx` an
+  earlier version wrote with a scale of 0, over values near both ends of what an
+  `f32` holds, could not be opened again; it opens.
 
 - **A `sq8` or `rabitq` collection saved with fewer than 1,000 rows finds them once
   it has grown** (core, every surface over it, 2026-12-30). Reopened, such a
@@ -9474,14 +9481,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- **An `sq8` search takes less time than a `full` one that finds as much** (core,
-  every surface over it, 2026-12-31). The graph ranks the rows it found by their
-  vectors once, where the index asked it for several times as many and ranked them
-  again. Over 20,000 random rows of 128 dimensions, on one thread, `sq8` finds what
-  `full` finds at the same quality, and at `balanced` under Cosine takes a fifth
-  less time. A walk already four times as wide as its page is not run again to look
-  for ties. Under Cosine, with 300 copies of each row, `full` and `rabitq` take 15 to
-  20 % longer than before: the copies at the cut are all scored.
+- **An `sq8` search takes less time than a `full` one that finds as much, where its
+  codes tell the rows apart** (core, every surface over it, 2026-12-31). The graph
+  ranks the rows it found by their vectors once, where the index asked it for several
+  times as many and ranked them again. A search by codes reads the links of the graph
+  from the same compact copy as one by the vectors. Over 20,000 random rows of 128
+  dimensions under Cosine, on one thread at `balanced`, `sq8` takes a third less time
+  than `full`; with a filter that admits half of 20,000 rows of 64 dimensions, a fifth
+  less. Among near-duplicates, or beside a dimension some hundred times wider than the
+  others, it takes as long as `full`. It takes more than twice as long when only a few
+  of the rows are in such a crowd and every search is for those.
+  Under Cosine, with 300 copies of each row, `full` and `rabitq` take about a fifth
+  longer than before: the copies at the cut are all scored.
 
 - **Core: a JOIN on the `id` of an earlier side reads by id** (core, REST,
   Python, CLI, 2026-12-24). In `a JOIN b ON a.k = b.id JOIN c ON b.id = c.id`,

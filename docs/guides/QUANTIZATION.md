@@ -8,7 +8,7 @@
 
 **Quantization** reduces the in-memory size of vectors while preserving excellent search accuracy. VelesDB offers four methods:
 
-- **SQ8** (Scalar 8-bit) — one byte per dimension via min/max scaling, no training
+- **SQ8** (Scalar 8-bit) — one byte per dimension over a range of its own, trained on the rows
 - **PQ** (Product Quantization) — codebook-based sub-vector encoding, trained
 - **Binary** (1-bit) — one sign bit per dimension, no training
 - **RaBitQ** (Randomized Binary) — binary encoding behind a trained orthogonal rotation
@@ -79,7 +79,8 @@ The range is taken on the middle of the values: it reaches two and a half times 
 width of their middle half on each side of it, and no more than an eighth past the
 least and the greatest. A row with a value far out of its range is not told by its
 codes. It keeps its vector in memory beside them, 4 bytes a dimension, and is compared
-by it. At most half of the rows a quantizer is trained on do.
+by it. At most half of the rows a quantizer is trained on do: the
+heavier the tails of the values, the more of them.
 
 The quantizer is held against a sample of the rows each time the collection has grown
 by a quarter. When its steps have become too large for them, or when too many rows are
@@ -87,7 +88,9 @@ out of its ranges, it is trained again and every row is encoded again. Insertion
 for that, searches do not.
 
 Rows can be closer to each other than the codes can measure, as near-duplicates are.
-A search that ends among such rows starts again on the f32 vectors.
+A search that ends among such rows starts again on the f32 vectors. Where most searches
+would, they all go by the vectors: the codes then save no
+time.
 
 ### Rust Example
 

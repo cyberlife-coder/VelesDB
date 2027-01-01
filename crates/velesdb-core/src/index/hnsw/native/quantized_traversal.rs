@@ -5,6 +5,7 @@
 //!
 //! Separated from `quantized_precision.rs` to keep each file under 500 NLOC.
 
+use super::csr_adjacency::NeighborSlice;
 use super::distance::DistanceEngine;
 use super::graph::PooledVisited;
 use super::layer::NodeId;
@@ -56,10 +57,15 @@ impl<C: TraversalCodec> Codes<'_, C> {
 }
 
 /// The search of one layer: the nodes seen, those still to be expanded, and the
-/// `width` best.
+/// `width` best. It stops where the search by the vectors would: once no better node
+/// is left to expand, or once `patience` nodes in a row led to none.
 struct LayerSearch<'a, C: TraversalCodec> {
     codes: &'a Codes<'a, C>,
     width: usize,
+    /// `0` for no limit.
+    patience: usize,
+    /// How many nodes in a row led to none better.
+    idle: usize,
     visited: PooledVisited,
     candidates: BinaryHeap<Reverse<DistNode<C::Dist>>>,
     results: BinaryHeap<DistNode<C::Dist>>,
@@ -67,13 +73,16 @@ struct LayerSearch<'a, C: TraversalCodec> {
 
 impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
     /// `nodes` is how many the graph holds.
-    fn new(codes: &'a Codes<'a, C>, width: usize, nodes: usize) -> Self {
+    fn new(codes: &'a Codes<'a, C>, (width, patience): (usize, usize), nodes: usize) -> Self {
+        let room = width.min(nodes).saturating_add(1);
         Self {
             codes,
             width,
+            patience,
+            idle: 0,
             visited: PooledVisited::acquire(nodes),
-            candidates: BinaryHeap::new(),
-            results: BinaryHeap::new(),
+            candidates: BinaryHeap::with_capacity(room),
+            results: BinaryHeap::with_capacity(room),
         }
     }
 
@@ -83,8 +92,9 @@ impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
     }
 
     /// Measures those of `nodes` not seen yet and keeps the ones wanted.
-    fn see(&mut self, nodes: &[NodeId]) {
-        for &node in nodes {
+    fn see(&mut self, nodes: impl Iterator<Item = NodeId>) {
+        self.idle += 1;
+        for node in nodes {
             if !self.visited.insert(node) {
                 continue;
             }
@@ -92,21 +102,27 @@ impl<'a, C: TraversalCodec> LayerSearch<'a, C> {
                 continue;
             };
             if self.is_wanted(dist) {
-                let found = DistNode { dist, node };
-                self.candidates.push(Reverse(found));
-                self.results.push(found);
-                if self.results.len() > self.width {
-                    self.results.pop();
-                }
+                self.idle = 0;
+                self.keep(DistNode { dist, node });
             }
         }
     }
 
-    /// The next node to expand, or `None` once no better one can be reached.
+    fn keep(&mut self, found: DistNode<C::Dist>) {
+        self.candidates.push(Reverse(found));
+        self.results.push(found);
+        if self.results.len() > self.width {
+            self.results.pop();
+        }
+    }
+
+    /// The next node to expand, or `None` once the search is over.
     fn next(&mut self) -> Option<NodeId> {
         let Reverse(closest) = self.candidates.pop()?;
         let worst = self.results.peek()?.dist;
-        (self.results.len() < self.width || closest.dist <= worst).then_some(closest.node)
+        let is_idle = self.patience > 0 && self.idle >= self.patience;
+        let goes_on = closest.dist <= worst && !is_idle;
+        (self.results.len() < self.width || goes_on).then_some(closest.node)
     }
 
     /// The best nodes, the best first.
@@ -128,15 +144,17 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         let Some(entries) = self.inner.base_entry_points(query, 1) else {
             return Vec::new();
         };
-        let mut search = LayerSearch::new(codes, width, self.inner.len());
-        search.see(&entries);
-        while let Some(node) = search.next() {
-            // The guard is taken at every hop, so that a writer can land
-            // between two of them.
-            self.inner.with_layers_read(|layers| {
-                layers[0].with_neighbors(node, |neighbors| search.see(neighbors))
-            });
-        }
+        let limits = (width, self.inner.stagnation_limit);
+        let mut search = LayerSearch::new(codes, limits, self.inner.len());
+        search.see(entries.into_iter());
+        self.inner.refresh_base_csr();
+        self.inner.with_layers_read(|layers| {
+            let links = layers[0].csr_snapshot();
+            while let Some(node) = search.next() {
+                let see = |nodes: NeighborSlice<'_>| search.see(nodes.iter());
+                layers[0].with_neighbors_resolved(node, links.as_deref(), see);
+            }
+        });
         search.best()
     }
 }

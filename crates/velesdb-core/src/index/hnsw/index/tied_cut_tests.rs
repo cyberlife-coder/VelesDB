@@ -208,9 +208,9 @@ fn tied_past_the_first_walk() -> HnswIndex {
 fn the_cut_after_a_retry_is_where_it_ended() {
     let index = tied_past_the_first_walk();
     let tied = ids_where(120, |id| (20..60).contains(&id));
-    let first = index.search_hnsw_only_filtered(&QUERY, 16, 16, &tied);
+    let first = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), 16, &tied);
     assert!(first.rows.is_empty(), "PREMISE: the first walk admits none");
-    let retry = index.search_hnsw_only_filtered(&QUERY, 32, 32, &tied);
+    let retry = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), 32, &tied);
     let last = retry.rows.last().map(|row| row.score);
     assert!(last.is_some(), "PREMISE: the retry admits rows");
     assert_eq!(
@@ -309,11 +309,23 @@ fn a_bitmap_walk_stops_after_two_deeper_walks() {
         .expect("test: bitmap search");
     assert_eq!(auto_walks() - before, 1 + DEEPER_WALKS);
     let deepest = 16 << DEEPER_WALKS;
+    // And one node past it, which tells of a tie.
     let read = index
-        .search_hnsw_only_filtered(&QUERY, deepest, deepest, &every)
+        .search_hnsw_only_filtered(&QUERY, Cut::PastTie(3), deepest, &every)
         .rows;
-    assert_eq!(read.len(), deepest);
+    assert_eq!(read.len(), deepest + 1);
     assert_eq!(bits(&rows), best_by_stored(&index, &read, 3));
+}
+
+/// A filtered walk returns the page and the rows tied with its last one, not every
+/// candidate it met: each costs a search by codes the reading of a vector.
+#[test]
+fn a_bitmap_walk_returns_no_more_than_its_page() {
+    let index = separated();
+    let even = ids_where(129, |id| id % 2 == 0);
+    let walked = index.bitmap_walk(&QUERY, 5, 1, SearchQuality::Custom(64), &even);
+    let ids: Vec<u64> = walked.rows.iter().map(|row| row.id).collect();
+    assert_eq!(ids, [2, 4, 6, 8, 10]);
 }
 
 #[test]

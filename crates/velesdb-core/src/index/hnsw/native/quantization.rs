@@ -295,7 +295,8 @@ impl ScalarQuantizer {
     }
 
     /// Loads a trained quantizer from `<dir>/sq8.idx`. Returns `None` if the
-    /// file doesn't exist.
+    /// file doesn't exist, or if the ranges of its quantizer are too wide for any
+    /// code: versions before 9.0.0 could save such a one.
     ///
     /// The decoded quantizer is validated so a corrupt artifact is rejected
     /// here rather than producing mismatched per-dimension indexing in the
@@ -323,6 +324,13 @@ impl ScalarQuantizer {
                 format!("failed to deserialize SQ8 quantizer: {e}"),
             ))
         })?;
+        // The width of a range past the greatest `f32` was infinite, its scale 0.
+        if persisted.scales.contains(&0.0) {
+            tracing::warn!(
+                "sq8.idx has ranges too wide for any code: the next insertion trains another"
+            );
+            return Ok(None);
+        }
         Self::from_persisted(persisted).map(Some)
     }
 
@@ -345,9 +353,8 @@ impl ScalarQuantizer {
                 scales.len()
             )));
         }
-        // A zero, negative, or non-finite scale cannot come from `train`
-        // (which floors the range at 255/epsilon or pins scale to 1.0) —
-        // reject rather than let `1.0 / scale` poison every distance.
+        // No training gives a negative or a non-finite scale: reject rather than let
+        // `1.0 / scale` poison every distance.
         if min_vals.iter().any(|v| !v.is_finite())
             || scales.iter().any(|s| !s.is_finite() || *s <= 0.0)
         {

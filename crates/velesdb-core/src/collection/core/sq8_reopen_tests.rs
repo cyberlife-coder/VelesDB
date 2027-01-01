@@ -42,6 +42,22 @@ fn a_quantizer_that_does_not_suit_the_rows_is_trained_again() {
     assert_eq!(kept.expect("test: a quantizer").scales, used.scales);
 }
 
+/// Over values near both ends of what an `f32` holds, earlier versions saved scales of 0
+/// and could not open the collection again. It opens, and trains another quantizer.
+#[test]
+fn a_collection_saved_with_scales_of_zero_opens() {
+    let dir = tempfile::tempdir().expect("test: a directory");
+    saved(dir.path(), 1_100);
+    let mut overflowed = ScalarQuantizer::train(&[&[0.0; 4], &[1.0; 4]]).expect("test: trained");
+    overflowed.scales[2] = 0.0;
+    overflowed.save(dir.path()).expect("test: saved");
+
+    let rows = Collection::open(dir.path().into()).expect("test: open");
+    assert!(!rows.is_sq8_quantizer_trained());
+    fill(&rows, 1_100..1_101);
+    assert!(rows.is_sq8_quantizer_trained());
+}
+
 /// A collection reopened before it had enough rows to train a quantizer trains it
 /// when it has them, the rows from before the reopen included.
 #[test]

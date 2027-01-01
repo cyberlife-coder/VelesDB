@@ -56,6 +56,16 @@ impl HnswIndex {
         )
     }
 
+    /// Where a walk for a page of `k` rows that are then rescored is cut: past the rows
+    /// the graph ties with the last, where the rescoring may tell them apart.
+    pub(super) const fn cut(&self, k: usize) -> Cut {
+        if self.stored_score_splits_graph_ties() {
+            Cut::PastTie(k)
+        } else {
+            Cut::At(k)
+        }
+    }
+
     /// The rows with a claim on a page of `k`: of what a walk read, `walked`, or —
     /// while its cut splits a tie of the graph at the `k`-th row — of the walk
     /// run again for twice, then four times the page (`deeper(2)`, `deeper(4)`,
@@ -105,11 +115,7 @@ impl HnswIndex {
         quality: SearchQuality,
         device: bool,
     ) -> Vec<ScoredResult> {
-        let cut = if self.stored_score_splits_graph_ties() {
-            Cut::PastTie(fetch)
-        } else {
-            Cut::At(fetch)
-        };
+        let cut = self.cut(fetch);
         let (first, _) = self.widths(quality, fetch);
         let walk = |least| self.graph_walk(query, quality, cut, needed, least);
         let rows = self.read_past_tied_cut(fetch, walk(fetch), |scale| {

@@ -47,9 +47,8 @@ enum HnswBackend {
     Standard(NativeHnsw<CachedSimdDistance>),
     /// `RaBitQ` binary traversal + f32 re-ranking backend.
     ///
-    /// Boxed to keep the enum size equal to `NativeHnsw` (~64 bytes).
-    /// `RaBitQPrecisionHnsw` is ~250 bytes (3 locks + buffers); storing it
-    /// inline would push `Standard`-mode hot fields across cache lines.
+    /// Boxed: it holds a whole graph and more, and inline it would widen the enum
+    /// for `Standard` too.
     RaBitQ(Box<RaBitQPrecisionHnsw<CachedSimdDistance>>),
     /// SQ8 int8 traversal + f32 re-ranking backend (boxed, same rationale).
     Sq8(Box<Sq8PrecisionHnsw<CachedSimdDistance>>),
@@ -247,14 +246,19 @@ impl NativeHnswInner {
         }
     }
 
+    /// The graph of this backend, whatever walks it.
+    fn graph(&self) -> &NativeHnsw<CachedSimdDistance> {
+        match &self.backend {
+            HnswBackend::Standard(graph) => graph,
+            HnswBackend::RaBitQ(rabitq) => &rabitq.inner,
+            HnswBackend::Sq8(sq8) => &sq8.inner,
+        }
+    }
+
     /// Returns the alpha used by this backend's graph.
     #[must_use]
     pub(crate) fn alpha(&self) -> f32 {
-        match &self.backend {
-            HnswBackend::Standard(g) => g.get_alpha(),
-            HnswBackend::RaBitQ(p) => p.inner.get_alpha(),
-            HnswBackend::Sq8(p) => p.inner.get_alpha(),
-        }
+        self.graph().get_alpha()
     }
 
     /// Returns M, the maximum connections per node above layer 0, of this
@@ -263,22 +267,14 @@ impl NativeHnswInner {
     /// rebuilds it with.
     #[must_use]
     pub(crate) fn max_connections(&self) -> usize {
-        match &self.backend {
-            HnswBackend::Standard(g) => g.get_max_connections(),
-            HnswBackend::RaBitQ(p) => p.inner.get_max_connections(),
-            HnswBackend::Sq8(p) => p.inner.get_max_connections(),
-        }
+        self.graph().get_max_connections()
     }
 
     /// Returns the beam width this backend's graph is built with (see
     /// [`Self::max_connections`]).
     #[must_use]
     pub(crate) fn ef_construction(&self) -> usize {
-        match &self.backend {
-            HnswBackend::Standard(g) => g.get_ef_construction(),
-            HnswBackend::RaBitQ(p) => p.inner.get_ef_construction(),
-            HnswBackend::Sq8(p) => p.inner.get_ef_construction(),
-        }
+        self.graph().get_ef_construction()
     }
 
     /// Installs a pre-trained `RaBitQ` quantizer into the `RaBitQ` backend,
@@ -490,22 +486,15 @@ impl NativeHnswInner {
     /// Layer-0 CSR refresh after `insert_batch_parallel` (#2075): the
     /// batch's writes count toward the threshold every reader applies, so a
     /// bulk load publishes its snapshot here while a small batch into a
-    /// large graph does not pay a full rebuild. Standard backend only — the
-    /// quantized backends own a different traversal path.
+    /// large graph does not pay a full rebuild.
     pub(crate) fn refresh_base_csr(&self) {
-        if let HnswBackend::Standard(hnsw) = &self.backend {
-            hnsw.refresh_base_csr();
-        }
+        self.graph().refresh_base_csr();
     }
 
-    /// The Standard backend's base-layer CSR state (tests); `None` on the
-    /// quantized backends.
+    /// The base layer's CSR state.
     #[cfg(test)]
-    pub(crate) fn base_csr_probe(&self) -> Option<crate::index::hnsw::native::CsrProbe> {
-        match &self.backend {
-            HnswBackend::Standard(hnsw) => Some(hnsw.base_csr_probe()),
-            _ => None,
-        }
+    pub(crate) fn base_csr_probe(&self) -> crate::index::hnsw::native::CsrProbe {
+        self.graph().base_csr_probe()
     }
 
     /// [`Self::refresh_base_csr`] conditioned on the batch having placed —
@@ -650,11 +639,7 @@ impl NativeHnswInner {
     ///
     /// Returns `io::Error` if file operations fail.
     pub(crate) fn file_dump_counted(&self, path: &Path, basename: &str) -> std::io::Result<usize> {
-        match &self.backend {
-            HnswBackend::Standard(hnsw) => hnsw.file_dump_counted(path, basename),
-            HnswBackend::RaBitQ(rabitq) => rabitq.inner.file_dump_counted(path, basename),
-            HnswBackend::Sq8(sq8) => sq8.inner.file_dump_counted(path, basename),
-        }
+        self.graph().file_dump_counted(path, basename)
     }
 
     /// Loads the HNSW graph with a specific storage mode.
@@ -876,11 +861,7 @@ impl NativeHnswInner {
         &self,
         vectors: &[&[f32]],
     ) -> crate::error::Result<Vec<Placed<'_>>> {
-        let first = match &self.backend {
-            HnswBackend::Standard(hnsw) => hnsw.push_unlinked(vectors),
-            HnswBackend::RaBitQ(rabitq) => rabitq.inner.push_unlinked(vectors),
-            HnswBackend::Sq8(sq8) => sq8.inner.push_unlinked(vectors),
-        }?;
+        let first = self.graph().push_unlinked(vectors)?;
         Ok((first..first + vectors.len()).map(Placed::new).collect())
     }
 }

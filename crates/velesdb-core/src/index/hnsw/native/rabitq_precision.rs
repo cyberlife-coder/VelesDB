@@ -77,9 +77,8 @@ impl TraversalCodec for RaBitQCodec {
     }
 
     fn can_train() -> bool {
-        // Training runs rayon-parallel rotation sampling; the dependency is
-        // persistence-gated. Without it the buffer is kept and search stays
-        // on exact f32 distances (pre-refactor behavior).
+        // `RaBitQIndex::train` exists with the persistence feature only. Without it,
+        // searches go by the vectors.
         cfg!(feature = "persistence")
     }
 

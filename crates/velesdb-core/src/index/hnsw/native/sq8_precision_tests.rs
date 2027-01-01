@@ -109,7 +109,7 @@ fn test_install_trained_sq8_then_insert_keeps_alignment() {
 #[test]
 fn test_sq8_precision_config_defaults() {
     let config = Sq8PrecisionConfig::default();
-    assert_eq!(config.oversampling_ratio, 4);
+    assert_eq!(config.oversampling_ratio, 2);
     assert_eq!(config.min_index_size, 10_000);
 
     let engine = CachedSimdDistance::new_prenormalized(DistanceMetric::Euclidean, 32);

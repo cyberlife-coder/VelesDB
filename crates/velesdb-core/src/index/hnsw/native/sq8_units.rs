@@ -12,6 +12,13 @@ use crate::DistanceMetric;
 /// A code times its weight is counted in this many parts of the unit.
 const WEIGHT_ONE: f64 = 256.0;
 
+/// The middle of a range, in steps of its codes.
+const MIDDLE_CODE: f64 = 127.5;
+
+/// How many standard deviations a distance by the codes is expected to be off at most:
+/// one in a thousand or so is off by more.
+const DEVIATIONS: f64 = 3.0;
+
 /// The unit of a quantizer, and the weight of a step of each dimension.
 #[derive(Debug, Clone)]
 pub(super) struct Units {
@@ -19,6 +26,8 @@ pub(super) struct Units {
     weights: Vec<u16>,
     /// The farthest from its code a row can be and be known by it.
     tolerance: f32,
+    /// How far from its code a row is along one line, by exception at most.
+    along: f64,
 }
 
 impl Units {
@@ -29,16 +38,26 @@ impl Units {
         let weights: Vec<u16> = steps()
             .map(|step| (step / unit * WEIGHT_ONE).round() as u16)
             .collect();
-        // Half a step in each dimension, and the half unit a worth is rounded by. A
-        // row within the range of its codes is nearer than that but by exception.
-        let rounded = weights.iter().filter(|&&weight| weight > 0).map(|_| unit);
-        let squares: f64 = steps().chain(rounded).map(|step| step * step / 4.0).sum();
+        // Half a step in each dimension, and the half unit a worth is rounded by; half
+        // the range where the codes have no weight. A row within the range of its codes
+        // is nearer than that but by exception.
+        let halves = |(step, &weight): (f64, &u16)| match weight {
+            0 => (MIDDLE_CODE * step).powi(2),
+            _ => (step * step + unit * unit) / 4.0,
+        };
+        let squares: f64 = steps().zip(&weights).map(halves).sum();
         #[allow(clippy::cast_possible_truncation)] // rounded
         let tolerance = squares.sqrt() as f32;
+        // Along the line to a query, the roundings of the dimensions mostly cancel: what
+        // is left deviates no more than that of the widest step, uniform over it. The
+        // half units of the row and of the query add little to it.
+        let widest = unit * f64::from(MAX_WEIGHT) / WEIGHT_ONE;
+        let along = DEVIATIONS * ((widest * widest + 2.0 * unit * unit) / 12.0).sqrt();
         Self {
             unit,
             weights,
             tolerance,
+            along,
         }
     }
 
@@ -47,18 +66,35 @@ impl Units {
         self.tolerance
     }
 
+    /// The least value of each dimension, the weight of its steps, and how far past its
+    /// worth a code stands: half the unit it is rounded down to, or the middle of the
+    /// range where the codes have no weight.
+    fn dimensions<'a>(
+        &'a self,
+        quantizer: &'a ScalarQuantizer,
+    ) -> impl Iterator<Item = (f32, u16, f32)> + 'a {
+        #[allow(clippy::cast_possible_truncation)] // rounded
+        let (half_unit, middle_code) = ((self.unit / 2.0) as f32, MIDDLE_CODE as f32);
+        let steps = quantizer.inv_scales.iter().zip(&self.weights);
+        (quantizer.min_vals.iter().zip(steps)).map(move |(&min, (&step, &weight))| {
+            let middle = if weight == 0 {
+                middle_code * step
+            } else {
+                half_unit
+            };
+            (min, weight, middle)
+        })
+    }
+
     /// Whether `codes` are nearer to `row` than the tolerance.
     pub(super) fn stand_for(&self, quantizer: &ScalarQuantizer, codes: &[u8], row: &[f32]) -> bool {
         #[allow(clippy::cast_possible_truncation)] // rounded
         let unit = self.unit as f32;
-        let weighed = codes.iter().zip(&self.weights);
-        let apart = |((value, min), (&code, &weight)): ((&f32, &f32), (&u8, &u16))| {
-            let stands_at = (f32::from(worth(code, weight)) + middle(weight)) * unit;
-            let apart = value - min - stands_at;
-            apart * apart
-        };
-        let squares: f32 = (row.iter().zip(&quantizer.min_vals).zip(weighed))
-            .map(apart)
+        let squares: f32 = (row.iter().zip(codes).zip(self.dimensions(quantizer)))
+            .map(|((value, &code), (min, weight, middle))| {
+                let apart = value - min - f32::from(worth(code, weight)) * unit - middle;
+                apart * apart
+            })
             .sum();
         squares <= self.tolerance * self.tolerance
     }
@@ -68,8 +104,8 @@ impl Units {
     pub(super) fn query(&self, quantizer: &ScalarQuantizer, query: &[f32]) -> Option<Sq8Query> {
         let mut values = Vec::with_capacity(query.len());
         let (mut fixed, mut lost) = (0.0, 0.0);
-        for ((value, min), &weight) in query.iter().zip(&quantizer.min_vals).zip(&self.weights) {
-            let at = (f64::from(*value) - f64::from(*min)) / self.unit - f64::from(middle(weight));
+        for (&value, (min, weight, middle)) in query.iter().zip(self.dimensions(quantizer)) {
+            let at = (f64::from(value) - f64::from(min) - f64::from(middle)) / self.unit;
             // Codes without a weight are all worth 0: as far from every row.
             if weight == 0 {
                 fixed += at * at;
@@ -86,18 +122,9 @@ impl Units {
             fixed: fixed as u64,
             vector: query.to_vec(),
             unit: self.unit,
-            doubt: f64::from(self.tolerance) + lost.sqrt() * self.unit,
+            apart: f64::from(self.tolerance) + lost.sqrt() * self.unit,
+            along: self.along,
         })
-    }
-}
-
-/// Where in the unit it is rounded down to a worth stands: a code without a weight
-/// is worth 0 exactly.
-const fn middle(weight: u16) -> f32 {
-    if weight == 0 {
-        0.0
-    } else {
-        0.5
     }
 }
 
@@ -117,8 +144,10 @@ pub struct Sq8Query {
     fixed: u64,
     vector: Vec<f32>,
     unit: f64,
-    /// The most a distance by the codes can be off.
-    doubt: f64,
+    /// The farthest the query and a row can be from what stands for them, together.
+    apart: f64,
+    /// How far they are along the line from one to the other, by exception at most.
+    along: f64,
 }
 
 impl Sq8Query {
@@ -137,28 +166,22 @@ impl Sq8Query {
     }
 
     /// The best score of a row at `distance`, or `None` for a metric that does not
-    /// rank as L2 does.
+    /// rank as L2 does. One row in a thousand or so scores better.
     pub(super) fn best_score(&self, metric: DistanceMetric, distance: u64) -> Option<f32> {
         #[allow(clippy::cast_precision_loss)]
         let measured = (distance as f64).sqrt() * self.unit;
-        let nearest = (measured - self.doubt).max(0.0);
+        // What is off across the line only adds to the distance: as the other side of a
+        // right angle.
+        let across = (measured * measured - self.apart * self.apart)
+            .max(0.0)
+            .sqrt();
+        let nearest = (measured - self.apart).max(across - self.along).max(0.0);
         #[allow(clippy::cast_possible_truncation)] // rounded
         match metric {
             DistanceMetric::Euclidean => Some(nearest as f32),
             // Rows of unit length: `||q - v||^2 = 2 - 2 * cos(q, v)`.
             DistanceMetric::Cosine => Some((1.0 - nearest * nearest / 2.0) as f32),
             _ => None,
-        }
-    }
-
-    /// Whether the codes can measure how far a row of `score` is: it is farther than
-    /// they can be off.
-    pub(super) fn measures(&self, metric: DistanceMetric, score: f32) -> bool {
-        let score = f64::from(score);
-        match metric {
-            DistanceMetric::Euclidean => score > self.doubt,
-            DistanceMetric::Cosine => 2.0 - 2.0 * score > self.doubt * self.doubt,
-            _ => true,
         }
     }
 }

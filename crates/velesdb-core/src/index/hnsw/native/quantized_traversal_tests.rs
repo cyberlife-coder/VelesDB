@@ -4,7 +4,7 @@
 use super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::graph::descent_tests::{chained, worse_and_worse_then_the_best};
 use super::super::graph::NativeHnsw;
-use super::{Codes, NodeId, QuantizedPrecisionHnsw, TraversalCodec};
+use super::{Codes, LayerSearch, NodeId, QuantizedPrecisionHnsw, TraversalCodec};
 use crate::distance::DistanceMetric;
 use std::sync::Arc;
 
@@ -75,5 +75,32 @@ fn a_search_by_codes_enters_where_the_exact_one_does() {
         let mut expected = exact.to_vec();
         expected.sort_unstable_by(|a, b| b.cmp(a));
         assert_eq!(entered, expected, "{metric:?}: the best by its code first");
+    }
+}
+
+/// How many nodes a search `width` wide expands when the first three it sees are its
+/// best and lead to worse ones only.
+fn expanded(width: usize, patience: usize) -> usize {
+    let codes = Codes::<Table> {
+        quantizer: &(),
+        store: &vec![1, 2, 3, 9, 9, 9, 9],
+        query: &(),
+    };
+    let mut search = LayerSearch::new(&codes, (width, patience), 7);
+    search.see([0, 1, 2].into_iter());
+    let mut expanded = 0;
+    while let Some(node) = search.next() {
+        search.see((node + 3..7).take(1));
+        expanded += 1;
+    }
+    expanded
+}
+
+/// A search with its page full stops once as many nodes in a row as it has patience for
+/// led to none better. One whose page is not full goes on.
+#[test]
+fn a_search_by_codes_stops_when_it_finds_no_better() {
+    for (width, patience, nodes) in [(3, 0, 3), (3, 1, 1), (3, 2, 2), (3, 9, 3), (9, 1, 7)] {
+        assert_eq!(expanded(width, patience), nodes, "{width} wide, {patience}");
     }
 }

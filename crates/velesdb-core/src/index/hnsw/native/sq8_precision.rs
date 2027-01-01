@@ -36,8 +36,8 @@ use std::sync::Arc;
 /// Configuration for SQ8-precision search.
 #[derive(Debug, Clone)]
 pub struct Sq8PrecisionConfig {
-    /// A search ranks at least `k` times this many of the rows it found by their
-    /// vectors, and more while the codes leave some in doubt (default: 4).
+    /// A search walks at least `k` times this wide by the codes (default: 2). How many
+    /// of the rows it finds are ranked by their vectors is for the codes to say.
     pub oversampling_ratio: usize,
     /// Minimum index size to activate int8 traversal (default: 10000).
     ///
@@ -73,7 +73,7 @@ impl TraversalCodec for Sq8Codec {
     type Dist = u64;
 
     const MAX_DIST: u64 = u64::MAX;
-    const DEFAULT_OVERSAMPLING: usize = 4;
+    const DEFAULT_OVERSAMPLING: usize = 2;
     const DEFAULT_MIN_INDEX_SIZE: usize = 10_000;
     /// SQ8 traversal compares the query with what the codes stand for, so both
     /// sides must come from the prepared (stored) form — for cosine engines that is the unit-normalized
@@ -150,10 +150,6 @@ impl TraversalCodec for Sq8Codec {
         distance: Self::Dist,
     ) -> Option<f32> {
         query.best_score(metric, distance)
-    }
-
-    fn measures(query: &Self::Prepared, metric: DistanceMetric, score: f32) -> bool {
-        query.measures(metric, score)
     }
 }
 

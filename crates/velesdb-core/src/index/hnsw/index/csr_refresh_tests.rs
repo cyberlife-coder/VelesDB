@@ -5,7 +5,9 @@
 use super::HnswIndex;
 use crate::distance::DistanceMetric;
 use crate::index::hnsw::native::{CsrProbe, CSR_REBUILD_DIRTY_DIVISOR};
+use crate::index::hnsw::params::HnswParams;
 use crate::index::{SearchQuality, VectorIndex};
+use crate::StorageMode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -26,11 +28,7 @@ fn vector(seed: u64) -> Vec<f32> {
 
 /// The index's base-layer CSR state.
 fn probe(index: &HnswIndex) -> CsrProbe {
-    index
-        .inner
-        .read()
-        .base_csr_probe()
-        .expect("a default index uses the standard backend")
+    index.inner.read().base_csr_probe()
 }
 
 /// Right after a refresh, at most `1 / divisor` of the populated nodes go to
@@ -79,6 +77,24 @@ fn every_batch_into_a_default_index_refreshes_the_snapshot() {
     for batch in 0..10_u64 {
         insert_batch(&index, batch * 1_000..(batch + 1) * 1_000);
         assert_mostly_served(&index, &format!("after batch {batch}"));
+    }
+}
+
+/// A search by codes walks the same snapshot: it is there after a batch, and a search
+/// refreshes it after single inserts.
+#[test]
+fn a_quantized_index_refreshes_the_snapshot() {
+    for mode in [StorageMode::SQ8, StorageMode::RaBitQ] {
+        let params = HnswParams {
+            storage_mode: mode,
+            ..HnswParams::auto(DIM)
+        };
+        let index = HnswIndex::with_params(DIM, DistanceMetric::Euclidean, params).expect("index");
+        insert_batch(&index, 0..2_000);
+        assert_mostly_served(&index, &format!("{mode:?} after a batch"));
+        insert_each(&index, 2_000..3_000);
+        let _ = VectorIndex::search(&index, &vector(99_999), 5);
+        assert_mostly_served(&index, &format!("{mode:?} after a search"));
     }
 }
 

@@ -1348,6 +1348,7 @@ write the contract below once for every codec:
 | `codes` | `RwLock<Option<Encoded<C>>>`: the quantizer and the codes by it | Read across a search; write across an insertion, and to put new codes in use |
 | `install_gate` | `RwLock<()>` | Read across an insertion; write by what codes every row |
 | `next_look` | `AtomicUsize` | The size of the graph at which to hold the quantizer against its rows, read by each insertion |
+| `are_codes_aside` | `AtomicBool` | Whether searches go by the vectors though there are codes; written by a fit, read by each search |
 
 ### Lock Order
 

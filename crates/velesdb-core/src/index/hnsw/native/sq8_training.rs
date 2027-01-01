@@ -76,8 +76,7 @@ fn middle_half(values: &[f32]) -> (f64, f64) {
     }
 }
 
-/// A quantizer for rows like `rows`: its codes stand for half of them at least, unless
-/// their values are too far apart for any.
+/// A quantizer for rows like `rows`: its codes stand for half of them at least.
 ///
 /// # Errors
 ///
