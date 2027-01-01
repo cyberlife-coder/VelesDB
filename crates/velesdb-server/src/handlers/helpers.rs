@@ -1,13 +1,17 @@
 //! Shared handler helpers to reduce duplication across endpoint modules.
 
+use std::sync::Arc;
+
 use axum::{http::StatusCode, response::IntoResponse, Json};
+use velesdb_core::observer::QueryOperationKind;
+use velesdb_core::ReadGrant;
 
 use crate::types::ErrorResponse;
 use crate::AppState;
 
 /// Build an error response with the given status code and message.
 ///
-/// Sets `code` to `None` — use [`core_error_response`] when a
+/// Sets `code` to `None` — use [`auto_core_error_response`] when a
 /// `velesdb_core::Error` is available to propagate its VELES-XXX code.
 pub(crate) fn error_response(status: StatusCode, message: String) -> axum::response::Response {
     (
@@ -58,30 +62,48 @@ where
         .map_err(|e| core_error_body(&worker_failure("blocking", &e)))
 }
 
-/// The read gate for an endpoint with no channel to narrow a read's scope
-/// (batch and multi-query search, the graph endpoints): a scope narrowing
-/// refuses the read (fail closed) as a `VELES-009` configuration error, and
-/// a denial is returned as the error the gate gave, so the endpoint answers
-/// it with that error's canonical status and code.
+/// Asks the read gate for a read of the collection `name`: the first thing a
+/// read route does once its body is read. What it answers of the collection —
+/// that it exists, its dimension, its rate limit — it answers to a caller the
+/// gate admitted, so a denied one is told the same thing whatever it names.
+///
+/// The gate runs on the blocking pool: an observer may take locks or write
+/// its audit log. Without an observer there is nothing to wait for.
 ///
 /// # Errors
 ///
-/// The gate's denial, or [`velesdb_core::Error::Config`] for a scope
-/// narrowing `what` cannot apply.
-pub(crate) fn authorize_unscoped_read(
-    state: &AppState,
+/// The gate's denial, or the observer's own failure.
+pub(crate) async fn admit_read(
+    state: &Arc<AppState>,
     name: &str,
-    operation: velesdb_core::observer::QueryOperationKind,
-    what: &str,
-) -> velesdb_core::Result<()> {
-    match state.db.authorize_read(name, operation, None, None)? {
-        None => Ok(()),
-        Some(_) => Err(scope_unsupported(what)),
+    operation: QueryOperationKind,
+) -> velesdb_core::Result<ReadGrant> {
+    if !state.db.has_observer() {
+        return state.db.admit_read(name, operation, None, None);
     }
+    let (state, name) = (Arc::clone(state), name.to_string());
+    tokio::task::spawn_blocking(move || state.db.admit_read(&name, operation, None, None))
+        .await
+        .unwrap_or_else(|e| Err(worker_failure("read gate", &e)))
 }
 
-/// The `VELES-009` refusal of a read scope that `what` has no channel to
-/// apply: it fails closed rather than running unscoped.
+/// [`admit_read`] for a route that cannot narrow what it reads (the graph
+/// endpoints, a collection's metadata): a read allowed only within a scope is
+/// refused (`VELES-009`), never run unscoped. `what` names the read.
+///
+/// # Errors
+///
+/// The gate's denial, or [`velesdb_core::Error::Config`] for a scope.
+pub(crate) async fn authorize_unscoped_read(
+    state: &Arc<AppState>,
+    name: &str,
+    operation: QueryOperationKind,
+    what: &str,
+) -> velesdb_core::Result<()> {
+    let grant = admit_read(state, name, operation).await?;
+    grant.unscoped(what).map(drop)
+}
+
 /// AND-composes the caller's filter with the read gate's scope filter, so the
 /// scope can only narrow what the caller asked for.
 pub(crate) fn and_scope(
@@ -94,29 +116,6 @@ pub(crate) fn and_scope(
         )),
         (caller, scope) => caller.or(scope),
     }
-}
-
-pub(crate) fn scope_unsupported(what: &str) -> velesdb_core::Error {
-    velesdb_core::Error::Config(format!("scope narrowing is not supported for {what}"))
-}
-
-/// Build an error response from a [`velesdb_core::Error`], including the
-/// VELES-XXX code in the JSON body.
-///
-/// Prefer [`auto_core_error_response`] which derives the HTTP status
-/// automatically from the error variant.
-pub(crate) fn core_error_response(
-    status: StatusCode,
-    error: &velesdb_core::Error,
-) -> axum::response::Response {
-    (
-        status,
-        Json(ErrorResponse {
-            error: error.to_string(),
-            code: Some(error.code().to_string()),
-        }),
-    )
-        .into_response()
 }
 
 /// Derive the canonical HTTP status code from a [`velesdb_core::Error`].
@@ -139,12 +138,15 @@ pub(crate) fn http_status_for_error(e: &velesdb_core::Error) -> StatusCode {
     if e.is_caller_error() {
         return StatusCode::BAD_REQUEST;
     }
-    // 503 Service Unavailable — a locked database, an open breaker, and load
+    // 503 Service Unavailable — a database or a collection another
+    // process holds, an open breaker, and load
     // the engine could not carry (the server's own time limit, the memory
     // budget); 500 Internal Server Error — everything else
     if matches!(
         e,
-        velesdb_core::Error::DatabaseLocked(_) | velesdb_core::Error::GuardRail { .. }
+        velesdb_core::Error::DatabaseLocked(_)
+            | velesdb_core::Error::CollectionInUse(_)
+            | velesdb_core::Error::GuardRail { .. }
     ) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
@@ -227,46 +229,49 @@ pub(crate) fn auto_core_error_response(error: &velesdb_core::Error) -> axum::res
     core_error_body(error).into_response()
 }
 
-/// Look up a type-erased collection by name, returning a 404 response on miss.
+/// Looks up the collection `name` with `find`, one of core's `find_*`.
 ///
-/// Emits `VELES-002 CollectionNotFound` via [`core_error_response`] so that
-/// SDK clients (TS, Python, …) can surface a typed
-/// `CollectionNotFoundError` via `instanceof`. Fixes PR #586 Devin
-/// finding #1: the prior `error_response` call set `code: None`, which
-/// serde skipped from the JSON body. Clients then fell back to a
-/// status-derived `'NOT_FOUND'` string and could not discriminate
-/// collection-not-found from point/edge/node-not-found.
-#[allow(clippy::result_large_err)]
-pub(crate) fn get_collection_or_404(
-    state: &AppState,
+/// One the database has open is given at once. Another is looked for on the
+/// blocking pool: it may have to be opened, or the process that has it waited
+/// for, and the requests of the other collections go on meanwhile.
+///
+/// # Errors
+///
+/// What `find` answers; [`worker_failure`] if it does not come back.
+pub(crate) async fn find_off_the_runtime<C: Send + 'static>(
+    state: &Arc<AppState>,
     name: &str,
-) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
-    state.db.get_any_collection(name).ok_or_else(|| {
-        core_error_response(
-            StatusCode::NOT_FOUND,
-            &velesdb_core::Error::CollectionNotFound(name.to_string()),
-        )
-    })
+    find: fn(&velesdb_core::Database, &str) -> velesdb_core::Result<C>,
+) -> velesdb_core::Result<C> {
+    if state.db.is_collection_open(name) {
+        return find(&state.db, name);
+    }
+    let (state, name) = (Arc::clone(state), name.to_string());
+    tokio::task::spawn_blocking(move || find(&state.db, &name))
+        .await
+        .unwrap_or_else(|error| Err(worker_failure("lookup", &error)))
 }
 
-/// Look up a vector collection by name, returning a 404 response on miss.
-///
-/// Emits `VELES-002 CollectionNotFound` (same typed-error rationale as
-/// [`get_collection_or_404`]). The "or is not a vector collection"
-/// disambiguation lives in the response body message — the code field
-/// stays VELES-002 so typed-error clients can still narrow on
-/// `CollectionNotFoundError`.
-#[allow(clippy::result_large_err)]
-pub(crate) fn get_vector_collection_or_404(
-    state: &AppState,
+/// Looks up a collection by name, whatever its kind: `404` with `VELES-002`
+/// when there is none, `503` with `VELES-041` when another process has it open.
+pub(crate) async fn get_collection_or_404(
+    state: &Arc<AppState>,
+    name: &str,
+) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
+    find_off_the_runtime(state, name, velesdb_core::Database::find_collection)
+        .await
+        .map_err(|error| auto_core_error_response(&error))
+}
+
+/// Looks up a vector collection by name, answering as [`get_collection_or_404`];
+/// a collection of another kind is a `404` too.
+pub(crate) async fn get_vector_collection_or_404(
+    state: &Arc<AppState>,
     name: &str,
 ) -> Result<velesdb_core::collection::VectorCollection, axum::response::Response> {
-    state.db.get_vector_collection(name).ok_or_else(|| {
-        core_error_response(
-            StatusCode::NOT_FOUND,
-            &velesdb_core::Error::CollectionNotFound(name.to_string()),
-        )
-    })
+    find_off_the_runtime(state, name, velesdb_core::Database::find_vector_collection)
+        .await
+        .map_err(|error| auto_core_error_response(&error))
 }
 
 /// Extract client identifier from request headers.

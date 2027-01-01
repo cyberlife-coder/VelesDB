@@ -6,8 +6,8 @@
 //!   per-vector dimension validation (the indexed 400), and the
 //!   rate-limited (429) preamble path shared by `/search/multi` and
 //!   `/search/multi/ids`.
-//! - `handlers/search/mod.rs` — the operational counters
-//!   `search_request_pre_check` records for `/search` and `/search/ids`
+//! - `handlers/search/admission.rs` — the operational counters
+//!   `admit_search` records for `/search` and `/search/ids`
 //!   (vector-query counter, and `status="rate_limited"` on a 429).
 //! - `handlers/graph/handlers.rs` — `build_edge` rejection of non-object
 //!   /non-null `properties` (400) for both the single-edge and batch
@@ -272,7 +272,7 @@ async fn test_multi_query_search_rate_limited_returns_429() {
 }
 
 // ============================================================================
-// search/mod.rs — the counters `search_request_pre_check` records for both
+// search/admission.rs — the counters `admit_search` records for both
 // `/search` and `/search/ids`
 // ============================================================================
 
@@ -295,7 +295,7 @@ fn counter(exposition: &str, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("test: `{line}` carries no numeric value"))
 }
 
-/// `/search` and `/search/ids` share `search_request_pre_check`, so both must
+/// `/search` and `/search/ids` share `admit_search`, so both must
 /// move the same two counters: one vector query per accepted request, and —
 /// the counter being recorded BEFORE the guard rail, so a refused request
 /// stays visible by type — one vector query AND one `status="rate_limited"`

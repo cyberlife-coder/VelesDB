@@ -267,9 +267,7 @@ fn test_search_graph_with_embeddings_returns_results() {
     let (_dir, path) = setup_graph_db_with_embeddings();
 
     // Insert points via VectorCollection::open (wraps the inner Collection 1:1)
-    let db = Database::open(&path).expect("test: open db");
-    let col = velesdb_core::VectorCollection::open(db.data_dir().join("kg"))
-        .expect("test: open collection");
+    let col = velesdb_core::VectorCollection::open(path.join("kg")).expect("test: open collection");
     use velesdb_core::Point;
     col.upsert(vec![
         Point::new(1, vec![1.0, 0.0, 0.0, 0.0], None),
@@ -278,7 +276,6 @@ fn test_search_graph_with_embeddings_returns_results() {
     ])
     .expect("test: upsert points");
     drop(col);
-    drop(db);
 
     // WHEN: search by embedding
     let col = open_graph(&path);
@@ -314,9 +311,7 @@ fn test_search_graph_empty_collection_returns_empty() {
 fn test_search_graph_top_k_larger_than_collection() {
     // GIVEN: a graph with 2 nodes
     let (_dir, path) = setup_graph_db_with_embeddings();
-    let db = Database::open(&path).expect("test: open db");
-    let col = velesdb_core::VectorCollection::open(db.data_dir().join("kg"))
-        .expect("test: open collection");
+    let col = velesdb_core::VectorCollection::open(path.join("kg")).expect("test: open collection");
     use velesdb_core::Point;
     col.upsert(vec![
         Point::new(1, vec![1.0, 0.0, 0.0, 0.0], None),
@@ -324,7 +319,6 @@ fn test_search_graph_top_k_larger_than_collection() {
     ])
     .expect("test: upsert");
     drop(col);
-    drop(db);
 
     // WHEN: search with k=100
     let col = open_graph(&path);

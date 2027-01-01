@@ -18,6 +18,8 @@ mod expiry_tests;
 #[cfg(test)]
 mod hybrid_branch_tests;
 pub(crate) mod index_read;
+#[cfg(test)]
+mod index_row_read_tests;
 mod live;
 pub(crate) mod pending;
 #[cfg(test)]
@@ -50,6 +52,8 @@ mod vector_filter;
 mod vector_filter_tests;
 #[cfg(test)]
 mod vector_tests;
+#[cfg(test)]
+mod whole_row_read_tests;
 
 // Re-export all search methods via trait implementations
 // The actual impl blocks are in submodules

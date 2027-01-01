@@ -1304,7 +1304,7 @@ mod tests {
         for field in ["year", "partial"] {
             collection.create_index(field).expect("test: create index");
         }
-        let prefix = |field, page| collection.ordered_ids_if_covered(field, false, page);
+        let prefix = |field, page| collection.hold_rows().ordered_ids(field, false, page);
         assert_eq!(prefix("year", 1..2), Some(vec![2, 3]));
         for field in ["partial", "missing"] {
             assert_eq!(prefix(field, 1..1), None);
@@ -1336,7 +1336,7 @@ mod tests {
             .expect("seed upsert");
         collection.create_index("year").expect("create_index");
         assert_eq!(
-            collection.ordered_ids_if_covered("year", false, 0..10),
+            collection.hold_rows().ordered_ids("year", false, 0..10),
             Some(vec![1]),
             "precondition: single indexed point is covered"
         );
@@ -1348,7 +1348,7 @@ mod tests {
             .expect("bulk overwrite");
 
         assert_eq!(
-            collection.ordered_ids_if_covered("year", false, 0..10),
+            collection.hold_rows().ordered_ids("year", false, 0..10),
             Some(vec![1]),
             "bulk overwrite must drop the stale 2000-bucket entry so coverage \
              (Σ buckets == point_count) still holds — else the live tree diverges \

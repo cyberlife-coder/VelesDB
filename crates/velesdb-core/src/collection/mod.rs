@@ -97,6 +97,9 @@ mod e2e_integration_tests;
 mod set_operations_execution_tests;
 
 #[cfg(all(test, feature = "persistence"))]
+pub(crate) mod one_open_tests;
+
+#[cfg(all(test, feature = "persistence"))]
 mod stale_handle_tests;
 
 #[cfg(all(test, feature = "persistence"))]
@@ -104,8 +107,6 @@ mod write_gate_tests;
 
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::replaced_files::is_replaced;
-#[cfg(feature = "persistence")]
-pub(crate) use self::core::replaced_files::sweep_temporaries;
 #[cfg(feature = "persistence")]
 pub(crate) use self::core::row_reads::UnreadRow;
 #[cfg(all(test, feature = "persistence"))]

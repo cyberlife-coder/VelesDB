@@ -13,12 +13,10 @@ use crate::types::{
 };
 use crate::AppState;
 
-use super::outcome::{finish_search_ids_with_cb, finish_search_with_cb, read_refused};
+use super::admission::{admit_search, SearchRead};
+use super::outcome::{finish_search_ids_with_cb, finish_search_with_cb};
 use super::pipeline::{id_score_results, parse_filter_or_400, validate_query_dimension};
 use super::workers::run_blocking_search;
-use crate::handlers::helpers::{
-    apply_pre_check, extract_client_id, get_vector_collection_or_404, scope_unsupported,
-};
 
 /// Build the `FusionStrategy` a multi-query request asks for, or the message
 /// explaining why it cannot be built.
@@ -112,43 +110,26 @@ fn validate_query_vectors(
     Ok(())
 }
 
-/// Shared preamble for the multi-query handlers: records metrics, resolves the
-/// collection, enforces guard rails, parses the fusion strategy, and validates
-/// every query vector's dimension. Returns the collection and strategy on
-/// success, or the appropriate error response.
-#[allow(clippy::result_large_err)]
-fn prepare_multi_query(
-    state: &AppState,
+/// Shared preamble for the multi-query handlers: admits the search, parses
+/// the fusion strategy and checks every query vector's dimension.
+async fn prepare_multi_query(
+    state: &Arc<AppState>,
     headers: &axum::http::HeaderMap,
     name: &str,
     req: &MultiQuerySearchRequestWithWeights,
 ) -> Result<
     (
+        velesdb_core::ReadGrant,
         velesdb_core::collection::VectorCollection,
         velesdb_core::FusionStrategy,
     ),
     axum::response::Response,
 > {
-    state.onboarding_metrics.record_search_request();
-
-    let collection = get_vector_collection_or_404(state, name)?;
-
-    // Record query type only after confirming the collection exists, so
-    // 404s do not inflate queries_total or vector_queries.
-    state.operational_metrics.record_vector_query();
-
-    let client_id = extract_client_id(headers);
-    if let Err(resp) = apply_pre_check(collection.guard_rails(), &client_id) {
-        state.operational_metrics.inc_rate_limited();
-        return Err(resp);
-    }
-
+    let (grant, collection) = admit_search(state, headers, name, &SearchRead::MULTI_QUERY).await?;
     let strategy = parse_fusion_strategy(req, state)?;
-
     let expected_dimension = collection.config().dimension;
     validate_query_vectors(state, name, expected_dimension, &req.base.vectors)?;
-
-    Ok((collection, strategy))
+    Ok((grant, collection, strategy))
 }
 
 /// Multi-query search with fusion strategies.
@@ -175,8 +156,9 @@ pub async fn multi_query_search(
     Path(name): Path<String>,
     Json(req): Json<MultiQuerySearchRequestWithWeights>,
 ) -> impl IntoResponse {
-    let (collection, strategy) = match prepare_multi_query(&state, &headers, &name, &req) {
-        Ok(v) => v,
+    let prepared = prepare_multi_query(&state, &headers, &name, &req).await;
+    let (grant, collection, strategy) = match prepared {
+        Ok(prepared) => prepared,
         Err(resp) => return resp,
     };
 
@@ -207,23 +189,15 @@ pub async fn multi_query_search(
     // `Vec<Vec<f32>>`) into the closure and rebuild the `&[f32]` slice
     // view inside, because `spawn_blocking` requires a 'static closure
     // and borrowed slice references cannot cross the boundary.
-    //
-    // The read goes through the control-plane gate (CORE-2) inside the worker,
-    // which also reports it to the observer. A denial — or a scope narrowing,
-    // which the fusion kernel has no channel to apply — refuses the query
-    // (fail closed).
     let collection_for_work = collection.clone();
-    let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
     let vectors = req.base.vectors;
     let top_k = req.base.top_k;
 
     let work_result = run_blocking_search(move || {
         let query_refs: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
-        run_unscoped_vector_read(&state_for_work, &name_for_work, || {
+        Ok(grant.run(|_| {
             collection_for_work.multi_query_search(&query_refs, top_k, strategy, filter.as_ref())
-        })
-        .map_err(|refusal| read_refused(&refusal))
+        }))
     })
     .await;
 
@@ -266,8 +240,9 @@ pub async fn multi_query_search_ids(
     Path(name): Path<String>,
     Json(req): Json<MultiQuerySearchRequestWithWeights>,
 ) -> impl IntoResponse {
-    let (collection, strategy) = match prepare_multi_query(&state, &headers, &name, &req) {
-        Ok(v) => v,
+    let prepared = prepare_multi_query(&state, &headers, &name, &req).await;
+    let (grant, collection, strategy) = match prepared {
+        Ok(prepared) => prepared,
         Err(resp) => return resp,
     };
 
@@ -287,22 +262,18 @@ pub async fn multi_query_search_ids(
             .into_response();
     }
 
-    // Gated (CORE-2) and reported inside the worker, as `/search/multi`.
     let start = std::time::Instant::now();
     let collection_for_work = collection.clone();
-    let state_for_work = Arc::clone(&state);
-    let name_for_work = name.clone();
     let vectors = req.base.vectors;
     let top_k = req.base.top_k;
 
     let work_result = run_blocking_search(move || {
         let query_refs: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
-        run_unscoped_vector_read(&state_for_work, &name_for_work, || {
+        Ok(grant.run(|_| {
             collection_for_work
                 .multi_query_search_ids(&query_refs, top_k, strategy)
                 .map(id_score_results)
-        })
-        .map_err(|refusal| read_refused(&refusal))
+        }))
     })
     .await;
 
@@ -315,24 +286,4 @@ pub async fn multi_query_search_ids(
     };
 
     finish_search_ids_with_cb(&state, &name, start, &collection, search_result)
-}
-
-/// Runs a multi-query fusion through the read gate, which reports it. The
-/// outer error is the gate's refusal; a scope narrowing — which the fusion
-/// kernels have no channel to apply — fails closed as the inner one.
-fn run_unscoped_vector_read<T>(
-    state: &AppState,
-    name: &str,
-    read: impl FnOnce() -> velesdb_core::Result<T>,
-) -> velesdb_core::Result<velesdb_core::Result<T>> {
-    state.db.run_gated_read(
-        name,
-        velesdb_core::observer::QueryOperationKind::VectorSearch,
-        None,
-        None,
-        |scope| match scope {
-            None => read(),
-            Some(_) => Err(scope_unsupported("multi-query search")),
-        },
-    )
 }

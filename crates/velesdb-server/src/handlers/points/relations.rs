@@ -141,7 +141,7 @@ pub async fn relate_points(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RelateRequest>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -239,7 +239,7 @@ pub async fn unrelate_points(
     Path((name, edge_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -271,28 +271,21 @@ pub async fn get_point_relations(
     Path((name, id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    // Edges carry no payload a scope could filter, so a scope refuses the
+    // read, as on every other graph read.
+    let operation = QueryOperationKind::GraphTraversal;
+    if let Err(refusal) = authorize_unscoped_read(&state, &name, operation, "relation reads").await
+    {
+        return auto_core_error_response(&refusal);
+    }
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };
 
-    // The read gate and the edge listing (edge-store shard locks) run on the
-    // blocking pool. Edges carry no payload a scope could filter, so a scope
-    // refuses the read, as on every other graph read.
-    let gate_state = Arc::clone(&state);
-    let listed = run_blocking(move || {
-        authorize_unscoped_read(
-            &gate_state,
-            &name,
-            QueryOperationKind::GraphTraversal,
-            "relation reads",
-        )
-        .map(|()| coll.get_outgoing_edges(id))
-    })
-    .await;
-    let raw_edges = match listed {
-        Ok(Ok(edges)) => edges,
-        Ok(Err(refusal)) => return auto_core_error_response(&refusal),
+    // The listing takes edge-store shard locks.
+    let raw_edges = match run_blocking(move || coll.get_outgoing_edges(id)).await {
+        Ok(edges) => edges,
         Err(resp) => return resp,
     };
     let edges: Vec<RelationEdge> = raw_edges
@@ -339,7 +332,7 @@ pub async fn set_point_ttl(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SetTtlRequest>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name) {
+    let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
     };

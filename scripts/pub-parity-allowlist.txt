@@ -122,3 +122,9 @@ crates/velesdb-core/src/quantization/rabitq.rs struct PreparedQuery
 # A method of `RaBitQVectorStore`, which is `pub(crate)`: unreachable from the
 # published crate. A row's terms are read with its bits by `rank`.
 crates/velesdb-core/src/quantization/rabitq_store.rs fn get_correction
+# Moved to velesdb-core/src/database/lookup.rs, beside the `find_*` functions
+# they are made from: methods of `Database` still, not a removal.
+crates/velesdb-core/src/database/collection_ops.rs fn get_any_collection
+crates/velesdb-core/src/database/graph_ops.rs fn get_graph_collection
+crates/velesdb-core/src/database/metadata_ops.rs fn get_metadata_collection
+crates/velesdb-core/src/database/vector_ops.rs fn get_vector_collection

@@ -1,5 +1,6 @@
 //! A MATCH answers from one state of each node: the row it returns holds the
-//! vector that was scored, whatever is written while it runs.
+//! vector that was scored and the payload written with it, whatever is
+//! written while it runs.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,8 @@ const RANKED: [&str; 4] = [
 ];
 
 fn at(id: u8, distance: u8) -> Point {
-    Point::new(id.into(), vec![f32::from(distance), 0.0], None)
+    let payload = serde_json::json!({ "d": distance });
+    Point::new(id.into(), vec![f32::from(distance), 0.0], Some(payload))
 }
 
 /// Stops the writer when the reads end, by a panic too.
@@ -61,6 +63,10 @@ fn wrong(sql: &str, page: &[SearchResult]) -> Option<String> {
         let Some(stored) = distance(row) else {
             return Some(format!("{sql}: row {} has no vector", row.point.id));
         };
+        let payload = row.point.payload.as_ref().map(|payload| &payload["d"]);
+        if payload.and_then(serde_json::Value::as_f64) != Some(f64::from(stored)) {
+            return Some(format!("{sql}: vector {stored}, payload {payload:?}"));
+        }
         if row.component_scores.is_some() && row.score.to_bits() != stored.to_bits() {
             return Some(format!("{sql}: vector {stored}, score {}", row.score));
         }

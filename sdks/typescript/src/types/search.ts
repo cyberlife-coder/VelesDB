@@ -85,8 +85,9 @@ export interface SearchOptions {
    */
   sparseIndexName?: string;
   /**
-   * Named sparse vectors map (`SearchRequest.sparse_vectors`), one entry per
-   * sparse index. Sends several sparse vectors in one request.
+   * Sparse vectors by the name of their index (`SearchRequest.sparse_vectors`).
+   * The search uses one: the one `sparseIndexName` names, or the only entry.
+   * The server refuses it together with `sparseVector` (`400`).
    *
    * **Backend support:** REST only (same reason as `sparseIndexName`).
    */
@@ -123,7 +124,7 @@ export interface SearchOptions {
  * One entry of `searchBatch`. The wire accepts a full per-entry
  * `SearchRequest` (`BatchSearchRequest.searches: Vec<SearchRequest>`), but the
  * server's batch kernel applies only `vector`, `top_k` and `filter` per entry
- * — the other fields are validated and then ignored, so the client refuses
+ * and refuses or ignores the other fields, so the client refuses
  * them with `NOT_SUPPORTED` rather than return dense-only rankings that imply
  * otherwise. Use `search()` for entries that need them.
  */

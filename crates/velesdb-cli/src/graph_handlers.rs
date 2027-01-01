@@ -18,11 +18,7 @@ pub(crate) fn open_graph(
     collection: &str,
 ) -> anyhow::Result<velesdb_core::GraphCollection> {
     let db = crate::helpers::open_database(path)?;
-    db.get_graph_collection(collection).ok_or_else(|| {
-        anyhow::Error::new(velesdb_core::Error::CollectionNotFound(
-            collection.to_string(),
-        ))
-    })
+    Ok(db.find_graph_collection(collection)?)
 }
 
 /// Converts a slice of edges to a JSON array value.

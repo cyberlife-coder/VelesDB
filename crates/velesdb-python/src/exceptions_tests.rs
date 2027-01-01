@@ -490,6 +490,10 @@ fn every_variant_with_class(py: Python<'_>) -> Vec<(CoreError, Bound<'_, PyType>
             CoreError::CollectionDropped("c".into()),
             CollectionDroppedError::type_object(py),
         ),
+        (
+            CoreError::CollectionInUse("c".into()),
+            VelesDBError::type_object(py),
+        ),
     ]
 }
 

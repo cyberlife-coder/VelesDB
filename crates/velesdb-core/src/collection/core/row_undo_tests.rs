@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 
+use crate::collection::core::write_hooks::pause_after_row_stores;
 use crate::collection::graph::GraphSchema;
 use crate::collection::types::Collection;
 use crate::error::Result;
@@ -117,8 +118,14 @@ fn answers(collection: &Collection) -> Vec<String> {
 }
 
 fn reopened(collection: &Collection) -> (tempfile::TempDir, Collection) {
+    opened_copy(&collection.storage.path)
+}
+
+/// A copy of the collection in `dir`, open: what a process started after a
+/// crash of the one that holds `dir` finds.
+fn opened_copy(dir: &Path) -> (tempfile::TempDir, Collection) {
     let copy = tempfile::tempdir().expect("test: tempdir");
-    for entry in std::fs::read_dir(&collection.storage.path).expect("test: read dir") {
+    for entry in std::fs::read_dir(dir).expect("test: read dir") {
         let entry = entry.expect("test: entry");
         if entry.file_type().expect("test: type").is_file() {
             std::fs::copy(entry.path(), copy.path().join(entry.file_name())).expect("test: copy");
@@ -178,7 +185,11 @@ fn a_write_one_log_refuses_is_nowhere() {
                 drop(fault);
                 let when = format!("{what} refused by the {log}");
                 assert_eq!(answers(collection), before, "{when}");
-                assert!(collection.write_generation() > generation, "{when}");
+                // A store's refusal is undone before a read can see it; what a
+                // read saw before a sparse log's is no longer what is stored.
+                if log == SPARSE_WAL {
+                    assert!(collection.write_generation() > generation, "{when}");
+                }
                 let (_copy, opened) = reopened(collection);
                 assert_eq!(answers(&opened), before, "{when}, reopened");
             }
@@ -229,7 +240,7 @@ fn a_refused_write_with_another_behind_it_is_undone_and_the_other_kept() {
 
     let other = collection.clone();
     let fault = fault::fail_next_fsync(SPARSE_WAL);
-    let aside = super::write_hooks::pause_between_row_stores(move || {
+    let aside = super::write_hooks::pause_after_row_stores(move || {
         std::thread::spawn(move || other.upsert(rows(&KINDS[0], &[9], "aside")))
             .join()
             .expect("test: join")
@@ -384,7 +395,7 @@ fn what_a_full_disk_leaves_of_a_refused_write_is_undone_once_there_is_room() {
                 .expect_err("test: still full");
             drop(full);
             then(collection);
-            let opened = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
+            let (_copy, opened) = opened_copy(dir.path());
             assert_eq!(answers(&opened)[1..], live[1..], "{what}, {ids:?}");
         }
     }
@@ -421,4 +432,43 @@ fn a_refused_write_is_not_cut_off_a_log_something_else_counts_on() {
         let (_copy, opened) = reopened(&collection);
         assert_eq!(answers(&opened)[1..], live[1..], "{what}: reopened");
     }
+}
+
+/// The first sparse vector of the collection is written while a second write
+/// of the same row, without one, waits for it: the second drops it, and a
+/// sparse log may refuse it as any other.
+#[test]
+fn a_write_that_waited_for_the_first_sparse_vector_is_undone_whole() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(dir.path().join("c"), 2, DistanceMetric::Euclidean)
+        .expect("test: create");
+    let point = |n: f32| Point::new(1, vec![n, 1.0], Some(json!({ "n": n })));
+    collection.upsert([point(0.0)]).expect("test: row");
+
+    let waiting = Rc::new(RefCell::new(None));
+    let (started, second) = (Rc::clone(&waiting), collection.clone());
+    let pause = pause_after_row_stores(move || {
+        let write = std::thread::spawn(move || {
+            let _refusal = fault::fail_next_fsync(SPARSE_WAL);
+            second.upsert([point(7.0)])
+        });
+        // Long enough for a write that waits for nothing to reach the locks.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        *started.borrow_mut() = Some(write);
+    });
+    let sparse = BTreeMap::from([(String::new(), SparseVector::new(vec![(7, 1.0)]))]);
+    let first = Point::with_sparse(1, vec![5.0, 1.0], Some(json!({ "n": 5.0 })), Some(sparse));
+    collection.upsert([first]).expect("test: first write");
+    drop(pause);
+    let second = waiting.borrow_mut().take().expect("test: paused");
+    second.join().expect("test: joined").expect_err("refused");
+
+    let row = |collection: &Collection| {
+        let row = collection.get(&[1]).remove(0).expect("test: row 1");
+        (row.vector, row.payload)
+    };
+    let stored = (vec![5.0, 1.0], Some(json!({ "n": 5.0 })));
+    assert_eq!(row(&collection), stored);
+    let (_copy, opened) = reopened(&collection);
+    assert_eq!(row(&opened), stored, "reopened");
 }

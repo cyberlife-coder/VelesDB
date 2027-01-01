@@ -129,6 +129,17 @@ use crate::collection::types::CollectionConfig;
 use crate::error::{Error, Result};
 use crate::storage::LogPayloadStorage;
 
+/// That a collection is in the directory `path`. Asked before anything is
+/// written there: another program's directory is left as it is.
+///
+/// # Errors
+///
+/// The I/O error of the look at its `config.json`.
+pub(super) fn expect_config(path: &std::path::Path) -> Result<()> {
+    std::fs::metadata(path.join("config.json"))?;
+    Ok(())
+}
+
 /// Reads and deserializes the collection config from disk.
 pub(super) fn load_config(path: &std::path::Path) -> Result<CollectionConfig> {
     let config_path = path.join("config.json");

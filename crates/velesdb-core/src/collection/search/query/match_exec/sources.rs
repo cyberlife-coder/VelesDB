@@ -151,7 +151,6 @@ impl<'s> MatchReads<'s> {
     /// annotation name, read as of now.
     pub(in crate::collection::search::query) fn annotations(&self) -> Annotations<'_> {
         Annotations {
-            now_secs: crate::collection::expiry::now_unix_secs(),
             storages: self
                 .names
                 .iter()
@@ -173,9 +172,6 @@ impl<'s> MatchReads<'s> {
 /// The annotation lookups a [`super::PayloadMemo`] answers from.
 #[derive(Default)]
 pub(in crate::collection::search::query) struct Annotations<'a> {
-    /// The query's clock: an annotated point expired by then is absent, as
-    /// `Collection::get` answers it.
-    now_secs: u64,
     /// `(annotation name, payload storage it reads)`.
     storages: Vec<(&'a str, &'a LogPayloadStorage)>,
     /// `(node alias, annotation name)`.
@@ -188,15 +184,21 @@ impl Annotations<'_> {
         self.storages.iter().position(|(n, _)| *n == name)
     }
 
+    /// How many annotations there are, each named by an index below that.
+    pub(super) fn len(&self) -> usize {
+        self.storages.len()
+    }
+
     /// Index of the annotation the node `alias` carries.
     pub(super) fn by_alias(&self, alias: &str) -> Option<usize> {
         let (_, name) = self.aliases.iter().find(|(a, _)| *a == alias)?;
         self.by_name(name)
     }
 
-    /// The live payload of point `id` in annotation `index`: `None` when it
-    /// has none, or when it has expired (not yet swept).
-    pub(super) fn point(&self, index: usize, id: u64) -> Option<serde_json::Value> {
+    /// The payload of point `id` in annotation `index`: `None` when it has
+    /// none, or when it has expired by `now_secs`, as `Collection::get`
+    /// answers it.
+    pub(super) fn point(&self, index: usize, id: u64, now_secs: u64) -> Option<serde_json::Value> {
         use crate::storage::PayloadStorage;
         self.storages[index]
             .1
@@ -204,7 +206,7 @@ impl Annotations<'_> {
             .ok()
             .flatten()
             .filter(|payload| {
-                !crate::collection::expiry::is_payload_expired(Some(payload), self.now_secs)
+                !crate::collection::expiry::is_payload_expired(Some(payload), now_secs)
             })
     }
 }

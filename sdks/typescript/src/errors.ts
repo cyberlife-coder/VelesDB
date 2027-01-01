@@ -373,7 +373,8 @@ export class QueryParameterError extends QueryError {
 /**
  * A collection on disk that cannot be opened stands in the way (VELES-039):
  * a create of its name, or the delete of such a collection whose directory
- * is a link, is refused. So is a create or a delete of a name whose
+ * is a link, is refused. So is a delete by a second name, a link to the
+ * directory of another collection. So is a create or a delete of a name whose
  * directory is no collection (no `config.json`), which
  * the database leaves as it is. REST answers `409 Conflict`; the message
  * says why and what to do.
@@ -398,6 +399,18 @@ export class CollectionDroppedError extends VelesError {
   }
 }
 
+/**
+ * The directory of a collection that is open already, through another handle
+ * or in another process (VELES-041). REST answers `503 Service Unavailable`:
+ * the same call succeeds once the other handle is dropped.
+ */
+export class CollectionInUseError extends VelesError {
+  constructor(message: string) {
+    super(message, 'VELES-041');
+    this.name = 'CollectionInUseError';
+  }
+}
+
 // ============================================================================
 // Code registry + factory discriminator
 // ============================================================================
@@ -405,7 +418,7 @@ export class CollectionDroppedError extends VelesError {
 /**
  * Every VELES code known to this SDK version, in ascending order.
  *
- * Used by tests to verify the 40-code contract and by tooling to emit
+ * Used by tests to verify the contract and by tooling to emit
  * doc/type metadata.
  */
 export const VELES_ERROR_CODES = [
@@ -417,6 +430,7 @@ export const VELES_ERROR_CODES = [
   'VELES-026', 'VELES-027', 'VELES-028', 'VELES-029', 'VELES-030',
   'VELES-031', 'VELES-032', 'VELES-033', 'VELES-034', 'VELES-035',
   'VELES-036', 'VELES-037', 'VELES-038', 'VELES-039', 'VELES-040',
+  'VELES-041',
 ] as const;
 
 /** Union type of every known VELES code. */
@@ -425,7 +439,7 @@ export type VelesErrorCode = (typeof VELES_ERROR_CODES)[number];
 /**
  * Internal mapping from code → constructor. Kept in one place so that
  * `parseVelesError` dispatch is a single object lookup instead of a
- * 40-arm switch (lower cyclomatic complexity).
+ * 41-arm switch (lower cyclomatic complexity).
  */
 const CODE_TO_CLASS = new Map<string, new (message: string, code: string) => VelesError>([
   ['VELES-001', CollectionExistsError],
@@ -468,6 +482,7 @@ const CODE_TO_CLASS = new Map<string, new (message: string, code: string) => Vel
   ['VELES-038', QueryParameterError],
   ['VELES-039', CollectionUnopenableError],
   ['VELES-040', CollectionDroppedError],
+  ['VELES-041', CollectionInUseError],
   // Not a VELES code: the REST VelesQL endpoints' name for VELES-038. The
   // error keeps it as its `code`, verbatim.
   [VELESQL_PARAMETER_ERROR, QueryParameterError],

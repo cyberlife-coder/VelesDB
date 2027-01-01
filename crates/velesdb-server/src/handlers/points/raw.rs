@@ -49,7 +49,7 @@ pub async fn upsert_points_raw(
     _content_type: RequireContentType<OctetStream>,
     body: Bytes,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name) {
+    let collection = match get_vector_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

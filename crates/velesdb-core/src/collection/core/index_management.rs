@@ -257,8 +257,8 @@ impl Collection {
             .collect()
     }
 
-    /// Live advice state for `field`, derived under one secondary-index read
-    /// lock: `Missing` when no index exists, `BuiltButUncovered` when an index
+    /// Live advice state for `field`, derived under one read of the
+    /// indexes: `Missing` when no index exists, `BuiltButUncovered` when an index
     /// exists but does not fully cover the collection, or `None` when an index
     /// exists *and* fully covers it — in which case the ordered-index fast path
     /// already serves the field, so there is nothing to advise.
@@ -267,19 +267,15 @@ impl Collection {
         field: &str,
     ) -> Option<crate::collection::order_by_advisor::OrderByIndexState> {
         use crate::collection::order_by_advisor::OrderByIndexState;
-        let point_count = self.len();
-        let indexes = self.query.secondary_indexes.read();
-        match indexes.get(field) {
-            None => Some(OrderByIndexState::Missing),
-            Some(index)
-                if index
-                    .ordered_ids_if_covered(false, 0, point_count)
-                    .is_some() =>
-            {
-                None
-            }
-            Some(_) => Some(OrderByIndexState::BuiltButUncovered),
-        }
+        self.read_indexes(|indexes| {
+            let Some(index) = indexes.get(field) else {
+                return Some(OrderByIndexState::Missing);
+            };
+            let covers = index
+                .ordered_ids_if_covered(false, 0, self.size())
+                .is_some();
+            (!covers).then_some(OrderByIndexState::BuiltButUncovered)
+        })
     }
 
     /// Returns the set of payload field names covered by a secondary index
@@ -299,81 +295,24 @@ impl Collection {
             .collect()
     }
 
-    /// Returns the ordered IDs through the end of `page`, including rows
-    /// before its offset so the caller can check expiry. An empty page or
-    /// one starting past the last row needs no IDs. Both still require a
-    /// fully covering index. A missing or incomplete index returns `None`.
+    /// Runs `read` on the secondary indexes as the stored payloads stand: a
+    /// write moves its rows in them, and takes them back when it is refused,
+    /// under the payload write guard. Every read of the ids an index holds
+    /// goes through here, or holds the payload guard itself.
     ///
-    /// Backs the index-backed `ORDER BY <field> LIMIT k` fast path
-    /// (EPIC-081 phase 2): the returned IDs are a snapshot, so the secondary
-    /// index lock is released before the caller hydrates them via `get`.
-    #[must_use]
-    pub(crate) fn ordered_ids_if_covered(
-        &self,
-        field_name: &str,
-        descending: bool,
-        page: std::ops::Range<usize>,
-    ) -> Option<Vec<u64>> {
-        let point_count = self.len();
-        let prefix_len = if page.is_empty() || page.start >= point_count {
-            0
-        } else {
-            page.end
-        };
-        self.covered_index_prefix(field_name, descending, prefix_len, point_count)
-    }
-
-    /// Reads up to `limit` IDs under the same lock that checks coverage of
-    /// the `point_count` rows the caller already counted.
-    pub(in crate::collection) fn covered_index_prefix(
-        &self,
-        field_name: &str,
-        descending: bool,
-        limit: usize,
-        point_count: usize,
-    ) -> Option<Vec<u64>> {
-        let indexes = self.query.secondary_indexes.read();
-        indexes
-            .get(field_name)?
-            .ordered_ids_if_covered(descending, limit, point_count)
-    }
-
-    /// Returns the leading lead-key buckets' point IDs (in `descending` key
-    /// order) whose cumulative size first reaches `min_rows`, **only when the
-    /// index fully covers** the collection. Whole buckets, so a caller can
-    /// secondary-sort within each equal-lead-key group. `None` when no such
-    /// index exists or coverage is incomplete.
-    ///
-    /// Backs multi-column `ORDER BY <lead_field>, ...` (EPIC-081 phase 3c). Like
-    /// [`ordered_ids_if_covered`](Self::ordered_ids_if_covered), the IDs are a
-    /// snapshot so the secondary-index lock is released before hydration.
-    #[must_use]
-    pub(crate) fn ordered_prefix_if_covered(
-        &self,
-        field_name: &str,
-        descending: bool,
-        min_rows: usize,
-    ) -> Option<Vec<u64>> {
-        let point_count = self.len();
-        let indexes = self.query.secondary_indexes.read();
-        indexes
-            .get(field_name)?
-            .ordered_prefix_if_covered(descending, min_rows, point_count)
+    /// LOCK ORDER: payload_storage(3), read → secondary_indexes(6).
+    fn read_indexes<T>(&self, read: impl FnOnce(&HashMap<String, SecondaryIndex>) -> T) -> T {
+        let _one_version = self.storage.payload_storage.read();
+        read(&self.query.secondary_indexes.read())
     }
 
     /// Looks up matching point IDs for an indexed field value.
     #[must_use]
     pub fn secondary_index_lookup(&self, field_name: &str, value: &JsonValue) -> Option<Vec<u64>> {
-        let indexes = self.query.secondary_indexes.read();
-        let index = indexes.get(field_name)?;
-        let ids = match index {
-            SecondaryIndex::BTree(tree) => tree
-                .read()
-                .get(value)
-                .map(crate::index::secondary::IdSet::to_vec),
-        };
-        drop(indexes);
-        ids
+        self.read_indexes(|indexes| {
+            let SecondaryIndex::BTree(tree) = indexes.get(field_name)?;
+            tree.read().get(value).map(IdSet::to_vec)
+        })
     }
 
     /// The ids the secondary index on `field_name` holds for any of `keys`:
@@ -384,14 +323,12 @@ impl Collection {
         field_name: &str,
         keys: impl IntoIterator<Item = &'k JsonValue>,
     ) -> Option<Vec<u64>> {
-        let indexes = self.query.secondary_indexes.read();
-        let ids = indexes.get(field_name).map(|SecondaryIndex::BTree(tree)| {
+        self.read_indexes(|indexes| {
+            let SecondaryIndex::BTree(tree) = indexes.get(field_name)?;
             let tree = tree.read();
             let held = keys.into_iter().filter_map(|key| tree.get(key));
-            held.flat_map(IdSet::to_vec).collect()
-        });
-        drop(indexes);
-        ids
+            Some(held.flat_map(IdSet::to_vec).collect())
+        })
     }
 
     /// Builds a pre-filter bitmap from a [`Filter`](crate::filter::Filter) using secondary indexes.

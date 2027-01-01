@@ -120,8 +120,8 @@ impl Collection {
     /// row the filter refuses ([`Collection::ranked_hits`]).
     ///
     /// LOCK ORDER: config(1), released; the BM25 index's own locks,
-    /// released; secondary_indexes(6) for the prefilter, released; then
-    /// vector_storage(2) before payload_storage(3), per batch of the walk.
+    /// released; payload_storage(3), read → secondary_indexes(6) for the
+    /// prefilter, released; then vector_storage(2) before payload_storage(3), per batch of the walk.
     fn text_hits(
         &self,
         query: &str,

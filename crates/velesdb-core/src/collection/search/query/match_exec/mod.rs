@@ -58,7 +58,8 @@ pub(crate) use sources::MatchSources;
 /// `rows` is the collection's rule of which ids are rows ([`RowUniverse`]):
 /// every node a MATCH binds, starts from or walks through is one of them,
 /// however the walk reaches it — the start-node scan, the label index, a
-/// seed, an edge ([`Self::is_row`]).
+/// seed, an edge ([`Self::is_row`]). One that has expired is not walked: no
+/// row starts from it, ends on it or passes through it ([`Self::is_live`]).
 pub(in crate::collection::search::query) struct MatchStorageGuards<'a> {
     /// Distance metric snapshot (from `config`, rank 1) taken before the guards.
     pub(in crate::collection::search::query) metric: DistanceMetric,
@@ -141,6 +142,12 @@ impl MatchStorageGuards<'_> {
             .contains(self.vector_guard, self.payload_guard, id)
     }
 
+    /// Whether the walk may bind `id` or pass through it: a row that has not
+    /// expired.
+    pub(in crate::collection::search::query) fn is_live(&self, id: u64) -> bool {
+        self.is_row(id) && !self.payload_memo.is_expired(id)
+    }
+
     /// Every node of the walk: the collection's rows ([`RowUniverse::ids`]).
     pub(in crate::collection::search::query) fn row_ids(&self) -> Vec<u64> {
         self.rows.ids(self.vector_guard, self.payload_guard)
@@ -177,15 +184,19 @@ impl WhereFilterMemo {
 /// stages, so one memoized `Arc` per node id turns the repeats into pointer
 /// clones.
 ///
-/// Deliberately NOT used by the start-node full scan: that pass touches every
-/// candidate id exactly once, so caching it would grow the memo to the
-/// collection size for zero reuse. The memo fills from the ids traversal
-/// actually binds, which bounds it by the visited-binding set.
+/// The start nodes are most of what a walk reads, and most of them end in no
+/// row: the scan that finds them does not fill the memo
+/// ([`PayloadMemo::read_unmemoized`]), and what the walk from one reads of it is kept
+/// only when a row binds it ([`StartRead`]). So the memo holds the nodes of
+/// the rows and those reached along the edges, not the collection.
 ///
 /// `RefCell` is sound here: MATCH traversal is single-threaded per query (the
 /// guards bundle is `!Sync` by construction and never crosses threads).
 pub(in crate::collection::search::query) struct PayloadMemo<'a> {
     storage: &'a LogPayloadStorage,
+    /// The query's clock: what has expired by then is no node, and no point
+    /// of an annotated collection.
+    now_secs: u64,
     cache: Memo<u64>,
     /// The `@collection` annotations property reads also see (see
     /// [`sources`]); empty when the MATCH has no annotation sources.
@@ -210,6 +221,7 @@ impl<'a> PayloadMemo<'a> {
     ) -> Self {
         Self {
             storage,
+            now_secs: crate::collection::expiry::now_unix_secs(),
             cache: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             annotations,
             united: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
@@ -235,6 +247,25 @@ impl<'a> PayloadMemo<'a> {
             .map(std::sync::Arc::new);
         self.cache.borrow_mut().insert(id, loaded.clone());
         loaded
+    }
+
+    /// Whether a read of node `id`'s own payload is kept.
+    fn holds(&self, id: u64) -> bool {
+        self.cache.borrow().contains_key(&id)
+    }
+
+    /// Drops what was read of node `id`, annotated or not.
+    fn forget(&self, id: u64) {
+        self.cache.borrow_mut().remove(&id);
+        let mut united = self.united.borrow_mut();
+        for index in 0..self.annotations.len() {
+            united.remove(&(index, id));
+        }
+    }
+
+    /// Whether node `id` has expired by the query's clock.
+    fn is_expired(&self, id: u64) -> bool {
+        crate::collection::expiry::is_payload_expired(self.get(id).as_deref(), self.now_secs)
     }
 
     /// The properties of node `id` as the alias `alias` binds it: its own
@@ -280,9 +311,14 @@ impl<'a> PayloadMemo<'a> {
             .map(std::sync::Arc::new);
         let properties = match collection.and_then(|c| self.annotations.by_name(c)) {
             None => own.clone(),
-            Some(index) => sources::union_payload(own.clone(), self.annotations.point(index, id)),
+            Some(index) => sources::union_payload(own.clone(), self.annotated(index, id)),
         };
         (own, properties)
+    }
+
+    /// The payload of point `id` in annotation `index`, by the query's clock.
+    fn annotated(&self, index: usize, id: u64) -> Option<serde_json::Value> {
+        self.annotations.point(index, id, self.now_secs)
     }
 
     fn get_united(
@@ -296,9 +332,38 @@ impl<'a> PayloadMemo<'a> {
         if let Some(hit) = self.united.borrow().get(&(index, id)) {
             return hit.clone();
         }
-        let united = sources::union_payload(self.get(id), self.annotations.point(index, id));
+        let united = sources::union_payload(self.get(id), self.annotated(index, id));
         self.united.borrow_mut().insert((index, id), united.clone());
         united
+    }
+}
+
+/// What a walk reads of the node it starts from: dropped at its end, unless
+/// it was read before, or a row of the walk binds the node.
+struct StartRead<'m> {
+    memo: &'m PayloadMemo<'m>,
+    id: u64,
+    held: bool,
+    rows: usize,
+}
+
+impl<'m> StartRead<'m> {
+    /// About to walk from `id`, `rows` found so far.
+    fn begin(memo: &'m PayloadMemo<'m>, id: u64, rows: usize) -> Self {
+        let held = memo.holds(id);
+        Self {
+            memo,
+            id,
+            held,
+            rows,
+        }
+    }
+
+    /// The walk ended with `rows` found.
+    fn end(self, rows: usize) {
+        if !self.held && rows == self.rows {
+            self.memo.forget(self.id);
+        }
     }
 }
 
@@ -409,6 +474,10 @@ struct SingleNodeCtx<'a> {
     bound: RowBound,
     /// S4-08: Pre-computed index filter set. `None` = no index available.
     prefilter: Option<std::collections::HashSet<u64>>,
+    /// The live start nodes whose row the walk read. One passed over without
+    /// a read, for want of an edge or by an index, is not counted: whether it
+    /// has expired is not known.
+    starts: u64,
 }
 
 /// Mutable state carried through BFS traversal of a single pattern.
@@ -421,6 +490,8 @@ struct TraversalCtx<'a> {
     bound: RowBound,
     iteration_count: &'a mut u32,
     seen_bindings: &'a mut HashSet<Vec<(u8, String, u64, u64)>>,
+    /// As [`SingleNodeCtx::starts`].
+    starts: u64,
 }
 
 impl Collection {
@@ -656,42 +727,42 @@ impl Collection {
         if start_nodes.is_empty() {
             return Ok(());
         }
-        // Count the start nodes this pattern examines toward nodes_visited.
-        ctx.inspect(|qc| qc.add_traversal(start_nodes.len() as u64, 0));
-
         // S4-08: Compute index pre-filter once per pattern.
         let prefilter = match_clause
             .where_clause
             .as_ref()
             .and_then(|wc| index_prefilter::compute_index_prefilter(self, pattern, wc, params));
 
-        let mut seen_pairs: std::collections::HashSet<(u64, u64)> =
-            std::collections::HashSet::new();
-
-        if pattern.relationships.is_empty() {
+        let starts = if pattern.relationships.is_empty() {
             let mut sn_ctx = SingleNodeCtx {
                 match_clause,
                 params,
                 guards,
-                seen_pairs: &mut seen_pairs,
+                seen_pairs: &mut HashSet::new(),
                 all_results,
                 bound,
                 prefilter,
+                starts: 0,
             };
-            return self.collect_single_node_results(start_nodes, &mut sn_ctx);
-        }
-
-        let mut trav_ctx = TraversalCtx {
-            match_clause,
-            params,
-            guards,
-            guardrail: ctx,
-            all_results,
-            bound,
-            iteration_count,
-            seen_bindings: &mut HashSet::new(),
+            self.collect_single_node_results(start_nodes, &mut sn_ctx)?;
+            sn_ctx.starts
+        } else {
+            let mut trav_ctx = TraversalCtx {
+                match_clause,
+                params,
+                guards,
+                guardrail: ctx,
+                all_results,
+                bound,
+                iteration_count,
+                seen_bindings: &mut HashSet::new(),
+                starts: 0,
+            };
+            self.traverse_pattern(pattern, start_nodes, &self.graph.edge_store, &mut trav_ctx)?;
+            trav_ctx.starts
         };
-        self.traverse_pattern(pattern, start_nodes, &self.graph.edge_store, &mut trav_ctx)
+        ctx.inspect(|qc| qc.add_traversal(starts, 0));
+        Ok(())
     }
 
     /// Collects results for single-node patterns (no relationships).
@@ -707,40 +778,66 @@ impl Collection {
             if ctx.bound.is_full(ctx.all_results.len()) {
                 break;
             }
-            // S4-08: Fast-reject via index pre-filter.
-            if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), *node_id) {
-                continue;
-            }
-            if let Some(ref where_clause) = ctx.match_clause.where_clause {
-                if !self.evaluate_where_condition(
-                    *node_id,
-                    Some(bindings),
-                    where_eval::EdgeAliasBindings::NONE,
-                    where_clause,
-                    ctx.params,
-                    ctx.guards,
-                )? {
-                    continue;
-                }
-            }
-            if ctx.seen_pairs.contains(&(*node_id, *node_id)) {
-                continue;
-            }
-            ctx.seen_pairs.insert((*node_id, *node_id));
-            ctx.bound.admit(ctx.all_results.len())?;
-
-            let mut result = MatchResult::new(*node_id, 0, Vec::new());
-            result.bindings.clone_from(bindings);
-            result.projected = self.project_properties(
-                bindings,
-                &HashMap::new(),
-                &HashMap::new(),
-                &ctx.match_clause.return_clause,
-                &ctx.guards.payload_memo,
-            );
-            ctx.all_results.push(result);
+            let guards = ctx.guards;
+            let read = StartRead::begin(&guards.payload_memo, *node_id, ctx.all_results.len());
+            self.collect_single_node(*node_id, bindings, ctx)?;
+            read.end(ctx.all_results.len());
         }
         Ok(())
+    }
+
+    /// The row of `node_id`, when it is a live node the WHERE accepts and no
+    /// row yet; the index filter is asked first: it costs no read.
+    fn collect_single_node(
+        &self,
+        node_id: u64,
+        bindings: &HashMap<String, u64>,
+        ctx: &mut SingleNodeCtx<'_>,
+    ) -> Result<()> {
+        if !index_prefilter::passes_prefilter(ctx.prefilter.as_ref(), node_id)
+            || !ctx.guards.is_live(node_id)
+        {
+            return Ok(());
+        }
+        ctx.starts += 1;
+        if !self.single_node_matches(node_id, bindings, ctx)?
+            || !ctx.seen_pairs.insert((node_id, node_id))
+        {
+            return Ok(());
+        }
+        ctx.bound.admit(ctx.all_results.len())?;
+
+        let mut result = MatchResult::new(node_id, 0, Vec::new());
+        result.bindings.clone_from(bindings);
+        result.projected = self.project_properties(
+            bindings,
+            &HashMap::new(),
+            &HashMap::new(),
+            &ctx.match_clause.return_clause,
+            &ctx.guards.payload_memo,
+        );
+        ctx.all_results.push(result);
+        Ok(())
+    }
+
+    /// Whether the WHERE accepts node `node_id`.
+    fn single_node_matches(
+        &self,
+        node_id: u64,
+        bindings: &HashMap<String, u64>,
+        ctx: &SingleNodeCtx<'_>,
+    ) -> Result<bool> {
+        let Some(condition) = &ctx.match_clause.where_clause else {
+            return Ok(true);
+        };
+        self.evaluate_where_condition(
+            node_id,
+            Some(bindings),
+            where_eval::EdgeAliasBindings::NONE,
+            condition,
+            ctx.params,
+            ctx.guards,
+        )
     }
 
     /// Periodic timeout check every 100 iterations (EPIC-048). The row
@@ -758,5 +855,9 @@ impl Collection {
         ctx.check_timeout().map_err(Error::from)
     }
 }
+
+#[cfg(test)]
+#[path = "start_read_tests.rs"]
+mod start_read_tests;
 
 // Tests moved to match_exec_tests.rs per project rules

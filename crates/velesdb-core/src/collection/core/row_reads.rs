@@ -29,6 +29,7 @@ use std::io;
 
 use serde_json::Value;
 
+use super::held_rows::HeldRows;
 use crate::collection::any_collection::AnyCollection;
 use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
@@ -36,7 +37,7 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::point::Point;
 use crate::storage::presence::is_system_failure;
-use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, PayloadStorage};
 
 /// The payload of `id`, for an index built from the payloads, or for a write
 /// that replaces it. `None` for one whose bytes do not decode, logged: no
@@ -164,10 +165,8 @@ impl Collection {
     /// [`Self::rows_by`] for a reader with no error to give: a payload that
     /// cannot be read reads as none.
     fn readable_rows(&self, ids: &[u64], rows: RowUniverse) -> Vec<Option<Point>> {
-        let Ok(rows) = self.rows_by(ids, rows, |payloads, id| {
-            Ok::<_, Infallible>(payloads.retrieve(id).ok().flatten())
-        });
-        rows
+        let held = HeldRows::of(self, rows);
+        readable(|payload_of| held.read(ids, payload_of))
     }
 
     /// Retrieves points by their IDs, as [`Self::get`] does, for a caller
@@ -199,8 +198,7 @@ impl Collection {
         if unread == UnreadRow::Fails {
             return self.try_get(ids);
         }
-        let read: Vec<io::Result<Option<Point>>> =
-            self.read_rows(ids, self.row_universe(), payload_in_scope);
+        let read: Vec<io::Result<Option<Point>>> = self.hold_rows().read(ids, payload_in_scope);
         Ok(live(
             read.into_iter().map(|row| row.ok().flatten()).collect(),
         ))
@@ -253,50 +251,14 @@ impl Collection {
         }
     }
 
-    /// The rows [`Self::read_rows`] reads, or the first error of a payload.
+    /// The rows [`HeldRows::read`] reads, or the first error of a payload.
     fn rows_by<E>(
         &self,
         ids: &[u64],
         rows: RowUniverse,
         payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
     ) -> std::result::Result<Vec<Option<Point>>, E> {
-        self.read_rows(ids, rows, payload_of)
-    }
-
-    /// Reads `ids` as `rows` says which of them are rows, each payload by
-    /// `payload_of`.
-    ///
-    /// LOCK ORDER: `vector_storage`(2) before `payload_storage`(3), as every
-    /// search takes them: two readers that take the two in opposite orders,
-    /// with a writer queued on either, wait for each other for ever
-    /// (`tests/tokio_blocking_lock_contention_repro.rs`). A metadata
-    /// collection's rows need no vector guard.
-    fn read_rows<E, C: FromIterator<std::result::Result<Option<Point>, E>>>(
-        &self,
-        ids: &[u64],
-        rows: RowUniverse,
-        payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
-    ) -> C {
-        let vectors = (rows != RowUniverse::Payloads).then(|| self.storage.vector_storage.read());
-        let payloads = self.storage.payload_storage.read();
-        ids.iter()
-            .map(|&id| {
-                let vector = vectors
-                    .as_ref()
-                    .and_then(|store| store.retrieve(id).ok().flatten());
-                if rows == RowUniverse::Vectors && vector.is_none() {
-                    return Ok(None);
-                }
-                let payload = payload_of(&payloads, id)?;
-                let is_row = vector.is_some() || payload.is_some();
-                Ok(is_row.then(|| Point {
-                    id,
-                    vector: vector.unwrap_or_default(),
-                    payload,
-                    sparse_vectors: None,
-                }))
-            })
-            .collect()
+        HeldRows::of(self, rows).read(ids, payload_of)
     }
 }
 
@@ -313,8 +275,18 @@ impl AnyCollection {
     }
 }
 
+/// What `read` returns with a payload that cannot be read taken for none.
+pub(super) fn readable(
+    read: impl FnOnce(
+        fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, Infallible>,
+    ) -> std::result::Result<Vec<Option<Point>>, Infallible>,
+) -> Vec<Option<Point>> {
+    let Ok(rows) = read(|payloads, id| Ok(payloads.retrieve(id).ok().flatten()));
+    rows
+}
+
 /// `rows` without those a TTL expired.
-fn live(rows: Vec<Option<Point>>) -> Vec<Option<Point>> {
+pub(super) fn live(rows: Vec<Option<Point>>) -> Vec<Option<Point>> {
     let now_secs = now_unix_secs();
     rows.into_iter()
         .map(|row| row.filter(|row| !is_payload_expired(row.payload.as_ref(), now_secs)))

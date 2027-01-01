@@ -11,7 +11,7 @@ use super::storing_tests::{
     copy_files, differences, indexing, opened_after_a_stop, row, rows, sparse_row, write_refused,
     Indexing, EVERY_INDEXING, SPARSE_WAL,
 };
-use crate::collection::core::write_hooks::{pause_after_row_write, pause_between_row_stores};
+use crate::collection::core::write_hooks::{pause_after_row_stores, pause_after_row_write};
 use crate::collection::search::pending::merge_hooks;
 use crate::collection::types::Collection;
 use crate::index::hnsw::persistence::save_window;
@@ -81,7 +81,7 @@ fn a_compaction_beside_a_refused_write_leaves_its_row_on_the_vector_stored() {
         let dir = tempfile::tempdir().expect("test: directory");
         let collection = saved(&dir, how);
         let (compacting, saving) = (collection.clone(), collection.clone());
-        let named = pause_between_row_stores(move || elsewhere(move || compact(&compacting)));
+        let named = pause_after_row_stores(move || elsewhere(move || compact(&compacting)));
         write_refused(&collection, move || {
             elsewhere(move || {
                 saving.index_current(&[1]);

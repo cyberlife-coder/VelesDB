@@ -112,6 +112,8 @@ fn snapshot_then_restore_yields_an_identical_database() {
     // A snapshot is complete only when the manifest is the last file written.
     assert!(snap.join("snapshot.manifest.json").is_file());
     assert!(!snap.join("velesdb.lock").exists(), "lock file copied");
+    assert!(db.join("docs").join("collection.lock").is_file());
+    assert!(!snap.join("docs").join("collection.lock").exists());
 
     let restored = dir.path().join("restored");
     velesdb()
@@ -172,4 +174,64 @@ fn snapshot_and_restore_refuse_unsafe_shapes() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("not a velesdb snapshot"));
+}
+
+/// A collection another process has open is neither copied while it is written,
+/// nor left out in silence, nor said to be missing.
+#[test]
+fn a_collection_another_process_has_stops_the_commands_that_need_it() {
+    let dir = TempDir::new().unwrap();
+    let db = make_db(dir.path());
+    let lock = fs::File::create(db.join("docs").join("collection.lock")).unwrap();
+    lock.lock().unwrap();
+    let snap = dir.path().join("snap");
+
+    let (db, snap) = (db.to_str().unwrap(), snap.to_str().unwrap());
+    let commands: [&[&str]; 4] = [
+        &["db", "snapshot", db, "-o", snap],
+        &["db", "vacuum", db],
+        &["db", "vacuum", db, "--collection", "docs"],
+        &["data", "export", db, "docs", "-o", snap],
+    ];
+    for command in commands {
+        let refused = predicate::str::contains("VELES-041");
+        velesdb().args(command).assert().failure().stderr(refused);
+        assert!(!Path::new(snap).exists(), "{command:?}");
+    }
+
+    drop(lock);
+    velesdb().args(commands[0]).assert().success();
+}
+
+/// What lists the collections names the one it cannot open, on stderr: the
+/// output stays what a script reads.
+#[test]
+fn a_list_names_the_collection_another_process_has() {
+    let dir = TempDir::new().unwrap();
+    let db = make_db(dir.path());
+    let lock = fs::File::create(db.join("docs").join("collection.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let db = db.to_str().unwrap();
+    let commands: [&[&str]; 4] = [
+        &["collection", "list", db],
+        &["collection", "list", db, "--output", "json"],
+        &["info", db],
+        &["db", "stats", db],
+    ];
+    let named = "Not shown: docs";
+    for command in commands {
+        let listed = velesdb().args(command).assert().success();
+        listed
+            .stdout(predicate::str::contains("meta").and(predicate::str::contains("docs").not()))
+            .stderr(predicate::str::contains(named));
+    }
+
+    drop(lock);
+    for command in commands {
+        let listed = velesdb().args(command).assert().success();
+        listed
+            .stdout(predicate::str::contains("docs"))
+            .stderr(predicate::str::contains(named).not());
+    }
 }
