@@ -28,7 +28,7 @@ a single `Option` check per hook.
 | Hook | When it fires | Can refuse |
 |------|---------------|------------|
 | `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER` | yes, by returning `Err` |
-| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE` | yes, by returning `Err` |
+| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE`, and before `Database::set_point_ttl` (as `UPDATE`) | yes, by returning `Err` |
 | `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, and on every `gated_search`, `run_gated_read`, `admit_read` and `authorize_read` call | yes, through `AccessDecision` |
 | `on_collection_created`, `on_collection_deleted` | after a collection is created or deleted, through VelesQL or the Rust API | no (telemetry) |
 | `on_upsert(collection, count)` | after every completed write to a registered collection, whatever surface made it: a VelesQL `INSERT` / `UPSERT`, `upsert`, `upsert_metadata`, `upsert_bulk`, a graph node payload | no (telemetry) |
@@ -36,8 +36,10 @@ a single `Option` check per hook.
 | `on_query(collection, duration_us)` | after every completed read core runs or gates: `execute_query`, `execute_aggregate`, `match_query`, `gated_search`, `run_gated_read`, `ReadGrant::run` | no (telemetry) |
 
 The two mutation gates cover statements that go through VelesQL
-(`Database::execute_query`): a direct Rust call — `Database::create_collection`,
-`VectorCollection::upsert`, a search on a collection handle — is never gated.
+(`Database::execute_query`) and `Database::set_point_ttl`, which the REST route
+`PATCH /collections/{name}/points/{id}/ttl` calls. Any other direct Rust call —
+`Database::create_collection`, `VectorCollection::upsert`, every method of a
+collection handle — is not gated.
 The write telemetry is not limited that way: `on_upsert` and `on_delete` fire
 from the storage entry points every write and delete funnels through, once per
 operation, for any collection the database registered (a collection opened

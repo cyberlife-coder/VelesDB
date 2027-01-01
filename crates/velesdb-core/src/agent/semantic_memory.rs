@@ -3,7 +3,6 @@
 //! Stores facts and knowledge as vectors with similarity search.
 //! Each fact has an ID, content text, embedding vector, and optional metadata.
 
-use crate::collection::Collection;
 use crate::{Database, Point};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
@@ -172,7 +171,8 @@ impl SemanticMemory {
     /// `updates` is merged into the existing payload; `content` may be updated
     /// through this method, but the vector is left untouched. The reserved
     /// system key `_veles_expires_at` (durable TTL) is ignored in `updates`
-    /// and preserved from the existing payload.
+    /// and preserved from the existing payload, as is every key another
+    /// write sets in it meanwhile.
     ///
     /// # Errors
     ///
@@ -186,20 +186,9 @@ impl SemanticMemory {
         if !self.stored_ids.read().contains(&id) {
             return Err(AgentMemoryError::NotFound(id.to_string()));
         }
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        let point = memory_helpers::ensure_live(
-            &collection,
-            &self.collection_name,
-            &self.ttl,
-            MemoryKind::Semantic,
-            id,
-        )?;
-        let payload = merge_payload(point.payload, updates)?;
-        memory_helpers::write_back_points(
-            &collection,
-            vec![Point::new(id, point.vector, Some(payload))],
-        )?;
-        Ok(())
+        let mut fields = updates.clone();
+        fields.remove(memory_helpers::EXPIRES_AT_KEY);
+        self.subsystem().set_fields(id, &fields)
     }
 
     /// Shared store path. The durable expiry travels through the dedicated
@@ -215,84 +204,27 @@ impl SemanticMemory {
     ) -> Result<(), AgentMemoryError> {
         memory_helpers::validate_dimension(self.dimension, embedding.len())?;
         let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        let mut payload = build_payload(content, metadata);
-        self.carry_forward_reserved_keys(&collection, id, &mut payload)?;
-        memory_helpers::attach_expiry(&mut payload, expires_at);
-        let point = Point::new(id, embedding.to_vec(), Some(payload));
-        memory_helpers::upsert_points(&collection, vec![point])?;
+        let mut stated = build_payload(content, metadata);
+        memory_helpers::attach_expiry(&mut stated, expires_at);
+        let tracked = self.stored_ids.read().contains(&id);
+        let has_prior = tracked && !self.ttl.is_expired(MemoryKind::Semantic, id);
+        let payload = |prior: Option<&Value>| {
+            let mut payload = stated.clone();
+            carry_forward_reserved_keys(prior.filter(|_| has_prior), &mut payload);
+            payload
+        };
+        memory_helpers::collection_result(collection.upsert_over(id, embedding, &payload))?;
         self.stored_ids.write().insert(id);
         Ok(())
     }
 
-    /// Copies the reserved system keys (`_veles_*`: RL confidence, entity
-    /// tags) of the live prior version of `id` into `payload`, so a content
-    /// re-store (`remember`) does not silently wipe LEARNED state.
-    ///
-    /// Only keys `payload` does not already carry are copied — that guard,
-    /// and it alone, is what keeps a carried-forward value from shadowing
-    /// something the caller meant.
-    ///
-    /// # The durable TTL is deliberately NOT carried forward
-    ///
-    /// [`memory_helpers::EXPIRES_AT_KEY`] is excluded, and that exclusion is the whole point
-    /// of the distinction this function draws. An RL confidence and an entity
-    /// tag are state the SYSTEM learned; an expiry is an intent the CALLER
-    /// expressed. Only the properties the current call supplies are applied,
-    /// so a historical expiry is never inherited implicitly.
-    ///
-    /// It used to be carried forward, which left no published way to promote
-    /// a TTL'd fact back to permanent: `remember` without `ttl_seconds` — the
-    /// exact call five binding surfaces document as "omit it for a permanent
-    /// memory" — quietly reinstated the old expiry, and the only escape was
-    /// `forget` plus a re-create, which mints a new id and breaks every edge
-    /// pointing at it.
-    ///
-    /// That is the same betrayal of intent [`crate::agent`]'s zero-TTL refusal
-    /// was introduced to stop, read in the other direction: there, an explicit
-    /// `0` silently became permanent; here, an omitted TTL silently stayed
-    /// temporary. Both are the caller's stated intent being overridden without
-    /// a signal.
-    ///
-    /// The ordering with `attach_expiry` is deliberately NOT part of the
-    /// argument: `attach_expiry` is a no-op on `None` and an unconditional
-    /// insert on `Some`, so running it before or after this pass gives the
-    /// same payload either way. An earlier revision of this comment claimed
-    /// the explicit expiry wins *because* it is attached afterwards; mutation
-    /// testing showed the two orderings are strictly equivalent, so the
-    /// reasoning was false even though the code was right. Justifying a
-    /// correct behaviour by the wrong mechanism is how the next reader ends
-    /// up preserving the mechanism instead of the behaviour.
-    ///
-    /// An unknown or expired prior version contributes nothing, nor does one
-    /// whose bytes do not decode; one the system cannot read fails the write,
-    /// which would drop what it holds.
-    fn carry_forward_reserved_keys(
-        &self,
-        collection: &Collection,
-        id: u64,
-        payload: &mut Value,
-    ) -> Result<(), AgentMemoryError> {
-        let stored = self.stored_ids.read().contains(&id);
-        if !stored || self.ttl.is_expired(MemoryKind::Semantic, id) {
-            return Ok(());
+    fn subsystem(&self) -> memory_helpers::MemorySubsystem<'_> {
+        memory_helpers::MemorySubsystem {
+            db: &self.db,
+            collection_name: &self.collection_name,
+            ttl: &self.ttl,
+            kind: MemoryKind::Semantic,
         }
-        let prior = collection.live_rows_to_index(&[id])?.pop().flatten();
-        let (Some(Value::Object(prior)), Some(obj)) =
-            (prior.and_then(|p| p.payload), payload.as_object_mut())
-        else {
-            return Ok(());
-        };
-        // The expiry is a caller intent, not learned state: see this
-        // function's docs. Excluding it here is what makes `remember`
-        // without a TTL mean "permanent" on an existing fact, exactly as
-        // every binding surface documents it.
-        let learned = prior
-            .into_iter()
-            .filter(|(k, _)| k.starts_with("_veles_") && k != memory_helpers::EXPIRES_AT_KEY);
-        for (k, v) in learned {
-            obj.entry(k).or_insert(v);
-        }
-        Ok(())
     }
 
     /// Stores a fact under `preferred_id`, or under a freshly allocated id when
@@ -399,12 +331,7 @@ impl SemanticMemory {
         properties: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Result<u64, AgentMemoryError> {
         memory_helpers::relate_memory_points(
-            &memory_helpers::MemorySubsystem {
-                db: &self.db,
-                collection_name: &self.collection_name,
-                ttl: &self.ttl,
-                kind: MemoryKind::Semantic,
-            },
+            &self.subsystem(),
             from_id,
             to_id,
             rel_type,
@@ -912,27 +839,64 @@ fn build_payload(content: &str, metadata: Option<&Map<String, Value>>) -> Value 
     Value::Object(map)
 }
 
-/// Merges `updates` into an existing point payload, returning the new payload.
+/// Copies the reserved system keys (`_veles_*`: RL confidence, entity
+/// tags) of `prior`, the payload of the live prior version of a fact, into
+/// `payload`, so a content re-store (`remember`) does not silently wipe
+/// LEARNED state.
 ///
-/// A missing payload starts from an empty object. Errors when the existing
-/// payload is present but not a JSON object. The reserved
-/// [`memory_helpers::EXPIRES_AT_KEY`] is skipped so a metadata update can
-/// neither inject nor clobber the durable TTL.
-fn merge_payload(
-    existing: Option<Value>,
-    updates: &Map<String, Value>,
-) -> Result<Value, AgentMemoryError> {
-    let mut payload = existing.unwrap_or_else(|| Value::Object(Map::new()));
-    let obj = payload
-        .as_object_mut()
-        .ok_or_else(|| AgentMemoryError::IoError("corrupt payload".to_string()))?;
-    for (k, v) in updates {
-        if k == memory_helpers::EXPIRES_AT_KEY {
-            continue;
-        }
-        obj.insert(k.clone(), v.clone());
+/// Only keys `payload` does not already carry are copied — that guard,
+/// and it alone, is what keeps a carried-forward value from shadowing
+/// something the caller meant.
+///
+/// # The durable TTL is deliberately NOT carried forward
+///
+/// [`memory_helpers::EXPIRES_AT_KEY`] is excluded, and that exclusion is the whole point
+/// of the distinction this function draws. An RL confidence and an entity
+/// tag are state the SYSTEM learned; an expiry is an intent the CALLER
+/// expressed. Only the properties the current call supplies are applied,
+/// so a historical expiry is never inherited implicitly.
+///
+/// It used to be carried forward, which left no published way to promote
+/// a TTL'd fact back to permanent: `remember` without `ttl_seconds` — the
+/// exact call five binding surfaces document as "omit it for a permanent
+/// memory" — quietly reinstated the old expiry, and the only escape was
+/// `forget` plus a re-create, which mints a new id and breaks every edge
+/// pointing at it.
+///
+/// That is the same betrayal of intent [`crate::agent`]'s zero-TTL refusal
+/// was introduced to stop, read in the other direction: there, an explicit
+/// `0` silently became permanent; here, an omitted TTL silently stayed
+/// temporary. Both are the caller's stated intent being overridden without
+/// a signal.
+///
+/// The ordering with `attach_expiry` is deliberately NOT part of the
+/// argument: `attach_expiry` is a no-op on `None` and an unconditional
+/// insert on `Some`, so running it before or after this pass gives the
+/// same payload either way. An earlier revision of this comment claimed
+/// the explicit expiry wins *because* it is attached afterwards; mutation
+/// testing showed the two orderings are strictly equivalent, so the
+/// reasoning was false even though the code was right. Justifying a
+/// correct behaviour by the wrong mechanism is how the next reader ends
+/// up preserving the mechanism instead of the behaviour.
+///
+/// An unknown or expired prior version contributes nothing, nor does one
+/// whose bytes do not decode; one the system cannot read fails the write,
+/// which would drop what it holds (`Collection::upsert_over`, which reads it
+/// under the locks it writes under).
+fn carry_forward_reserved_keys(prior: Option<&Value>, payload: &mut Value) {
+    let (Some(Value::Object(prior)), Some(obj)) = (prior, payload.as_object_mut()) else {
+        return;
+    };
+    // The expiry is a caller intent, not learned state: see this
+    // function's docs. Excluding it here is what makes `remember`
+    // without a TTL mean "permanent" on an existing fact, exactly as
+    // every binding surface documents it.
+    let learned = prior
+        .iter()
+        .filter(|(k, _)| k.starts_with("_veles_") && *k != memory_helpers::EXPIRES_AT_KEY);
+    for (k, v) in learned {
+        obj.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    Ok(payload)
 }
 
 /// Returns `true` when every key-value pair in `filter` matches the point payload.

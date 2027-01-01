@@ -859,8 +859,9 @@ every write that changes which ids a store holds while that write's storage
 guards are held (`collection/core/size.rs`). Every
 collection's row writes follow one rule of **node locks** (position
 **1c**): a row write — `upsert`, `write_back`, `upsert_bulk`,
-`upsert_bulk_from_raw`, `store_node_payloads`, and the streaming drain and
-the DML writes that run through them, on every kind of collection — takes
+`upsert_bulk_from_raw`, `store_node_payloads`, the streaming drain that runs
+through them, and every change of a row from what it holds (below), on every
+kind of collection — takes
 `text_wal` (1a) shared, then the node locks of its ids, and holds both
 across its stores, its sparse
 vectors and its BM25 change (`Collection::write_rows_whole`); on a vector
@@ -874,6 +875,40 @@ vectors or loses them all, and its BM25 document follows whichever came last
 (`a_delete_racing_an_upsert_of_its_row_waits_for_both_stores`). The
 histograms are changed once the node locks are released: their I/O lock (12)
 is taken with no other lock held.
+
+**A row changed from what it holds.** An `UPDATE`, a `DELETE` whose `WHERE`
+names no ids, a TTL, a metadata merge (`update_metadata`), a reinforcement, a
+fact stored again (it keeps what was learned of it) and the eviction of
+procedures read a row, decide what becomes of it, and write it. They select
+and compute with no lock held but the payload store's read guard, one hold for
+the whole selection, and then write under the node locks of the rows they
+selected (`collection/core/row_changes.rs`). There each row is compared with
+what was read, by the version of its payload: where its record is in the
+payload log, whether it has one, and how many writes of that log were taken
+back (`storage::PayloadVersion`; a write taken back can leave its place to the
+next one). A row no write touched is written as computed: its payload is read
+once. One that changed is read, judged by the whole `WHERE` and computed again
+under those locks, which nothing can change any more: one pass, whatever the
+writers do. So two changes of a row made at once both stay, whichever ends
+last, and a row the `WHERE` no longer keeps when the locks are taken, or
+that was deleted or expired, is left alone and not counted
+(`database/row_change_tests.rs`, `agent/row_change_tests.rs`). A row that
+starts to match after the selection is not written: the statement ran before
+that change. What needs `config` (1), the payload limits and a graph's schema, is
+read before the locks.
+
+A reinforcement strategy is the caller's code, which must not run under a
+lock: it runs with none held, and when the row changed meanwhile nothing is
+written and it is called again on the row as it is. There is no limit: each
+round means that another write was made.
+
+What a row's vector gives is written only with its vector. A change that
+assigns none stores payloads alone: it takes no write guard of `vector_storage`
+(2), appends nothing to the vector log and inserts nothing in the vector index.
+
+What states a row without reading it is not concerned: `upsert` (and an
+`INSERT`) replaces the row, and the last one wins. So does `write_back`, for a
+caller that read the row itself: what another write stored in between is lost.
 
 **A row is read as one write left it.** A write of rows with vectors stores
 their payloads, then their vectors, in one hold of both write guards

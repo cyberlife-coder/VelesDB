@@ -10,6 +10,7 @@
 //! - [`query_join`] — JOIN execution strategies (lookup, filtered, condition pushdown)
 //! - [`dml_executor`] — DML mutations (INSERT EDGE, DELETE, DELETE EDGE, SELECT EDGES, INSERT NODE)
 //! - [`persistence`] — Loading collections from disk at startup
+//! - [`gated_writes`] — Writes that are no statement, asked of the observer first
 //! - [`training`] — `TRAIN QUANTIZER` statement execution
 //! - [`stats`] — Collection statistics (analyze, cache)
 //! - [`database_helpers`] — DML value conversion and JOIN column store helpers
@@ -30,6 +31,7 @@ mod ddl_executor;
 mod dir_moves;
 mod dml_executor;
 mod gated_search;
+mod gated_writes;
 mod graph_ops;
 mod handle_read;
 mod introspection_executor;
@@ -107,6 +109,8 @@ mod query_qualifier_tests;
 mod recreated_collection_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod refused_delete_tests;
+#[cfg(all(test, feature = "persistence"))]
+mod row_change_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod stats_tests;
 #[cfg(all(test, feature = "persistence"))]

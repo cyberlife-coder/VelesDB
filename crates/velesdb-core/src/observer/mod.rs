@@ -108,7 +108,9 @@ pub trait DatabaseObserver: Send + Sync {
         Ok(())
     }
 
-    /// Called before a mutating DML statement is executed.
+    /// Called before a mutating DML statement is executed, and before
+    /// [`Database::set_point_ttl`](crate::Database::set_point_ttl), which is
+    /// an `UPDATE`.
     ///
     /// Premium extensions can implement this to enforce RBAC policies
     /// (e.g., restrict INSERT EDGE, DELETE, or DELETE EDGE to authorized users).

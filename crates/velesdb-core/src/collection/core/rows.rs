@@ -23,7 +23,6 @@
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use super::graph_api_node_payload::{empty_payload, NodePayloads};
-use super::row_reads::UnreadRow;
 use super::size::HasVector;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -65,31 +64,9 @@ impl Collection {
         kept_by(filter, self.get(&self.candidate_ids(filter)))
     }
 
-    /// The rows [`Self::rows_where`] selects, for a statement that writes
-    /// them: those an `UPDATE` rewrites and a `DELETE` that names no id
-    /// removes. All of them are read before one is returned, so a statement
-    /// refused here has written none.
-    ///
-    /// A candidate whose payload is there and cannot be read is what `unread`
-    /// says, whether the filter would have kept it or not: that is what its
-    /// payload says. A payload an open could not replay is not there: its row
-    /// reads as the older payload of its id, or as none.
-    ///
-    /// # Errors
-    ///
-    /// The storage error of such a candidate, under [`UnreadRow::Fails`].
-    pub(crate) fn rows_to_write(
-        &self,
-        filter: Option<&Filter>,
-        unread: UnreadRow,
-    ) -> Result<Vec<Point>> {
-        let rows = self.rows_or_unread(&self.candidate_ids(filter), unread)?;
-        Ok(kept_by(filter, rows))
-    }
-
     /// The ids of the rows `filter` may keep: those it narrows its matches to
     /// ([`Self::filter_candidate_ids`]), else every row id.
-    fn candidate_ids(&self, filter: Option<&Filter>) -> Vec<u64> {
+    pub(super) fn candidate_ids(&self, filter: Option<&Filter>) -> Vec<u64> {
         filter
             .and_then(|f| self.filter_candidate_ids(f))
             .unwrap_or_else(|| self.all_point_ids())

@@ -3745,7 +3745,16 @@ a power cut, before it returns can leave a part of them written
 (`docs/CONCURRENCY_MODEL.md`, "What a row write is after a crash", which also
 says when a refused write is not yet taken back on disk).
 
-Each row is written back by what it stores. The `vector` column is required in
+Other writes may change the rows a statement selected before it writes them.
+An `UPDATE`, and a `DELETE` whose `WHERE` names no ids, then takes such a row
+as that write left it: the `WHERE` is judged on it again, and the `SET` list
+applied to it. Two `UPDATE`s of one row that assign different columns both
+stay; a row that no longer matches, or that was deleted or has expired, is left
+as it is and not counted. A row that starts to match once the rows were
+selected is not written. A `DELETE` that names its ids removes them whatever
+they hold.
+
+Each row is written by what it stores. The `vector` column is required in
 a vector collection (`VELES-010` without it) and refused in a metadata
 collection or a graph without embeddings (`VELES-014`, as the collection API
 refuses a vector written where none is stored). In a graph with embeddings it
@@ -3755,7 +3764,8 @@ NODE` writes), an existing one keeps the embedding it has — and `UPDATE … SE
 vector = $v` attaches one, its dimension checked (`VELES-004`). A row without a
 vector never reaches the vector store. An `UPDATE` changes the columns it
 assigns and nothing else: a row keeps its sparse vectors, which no VelesQL
-column names, while an `INSERT` or `UPSERT` states the row and leaves it
+column names, and its vector, which is stored and indexed again only when the
+`SET` list names it, while an `INSERT` or `UPSERT` states the row and leaves it
 none. `INSERT`, `UPSERT` and `UPDATE` return
 the rows they leave stored, as a `SELECT` reads them back: a row written
 without a vector returns the embedding its node kept. In core the read-back

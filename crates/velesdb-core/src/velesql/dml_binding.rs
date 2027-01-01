@@ -206,16 +206,7 @@ impl BoundAssignments {
     /// of another dimension than the collection's — an empty one included,
     /// on a graph.
     pub fn apply(&self, point: &Point, column: VectorColumn<'_>) -> Result<Point> {
-        let mut payload = point
-            .payload
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        for (field, value) in &self.fields {
-            payload.insert(field.clone(), value.clone());
-        }
-        let payload = serde_json::Value::Object(payload);
+        let payload = self.payload_over(point.payload.as_ref());
         let vector = match &self.vector {
             Some(assigned) => {
                 column.check_write(assigned.len())?;
@@ -225,6 +216,23 @@ impl BoundAssignments {
             None => point.vector.clone(),
         };
         Ok(Point::new(point.id, vector, Some(payload)))
+    }
+
+    /// The vector these assignments give every row; `None` when they assign
+    /// none.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn vector(&self) -> Option<&[f32]> {
+        self.vector.as_deref()
+    }
+
+    /// The `stored` payload with these assignments' fields set over its own.
+    pub(crate) fn payload_over(&self, stored: Option<&serde_json::Value>) -> serde_json::Value {
+        let mut payload = stored
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        payload.extend(self.fields.iter().cloned());
+        serde_json::Value::Object(payload)
     }
 }
 

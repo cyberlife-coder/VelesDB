@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`PATCH /collections/{name}/points/{id}/ttl` asks the access policy**
+  (core, REST server, 2027-01-01). The route changed a stored row without
+  asking: a policy that refuses `UPDATE` did not stop it. It now asks
+  `on_dml_mutation_request("UPDATE", collection)` before it looks at anything
+  else, and answers `403` (`VELES-037`) when refused, whether or not the
+  collection exists. The `400` for a payload that is not a JSON object now
+  carries the code `VELES-017`. A caller that sets a TTL needs the right to
+  update the collection. A TTL set through the agent memory, or through a
+  collection handle, asks nothing, as before.
+
 - **BREAKING (REST server): `/match` no longer answers `404` for a
   metadata-only collection** (2026-12-28). It answers as `/query` does: `200`
   with no result, since the collection exists and holds no graph node, or `400`
@@ -3932,6 +3942,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Database::set_point_ttl(collection, id, ttl_seconds)`** (core,
+  2027-01-01) sets when a point expires, asks the observer as an `UPDATE`
+  does, and changes nothing else of the point. The REST route for a TTL uses
+  it.
+
 - **`Database::create_vector_collection_with_settings`** (core, 2026-12-26)
   creates a vector collection with its `VectorSettings` — the HNSW parameters
   pinned, the PQ rescore factor, the deferred indexer and the async index
@@ -4467,6 +4482,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **Two changes of a row made at the same time are both kept** (core, REST
+  server, CLI, Tauri, Python, Node, mobile, 2027-01-01). A VelesQL `UPDATE`, a
+  TTL, and in the agent memory `update_metadata`, `reinforce` and a `store`
+  over an existing fact read the row, computed the new one, and wrote it whole.
+  Another write that landed in between was lost: of two `UPDATE`s of different
+  columns one disappeared, and of two reinforcements one was not counted. A
+  `DELETE ... WHERE` removed a row that had just stopped matching, and an
+  `UPDATE` created again a row that had just been deleted. Now each row is
+  changed from what it holds when it is written, and the `WHERE` is judged on
+  that. A row that no longer matches, or that was deleted or has expired, is
+  left alone and not counted in `affected_count`. Nothing to change for
+  callers, except in Rust: a custom `ReinforcementStrategy` can be called more
+  than once for one `reinforce`, each time with the procedure as it then is,
+  and must not write the procedure it is asked about.
+
+- **`reinforce` keeps the fields it does not compute** (core, Python,
+  2027-01-01). It wrote the procedure again from the fields it knows, so any
+  other field of its payload was lost. It now changes the confidence and the
+  counts of use only.
+
+- **The eviction of procedures spares one that was just reinforced** (core,
+  Python, 2027-01-01). `evict_low_confidence_procedures` listed the procedures,
+  then deleted those that were low in the list. It now judges each by the
+  confidence it has when it is deleted.
 
 - **A search while rows are rewritten returns each row with the score of its
   vector** (core, REST server, CLI, Tauri, Python, Node, mobile,
@@ -9457,6 +9497,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer reports every official build as NOT VERIFIED.
 
 ### Performance
+
+- **Core: an `UPDATE` that assigns no vector writes no vector** (core, REST
+  server, CLI, Tauri, Python, Node, mobile, 2027-01-01). It stored the vector
+  of each row again and inserted it again in the vector index, which left the
+  old entry behind. So did a TTL, `update_metadata` and `reinforce`. They now
+  write the payload alone. The limit on the number of vectors of a collection
+  is no longer checked for such a change, which adds none.
 
 - **Core: a JOIN on the `id` of an earlier side reads by id** (core, REST,
   Python, CLI, 2026-12-24). In `a JOIN b ON a.k = b.id JOIN c ON b.id = c.id`,

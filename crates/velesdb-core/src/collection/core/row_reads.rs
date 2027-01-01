@@ -13,8 +13,8 @@
 //!   anything. A payload whose bytes do not decode reads as absent there: no
 //!   index holds it, and it can still be overwritten and deleted.
 //! - [`Collection::try_get`] returns every error: what a caller reads to
-//!   write it back is the whole row. [`Collection::rows_to_write`] selects
-//!   the rows of an `UPDATE` or a `DELETE` by it: on a payload taken for
+//!   write it back is the whole row. So does a write that selects its rows
+//!   by what they hold (`row_changes.rs`): on a payload taken for
 //!   absent, `x IS NULL` holds of a field the row has. For a statement under
 //!   a row scope a row that cannot be read is not there ([`UnreadRow`]).
 //! - [`Collection::get`] answers a reader, and has no error to give: a row
@@ -106,22 +106,6 @@ fn payload_to_write(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<
     })
 }
 
-/// The payload of `id`, for a scope to be decided on. A caller is not told of
-/// one that cannot be read: the log is.
-///
-/// # Errors
-///
-/// As [`payload_to_write`].
-fn payload_in_scope(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
-    payloads.retrieve(id).inspect_err(|error| {
-        tracing::warn!(
-            id,
-            %error,
-            "a row whose payload cannot be read is left out of a statement under a row scope"
-        );
-    })
-}
-
 /// What a row whose payload cannot be read is to a statement that writes the
 /// rows it selects. The caller's scope decides, and only the read gate knows
 /// it (`Database::unread_written_row`).
@@ -133,6 +117,22 @@ pub(crate) enum UnreadRow {
     /// No row of the caller's: a scope cannot be shown to keep it. The
     /// statement does not see it, and the log names it.
     IsAbsent,
+}
+
+impl UnreadRow {
+    /// Whether the row `id`, whose payload could not be read, is no row to
+    /// the caller. The log names it: the error does not, and a caller the row
+    /// is hidden from is told of none.
+    pub(super) fn hides(self, id: u64, error: &io::Error) -> bool {
+        let hidden = self == Self::IsAbsent;
+        tracing::warn!(
+            id,
+            %error,
+            hidden,
+            "a write selects its rows by what they hold, and a payload cannot be read"
+        );
+        hidden
+    }
 }
 
 impl Collection {
@@ -182,26 +182,6 @@ impl Collection {
             self.row_universe(),
             payload_to_write,
         )?))
-    }
-
-    /// The rows [`Self::try_get`] reads, one whose payload cannot be read
-    /// being what `unread` says.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::try_get`], under [`UnreadRow::Fails`].
-    pub(super) fn rows_or_unread(
-        &self,
-        ids: &[u64],
-        unread: UnreadRow,
-    ) -> Result<Vec<Option<Point>>> {
-        if unread == UnreadRow::Fails {
-            return self.try_get(ids);
-        }
-        let read: Vec<io::Result<Option<Point>>> = self.hold_rows().read(ids, payload_in_scope);
-        Ok(live(
-            read.into_iter().map(|row| row.ok().flatten()).collect(),
-        ))
     }
 
     /// The rows [`Self::get_raw`] reads, for a caller that writes them down:

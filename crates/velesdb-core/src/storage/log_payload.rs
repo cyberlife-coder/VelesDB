@@ -82,6 +82,29 @@ pub struct LogPayloadStorage {
     write_offset: RwLock<u64>,
     /// The ids its writes changed, by revision ([`LogPayloadStorage::changes`]).
     changes: super::ChangeLog,
+    /// How many writes were taken back ([`LogPayloadStorage::put_back`]).
+    put_backs: u64,
+}
+
+/// Which payload an id held when it was asked
+/// ([`LogPayloadStorage::version_of`]): equal to a later one only if no
+/// write of the id was made in between.
+///
+/// The log is append-only, so a position in it names one payload, until a
+/// write is taken back: that can cut the log, and the next write then lands
+/// where the cut one was. So every version asked before a write was taken
+/// back counts as changed, whatever its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PayloadVersion {
+    put_backs: u64,
+    position: Option<u64>,
+}
+
+impl PayloadVersion {
+    /// Whether the id held a payload.
+    pub(crate) const fn is_stored(self) -> bool {
+        self.position.is_some()
+    }
 }
 
 // Same reasoning as `MmapStorage`: the id index is shared through `Arc` for
@@ -135,6 +158,7 @@ impl LogPayloadStorage {
             durability,
             write_offset: RwLock::new(write_offset),
             changes: super::ChangeLog::default(),
+            put_backs: 0,
         })
     }
 
@@ -326,6 +350,14 @@ impl LogPayloadStorage {
             .collect()
     }
 
+    /// Which payload `id` holds: an index lookup, no I/O.
+    pub(crate) fn version_of(&self, id: u64) -> PayloadVersion {
+        PayloadVersion {
+            put_backs: self.put_backs,
+            position: self.index.read().get(&id).copied(),
+        }
+    }
+
     /// Takes back the write that appended `appended` to the log, its ids
     /// holding again what they held `before` ([`Self::positions`]): the log
     /// is append-only, so the payloads they had are still in it.
@@ -347,6 +379,7 @@ impl LogPayloadStorage {
         before: &[(u64, Option<u64>)],
         appended: &[Range<LogPlace>],
     ) -> io::Result<()> {
+        self.put_backs += 1;
         {
             let mut index = self.index.write();
             for &(id, position) in before {
@@ -583,7 +616,7 @@ impl PayloadStorage for LogPayloadStorage {
 
     fn retrieve(&self, id: u64) -> io::Result<Option<serde_json::Value>> {
         #[cfg(test)]
-        super::presence::fault::refused(Path::new("a payload"))?;
+        super::presence::fault::refused_payload()?;
         let index = self.index.read();
         let Some(&offset) = index.get(&id) else {
             return Ok(None);

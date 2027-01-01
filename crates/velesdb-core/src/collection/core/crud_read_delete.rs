@@ -11,12 +11,30 @@ use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
-use crate::storage::{PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
 
-/// What a delete's guarded part did: how many of its ids were rows, and
-/// the first error of the steps that ran once rows were removed — the rows
-/// are removed either way ([`Collection::unindex_removed_rows`]).
-type Deleted = (usize, Result<()>);
+/// What a delete removes, decided under its locks: the ids, and the payload
+/// each holds, `None` for one that holds none.
+pub(super) struct Removal {
+    pub(super) ids: Vec<u64>,
+    pub(super) old_payloads: Vec<Option<serde_json::Value>>,
+}
+
+/// The ids a delete removed, and how many of them were rows.
+pub(super) struct Removed {
+    pub(super) ids: Vec<u64>,
+    rows: usize,
+}
+
+/// What a delete's guarded part did: what it removed, how many of those ids
+/// were rows, and the first error of the steps that ran once rows were
+/// removed — the rows are removed either way
+/// ([`Collection::unindex_removed_rows`]).
+struct Deleted {
+    removal: Removal,
+    rows: usize,
+    unindexed: Result<()>,
+}
 
 impl Collection {
     /// Deletes points by their IDs.
@@ -53,21 +71,43 @@ impl Collection {
     /// how many of `ids` were rows, or the error of an index that did not
     /// follow the rows removed.
     pub(crate) fn delete_rows(&self, ids: &[u64]) -> Result<(Report, Result<usize>)> {
-        // Collect old payloads for incremental histogram maintenance.
-        let old_payloads = held_payloads(ids, &self.storage.payload_storage.read())?;
+        let named = |payloads: &LogPayloadStorage| {
+            let old_payloads = held_payloads(ids, payloads)?;
+            let ids = ids.to_vec();
+            Ok(Removal { ids, old_payloads })
+        };
+        let (report, deleted) = self.delete_decided(ids, named)?;
+        Ok((report, deleted.map(|removed| removed.rows)))
+    }
 
-        let rows = self.row_universe();
+    /// Deletes what `decide` gives, in one delete: every one is made here,
+    /// whether its ids are named ([`Self::delete_rows`]) or selected by what
+    /// their rows hold ([`Self::delete_selected`]). `decide` runs under the
+    /// node locks of `ids` and the stores' write guards, and gives some of
+    /// `ids`. Returns what to report, with what was removed, or the error of
+    /// an index that did not follow.
+    pub(super) fn delete_decided(
+        &self,
+        ids: &[u64],
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Removal>,
+    ) -> Result<(Report, Result<Removed>)> {
+        let universe = self.row_universe();
         // Taken before any node lock or storage guard: a delete waiting for
         // a BM25 snapshot holds up no read (`text_wal_shared`).
         let text_wal = self.text_wal_shared();
-        let (removed, unindexed) = if rows == RowUniverse::Payloads {
-            self.delete_metadata_only(ids, &text_wal)?
+        let deleted = if universe == RowUniverse::Payloads {
+            self.delete_metadata_only(ids, decide, &text_wal)?
         } else {
-            self.delete_vector_core_stores(ids, rows, &text_wal)?
+            self.delete_vector_core_stores(ids, universe, decide, &text_wal)?
         };
         drop(text_wal);
         #[cfg(test)]
         super::write_hooks::after_delete_stores();
+        let Deleted {
+            removal: Removal { ids, old_payloads },
+            rows,
+            unindexed,
+        } = deleted;
         // The rows are gone, and every index followed them, whatever one of
         // them answered (`unindexed`). Everything that follows runs too: a
         // delete that stopped here would leave the rows removed behind
@@ -76,8 +116,9 @@ impl Collection {
         // Decrement histogram buckets BEFORE cache invalidation.
         self.update_histograms_on_delete(&old_payloads);
 
-        self.bump_generation_with_mirror_deletes(ids);
-        Ok((Report::Deleted(ids.len()), unindexed.map(|()| removed)))
+        self.bump_generation_with_mirror_deletes(&ids);
+        let report = Report::Deleted(ids.len());
+        Ok((report, unindexed.map(|()| Removed { ids, rows })))
     }
 
     /// Runs `remove_rows` — the removal by the delete's first store — with
@@ -198,13 +239,19 @@ impl Collection {
     /// node_locks(1c) → vector_storage(2) → payload_storage(3) →
     /// edge_wal_lock(3b), released → as [`Self::index_payload_writes`],
     /// released → sparse_indexes(9) → sparse_wal(9a).
-    fn delete_metadata_only(&self, ids: &[u64], text_wal: &TextWalShared<'_>) -> Result<Deleted> {
-        let rows = RowUniverse::Payloads;
-        self.write_both_stores(rows, ids, |_, payload_storage| {
+    fn delete_metadata_only(
+        &self,
+        ids: &[u64],
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Removal>,
+        text_wal: &TextWalShared<'_>,
+    ) -> Result<Deleted> {
+        let universe = RowUniverse::Payloads;
+        self.write_both_stores(universe, ids, |_, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads = held_payloads(ids, payload_storage)?;
-            let removed = count_rows(RowUniverse::Payloads, ids, &old_payloads, |_| false);
+            let removal = decide(payload_storage)?;
+            let ids = &removal.ids;
+            let rows = count_rows(universe, &removal, |_| false);
 
             // The first store, with the edges around it
             // (`remove_rows_with_edges`): a failure removed nothing, and is
@@ -212,8 +259,12 @@ impl Collection {
             self.remove_rows_with_edges(ids, || {
                 payload_storage.delete_batch(ids).map_err(Error::from)
             })?;
-            let unindexed = self.unindex_removed_rows(ids, &old_payloads, Ok(()), text_wal);
-            Ok((removed, unindexed))
+            let unindexed = self.unindex_removed_rows(&removal, Ok(()), text_wal);
+            Ok(Deleted {
+                removal,
+                rows,
+                unindexed,
+            })
         })
     }
 
@@ -288,17 +339,19 @@ impl Collection {
     fn delete_vector_core_stores(
         &self,
         ids: &[u64],
-        rows: RowUniverse,
+        universe: RowUniverse,
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Removal>,
         text_wal: &TextWalShared<'_>,
     ) -> Result<Deleted> {
         // Named until the index follows: a write of one of them that indexes
         // after this delete must take it out again.
         let _storing = self.storage.storing.begin(ids.iter().copied());
-        self.write_both_stores(rows, ids, |vector_storage, payload_storage| {
+        self.write_both_stores(universe, ids, |vector_storage, payload_storage| {
             // Old payloads must be read before the tombstones land — they feed
             // the secondary-index, label-index and range-index removals below.
-            let old_payloads = held_payloads(ids, payload_storage)?;
-            let removed = count_rows(rows, ids, &old_payloads, |id| vector_storage.contains(id));
+            let removal = decide(payload_storage)?;
+            let ids = &removal.ids;
+            let rows = count_rows(universe, &removal, |id| vector_storage.contains(id));
             let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 
             // ONE durability barrier per store for the whole batch (see
@@ -320,18 +373,29 @@ impl Collection {
                 Ok(())
             };
             // edge_wal_lock(3b) released, before pq_cache(4).
-            let mut pq_cache = self.storage.pq_cache.write();
-            for &id in ids {
-                self.storage.index.remove(id);
-                pq_cache.remove(&id);
-            }
-            drop(pq_cache);
+            self.unindex_vectors(ids);
             // Under the guards: once they are released, another write may
             // store an id again, and the entry would be its own.
             self.delete_from_deferred_stores(ids);
-            let unindexed = self.unindex_removed_rows(ids, &old_payloads, payloads, text_wal);
-            Ok((removed, unindexed))
+            let unindexed = self.unindex_removed_rows(&removal, payloads, text_wal);
+            Ok(Deleted {
+                removal,
+                rows,
+                unindexed,
+            })
         })
+    }
+
+    /// Takes `ids` out of the vector index and the quantizer cache.
+    ///
+    /// LOCK ORDER: as its caller, [`Self::delete_vector_core_stores`] →
+    /// pq_cache(4), released.
+    fn unindex_vectors(&self, ids: &[u64]) {
+        let mut pq_cache = self.storage.pq_cache.write();
+        for &id in ids {
+            self.storage.index.remove(id);
+            pq_cache.remove(&id);
+        }
     }
 
     /// The steps of a delete once its stores removed rows, run to the end
@@ -348,11 +412,11 @@ impl Collection {
     /// sparse_indexes(9) → sparse_wal(9a).
     fn unindex_removed_rows(
         &self,
-        ids: &[u64],
-        old_payloads: &[Option<serde_json::Value>],
+        removal: &Removal,
         payloads: Result<()>,
         text_wal: &TextWalShared<'_>,
     ) -> Result<()> {
+        let Removal { ids, old_payloads } = removal;
         let mut steps = RunToEnd::new("delete");
         if steps.run("payload storage", payloads) {
             self.change_text_index(text_wal, &[], ids);
@@ -481,18 +545,11 @@ impl Collection {
     }
 }
 
-/// Number of distinct ids in `ids` that were `rows`, judged by what each
-/// stored: a payload (`old_payloads` is index-aligned with `ids`) and, per
-/// `has_vector`, a vector.
-fn count_rows(
-    rows: RowUniverse,
-    ids: &[u64],
-    old_payloads: &[Option<serde_json::Value>],
-    has_vector: impl Fn(u64) -> bool,
-) -> usize {
-    ids.iter()
-        .zip(old_payloads)
-        .filter(|(&id, payload)| rows.admits(has_vector(id), payload.is_some()))
+/// Number of distinct ids of `removal` that were `rows`, judged by what each
+/// stored: a payload and, per `has_vector`, a vector.
+fn count_rows(rows: RowUniverse, removal: &Removal, has_vector: impl Fn(u64) -> bool) -> usize {
+    let held = removal.ids.iter().zip(&removal.old_payloads);
+    held.filter(|(&id, payload)| rows.admits(has_vector(id), payload.is_some()))
         .map(|(&id, _)| id)
         .collect::<rustc_hash::FxHashSet<u64>>()
         .len()

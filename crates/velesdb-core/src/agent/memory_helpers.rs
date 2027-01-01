@@ -212,19 +212,8 @@ pub(super) fn upsert_points(
     collection_result(collection.upsert(points))
 }
 
-/// Writes back points read from a collection and changed since: their
-/// vector and payload are replaced, and the sparse vectors they store —
-/// which a read does not return — are left as they are
-/// (`Collection::write_back`).
-pub(super) fn write_back_points(
-    collection: &Collection,
-    points: Vec<Point>,
-) -> Result<(), AgentMemoryError> {
-    collection_result(collection.write_back(points))
-}
-
 /// A collection's answer, its refusal reported as the memory API reports it.
-fn collection_result<T>(result: crate::Result<T>) -> Result<T, AgentMemoryError> {
+pub(super) fn collection_result<T>(result: crate::Result<T>) -> Result<T, AgentMemoryError> {
     result.map_err(|error| AgentMemoryError::CollectionError(error.to_string()))
 }
 
@@ -427,24 +416,21 @@ pub(super) fn attach_expiry(payload: &mut serde_json::Value, expires_at: Option<
     }
 }
 
-/// Verifies that a memory id refers to a live (non-expired, existing) point
-/// and returns it.
+/// Verifies that a memory id refers to a live (non-expired, existing) point.
 ///
 /// Expired-but-not-yet-swept entries are invisible on every read surface;
 /// write surfaces (TTL refresh, relate) must reject them the same way.
-pub(super) fn ensure_live(
+fn ensure_live(
     collection: &Collection,
-    collection_name: &str,
-    ttl: &super::ttl::MemoryTtl,
-    kind: super::ttl::MemoryKind,
+    subsystem: &MemorySubsystem<'_>,
     id: u64,
-) -> Result<Point, AgentMemoryError> {
-    if ttl.is_expired(kind, id) {
-        return Err(AgentMemoryError::NotFound(format!(
-            "memory id {id} is expired in {collection_name}"
-        )));
+) -> Result<(), AgentMemoryError> {
+    subsystem.refuse_expired(id)?;
+    let read = collection_result(collection.try_get(&[id]))?;
+    if read.iter().flatten().next().is_none() {
+        return Err(subsystem.not_found(id));
     }
-    get_point_or_not_found(collection, collection_name, id)
+    Ok(())
 }
 
 /// Decides what an edge already sitting on the derived id MEANS.
@@ -563,47 +549,22 @@ pub(super) fn verify_relation_endpoints(
     )))
 }
 
-/// Retrieves a point by id, surfacing `NotFound` when it does not exist:
-/// the read of the agent read-modify-write flows (`set_ttl_durable`,
-/// metadata updates), which fails when the point cannot be read whole.
-pub(super) fn get_point_or_not_found(
-    collection: &Collection,
-    collection_name: &str,
-    id: u64,
-) -> Result<Point, AgentMemoryError> {
-    collection_result(collection.try_get(&[id]))?
-        .into_iter()
-        .flatten()
-        .next()
-        .ok_or_else(|| {
-            AgentMemoryError::NotFound(format!("memory id {id} not found in {collection_name}"))
-        })
-}
-
 /// Durably sets (or refreshes) the TTL of an existing memory point.
 ///
 /// Unlike `MemoryTtl::set_ttl` (in-memory map only, lost on restart), this
-/// persists the expiry as the reserved [`EXPIRES_AT_KEY`] payload field via
-/// an upsert and then updates the in-memory map, so the TTL survives a
-/// restart (it is rebuilt by [`rebuild_ttl_from_payloads`]).
+/// persists the expiry as the reserved [`EXPIRES_AT_KEY`] payload field and
+/// then updates the in-memory map, so the TTL survives a restart (it is
+/// rebuilt by [`rebuild_ttl_from_payloads`]). Every other field of the
+/// payload stays as the last write left it, and the vector is not rewritten.
 ///
 /// A `ttl_seconds` of 0 expires the entry immediately; its storage is
 /// reclaimed by the next `auto_expire` sweep. Expired entries are invisible
 /// on every read surface and cannot be resurrected here: refreshing an
 /// already-expired id returns `NotFound`, mirroring `update_metadata`.
 ///
-/// # Concurrency
-///
-/// This is a read-modify-write without a cross-call lock (the engine has no
-/// transactions): a concurrent writer to the same id follows last-writer-wins
-/// for the whole point, like the other agent update flows.
-///
 /// # Errors
 ///
-/// Returns `NotFound` when no live point with `id` exists, or
-/// `CollectionError` when the collection cannot be resolved, the stored
-/// payload is not a JSON object (the expiry field cannot be attached), or
-/// the upsert fails.
+/// As [`MemorySubsystem::set_fields`].
 pub(super) fn set_ttl_durable(
     db: &Database,
     collection_name: &str,
@@ -612,26 +573,15 @@ pub(super) fn set_ttl_durable(
     id: u64,
     ttl_seconds: u64,
 ) -> Result<(), AgentMemoryError> {
-    let collection = get_collection(db, collection_name)?;
-    // Expired-but-not-yet-swept entries are invisible on every read surface;
-    // refreshing their TTL would silently resurrect them.
-    let point = ensure_live(&collection, collection_name, ttl, kind, id)?;
+    let subsystem = MemorySubsystem {
+        db,
+        collection_name,
+        ttl,
+        kind,
+    };
     let expires_at = super::ttl::MemoryTtl::now().saturating_add(ttl_seconds);
-    let mut payload = point
-        .payload
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-    attach_expiry(&mut payload, Some(expires_at));
-    if payload.get(EXPIRES_AT_KEY).is_none() {
-        // attach_expiry is a no-op on non-object payloads — failing loudly
-        // beats returning Ok for a TTL that would silently vanish on restart.
-        return Err(AgentMemoryError::CollectionError(format!(
-            "memory id {id} in {collection_name} has a non-object payload; cannot persist TTL"
-        )));
-    }
-    write_back_points(
-        &collection,
-        vec![Point::new(id, point.vector, Some(payload))],
-    )?;
+    let expiry = (EXPIRES_AT_KEY.to_string(), expires_at.into());
+    subsystem.set_fields(id, &serde_json::Map::from_iter([expiry]))?;
     ttl.set_expiry(kind, id, expires_at);
     Ok(())
 }
@@ -716,6 +666,72 @@ pub(super) struct MemorySubsystem<'a> {
     pub kind: super::ttl::MemoryKind,
 }
 
+impl MemorySubsystem<'_> {
+    /// Sets `fields` in the payload of the live memory `id`. Its other fields
+    /// stay as the last write left them, one that lands meanwhile included,
+    /// and its vector is not rewritten (`Collection::set_row_fields`).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when no live memory has this id, or `CollectionError` when
+    /// the collection cannot be resolved, the stored payload is not a JSON
+    /// object, or the write fails.
+    pub fn set_fields(
+        &self,
+        id: u64,
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), AgentMemoryError> {
+        let collection = get_collection(self.db, self.collection_name)?;
+        self.refuse_expired(id)?;
+        if collection_result(collection.set_row_fields(id, fields))? {
+            Ok(())
+        } else {
+            Err(self.not_found(id))
+        }
+    }
+
+    /// Gives the live memory `id` the payload `compute` makes of the one it
+    /// holds. `compute` may run the caller's code, so it runs with no lock
+    /// held, and again, on the memory as it then is, each time another write
+    /// changed it meanwhile: each round means that one such write was made,
+    /// so there is no limit to them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::set_fields`], and `compute`'s.
+    pub fn recompute(
+        &self,
+        id: u64,
+        compute: impl Fn(Option<&serde_json::Value>) -> Result<serde_json::Value, AgentMemoryError>,
+    ) -> Result<(), AgentMemoryError> {
+        let collection = get_collection(self.db, self.collection_name)?;
+        loop {
+            self.refuse_expired(id)?;
+            let seen = collection_result(collection.see_row(id))?;
+            let seen = seen.ok_or_else(|| self.not_found(id))?;
+            let payload = compute(seen.payload())?;
+            if collection_result(collection.replace_seen(seen, payload))? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn refuse_expired(&self, id: u64) -> Result<(), AgentMemoryError> {
+        if self.ttl.is_expired(self.kind, id) {
+            return Err(AgentMemoryError::NotFound(format!(
+                "memory id {id} is expired in {}",
+                self.collection_name
+            )));
+        }
+        Ok(())
+    }
+
+    fn not_found(&self, id: u64) -> AgentMemoryError {
+        let name = self.collection_name;
+        AgentMemoryError::NotFound(format!("memory id {id} not found in {name}"))
+    }
+}
+
 /// Adds a durable relation edge between two live memory points.
 ///
 /// This is the shared implementation for `SemanticMemory::relate`,
@@ -736,13 +752,7 @@ pub(super) fn relate_memory_points(
 ) -> Result<u64, AgentMemoryError> {
     let collection = get_collection(subsystem.db, subsystem.collection_name)?;
     for id in [from_id, to_id] {
-        ensure_live(
-            &collection,
-            subsystem.collection_name,
-            subsystem.ttl,
-            subsystem.kind,
-            id,
-        )?;
+        ensure_live(&collection, subsystem, id)?;
     }
     let edge_id = add_relation_edge(&collection, (from_id, to_id), rel_type, properties)?;
     // Close the check-then-add window: an endpoint deleted concurrently

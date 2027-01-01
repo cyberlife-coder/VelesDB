@@ -1,0 +1,553 @@
+//! Rows written from what they hold.
+//!
+//! An `UPDATE`, a `DELETE` with a `WHERE`, a TTL, a metadata merge and a
+//! reinforcement read a row, decide what becomes of it, and write it. Another
+//! write may land in between. Written as first decided, the row would lose
+//! what that other write stored, or a row the `WHERE` no longer keeps would
+//! be removed.
+//!
+//! So what such a write stores is decided under the node locks of its rows
+//! ([`Collection::write_rows_whole`]), which every write of a row takes, and
+//! from what the store holds then. The rows are read, and their new payloads
+//! computed, before: under the locks a row is only compared, by the version
+//! of its payload ([`PayloadVersion`]), and nothing is computed again for one
+//! that no write touched. What a row that changed becomes depends on whose
+//! code computes it:
+//!
+//! - core's ([`Collection::change_rows`], [`Collection::delete_selected`]):
+//!   the row is read again, judged by the whole selection again and computed
+//!   again, under the locks. One pass: nothing can change it any more.
+//! - a caller's ([`Collection::replace_seen`]): it must not run under a lock,
+//!   so nothing is written and the caller is told, to start from the row as
+//!   it now is.
+//!
+//! A row deleted, expired or no longer selected meanwhile is left as it is
+//! and not counted. One that starts to match once the rows were selected is
+//! not one of them: the statement ran before that change.
+//!
+//! A change that gives its rows no vector writes their payloads alone: the
+//! vector store, its log, the quantized codes and the vector index are not
+//! touched, and neither are the sparse vectors.
+
+use serde_json::{Map, Value};
+
+use super::crud::payload_writes;
+use super::crud_read_delete::Removal;
+use super::graph_api_node_payload::PayloadRules;
+use super::row_reads::{payload_to_index, UnreadRow};
+use super::rows::AbsentFields;
+use super::size::RowStores;
+use crate::collection::expiry::{is_payload_expired, now_unix_secs, EXPIRES_AT_KEY};
+use crate::collection::search::query::row_universe::RowUniverse;
+use crate::collection::types::Collection;
+use crate::collection::write_telemetry::Report;
+use crate::error::{Error, Result};
+use crate::filter::Filter;
+use crate::point::Point;
+use crate::storage::{LogPayloadStorage, PayloadStorage, PayloadVersion};
+
+/// Whether a selection keeps the row of this id, by the payload it holds.
+type Keeps<'a> = dyn Fn(u64, Option<&Value>) -> bool + 'a;
+
+/// The rows a write takes by what they hold: those of `ids` that are live
+/// rows and that `keeps` keeps.
+pub(crate) struct RowSelection<'a> {
+    /// Each id once.
+    ids: Vec<u64>,
+    keeps: Box<Keeps<'a>>,
+    unread: UnreadRow,
+}
+
+impl<'a> RowSelection<'a> {
+    /// The rows of `ids`, each named once, whose payload `keeps` keeps; one
+    /// whose payload cannot be read is what `unread` says.
+    pub(crate) fn among(
+        ids: Vec<u64>,
+        keeps: impl Fn(u64, Option<&Value>) -> bool + 'a,
+        unread: UnreadRow,
+    ) -> Self {
+        let keeps = Box::new(keeps);
+        Self { ids, keeps, unread }
+    }
+
+    /// The row `id`, whatever it holds.
+    pub(crate) fn one(id: u64) -> Self {
+        Self::among(vec![id], |_, _| true, UnreadRow::Fails)
+    }
+}
+
+/// What a change makes of each row it takes.
+pub(crate) struct RowChange<'a> {
+    /// The vector every row gets; `None` leaves each the one it stores.
+    pub(crate) vector: Option<&'a [f32]>,
+    /// A row's payload, from the one it holds. It may run under the node
+    /// locks, so it takes no lock and calls no code but core's.
+    pub(crate) payload: &'a dyn Fn(u64, Option<&Value>) -> Result<Value>,
+}
+
+/// A row as it was read, with what tells whether it was written since.
+pub(crate) struct SeenRow {
+    id: u64,
+    payload: Option<Value>,
+    version: PayloadVersion,
+}
+
+impl SeenRow {
+    /// The payload the row held.
+    pub(crate) const fn payload(&self) -> Option<&Value> {
+        self.payload.as_ref()
+    }
+
+    fn becomes(self, new: Value) -> Replaced {
+        Replaced {
+            id: self.id,
+            old: self.payload,
+            new,
+        }
+    }
+}
+
+/// A selection read against one collection.
+struct Selecting<'c> {
+    collection: &'c Collection,
+    /// Read from `config` (rank 1) before any other lock.
+    universe: RowUniverse,
+    rows: &'c RowSelection<'c>,
+}
+
+/// A change of the rows of a selection, and what each new payload passes.
+struct Changing<'c> {
+    selecting: Selecting<'c>,
+    change: &'c RowChange<'c>,
+    rules: PayloadRules,
+}
+
+/// A row whose payload a write replaces.
+struct Replaced {
+    id: u64,
+    old: Option<Value>,
+    new: Value,
+}
+
+/// The rows a write stored, each with the payload it replaced.
+struct StoredOver {
+    points: Vec<Point>,
+    old_payloads: Vec<Option<Value>>,
+}
+
+impl<'c> Selecting<'c> {
+    fn of(collection: &'c Collection, rows: &'c RowSelection<'c>) -> Self {
+        Self {
+            collection,
+            universe: collection.row_universe(),
+            rows,
+        }
+    }
+
+    /// The selected rows as they are now, in the order of their ids in the
+    /// selection. A row's payload is read once, and dropped at once when the
+    /// selection leaves the row out.
+    ///
+    /// Every write of a payload or of a vector holds the payload store's
+    /// write guard, so each row read is one some write left stored.
+    ///
+    /// LOCK ORDER: payload_storage(3), read, released.
+    fn read(&self) -> Result<Vec<SeenRow>> {
+        let payloads = self.collection.storage.payload_storage.read();
+        let ids = self.rows.ids.iter();
+        ids.filter_map(|&id| self.row(&payloads, id).transpose())
+            .collect()
+    }
+
+    /// Row `id`, when it is one of the selection's.
+    fn row(&self, payloads: &LogPayloadStorage, id: u64) -> Result<Option<SeenRow>> {
+        let version = payloads.version_of(id);
+        if !self.is_row(id, version) {
+            return Ok(None);
+        }
+        let payload = match payloads.retrieve(id) {
+            Ok(payload) => payload,
+            Err(error) if self.rows.unread.hides(id, &error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let taken = !has_expired(payload.as_ref()) && (self.rows.keeps)(id, payload.as_ref());
+        Ok(taken.then_some(SeenRow {
+            id,
+            payload,
+            version,
+        }))
+    }
+
+    /// Whether `seen` is still the row that was read: no write replaced its
+    /// payload, it is still stored, and it has not expired. Asked under its
+    /// node locks, the answer holds until they are released.
+    fn is_as_seen(&self, payloads: &LogPayloadStorage, seen: &SeenRow) -> bool {
+        let version = payloads.version_of(seen.id);
+        version == seen.version
+            && self.is_row(seen.id, version)
+            && !has_expired(seen.payload.as_ref())
+    }
+
+    fn is_row(&self, id: u64, version: PayloadVersion) -> bool {
+        let has_vector = self.collection.storage.held_vector_ids.contains(id);
+        self.universe.admits(has_vector, version.is_stored())
+    }
+
+    /// What to remove of the rows `seen`, under their node locks: each still
+    /// as it was read, or changed and still selected.
+    fn removal(&self, payloads: &LogPayloadStorage, seen: Vec<SeenRow>) -> Result<Removal> {
+        let mut removal = Removal {
+            ids: Vec::with_capacity(seen.len()),
+            old_payloads: Vec::with_capacity(seen.len()),
+        };
+        for row in seen {
+            let row = if self.is_as_seen(payloads, &row) {
+                Some(row)
+            } else {
+                self.row(payloads, row.id)?
+            };
+            if let Some(row) = row {
+                removal.ids.push(row.id);
+                removal.old_payloads.push(row.payload);
+            }
+        }
+        Ok(removal)
+    }
+}
+
+impl Changing<'_> {
+    /// The payload the change gives `row`.
+    fn payload_of(&self, row: &SeenRow) -> Result<Value> {
+        let payload = (self.change.payload)(row.id, row.payload())?;
+        self.rules.check(row.id, &payload)?;
+        Ok(payload)
+    }
+
+    /// The rows `seen`, each with its new payload, computed with no lock.
+    fn planned(&self, seen: Vec<SeenRow>) -> Result<Vec<(SeenRow, Value)>> {
+        let plan = |row: SeenRow| self.payload_of(&row).map(|payload| (row, payload));
+        seen.into_iter().map(plan).collect()
+    }
+
+    /// What to store of the rows `planned`, under their node locks.
+    fn settled(
+        &self,
+        payloads: &LogPayloadStorage,
+        planned: Vec<(SeenRow, Value)>,
+    ) -> Result<Vec<Replaced>> {
+        let settle = |(row, payload)| self.settle(payloads, row, payload).transpose();
+        planned.into_iter().filter_map(settle).collect()
+    }
+
+    /// `row` with its planned `payload` if no write touched it; else the row
+    /// as it is now with the payload computed from that, when it is still
+    /// selected.
+    fn settle(
+        &self,
+        payloads: &LogPayloadStorage,
+        row: SeenRow,
+        payload: Value,
+    ) -> Result<Option<Replaced>> {
+        if self.selecting.is_as_seen(payloads, &row) {
+            return Ok(Some(row.becomes(payload)));
+        }
+        let Some(row) = self.selecting.row(payloads, row.id)? else {
+            return Ok(None);
+        };
+        let payload = self.payload_of(&row)?;
+        Ok(Some(row.becomes(payload)))
+    }
+}
+
+impl Collection {
+    /// The rows a metadata `filter` keeps, every row without one: those a
+    /// `SELECT` with that filter reads.
+    pub(crate) fn rows_matching<'f>(
+        &self,
+        filter: Option<&'f Filter>,
+        unread: UnreadRow,
+    ) -> RowSelection<'f> {
+        let keeps = move |id, payload: Option<&Value>| {
+            filter.is_none_or(|filter| filter.matches_point(id, payload))
+        };
+        RowSelection::among(self.candidate_ids(filter), keeps, unread)
+    }
+
+    /// Changes the selected rows, whole or not at all, and returns the ids
+    /// of those it changed (module doc). A refusal by a limit, a schema or a
+    /// log leaves every row as it was.
+    ///
+    /// # Errors
+    ///
+    /// That of a payload that cannot be read, under [`UnreadRow::Fails`];
+    /// `change`'s; the refusal of a vector or a payload an upsert refuses;
+    /// that of a log.
+    pub(crate) fn change_rows(
+        &self,
+        rows: &RowSelection<'_>,
+        change: &RowChange<'_>,
+    ) -> Result<Vec<u64>> {
+        let selecting = Selecting::of(self, rows);
+        let seen = selecting.read()?;
+        if seen.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_row_vector(change.vector, seen.len())?;
+        let ids: Vec<u64> = seen.iter().map(|row| row.id).collect();
+        let rules = self.payload_rules();
+        let changing = Changing {
+            selecting,
+            change,
+            rules,
+        };
+        let planned = changing.planned(seen)?;
+        self.run_write(|| {
+            self.write_over(&ids, change.vector, AbsentFields::KeepSparse, |payloads| {
+                changing.settled(payloads, planned)
+            })
+        })
+    }
+
+    /// Sets `fields` in the payload of row `id`, which keeps its others, its
+    /// vector and its sparse vectors; `false` when there is no such live row.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SchemaValidation`] for a payload that is no object; those of
+    /// [`Self::change_rows`].
+    pub(crate) fn set_row_fields(&self, id: u64, fields: &Map<String, Value>) -> Result<bool> {
+        let payload = |id, stored: Option<&Value>| {
+            let mut payload = fields_of(id, stored)?;
+            payload.extend(fields.clone());
+            Ok(Value::Object(payload))
+        };
+        let change = RowChange {
+            vector: None,
+            payload: &payload,
+        };
+        let changed = self.change_rows(&RowSelection::one(id), &change)?;
+        Ok(!changed.is_empty())
+    }
+
+    /// Sets when row `id` expires, in epoch seconds, and nothing else of it
+    /// ([`Self::set_row_fields`]); `false` when there is no such live row.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::set_row_fields`].
+    pub(crate) fn expire_row_at(&self, id: u64, expires_at: u64) -> Result<bool> {
+        let expiry = (EXPIRES_AT_KEY.to_owned(), Value::from(expires_at));
+        self.set_row_fields(id, &Map::from_iter([expiry]))
+    }
+
+    /// Row `id` as it is now, for a caller that computes its payload with
+    /// code that is not core's, then gives it to [`Self::replace_seen`];
+    /// `None` when there is no such live row.
+    ///
+    /// # Errors
+    ///
+    /// The storage error of a payload that is there and cannot be read.
+    pub(crate) fn see_row(&self, id: u64) -> Result<Option<SeenRow>> {
+        let rows = RowSelection::one(id);
+        Ok(Selecting::of(self, &rows).read()?.pop())
+    }
+
+    /// Gives the row `seen` this `payload` if it still is what was read, and
+    /// says whether it did. `false`: another write changed or removed the
+    /// row, or it expired, and nothing is written. The payload was computed
+    /// from a row that is gone, by code no lock may be held for, so the
+    /// caller reads the row and computes again.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a payload an upsert refuses, or of the log.
+    pub(crate) fn replace_seen(&self, seen: SeenRow, payload: Value) -> Result<bool> {
+        self.payload_rules().check(seen.id, &payload)?;
+        let (id, rows) = (seen.id, RowSelection::one(seen.id));
+        let selecting = Selecting::of(self, &rows);
+        let replaced = self.run_write(|| {
+            self.write_over(&[id], None, AbsentFields::KeepSparse, |payloads| {
+                let as_seen = selecting.is_as_seen(payloads, &seen);
+                Ok(as_seen.then(|| seen.becomes(payload)).into_iter().collect())
+            })
+        })?;
+        Ok(!replaced.is_empty())
+    }
+
+    /// Upserts row `id` with `vector` and the payload `payload` makes of the
+    /// one its live row holds, `None` without one. That payload is read under
+    /// the locks the row is written under, so what it carries over is never
+    /// older than the row it replaces. One whose bytes do not decode carries
+    /// nothing over.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::upsert`]; the I/O error of a payload the system cannot
+    /// read, with nothing written.
+    pub(crate) fn upsert_over(
+        &self,
+        id: u64,
+        vector: &[f32],
+        payload: &dyn Fn(Option<&Value>) -> Value,
+    ) -> Result<()> {
+        self.check_row_vector(Some(vector), 1)?;
+        let (rules, universe) = (self.payload_rules(), self.row_universe());
+        let upserted = self.run_write(|| {
+            self.write_over(&[id], Some(vector), AbsentFields::Replace, |payloads| {
+                let old = payload_to_index(payloads, id)?;
+                let has_vector = self.storage.held_vector_ids.contains(id);
+                let is_live =
+                    universe.admits(has_vector, old.is_some()) && !has_expired(old.as_ref());
+                let new = payload(old.as_ref().filter(|_| is_live));
+                rules.check(id, &new)?;
+                Ok(vec![Replaced { id, old, new }])
+            })
+        });
+        upserted.map(drop)
+    }
+
+    /// Deletes the selected rows, as [`Self::delete`] deletes the ids it is
+    /// given, and returns the ids of those it deleted (module doc).
+    ///
+    /// # Errors
+    ///
+    /// That of a payload that cannot be read, under [`UnreadRow::Fails`],
+    /// with nothing removed; those of [`Self::delete`].
+    pub(crate) fn delete_selected(&self, rows: &RowSelection<'_>) -> Result<Vec<u64>> {
+        let selecting = Selecting::of(self, rows);
+        let seen = selecting.read()?;
+        if seen.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<u64> = seen.iter().map(|row| row.id).collect();
+        let deleted = self.run_write(|| {
+            self.delete_decided(&ids, |payloads| selecting.removal(payloads, seen))
+        })?;
+        deleted.map(|removed| removed.ids)
+    }
+
+    /// What a vector given to `rows` rows passes, as an upsert of it does:
+    /// the dimension of the collection's vectors, or the refusal of one where
+    /// none is stored; finite components; the cap on stored vectors.
+    fn check_row_vector(&self, vector: Option<&[f32]>, rows: usize) -> Result<()> {
+        let Some(vector) = vector else {
+            return Ok(());
+        };
+        let config = self.config();
+        config.vector_column().check_write(vector.len())?;
+        crate::validation::validate_vector_is_finite(vector)?;
+        self.enforce_vector_count(rows, self.runtime_limits().max_vectors_per_collection)
+    }
+
+    /// Writes the payloads `decide` gives, and `vector` with each when there
+    /// is one, in one row write of `ids` ([`Self::write_rows_whole`]), and
+    /// returns the ids written. `decide` runs under the node locks of `ids`
+    /// and the write guard of the payload store; the ids it gives are among
+    /// `ids`, each once, with the payload the store holds for it.
+    ///
+    /// LOCK ORDER: as [`Self::write_rows_whole`].
+    fn write_over(
+        &self,
+        ids: &[u64],
+        vector: Option<&[f32]>,
+        absent: AbsentFields,
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
+    ) -> Result<(Report, Vec<u64>)> {
+        let storage_mode = self.storage.config.read().storage_mode;
+        // Named until the index holds them, or a queue every search reads.
+        let storing = vector.map(|_| self.storage.storing.begin(ids.iter().copied()));
+        let sparse = || self.changes_sparse(std::iter::empty(), absent);
+        let stored = self.write_rows_whole(ids, sparse, |stores| {
+            let stored = self.store_over(stores, vector, decide)?;
+            self.write_row_sparse(stored.points.iter(), absent)?;
+            self.apply_payload_text(
+                &payload_writes(&stored.points),
+                &stored.old_payloads,
+                |adds, removes| stores.change_text_index(adds, removes),
+            );
+            Ok(stored)
+        })?;
+        #[cfg(test)]
+        super::write_hooks::after_row_write();
+        let StoredOver {
+            points,
+            old_payloads,
+        } = &stored;
+        self.apply_payload_histograms(&payload_writes(points), old_payloads);
+        if let Some(storing) = storing {
+            self.index_written_vectors(points, storage_mode, storing);
+        }
+        self.note_written_rows(points, true);
+        let written = points.iter().map(|point| point.id).collect();
+        Ok((Report::Upserted(points.len()), written))
+    }
+
+    /// The stores' half of [`Self::write_over`]: the payloads alone, or both
+    /// stores in one hold.
+    fn store_over(
+        &self,
+        stores: &RowStores<'_>,
+        vector: Option<&[f32]>,
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
+    ) -> Result<StoredOver> {
+        let Some(vector) = vector else {
+            return stores
+                .payloads(|_, payloads| self.store_replaced(decide(payloads)?, &[], payloads));
+        };
+        stores.both(|vectors, payloads| {
+            let written = self.store_replaced(decide(payloads)?, vector, payloads)?;
+            #[cfg(test)]
+            super::write_hooks::between_row_stores();
+            let rows = written.points.iter().map(|point| (point.id, vector));
+            vectors.store_rows(&rows.collect::<Vec<_>>())?;
+            Ok(written)
+        })
+    }
+
+    /// Stores the new payloads under one barrier, and brings the secondary,
+    /// label and range indexes in line, under the caller's guard.
+    ///
+    /// LOCK ORDER: payload_storage(3, held by the caller) → as
+    /// [`Self::index_payload_writes`].
+    fn store_replaced(
+        &self,
+        rows: Vec<Replaced>,
+        vector: &[f32],
+        storage: &mut LogPayloadStorage,
+    ) -> Result<StoredOver> {
+        let (mut points, mut old_payloads) = (Vec::new(), Vec::new());
+        for row in rows {
+            points.push(Point::new(row.id, vector.to_vec(), Some(row.new)));
+            old_payloads.push(row.old);
+        }
+        let entries = points
+            .iter()
+            .filter_map(|p| Some((p.id, p.payload.as_ref()?)));
+        storage.write_rows(&entries.collect::<Vec<_>>(), &[])?;
+        self.index_payload_writes(payload_writes(&points).into_iter(), &old_payloads);
+        Ok(StoredOver {
+            points,
+            old_payloads,
+        })
+    }
+}
+
+/// Whether a TTL expired the row holding `payload`.
+fn has_expired(payload: Option<&Value>) -> bool {
+    is_payload_expired(payload, now_unix_secs())
+}
+
+/// The fields of the payload row `id` holds, none without one.
+fn fields_of(id: u64, stored: Option<&Value>) -> Result<Map<String, Value>> {
+    match stored {
+        None => Ok(Map::new()),
+        Some(Value::Object(fields)) => Ok(fields.clone()),
+        Some(_) => Err(Error::SchemaValidation(format!(
+            "the payload of point {id} is not an object: no field can be set in it"
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[path = "row_changes_tests.rs"]
+mod tests;

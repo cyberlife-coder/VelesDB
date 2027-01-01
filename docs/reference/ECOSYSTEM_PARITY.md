@@ -347,13 +347,13 @@ collection creation; only Haystack is limited by its DocumentStore protocol.
    - **REST relation/TTL divergences from the memory wedge**
      (documented pending a decision, not silently): REST `relate`
      (`POST /collections/{name}/relations`,
-     `crates/velesdb-server/src/handlers/points/relations.rs:114`) is
+     `crates/velesdb-server/src/handlers/points/relations.rs:136`) is
      non-idempotent — a fresh auto-assigned edge id per POST, and no
      self-loop refusal — where the wedge derives the edge id from
      `(from, relation, to)` and refuses `from == to`; REST `unrelate`
-     (`DELETE .../relations/{edge_id}`, `relations.rs:204`) answers 404 on an
+     (`DELETE .../relations/{edge_id}`, `relations.rs:235`) answers 404 on an
      absent edge where the wedge replays safely with `found: false`; REST TTL
-     (`PATCH .../points/{id}/ttl`, `relations.rs:290`) accepts
+     (`PATCH .../points/{id}/ttl`, `relations.rs:330`) accepts
      `ttl_seconds: 0` as expire-now where the wedge refuses `Some(0)`
      (`ZeroTtl`).
 10. **Read-path gate (observer) parity (audit F-5.4).** The 3.10.0 read-path gate — `velesdb_core::observer` + `database::gated_search` / `authorize_read` (scope AND-composed with the caller filter, fail-closed on non-filterable paths) — is wired into **`velesdb-server`** (search/match/graph handlers) and **`velesdb-python`** (`.search()` gating). `tauri-plugin-velesdb` ships a **notify-only** observer (no deny). **`velesdb-mobile`** now ships a deny-capable observer (`open_with_observer` + `MobileObserver`/`MobileAccessDecision`, `crates/velesdb-mobile/src/lib.rs:145`). **`velesdb-node`** (memory-only, out of scope by design) exposes **no** observer, so the gate is inactive there. **`velesdb-wasm`** has a deny-capable read gate of its own (`WasmObserver`, `crates/velesdb-wasm/src/observer.rs`) that only Rust can register — `WasmDatabase::register_observer` is not exported to JavaScript — so it is inactive for a JavaScript caller. This is a **parity gap, not a vulnerability**: the core contract is fail-open *only when no observer is registered* (no policy ⇒ no denial to enforce), so an ungated binding simply has no governance layer to bypass. Governance-sensitive deployments must use the server or Python surface. Exporting the WASM observer registration to JavaScript is a follow-up; node is intentionally excluded (it never touches the gated core `Collection`).

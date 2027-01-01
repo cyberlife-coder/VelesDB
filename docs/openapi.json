@@ -3041,7 +3041,7 @@
           "points"
         ],
         "summary": "Set (or refresh) the durable TTL of a point.",
-        "description": "Persists `_veles_expires_at` in the point's payload so the expiry\nsurvives a restart. A `ttl_seconds` of `0` expires the point immediately.\nExpired points are excluded from all read surfaces (search/get/scroll/query);\nrefreshing an expired point returns 404; storage is reclaimed lazily.",
+        "description": "Persists `_veles_expires_at` in the point's payload so the expiry\nsurvives a restart. A `ttl_seconds` of `0` expires the point immediately.\nNothing else of the point changes: a field that another request writes at\nthe same time is kept.\nExpired points are excluded from all read surfaces (search/get/scroll/query);\nrefreshing an expired point returns 404; storage is reclaimed lazily.",
         "operationId": "set_point_ttl",
         "parameters": [
           {
@@ -3079,7 +3079,17 @@
             "description": "TTL set successfully"
           },
           "400": {
-            "description": "Non-object payload",
+            "description": "The point's payload is not a JSON object (`VELES-017`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The access policy refuses writes to the collection (`VELES-037`), whether or not the collection exists",
             "content": {
               "application/json": {
                 "schema": {

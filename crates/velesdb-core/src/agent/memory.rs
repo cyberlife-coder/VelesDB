@@ -357,17 +357,7 @@ impl AgentMemory {
         &self,
         min_confidence: f32,
     ) -> Result<usize, AgentMemoryError> {
-        let all_procedures = self.procedural.list_all()?;
-        let mut evicted = 0;
-
-        for proc in all_procedures {
-            if proc.confidence < min_confidence {
-                self.procedural.delete(proc.id)?;
-                evicted += 1;
-            }
-        }
-
-        Ok(evicted)
+        self.procedural.evict_below(min_confidence)
     }
 
     /// Returns the snapshot manager, or an error if not configured.

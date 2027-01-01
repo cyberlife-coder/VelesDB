@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::row_reads::old_payloads;
 use super::size::{HasVector, RowStores};
+use crate::collection::graph::GraphSchema;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::Result;
@@ -204,43 +205,57 @@ impl Collection {
     /// Rejects the batch before any mutation, so a bad entry commits nothing.
     ///
     /// Called before `payload_storage` is acquired, and that is required rather
-    /// than tidy: `validate_node_labels_against_schema` reads `config` (lock
+    /// than tidy: [`Self::payload_rules`] reads `config` (lock
     /// order 1) and `payload_storage` is order 3, so validating after the
     /// storage guard would invert the documented order to 3 -> 1.
     pub(super) fn validate_node_payload_batch(&self, deduped: &[(u64, &Value)]) -> Result<()> {
-        let max_payload_size = self.runtime_limits().max_payload_size;
-        for &(node_id, payload) in deduped {
-            // Parity item E: graph node writes take a raw `&Value` rather than
-            // a `Point`, so they bypass `enforce_upsert_limits` and need the
-            // shared payload-size gate here. `max_vectors_per_collection` is
-            // deliberately not checked: it caps the vectors a collection
-            // stores (`enforce_vector_count`), and a node-payload write
-            // stores none.
-            Self::enforce_payload_limits(node_id, payload, max_payload_size)?;
-            self.validate_node_labels_against_schema(payload)?;
-        }
-        Ok(())
+        let rules = self.payload_rules();
+        deduped
+            .iter()
+            .try_for_each(|&(node_id, payload)| rules.check(node_id, payload))
     }
 
-    /// Enforces strict-schema node-type validation for a node payload write.
+    /// What a payload written to a row of this collection passes.
     ///
-    /// In schemaless mode (the default) or when the payload carries no
-    /// `_labels`, this is a no-op. In strict mode every declared label is
-    /// checked against the schema before any mutation takes place, so an
-    /// undeclared node type is rejected atomically with no partial write.
+    /// LOCK ORDER: config(1), released.
+    pub(super) fn payload_rules(&self) -> PayloadRules {
+        PayloadRules {
+            max_size: self.runtime_limits().max_payload_size,
+            schema: self.non_schemaless_graph_schema(),
+        }
+    }
+}
+
+/// What a payload passes before it is stored, read from the collection
+/// before the write takes a lock ([`Collection::payload_rules`]): checked
+/// under the locks of a write, it takes none.
+///
+/// `max_vectors_per_collection` is deliberately not among them: it caps the
+/// vectors a collection stores (`enforce_vector_count`), and a payload is
+/// none.
+pub(super) struct PayloadRules {
+    max_size: usize,
+    /// A graph's schema when it is strict: every `_labels` entry must be
+    /// declared in it.
+    schema: Option<GraphSchema>,
+}
+
+impl PayloadRules {
+    /// Refuses a payload over the limits, or one with a label a strict
+    /// schema does not declare.
     ///
     /// # Errors
     ///
-    /// Returns `Error::SchemaValidation` if any label in `_labels` is not
-    /// declared in the strict schema.
-    pub(super) fn validate_node_labels_against_schema(&self, payload: &Value) -> Result<()> {
-        let Some(schema) = self.non_schemaless_graph_schema() else {
+    /// As [`Collection::enforce_payload_limits`], and
+    /// `Error::SchemaValidation` for a label.
+    pub(super) fn check(&self, id: u64, payload: &Value) -> Result<()> {
+        Collection::enforce_payload_limits(id, payload, self.max_size)?;
+        let Some(schema) = &self.schema else {
             return Ok(());
         };
-        for label in extract_labels(payload) {
-            schema.validate_node_type(&label)?;
-        }
-        Ok(())
+        extract_labels(payload)
+            .iter()
+            .try_for_each(|label| schema.validate_node_type(label))
     }
 }
 

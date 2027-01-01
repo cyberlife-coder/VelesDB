@@ -5,7 +5,7 @@
 //! limit.  DDL operations (CREATE/DROP/ALTER/ANALYZE/TRUNCATE) remain in
 //! `ddl_executor.rs`.
 
-use crate::collection::{AnyCollection, UnreadRow};
+use crate::collection::{AnyCollection, Collection, UnreadRow};
 use crate::{Error, Result, SearchResult};
 
 use super::read_authorization::GateDecisions;
@@ -38,6 +38,13 @@ impl Database {
     /// scope to the WHERE (`read_authorization`): under a scope, `id = N`
     /// removes the row only when the scope keeps it.
     ///
+    /// A WHERE that is `id = N` or `id IN (...)` names its rows: they are
+    /// removed whatever they carry, a graph node without a vector included.
+    /// Any other selects them as an UPDATE does (`Collection::rows_matching`):
+    /// a row another write changed since it was read is removed only if the
+    /// WHERE still holds of it (`Collection::delete_selected`). Under a scope
+    /// the gate joined it to the WHERE, which then names no row outright.
+    ///
     /// # Errors
     ///
     /// Returns an error if the collection is not found or not writable, a
@@ -61,30 +68,23 @@ impl Database {
         debug_assert!(crate::velesql::check_dml_where("DELETE", Some(&stmt.where_clause)).is_ok());
         let where_clause = crate::velesql::bind_condition(&stmt.where_clause, params)?;
         let unread = self.unread_written_row(&stmt.table, decisions)?;
-        let ids = Self::delete_target_ids(&collection, &where_clause, unread)?;
-        collection.delete(&ids)?;
+        Self::delete_rows_of(&collection, &where_clause, unread)?;
         Ok(Vec::new())
     }
 
-    /// The ids a DELETE with the bound `where_clause` removes: those
-    /// `id = N` / `id IN (...)` name, whatever they carry (a graph node
-    /// without a vector included); for any other WHERE, the rows it selects,
-    /// as UPDATE selects them (`Collection::rows_to_write`). Under a scope the
-    /// gate joined it to the WHERE, which then names no id outright.
-    fn delete_target_ids(
-        collection: &crate::collection::Collection,
+    /// Deletes the rows the bound `where_clause` names, or those it selects
+    /// ([`Self::execute_delete`]).
+    fn delete_rows_of(
+        collection: &Collection,
         where_clause: &crate::velesql::Condition,
         unread: UnreadRow,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<()> {
         if let Some(named) = point_ids_named(where_clause) {
-            return named;
+            return collection.delete(&named?);
         }
         let filter = Self::build_dml_filter("DELETE", where_clause)?;
-        Ok(collection
-            .rows_to_write(Some(&filter), unread)?
-            .iter()
-            .map(|point| point.id)
-            .collect())
+        let rows = collection.rows_matching(Some(&filter), unread);
+        collection.delete_selected(&rows).map(drop)
     }
 
     /// Executes a DELETE EDGE statement.

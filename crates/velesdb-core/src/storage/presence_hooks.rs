@@ -9,6 +9,12 @@ use crate::hook_guard::{Armed, Slot};
 thread_local! {
     static LOOK: Slot<(&'static str, Cell<usize>)> = const { Slot::new() };
     static READ: Slot<Cell<usize>> = const { Slot::new() };
+    static PAYLOADS_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many payloads this thread has asked its stores for.
+pub(crate) fn payloads_read() -> usize {
+    PAYLOADS_READ.with(Cell::get)
 }
 
 /// The next look this thread takes at a file of this `name` fails with
@@ -41,6 +47,13 @@ fn is_now(left: &Cell<usize>) -> bool {
     let before = left.get();
     left.set(before.saturating_sub(1));
     before == 0
+}
+
+/// A read of a payload: counted, then refused as a look at the file of this
+/// name is.
+pub(crate) fn refused_payload() -> io::Result<()> {
+    PAYLOADS_READ.with(|read| read.set(read.get() + 1));
+    refused(Path::new("a payload"))
 }
 
 pub(crate) fn refused(path: &Path) -> io::Result<()> {

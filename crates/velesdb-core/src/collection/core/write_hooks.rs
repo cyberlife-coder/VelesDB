@@ -1,8 +1,10 @@
 //! A test's hooks into a write: each runs a closure on the thread that set
 //! it, once, at a point a concurrent operation must not slip into.
 //!
-//! - [`pause_before_text_wal`]: a BM25 change or a delete about to take
-//!   `text_wal` shared — what it must not hold while it waits there.
+//! - [`pause_before_text_wal`]: a row write, a BM25 change or a delete about
+//!   to take `text_wal` shared — what it must not hold while it waits there,
+//!   and the window another write enters after a write read its rows
+//!   (`collection/core/row_changes.rs`).
 //! - [`pause_after_text_wal`]: a BM25 change between its WAL append and its
 //!   in-memory apply — the window a BM25 snapshot must not fall into
 //!   (`Collection::change_text_index`).
@@ -38,6 +40,9 @@
 //! when the guard is dropped, and a test whose operation never reached the
 //! point fails there.
 
+use std::sync::atomic::Ordering;
+
+use crate::collection::types::Collection;
 use crate::hook_guard::{Armed, Slot};
 
 type Pause = Slot<Box<dyn FnOnce()>>;
@@ -223,4 +228,17 @@ pub(crate) fn pause_after_index_visible(pause: impl FnOnce() + 'static) -> Armed
 /// Runs the closure [`pause_after_index_visible`] set on this thread, once.
 pub(crate) fn after_index_visible() {
     fire(&AFTER_INDEX_VISIBLE);
+}
+
+/// How many vectors `collection` has stored and how many it has given its
+/// vector index since the index was saved.
+pub(crate) fn vector_work(collection: &Collection) -> (u64, u64) {
+    let stored = collection
+        .storage
+        .vector_storage
+        .read()
+        .changes()
+        .revision();
+    let indexed = &collection.generations.inserts_since_last_hnsw_save;
+    (stored, indexed.load(Ordering::Relaxed))
 }
