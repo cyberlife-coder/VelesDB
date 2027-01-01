@@ -2,12 +2,18 @@
 
 use super::tied_cut::{Walked, MAX_DEEPER_WALK};
 use super::{BitmapSearch, HnswIndex, IndexRowScores};
-use crate::index::hnsw::native::admitted::Cut;
+use crate::index::hnsw::native::admitted::{Cut, Sure};
 use crate::index::hnsw::params::SearchQuality;
 use crate::scored_result::ScoredResult;
 
+/// The `ef_search` of the walk that follows one that was short of rows.
+fn deeper(ef_search: usize) -> usize {
+    ef_search.saturating_mul(2).min(MAX_DEEPER_WALK)
+}
+
 impl HnswIndex {
-    /// What `cut` keeps of the rows of `allowed_ids` a walk `ef_search` wide finds.
+    /// What `cut` keeps of the rows of `allowed_ids` a walk `ef_search` wide finds,
+    /// `sure` of some of them.
     ///
     /// The walk goes through every node, and only those of the bitmap come out: a
     /// search does not stop at a row the filter refuses. An id past `u32::MAX` fits no
@@ -19,6 +25,7 @@ impl HnswIndex {
         &self,
         query: &[f32],
         cut: Cut,
+        sure: Sure,
         ef_search: usize,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> Walked {
@@ -29,15 +36,14 @@ impl HnswIndex {
             Cut::PastTie(_) => ef_search.saturating_add(1),
         };
         let inner = self.inner.read();
-        let found = inner.search_admitted(query, cut, width, is_admitted);
+        let found = inner.search_admitted(query, cut, sure, width, is_admitted);
         drop(inner);
         self.walked(&found)
     }
 
-    /// The `k` nearest rows of `allowed_ids` by `search` — the bitmap walk,
-    /// or what a `rerank` option makes of it
-    /// ([`BitmapSearch::of`]): an exact scan of the bitmap when
-    /// the search reads every row, else the bitmap walk, its rows scored as
+    /// The `k` nearest rows of `allowed_ids`, `sure` of some of them, by `search` — the
+    /// bitmap walk, or what a `rerank` option makes of it ([`BitmapSearch::of`]): an exact
+    /// scan of the bitmap when the search reads every row, else the bitmap walk, its rows scored as
     /// [`Self::bitmap_row_scores`] says `search` scores them: the rows with a claim
     /// on the page — the walk read past a cut that splits a tie of the
     /// graph, the same cut rule as the unrestricted walk
@@ -51,6 +57,7 @@ impl HnswIndex {
         &self,
         query: &[f32],
         k: usize,
+        sure: Sure,
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
         search: BitmapSearch,
@@ -64,13 +71,17 @@ impl HnswIndex {
         if self.scans_bitmap_rows(quality) {
             return self.scan_bitmap(query, k, allowed_ids, scorer);
         }
+        let walk = |scale| self.bitmap_walk(query, (k, sure), scale, quality, allowed_ids);
         if scorer == IndexRowScores::Graph {
-            let mut rows = self.bitmap_walk(query, k, 1, quality, allowed_ids).rows;
+            let mut rows = walk(1).rows;
             self.metric.top_k_scored_results(&mut rows, k);
             return Ok(rows);
         }
-        let walk = |scale: usize| self.bitmap_walk(query, k, scale, quality, allowed_ids);
-        let read = self.read_past_tied_cut(k, walk(1), |scale| Some(walk(scale)));
+        let (ef_search, _) = self.widths(quality, k);
+        let read = self.read_past_tied_cut(k, walk(1), |scale| {
+            let next = ef_search.saturating_mul(scale).min(MAX_DEEPER_WALK);
+            self.is_wider(k, next, ef_search).then(|| walk(scale))
+        });
         let mut rows = self.rerank_candidates(query, &read, false);
         self.metric.sort_scored_results(&mut rows);
         rows.truncate(k);
@@ -99,31 +110,51 @@ impl HnswIndex {
         Ok(rows)
     }
 
+    /// Whether a walk for `k` rows with the `ef_search` `next` is wider than one with
+    /// `ef_search`, by more than the node that tells of a tie: if not, it finds the same.
+    fn is_wider(&self, k: usize, next: usize, ef_search: usize) -> bool {
+        let cut = self.cut(k);
+        let inner = self.inner.read();
+        inner.admitted_width(cut, next) > inner.admitted_width(cut, ef_search)
+    }
+
+    /// A walk `ef_search` wide for `k` rows runs again, deeper, when it finds fewer than
+    /// this.
+    fn asked_again_below(&self, k: usize, ef_search: usize) -> usize {
+        if self.is_wider(k, deeper(ef_search), ef_search) {
+            k
+        } else {
+            0
+        }
+    }
+
     /// The `k` best rows the bitmap walk finds at `scale` times its `ef_search`, and
     /// those the graph ties with the last of them.
     pub(super) fn bitmap_walk(
         &self,
         query: &[f32],
-        k: usize,
+        (k, sure): (usize, Sure),
         scale: usize,
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> Walked {
         let (ef_search, max_ef) = self.widths(quality, k);
         let mut ef_search = ef_search.saturating_mul(scale).min(MAX_DEEPER_WALK);
-        let walk = |ef| self.search_hnsw_only_filtered(query, self.cut(k), ef, allowed_ids);
-        let mut walked = walk(ef_search);
+        let walk =
+            |sure, ef| self.search_hnsw_only_filtered(query, self.cut(k), sure, ef, allowed_ids);
+        let first_walk = |ef| walk(sure.or_asked_again_below(self.asked_again_below(k, ef)), ef);
+        let mut walked = first_walk(ef_search);
 
         // The second phase of `Adaptive` and `AutoTune`, among the rows of the bitmap.
         let wider = max_ef.map_or(0, |max_ef| ef_search.saturating_mul(2).min(max_ef));
         if wider > ef_search && self.are_scattered(&walked.rows) {
             ef_search = wider;
-            walked = walk(ef_search);
+            walked = first_walk(ef_search);
         }
 
         // Too few rows passed the filter: walk once more, twice as wide.
-        if walked.rows.len() < k && ef_search < MAX_DEEPER_WALK {
-            let retry = walk(ef_search.saturating_mul(2).min(MAX_DEEPER_WALK));
+        if walked.rows.len() < self.asked_again_below(k, ef_search) {
+            let retry = walk(sure, deeper(ef_search));
             walked = self.merged(walked, retry);
         }
         walked
@@ -142,3 +173,7 @@ impl HnswIndex {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bitmap_walk_tests.rs"]
+mod tests;

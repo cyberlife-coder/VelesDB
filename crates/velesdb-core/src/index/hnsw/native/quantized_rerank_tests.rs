@@ -1,6 +1,6 @@
 //! How many candidates of a search by codes are ranked by their vectors.
 
-use super::super::admitted::Cut;
+use super::super::admitted::{Cut, Sure};
 use super::super::distance::{CachedSimdDistance, DistanceEngine};
 use super::super::graph::NativeHnsw;
 use super::super::layer::NodeId;
@@ -71,7 +71,7 @@ fn read_among<C: TraversalCodec>(
     asked.store(0, Ordering::Relaxed);
     for query in queries {
         let bounds = (C::DEFAULT_OVERSAMPLING, 0);
-        let found = graph.search_within(bounds, query, Cut::At(10), width, &admits);
+        let found = graph.search_within(bounds, query, Cut::At(10), Sure::of(10), width, &admits);
         assert_eq!(found.nodes.len(), 10);
         assert!(found.nodes.iter().all(|&(node, _)| admits(node)));
     }
@@ -97,6 +97,61 @@ fn an_sq8_search_as_wide_as_its_page_goes_by_the_codes() {
     }
     let read = graph.inner.distance.asked.load(Ordering::Relaxed) / queries.len();
     assert!((50..=170).contains(&read), "{read} vectors a search");
+}
+
+/// A filter leaves fewer nodes than the page asks for. The codes settle the ten best of
+/// them, and not the last one: a search that must be sure of it goes by the vectors,
+/// unless it is asked again.
+#[test]
+fn an_sq8_search_short_of_nodes_is_sure_of_those_it_must_be() {
+    let (graph, queries) = even_rows::<Sq8Codec>(1);
+    let read = |sure| {
+        graph.inner.distance.asked.store(0, Ordering::Relaxed);
+        for query in &queries {
+            let admits = |node| node % 5 == 0;
+            let found = graph.search_within((2, 0), query, Cut::At(100), sure, 200, admits);
+            assert!((11..100).contains(&found.nodes.len()));
+        }
+        graph.inner.distance.asked.load(Ordering::Relaxed) / queries.len()
+    };
+    let (ten, all) = (read(Sure::of(10)), read(Sure::of(100)));
+    assert!(all > 4 * ten, "{ten} for ten, {all} for all");
+    assert!(read(Sure::of(100).or_asked_again_below(100)) <= ten);
+}
+
+/// A search that reached every node has left none out.
+#[test]
+fn an_sq8_search_of_every_node_goes_by_the_codes() {
+    let (graph, queries) = even_rows::<Sq8Codec>(1);
+    graph.inner.distance.asked.store(0, Ordering::Relaxed);
+    assert_eq!(
+        graph.search_bounded(&queries[0], 2_000, 50, 2, 0).len(),
+        2_000
+    );
+    let read = graph.inner.distance.asked.load(Ordering::Relaxed);
+    assert!((2_000..=2_100).contains(&read), "{read} vectors");
+}
+
+/// A search narrower than the trials of the codes ask for reads none: its whole walk is
+/// by the vectors.
+#[test]
+fn a_search_too_narrow_for_the_codes_goes_by_the_vectors() {
+    let rows = even_rows::<Sq8Codec>(1);
+    rows.0.least_widths.set(200);
+    let by_codes = read_among(&rows, 200, |_| true);
+    rows.0.least_widths.set(201);
+    let by_vectors = read_among(&rows, 200, |_| true);
+    assert!(by_vectors > 4 * by_codes, "{by_vectors}, {by_codes}");
+}
+
+/// The walk by codes reads the links from the snapshot of the graph, which it first brings
+/// up to date with the rows inserted since.
+#[test]
+fn a_search_by_codes_refreshes_the_snapshot_of_the_links() {
+    let (graph, queries) = even_rows::<Sq8Codec>(1);
+    assert_eq!(graph.inner.base_csr_stats().builds, 0);
+    assert_eq!(graph.search_bounded(&queries[0], 10, 50, 2, 0).len(), 10);
+    assert_eq!(graph.inner.base_csr_stats().builds, 1);
 }
 
 /// Ten copies of the query are nearer than the codes can measure, and the walk ends

@@ -9,6 +9,7 @@ use crate::scored_result::ScoredResult;
 use crate::{HnswParams, SearchQuality, StorageMode};
 
 use super::{Cut, Walked, DEEPER_WALKS};
+use crate::index::hnsw::native::admitted::Sure;
 
 const QUERY: [f32; 2] = [1.0, 0.0];
 
@@ -208,9 +209,9 @@ fn tied_past_the_first_walk() -> HnswIndex {
 fn the_cut_after_a_retry_is_where_it_ended() {
     let index = tied_past_the_first_walk();
     let tied = ids_where(120, |id| (20..60).contains(&id));
-    let first = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), 16, &tied);
+    let first = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), Sure::of(1), 16, &tied);
     assert!(first.rows.is_empty(), "PREMISE: the first walk admits none");
-    let retry = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), 32, &tied);
+    let retry = index.search_hnsw_only_filtered(&QUERY, Cut::PastTie(1), Sure::of(1), 32, &tied);
     let last = retry.rows.last().map(|row| row.score);
     assert!(last.is_some(), "PREMISE: the retry admits rows");
     assert_eq!(
@@ -311,7 +312,7 @@ fn a_bitmap_walk_stops_after_two_deeper_walks() {
     let deepest = 16 << DEEPER_WALKS;
     // And one node past it, which tells of a tie.
     let read = index
-        .search_hnsw_only_filtered(&QUERY, Cut::PastTie(3), deepest, &every)
+        .search_hnsw_only_filtered(&QUERY, Cut::PastTie(3), Sure::of(3), deepest, &every)
         .rows;
     assert_eq!(read.len(), deepest + 1);
     assert_eq!(bits(&rows), best_by_stored(&index, &read, 3));
@@ -323,7 +324,13 @@ fn a_bitmap_walk_stops_after_two_deeper_walks() {
 fn a_bitmap_walk_returns_no_more_than_its_page() {
     let index = separated();
     let even = ids_where(129, |id| id % 2 == 0);
-    let walked = index.bitmap_walk(&QUERY, 5, 1, SearchQuality::Custom(64), &even);
+    let walked = index.bitmap_walk(
+        &QUERY,
+        (5, Sure::of(5)),
+        1,
+        SearchQuality::Custom(64),
+        &even,
+    );
     let ids: Vec<u64> = walked.rows.iter().map(|row| row.id).collect();
     assert_eq!(ids, [2, 4, 6, 8, 10]);
 }

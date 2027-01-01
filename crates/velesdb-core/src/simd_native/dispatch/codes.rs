@@ -12,17 +12,33 @@ pub(crate) const BLOCK: usize = 32;
 /// 11,585 each, on 16 sums.
 pub(crate) const BLOCKS_A_SUM: usize = 8;
 
-/// The greatest weight: the code 255 is then worth 4,095.
-pub(crate) const MAX_WEIGHT: u16 = 4_112;
+/// The greatest weight: the code 255 is then worth 4,095 at most.
+pub(crate) const MAX_WEIGHT: u16 = 4_096;
 
 /// The values a query may have: none is farther than 11,585 from 0 or from 4,095.
 pub(crate) const VALUES: RangeInclusive<f32> = -7_490.0..=11_585.0;
 
-/// What `code` is worth at `weight`, at most [`MAX_WEIGHT`].
+/// What each dimension of a block adds to a code, in parts of which a step has 256.
+///
+/// What a code is worth is rounded down. Dimensions that all have the same code and the
+/// same weight would lose as much each, and the losses would add up. These parts are
+/// spread evenly, so that they lose from nothing to one, and half of one on average.
+pub(crate) const PARTS: [u8; BLOCK] = {
+    let mut parts = [0; BLOCK];
+    let mut at = 0_u8;
+    while (at as usize) < BLOCK {
+        parts[at as usize] = at.reverse_bits() | (at & 7);
+        at += 1;
+    }
+    parts
+};
+
+/// What `code` is worth in the dimension `at` of `weight`, at most [`MAX_WEIGHT`].
 #[inline]
-pub(crate) fn worth(code: u8, weight: u16) -> u16 {
-    #[allow(clippy::cast_possible_truncation)] // under 256 * 65,536 before the shift
-    let worth = ((u32::from(code) * u32::from(weight)) >> 8) as u16;
+pub(crate) fn worth(code: u8, at: usize, weight: u16) -> u16 {
+    let code = u16::from_be_bytes([code, PARTS[at % BLOCK]]);
+    #[allow(clippy::cast_possible_truncation)] // the high half of 32 bits
+    let worth = ((u32::from(code) * u32::from(weight)) >> 16) as u16;
     worth
 }
 
@@ -149,10 +165,10 @@ fn weighed_squared_l2_portable(blocks: &[Block], codes: &[[u8; BLOCK]]) -> u64 {
 fn add_squares(sums: &mut [i32; BLOCK / 2], block: &Block, codes: &[u8; BLOCK]) {
     let (values, weights) = (block.values.as_flattened(), block.weights.as_flattened());
     let mut apart = [0_i16; BLOCK];
-    for (apart, ((&value, &weight), &code)) in
-        apart.iter_mut().zip(values.iter().zip(weights).zip(codes))
+    for (at, (apart, ((&value, &weight), &code))) in
+        (apart.iter_mut().zip(values.iter().zip(weights).zip(codes))).enumerate()
     {
-        *apart = value.wrapping_sub_unsigned(worth(code, weight));
+        *apart = value.wrapping_sub_unsigned(worth(code, at, weight));
     }
     for (sum, pair) in sums.iter_mut().zip(apart.as_chunks::<2>().0) {
         let [a, b] = pair.map(i32::from);

@@ -29,6 +29,8 @@
 mod batch;
 mod bitmap_walk;
 mod row_scores;
+#[cfg(feature = "persistence")]
+pub(crate) use crate::index::hnsw::native::admitted::Sure;
 #[cfg(test)]
 pub(crate) use batch::UnlessIndexed;
 pub(crate) use row_scores::{BitmapSearch, IndexRowScores, NativeSearch};

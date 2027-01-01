@@ -47,12 +47,57 @@ impl Cut {
     }
 }
 
+/// Which of the nodes a search returns must be its best, though it measures by codes:
+/// it searches again by the vectors when the codes may hide a nearer one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sure {
+    best: usize,
+    asked_again_below: usize,
+}
+
+impl Sure {
+    /// The best `best` nodes, or all there are when fewer.
+    pub(crate) const fn of(best: usize) -> Self {
+        Self {
+            best,
+            asked_again_below: 0,
+        }
+    }
+
+    /// The same, unless there are fewer than `least` nodes: the caller then asks for a
+    /// wider search, whatever these are.
+    pub(crate) const fn or_asked_again_below(self, least: usize) -> Self {
+        Self {
+            asked_again_below: least,
+            ..self
+        }
+    }
+
+    /// Those of `nodes`, the best first, that must be the best. `None` when the caller
+    /// asks again.
+    pub(super) fn among(self, nodes: &[(NodeId, f32)]) -> Option<&[(NodeId, f32)]> {
+        let is_kept = nodes.len() >= self.asked_again_below;
+        is_kept.then(|| &nodes[..self.best.min(nodes.len())])
+    }
+}
+
+/// The last node a walk `found` besides the last one `kept`, which ties itself.
+pub(super) fn reached_beside<'a, T>(
+    found: &'a [T],
+    kept: &[(NodeId, f32)],
+    node: impl Fn(&T) -> NodeId,
+) -> Option<&'a T> {
+    let last_kept = kept.last().map(|&(node, _)| node);
+    found.iter().rev().find(|&it| Some(node(it)) != last_kept)
+}
+
 /// The best nodes a walk found among those a search may return.
 pub(crate) struct Admitted {
     /// The nodes and their scores in the space of the metric, the best first.
     pub(crate) nodes: Vec<(NodeId, f32)>,
-    /// The score of the last node the walk reached, `None` when a wider one would find
-    /// no other. When it is that of the last node kept, others may tie it.
+    /// The score of the last node the walk reached besides the last one kept, `None` when a
+    /// wider walk would find no other. When it is that of the last node kept, the walk
+    /// ended inside a tie.
     pub(crate) reached: Option<f32>,
     /// Whether nodes are missing that a wider walk may find: this one found as many
     /// as its width allows, and some of them were refused.
@@ -78,12 +123,13 @@ impl Admitted {
             }
             nodes.push((node, score));
         }
-        let reached = found.last().map(|&(_, distance)| score(distance));
+        let reached = reached_beside(found, &nodes, |&(node, _)| node);
+        let reached = reached.map(|&(_, distance)| score(distance));
         Self::settled(nodes, reached, cut, (found.len(), width))
     }
 
     /// `nodes` are all that `cut` keeps of the `walked` nodes a walk reached, the last
-    /// of which has the score `reached`.
+    /// of which, besides the last one kept, has the score `reached`.
     pub(super) fn settled(
         nodes: Vec<(NodeId, f32)>,
         reached: Option<f32>,

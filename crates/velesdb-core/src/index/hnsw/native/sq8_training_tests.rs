@@ -36,7 +36,7 @@ fn the_range_of_even_rows_goes_a_little_past_them() {
     let quantizer = trained(&rows);
     for d in 0..16 {
         assert!((2.45..=2.5).contains(&width(&quantizer, d)), "{d}");
-        assert!((-1.25..=-1.2).contains(&quantizer.min_vals[d]), "{d}");
+        assert!((-1.26..=-1.2).contains(&quantizer.min_vals[d]), "{d}");
     }
     assert_eq!(rows_apart(&quantizer, &slices(&rows)), 0);
 }

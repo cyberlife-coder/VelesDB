@@ -66,9 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give the new estimate, and the trait `TraversalCodec` has a new method with a
   default, `new_store_for`. A `rabitq` or `sq8` search goes down the upper layers
   by the vectors themselves and uses the codes in the base layer only. Over
-  rows that lie almost on one line, a quantized search can find a little less
-  than before: `rabitq` under `cosine`, and `rabitq` or `sq8` under `euclidean`
-  at some widths. The codes hardly tell such rows apart; `full` does.
+  rows that lie almost on one line, a `rabitq` search can find a little less
+  than before: `rabitq` under `cosine`, and under `euclidean` at some widths. Its
+  codes hardly tell such rows apart; `full` and `sq8` do.
 
 - **BREAKING (core, REST server, CLI, Tauri, Python, mobile, TypeScript
   SDK): a request for more rows than `search.max_results` is refused, not
@@ -4498,11 +4498,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row far outside it is compared by its vector, kept in memory beside the codes. The
   quantizer is held against the rows each time the collection has grown by a
   quarter. When it no longer suits them it is trained again and every row is encoded
-  again: insertions wait for it, searches do not. A search the codes may have hidden
-  a nearer row from starts again by the vectors, and where most searches would, they
-  all go by the vectors from the start. The quantizer in the `sq8.idx` of an earlier
-  version is held against the rows when the collection opens, and the file is written
-  again at the next full flush if it was replaced. A collection whose `sq8.idx` an
+  again: insertions wait for it, searches do not. When the codes may have hidden a
+  nearer row, the search starts again by the vectors. One so narrow that this would
+  happen often goes by the vectors from the start. The quantizer in the `sq8.idx` of
+  an earlier version is held against the rows when the collection opens, and the file
+  is written again at the next full flush if it was replaced. A collection whose `sq8.idx` an
   earlier version wrote with a scale of 0, over values near both ends of what an
   `f32` holds, could not be opened again; it opens.
 
@@ -9486,11 +9486,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ranks the rows it found by their vectors once, where the index asked it for several
   times as many and ranked them again. A search by codes reads the links of the graph
   from the same compact copy as one by the vectors. Over 20,000 random rows of 128
-  dimensions under Cosine, on one thread at `balanced`, `sq8` takes a third less time
-  than `full`; with a filter that admits half of 20,000 rows of 64 dimensions, a fifth
-  less. Among near-duplicates, or beside a dimension some hundred times wider than the
-  others, it takes as long as `full`. It takes more than twice as long when only a few
-  of the rows are in such a crowd and every search is for those.
+  dimensions under Cosine, on one thread at `balanced`, `sq8` takes a quarter less
+  time than `full`, and a third less with a filter that admits one row in ten. With
+  one that admits half of 20,000 rows of 64 dimensions, a sixth less. Among
+  near-duplicates, or beside a dimension some hundred times wider than the others, it
+  takes as long as `full` or a little less. It takes about twice as long when a
+  minority of the rows are near-duplicates and every search is for those.
   Under Cosine, with 300 copies of each row, `full` and `rabitq` take about a fifth
   longer than before: the copies at the cut are all scored.
 

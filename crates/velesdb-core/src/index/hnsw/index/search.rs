@@ -5,7 +5,7 @@
 use super::tied_cut::Walked;
 use super::{BitmapSearch, HnswIndex, IndexRowScores, NativeSearch};
 use crate::distance::DistanceMetric;
-use crate::index::hnsw::native::admitted::{Admitted, Cut};
+use crate::index::hnsw::native::admitted::{Admitted, Cut, Sure};
 use crate::index::hnsw::native_inner::NativeHnswInner;
 use crate::index::hnsw::params::SearchQuality;
 use crate::index::hnsw::upsert::{walked_past_unmapped, width_past_unmapped};
@@ -103,7 +103,8 @@ impl HnswIndex {
         needed: usize,
         ef_search: usize,
     ) -> Walked {
-        let walk = |ef| inner.search_admitted(query, cut, ef, |node| self.is_live(node));
+        let sure = Sure::of(cut.k());
+        let walk = |ef| inner.search_admitted(query, cut, sure, ef, |node| self.is_live(node));
         self.walked(&walked_past_unmapped(
             walk(ef_search),
             needed,
@@ -191,7 +192,8 @@ impl HnswIndex {
         quality: SearchQuality,
         allowed_ids: &roaring::RoaringBitmap,
     ) -> crate::error::Result<Vec<ScoredResult>> {
-        self.search_bitmap(query, k, quality, allowed_ids, BitmapSearch::Walk)
+        let sure = Sure::of(k);
+        self.search_bitmap(query, k, sure, quality, allowed_ids, BitmapSearch::Walk)
     }
 
     /// The unrestricted search a `rerank` option asks for, at `quality`:
@@ -390,7 +392,9 @@ impl HnswIndex {
     ) -> Walked {
         let inner = self.inner.read();
         let is_live = |node| self.is_live(node);
-        let (first, resume) = inner.search_resumable(query, cut, min_ef, is_live);
+        let sure = Sure::of(cut.k());
+        let first_sure = sure.or_asked_again_below(needed);
+        let (first, resume) = inner.search_resumable(query, cut, first_sure, min_ef, is_live);
         let walked = self.walked(&first);
         let ef = if first.lacks(needed) {
             width_past_unmapped(min_ef)
@@ -402,7 +406,7 @@ impl HnswIndex {
         if ef <= min_ef {
             return walked;
         }
-        let walk = |ef| inner.search_admitted(query, cut, ef, is_live);
+        let walk = |ef| inner.search_admitted(query, cut, sure, ef, is_live);
         let wider = match resume {
             Some(state) => inner.resume_search(state, query, cut, ef, is_live),
             None => walk(ef),

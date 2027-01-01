@@ -98,10 +98,12 @@ pub(crate) use x86_avx512::{
     jaccard_avx512_8acc, squared_l2_avx512, squared_l2_avx512_4acc, squared_l2_avx512_8acc,
 };
 
+#[cfg(all(target_arch = "x86_64", feature = "persistence"))]
+pub(crate) use x86_avx2::weighed_squared_l2_avx2;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use x86_avx2::{
     dot_product_avx2, dot_product_avx2_1acc, dot_product_avx2_4acc, squared_l2_avx2,
-    squared_l2_avx2_1acc, squared_l2_avx2_4acc, weighed_squared_l2_avx2,
+    squared_l2_avx2_1acc, squared_l2_avx2_4acc,
 };
 
 #[cfg(target_arch = "x86_64")]
@@ -127,6 +129,7 @@ pub mod adc;
 
 mod dispatch;
 
+#[cfg(feature = "persistence")]
 pub(crate) use dispatch::codes;
 pub use dispatch::{
     batch_cosine_native, batch_dot_product_native, batch_euclidean_native, batch_hamming_native,

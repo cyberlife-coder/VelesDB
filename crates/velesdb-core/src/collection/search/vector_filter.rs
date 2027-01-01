@@ -213,7 +213,8 @@ impl Collection {
             self.index_read(opts)?
         } else {
             self.planned_index_read(opts)
-        };
+        }
+        .for_page(k);
         opts.record_executed_strategy(search.strategy());
         let want = Nearest::judging(query, metric, k, first_ask)
             .recording(opts.executed_strategy_probe.as_deref())

@@ -88,9 +88,9 @@ out of its ranges, it is trained again and every row is encoded again. Insertion
 for that, searches do not.
 
 Rows can be closer to each other than the codes can measure, as near-duplicates are.
-A search that ends among such rows starts again on the f32 vectors. Where most searches
-would, they all go by the vectors: the codes then save no
-time.
+A search that ends among such rows starts again on the f32 vectors. The codes are
+tried on some rows to learn how wide a search must be to reach past them: a narrower one
+goes by the vectors at once, and the codes save it no time.
 
 ### Rust Example
 

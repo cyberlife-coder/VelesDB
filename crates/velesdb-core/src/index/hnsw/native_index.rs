@@ -12,7 +12,7 @@
 //! velesdb-core = { version = "0.8", features = ["native-hnsw"] }
 //! ```
 
-use super::native::admitted::Cut;
+use super::native::admitted::{Cut, Sure};
 use super::native_inner::NativeHnswInner;
 use super::params::{HnswParams, SearchQuality};
 use super::sharded_mappings::ShardedMappings;
@@ -176,7 +176,7 @@ impl NativeHnswIndex {
         // A node a delete or an upsert left behind maps to no id: it takes no
         // result's place.
         let is_live = |node| self.mappings.get_id(node).is_some();
-        let walk = |ef| inner.search_admitted(query, Cut::At(k), ef, is_live);
+        let walk = |ef| inner.search_admitted(query, Cut::At(k), Sure::of(k), ef, is_live);
         let found = super::upsert::walked_past_unmapped(walk(ef_search), k, ef_search, walk);
         let results = found
             .nodes

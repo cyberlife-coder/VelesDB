@@ -5,12 +5,15 @@
 //! sixteenth of the largest step.
 
 use super::quantization::ScalarQuantizer;
-use crate::simd_native::codes::{worth, WeighedQuery, MAX_WEIGHT, VALUES};
+use crate::simd_native::codes::{worth, WeighedQuery, MAX_WEIGHT, PARTS, VALUES};
 use crate::simd_native::squared_l2_native;
 use crate::DistanceMetric;
 
 /// A code times its weight is counted in this many parts of the unit.
 const WEIGHT_ONE: f64 = 256.0;
+
+/// The part a dimension adds to a code is counted in this many parts of a step.
+const PART_ONE: f64 = 256.0;
 
 /// The middle of a range, in steps of its codes.
 const MIDDLE_CODE: f64 = 127.5;
@@ -18,6 +21,32 @@ const MIDDLE_CODE: f64 = 127.5;
 /// How many standard deviations a distance by the codes is expected to be off at most:
 /// one in a thousand or so is off by more.
 const DEVIATIONS: f64 = 3.0;
+
+/// How many standard deviations past its mean the square of what a row is apart from its
+/// codes is at most, but by exception.
+const SPREAD: f64 = 5.0;
+
+/// How far from its codes a row within their range is, but by exception, for dimensions of
+/// these steps and weights.
+///
+/// A value is rounded to a step, then to a unit, and its weight to less than half of one.
+/// Over many dimensions these roundings are hardly all at their worst, and their squares
+/// add up to little more than on average. Where the codes have no weight, a value may be
+/// anywhere in the range.
+fn apart_at_most(dimensions: impl Iterator<Item = (f64, u16)>, unit: f64) -> f64 {
+    let (mut fixed, mut worst, mut mean, mut variance) = (0.0, 0.0, 0.0, 0.0);
+    for (step, weight) in dimensions {
+        if weight == 0 {
+            fixed += (MIDDLE_CODE * step).powi(2);
+            continue;
+        }
+        worst += (step + 1.5 * unit).powi(2) / 4.0;
+        mean += (step.powi(2) + unit.powi(2)) / 12.0;
+        variance += (step.powi(4) + unit.powi(4)) / 180.0 + (step * unit).powi(2) / 36.0;
+    }
+    let likely = mean + SPREAD * variance.sqrt();
+    (fixed + likely.min(worst)).sqrt()
+}
 
 /// The unit of a quantizer, and the weight of a step of each dimension.
 #[derive(Debug, Clone)]
@@ -38,16 +67,8 @@ impl Units {
         let weights: Vec<u16> = steps()
             .map(|step| (step / unit * WEIGHT_ONE).round() as u16)
             .collect();
-        // Half a step in each dimension, and the half unit a worth is rounded by; half
-        // the range where the codes have no weight. A row within the range of its codes
-        // is nearer than that but by exception.
-        let halves = |(step, &weight): (f64, &u16)| match weight {
-            0 => (MIDDLE_CODE * step).powi(2),
-            _ => (step * step + unit * unit) / 4.0,
-        };
-        let squares: f64 = steps().zip(&weights).map(halves).sum();
         #[allow(clippy::cast_possible_truncation)] // rounded
-        let tolerance = squares.sqrt() as f32;
+        let tolerance = apart_at_most(steps().zip(weights.iter().copied()), unit) as f32;
         // Along the line to a query, the roundings of the dimensions mostly cancel: what
         // is left deviates no more than that of the widest step, uniform over it. The
         // half units of the row and of the query add little to it.
@@ -67,22 +88,27 @@ impl Units {
     }
 
     /// The least value of each dimension, the weight of its steps, and how far past its
-    /// worth a code stands: half the unit it is rounded down to, or the middle of the
-    /// range where the codes have no weight.
+    /// worth a code stands: half the unit it is rounded down to, less the part its
+    /// dimension adds to it. Where the codes have no weight, they stand for the middle of
+    /// the range.
     fn dimensions<'a>(
         &'a self,
         quantizer: &'a ScalarQuantizer,
     ) -> impl Iterator<Item = (f32, u16, f32)> + 'a {
-        #[allow(clippy::cast_possible_truncation)] // rounded
-        let (half_unit, middle_code) = ((self.unit / 2.0) as f32, MIDDLE_CODE as f32);
         let steps = quantizer.inv_scales.iter().zip(&self.weights);
-        (quantizer.min_vals.iter().zip(steps)).map(move |(&min, (&step, &weight))| {
+        let parts = PARTS.iter().cycle();
+        let dimensions = quantizer.min_vals.iter().zip(steps).zip(parts);
+        dimensions.map(move |((&min, (&step, &weight)), &part)| {
+            let worth = f64::from(weight) / WEIGHT_ONE * self.unit;
+            // What the weight is rounded by, at the middle of the range.
+            let middle = MIDDLE_CODE * (f64::from(step) - worth);
             let middle = if weight == 0 {
-                middle_code * step
+                middle
             } else {
-                half_unit
+                middle + self.unit / 2.0 - f64::from(part) / PART_ONE * worth
             };
-            (min, weight, middle)
+            #[allow(clippy::cast_possible_truncation)] // rounded
+            (min, weight, middle as f32)
         })
     }
 
@@ -91,8 +117,9 @@ impl Units {
         #[allow(clippy::cast_possible_truncation)] // rounded
         let unit = self.unit as f32;
         let squares: f32 = (row.iter().zip(codes).zip(self.dimensions(quantizer)))
-            .map(|((value, &code), (min, weight, middle))| {
-                let apart = value - min - f32::from(worth(code, weight)) * unit - middle;
+            .enumerate()
+            .map(|(at, ((value, &code), (min, weight, middle)))| {
+                let apart = value - min - f32::from(worth(code, at, weight)) * unit - middle;
                 apart * apart
             })
             .sum();

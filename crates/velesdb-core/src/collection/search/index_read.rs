@@ -14,7 +14,7 @@
 use crate::collection::search::query::QuerySearchOptions;
 use crate::collection::types::Collection;
 use crate::error::Result;
-use crate::index::hnsw::index::{BitmapSearch, HnswIndex, IndexRowScores};
+use crate::index::hnsw::index::{BitmapSearch, HnswIndex, IndexRowScores, Sure};
 use crate::scored_result::ScoredResult;
 
 #[cfg(test)]
@@ -32,6 +32,9 @@ pub(crate) struct IndexRead {
     /// `Some(true)` reranks every read, `Some(false)` none, `None` lets
     /// the quality decide (`WITH (rerank = ...)`).
     rerank: Option<bool>,
+    /// How many of the candidates the query returns. It asks again when there are
+    /// fewer: `None` when it does not, and returns all it asks for.
+    page: Option<usize>,
 }
 
 impl IndexRead {
@@ -39,6 +42,15 @@ impl IndexRead {
     #[cfg(test)]
     pub(crate) const fn quality(self) -> crate::SearchQuality {
         self.quality
+    }
+
+    /// The same read, for a query that returns the best `page` of its candidates and
+    /// asks again when there are fewer.
+    pub(crate) const fn for_page(self, page: usize) -> Self {
+        Self {
+            page: Some(page),
+            ..self
+        }
     }
 
     /// The `n` nearest candidates `index` holds for `query`, among the
@@ -57,9 +69,16 @@ impl IndexRead {
         match bitmap {
             None => index.search_as(query, n, self.quality, self.rerank),
             Some(bitmap) => {
-                index.search_bitmap(query, n, self.quality, bitmap, self.within_bitmap(false))
+                let search = self.within_bitmap(false);
+                index.search_bitmap(query, n, self.sure(n), self.quality, bitmap, search)
             }
         }
+    }
+
+    /// Which of `n` candidates must be the nearest.
+    fn sure(self, n: usize) -> Sure {
+        let of_page = |page| Sure::of(page).or_asked_again_below(page);
+        self.page.map_or(Sure::of(n), of_page)
     }
 
     /// The index's search this read runs among the members of a bitmap:
@@ -104,6 +123,7 @@ impl IndexRead {
         Self {
             quality: opts.resolved_quality(default),
             rerank: opts.force_rerank,
+            page: None,
         }
     }
 }

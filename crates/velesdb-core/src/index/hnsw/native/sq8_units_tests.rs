@@ -80,6 +80,41 @@ fn hardly_a_row_is_better_than_its_code_allows() {
     }
 }
 
+/// Rows that hold the same two values in every dimension: the codes round them by as much
+/// in all, were it not for the part of a step each range starts lower. Those better than
+/// the bound are often beside the same query: several sets of rows are counted together.
+#[test]
+fn hardly_a_row_of_two_values_is_better_than_its_code_allows() {
+    let mut draw = StdRng::seed_from_u64(8);
+    let mut row = || -> Vec<f32> {
+        let bit = |_| f32::from(u8::from(draw.random::<bool>()));
+        (0..256).map(bit).collect()
+    };
+    let sets: Vec<Vec<Vec<f32>>> = (0..8).map(|_| (0..100).map(|_| row()).collect()).collect();
+    for metric in [DistanceMetric::Euclidean, DistanceMetric::Cosine] {
+        let mut better = 0;
+        for rows in &sets {
+            let rows: Vec<Vec<f32>> = match metric {
+                DistanceMetric::Cosine => rows.iter().map(|row| unit_length(row)).collect(),
+                _ => rows.clone(),
+            };
+            let sample: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+            let quantizer = ScalarQuantizer::train(&sample).expect("test: trained");
+            for asked in &rows[..50] {
+                let query = query(&quantizer, asked);
+                for row in &rows {
+                    let by_codes = query.to_codes(&quantizer.quantize(row).data);
+                    let best = query.best_score(metric, by_codes).expect("test: a bound");
+                    let found = score(metric, asked, row);
+                    let order = rank_scores(best, found, metric.higher_is_better());
+                    better += usize::from(order.is_gt());
+                }
+            }
+        }
+        assert!(better <= 100, "{metric:?}: {better} of 40,000");
+    }
+}
+
 /// Rows a few steps from the query, where what the codes round off across the line is
 /// most of the distance: the bound stays below the true distance.
 #[test]
@@ -103,6 +138,31 @@ fn hardly_a_near_row_is_better_than_its_code_allows() {
     assert!((0.5..0.95).contains(&share), "{share} of the distance");
 }
 
+/// Rows within the range are all nearer to their codes than the tolerance, which is not
+/// much more than what they are apart: over many dimensions, half again at most.
+#[test]
+fn the_tolerance_is_a_little_more_than_what_rows_are_apart() {
+    let mut draw = StdRng::seed_from_u64(9);
+    for (dimension, most) in [(1, 1e6), (2, 1e6), (64, 1.5), (1_024, 1.15)] {
+        let mut row = || -> Vec<f32> { (0..dimension).map(|_| draw.random()).collect() };
+        let rows: Vec<Vec<f32>> = (0..500).map(|_| row()).collect();
+        let sample: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+        let quantizer = ScalarQuantizer::train(&sample).expect("test: trained");
+        let units = Units::of(&quantizer);
+        let farthest = (rows.iter().map(|row| {
+            let codes = quantizer.quantize(row).data;
+            assert!(units.stand_for(&quantizer, &codes, row), "{dimension}");
+            distance(row, &quantizer.dequantize(&quantizer.quantize(row)))
+        }))
+        .fold(0.0, f64::max);
+        let tolerance = f64::from(units.tolerance());
+        assert!(
+            tolerance <= most * farthest,
+            "{dimension}: {tolerance} for {farthest}"
+        );
+    }
+}
+
 /// With few dimensions the roundings do not cancel: the bound is what a row and its code
 /// can be apart.
 #[test]
@@ -121,11 +181,14 @@ fn the_bound_in_one_dimension_is_half_a_step() {
 fn the_bound_counts_what_the_query_is_rounded_by() {
     let quantizer = by_steps(&[1.0; 64]);
     let units = Units::of(&quantizer);
-    #[allow(clippy::cast_possible_truncation)]
-    let half = units.unit as f32 / 2.0;
-    let on_a_unit = query(&quantizer, &[half; 64]);
-    let off_by_half = query(&quantizer, &[2.0 * half; 64]);
-    let lost = off_by_half.apart - on_a_unit.apart;
+    let asked = |past: f64| {
+        #[allow(clippy::cast_possible_truncation)]
+        let past = (past * units.unit) as f32;
+        let at = |(min, _, middle): (f32, u16, f32)| min + middle + past;
+        let asked: Vec<f32> = units.dimensions(&quantizer).map(at).collect();
+        query(&quantizer, &asked)
+    };
+    let lost = asked(0.5).apart - asked(0.0).apart;
     assert!((lost - 4.0 * units.unit).abs() < 0.1 * units.unit, "{lost}");
 }
 
@@ -157,6 +220,23 @@ fn a_row_with_one_value_past_the_range_is_apart_from_its_codes() {
     #[allow(clippy::cast_precision_loss)]
     let apart = (query.to_row(&row) as f64).sqrt() * query.unit;
     assert!((apart - 300.0).abs() < 0.1, "{apart}");
+}
+
+/// Dimensions too narrow for their codes to have a weight do not make a row known by its
+/// vector, however many, wherever its values are in them.
+#[test]
+fn rows_are_known_by_their_codes_beside_many_dimensions_without_weight() {
+    let narrow = 1.0 / 9_000.0;
+    let mut steps = vec![narrow; 4_097];
+    steps[0] = 1.0;
+    let quantizer = by_steps(&steps);
+    let units = Units::of(&quantizer);
+    for end in [0.0, 255.0 * narrow] {
+        let mut row = vec![end; 4_097];
+        row[0] = 100.0;
+        let codes = quantizer.quantize(&row).data;
+        assert!(units.stand_for(&quantizer, &codes, &row), "{end}");
+    }
 }
 
 /// A query is compared with the codes up to nearly twice their range away, and past

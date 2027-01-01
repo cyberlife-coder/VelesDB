@@ -9,6 +9,7 @@ use crate::distance::DistanceMetric;
 #[cfg(feature = "persistence")]
 use crate::index::hnsw::index::BitmapSearch;
 use crate::index::hnsw::index::HnswIndex;
+use crate::index::hnsw::native::admitted::Sure;
 use crate::index::VectorIndex;
 use crate::scored_result::ScoredResult;
 #[cfg(any(feature = "gpu", feature = "persistence"))]
@@ -83,6 +84,7 @@ fn a_search_restricted_to_a_bitmap_rescores_on_the_host() {
             .search_bitmap(
                 &wide(WIDE_ROWS + 7),
                 page,
+                Sure::of(page),
                 SearchQuality::Balanced,
                 &every,
                 BitmapSearch::of(rerank, false),

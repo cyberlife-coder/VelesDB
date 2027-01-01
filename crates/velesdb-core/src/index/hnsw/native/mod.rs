@@ -49,6 +49,7 @@ mod quantized_fit;
 mod quantized_precision;
 mod quantized_rerank;
 mod quantized_traversal;
+mod quantized_trial;
 pub(crate) mod rabitq_precision;
 mod search;
 pub(crate) mod sq8_precision;

@@ -1,6 +1,6 @@
 //! The distance to weighed codes is the same whatever computes it.
 
-use super::{worth, WeighedQuery, MAX_WEIGHT, VALUES};
+use super::{worth, WeighedQuery, BLOCK, MAX_WEIGHT, PARTS, VALUES};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -20,10 +20,14 @@ fn ends() -> [i16; 2] {
 }
 
 fn expected(values: &[i16], weights: &[u16], codes: &[u8]) -> u64 {
-    let square = |((&value, &weight), &code): ((&i16, &u16), &u8)| {
-        (i64::from(value) - i64::from(code) * i64::from(weight) / 256).pow(2)
+    let square = |(((&value, &weight), &code), part): (((&i16, &u16), &u8), &u8)| {
+        let code = 256 * i64::from(code) + i64::from(*part);
+        (i64::from(value) - code * i64::from(weight) / 65_536).pow(2)
     };
-    let sum: i64 = values.iter().zip(weights).zip(codes).map(square).sum();
+    let sum: i64 = (values.iter().zip(weights).zip(codes))
+        .zip(PARTS.iter().cycle())
+        .map(square)
+        .sum();
     sum.unsigned_abs()
 }
 
@@ -55,17 +59,39 @@ fn the_farthest_distance_does_not_overflow() {
     for (value, code) in [(most, 0), (least, u8::MAX)] {
         let (values, weights) = (vec![value; 65_536], vec![MAX_WEIGHT; 65_536]);
         let codes = vec![code; 65_536];
+        let expected = expected(&values, &weights, &codes);
+        // A code of 0 is worth up to 15 by the part of its dimension.
+        assert!(expected > 65_536 * 11_570 * 11_570);
         for query in both(&values, &weights) {
-            assert_eq!(query.squared_l2(&codes), 65_536 * 11_585 * 11_585);
+            assert_eq!(query.squared_l2(&codes), expected);
         }
     }
 }
 
 #[test]
 fn a_code_is_worth_its_share_of_the_weight() {
-    assert_eq!(worth(255, MAX_WEIGHT), 4_095);
-    assert_eq!(worth(128, 256), 128);
-    assert_eq!(worth(255, 1), 0);
+    assert_eq!(worth(255, 0, MAX_WEIGHT), 4_080);
+    assert_eq!(worth(128, 0, 256), 128);
+    assert_eq!(worth(255, 0, 1), 0);
+}
+
+/// Dimensions of the same code and weight do not all lose as much to the rounding, nor
+/// half of one more or less than that on average.
+#[test]
+fn the_losses_of_a_block_make_up_for_each_other() {
+    for weight in (256..=MAX_WEIGHT).step_by(7) {
+        for code in (0..=u8::MAX).step_by(5) {
+            let lost: f64 = (0..BLOCK)
+                .map(|at| {
+                    let code_and_part = 256.0 * f64::from(code) + f64::from(PARTS[at]);
+                    code_and_part * f64::from(weight) / 65_536.0
+                        - f64::from(worth(code, at, weight))
+                })
+                .sum();
+            let lost = lost / 32.0;
+            assert!((0.3..0.7).contains(&lost), "{code} at {weight}: {lost}");
+        }
+    }
 }
 
 #[test]

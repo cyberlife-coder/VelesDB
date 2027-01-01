@@ -13,9 +13,9 @@ use rand::{RngExt, SeedableRng};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-type Backend<C> = QuantizedPrecisionHnsw<CachedSimdDistance, C>;
+pub(in crate::index::hnsw::native) type Backend<C> = QuantizedPrecisionHnsw<CachedSimdDistance, C>;
 
-const DIMENSION: usize = 32;
+pub(in crate::index::hnsw::native) const DIMENSION: usize = 32;
 
 fn empty_graph(metric: DistanceMetric) -> NativeHnsw<CachedSimdDistance> {
     let engine = CachedSimdDistance::new_prenormalized(metric, DIMENSION);
@@ -23,7 +23,7 @@ fn empty_graph(metric: DistanceMetric) -> NativeHnsw<CachedSimdDistance> {
 }
 
 /// `count` rows of independent coordinates, each within its dimension's width.
-fn rows_within(widths: &[f32], count: usize) -> Vec<Vec<f32>> {
+pub(in crate::index::hnsw::native) fn rows_within(widths: &[f32], count: usize) -> Vec<Vec<f32>> {
     let mut draw = StdRng::seed_from_u64(7);
     let mut within = |width: &f32| width * (draw.random::<f32>() - 0.5);
     (0..count)
@@ -68,7 +68,10 @@ fn found_by_codes<C: TraversalCodec>(graph: &Backend<C>, rows: &[Vec<f32>]) -> f
 }
 
 /// The graph `rows` make, inserted in order.
-fn filled<C: TraversalCodec>(metric: DistanceMetric, rows: &[Vec<f32>]) -> Backend<C> {
+pub(in crate::index::hnsw::native) fn filled<C: TraversalCodec>(
+    metric: DistanceMetric,
+    rows: &[Vec<f32>],
+) -> Backend<C> {
     let graph = Backend::<C>::from_inner(empty_graph(metric), DIMENSION);
     for row in rows {
         graph.insert(row).expect("test: inserted");
@@ -172,13 +175,13 @@ fn sq8_ranks_the_narrow_rows_of_a_wide_graph() {
     assert_ranked("four rows in five are wide", &rows);
 }
 
-/// `count` rows in ten groups, nearer to each other in a group than the codes tell apart.
-fn tight_groups(count: usize) -> Vec<Vec<f32>> {
-    let centres = rows_within(&[1.0; DIMENSION], 10);
+/// `count` rows in so many `groups`, nearer to each other in a group than the codes tell apart.
+pub(in crate::index::hnsw::native) fn tight_groups(count: usize, groups: usize) -> Vec<Vec<f32>> {
+    let centres = rows_within(&[1.0; DIMENSION], groups);
     let apart = rows_within(&[0.01; DIMENSION], count);
     let beside = |(at, row): (usize, &Vec<f32>)| -> Vec<f32> {
         row.iter()
-            .zip(&centres[at % 10])
+            .zip(&centres[at % groups])
             .map(|(x, c)| x + c)
             .collect()
     };
@@ -188,44 +191,7 @@ fn tight_groups(count: usize) -> Vec<Vec<f32>> {
 /// Which of a tight group are the nearest is for the vectors to say.
 #[test]
 fn sq8_ranks_rows_of_tight_groups() {
-    assert_ranked("groups of 300", &tight_groups(3_000));
-}
-
-/// Codes that leave most searches in doubt are left aside, and only those.
-#[test]
-fn sq8_leaves_its_codes_aside_when_they_tell_no_row_apart() {
-    for (rows, aside) in [
-        (tight_groups(3_000), true),
-        (rows_within(&[1.0; DIMENSION], 3_000), false),
-    ] {
-        let graph = filled::<Sq8Codec>(DistanceMetric::Euclidean, &rows);
-        // Too few rows for the codes to serve: they have not been tried.
-        assert!(!graph.are_codes_aside.load(Ordering::Relaxed));
-        graph.try_codes();
-        assert_eq!(graph.are_codes_aside.load(Ordering::Relaxed), aside);
-    }
-}
-
-/// The codes are tried when the graph is large enough for them to serve, and when they
-/// are made for one that is.
-#[test]
-fn sq8_tries_its_codes_from_the_size_they_serve_at() {
-    let least = Sq8Codec::DEFAULT_MIN_INDEX_SIZE;
-    let engine = CachedSimdDistance::new(DistanceMetric::Euclidean, DIMENSION);
-    let graph = NativeHnsw::new(engine, 4, 16, least);
-    let graph = Backend::<Sq8Codec>::from_inner(graph, DIMENSION);
-    let rows = tight_groups(least);
-    for row in &rows[..least - 1] {
-        graph.insert(row).expect("test: inserted");
-    }
-    assert!(!graph.are_codes_aside.load(Ordering::Relaxed));
-    graph.insert(&rows[least - 1]).expect("test: inserted");
-    assert!(graph.are_codes_aside.load(Ordering::Relaxed));
-
-    let quantizer = graph.trained_quantizer().expect("test: trained");
-    graph.are_codes_aside.store(false, Ordering::Relaxed);
-    assert!(graph.install_trained_sq8(quantizer).expect("test: coded"));
-    assert!(graph.are_codes_aside.load(Ordering::Relaxed));
+    assert_ranked("groups of 300", &tight_groups(3_000, 10));
 }
 
 /// One dimension, a date for one, varies a thousand times more than the others: a step

@@ -61,6 +61,13 @@ fn a_walk_that_ends_inside_the_tie_says_so() {
     assert_eq!((kept, reached), (vec![0, 2, 3], Some(1.0)));
 }
 
+/// The last node kept is the last one found: it does not tie itself.
+#[test]
+fn a_walk_that_ends_on_the_last_node_kept_is_inside_no_tie() {
+    let (kept, reached) = past_tie(&[0.0, 0.25, 0.5], 3);
+    assert_eq!((kept, reached), (vec![0, 2], Some(0.75)));
+}
+
 #[test]
 fn a_walk_that_ran_out_of_nodes_leaves_no_tie_open() {
     let (kept, reached) = past_tie(&[0.0, 0.0, 1e-9, 2e-9], 5);

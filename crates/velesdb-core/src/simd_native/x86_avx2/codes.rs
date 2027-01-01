@@ -1,6 +1,6 @@
 //! AVX2 squared L2 distance from a query to weighed `u8` codes.
 
-use crate::simd_native::codes::{Block, BLOCK, BLOCKS_A_SUM};
+use crate::simd_native::codes::{Block, BLOCK, BLOCKS_A_SUM, PARTS};
 use std::arch::x86_64::{
     __m256i, _mm256_add_epi32, _mm256_add_epi64, _mm256_loadu_si256, _mm256_madd_epi16,
     _mm256_mulhi_epu16, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_sub_epi16,
@@ -9,10 +9,10 @@ use std::arch::x86_64::{
 
 /// The sum over `blocks` of the squares of their values less what `codes` are worth.
 ///
-/// A code is widened into the high byte of 16 bits, so that the high half of its
-/// product by the weight is its worth. The values and weights of a block are in the
-/// order this widening gives. A machine with AVX-512 runs it as well: twice the width
-/// measured no faster.
+/// A code is widened into the high byte of 16 bits, the part its dimension adds to it
+/// in the low one, so that the high half of its product by the weight is its worth. The
+/// values and weights of a block are in the order this widening gives. A machine with
+/// AVX-512 runs it as well: twice the width measured no faster.
 ///
 /// # Safety
 ///
@@ -20,6 +20,7 @@ use std::arch::x86_64::{
 #[target_feature(enable = "avx2")]
 pub(crate) fn weighed_squared_l2_avx2(blocks: &[Block], codes: &[[u8; BLOCK]]) -> u64 {
     let zero = _mm256_setzero_si256();
+    let parts = load(&PARTS);
     let mut total = zero;
     for (blocks, codes) in blocks.chunks(BLOCKS_A_SUM).zip(codes.chunks(BLOCKS_A_SUM)) {
         let mut sums = zero;
@@ -27,8 +28,8 @@ pub(crate) fn weighed_squared_l2_avx2(blocks: &[Block], codes: &[[u8; BLOCK]]) -
         for (block, codes) in blocks.iter().zip(codes) {
             let ([value, values], [weight, weights]) = (&block.values, &block.weights);
             let codes = load(codes);
-            let low = _mm256_unpacklo_epi8(zero, codes);
-            let high = _mm256_unpackhi_epi8(zero, codes);
+            let low = _mm256_unpacklo_epi8(parts, codes);
+            let high = _mm256_unpackhi_epi8(parts, codes);
             sums = _mm256_add_epi32(sums, squares(load(value), load(weight), low));
             more = _mm256_add_epi32(more, squares(load(values), load(weights), high));
         }

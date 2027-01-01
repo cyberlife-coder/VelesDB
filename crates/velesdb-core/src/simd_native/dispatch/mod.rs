@@ -1,5 +1,6 @@
 //! Runtime SIMD level detection and dispatch wiring.
 
+#[cfg(feature = "persistence")]
 pub(crate) mod codes;
 mod cosine;
 mod dot;

@@ -295,6 +295,7 @@ fn perfect_scores_a_fast_insert_index_on_its_stored_vectors_on_every_path() {
 #[test]
 fn perfect_reads_every_row_whatever_rerank() {
     use crate::index::hnsw::index::{BitmapSearch, HnswIndex};
+    use crate::index::hnsw::native::admitted::Sure;
     use crate::index::VectorIndex;
     use crate::SearchQuality;
     let spread = |id: u64| -> Vec<f32> {
@@ -325,6 +326,7 @@ fn perfect_reads_every_row_whatever_rerank() {
             .search_bitmap(
                 &query,
                 10,
+                Sure::of(10),
                 SearchQuality::Perfect,
                 &every,
                 BitmapSearch::of(rerank, false),

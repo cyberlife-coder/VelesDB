@@ -10,7 +10,7 @@
 
 #![allow(clippy::cast_precision_loss)]
 
-use super::native::admitted::{Admitted, Cut};
+use super::native::admitted::{Admitted, Cut, Sure};
 use super::native::rabitq_precision::RaBitQPrecisionHnsw;
 use super::native::sq8_precision::Sq8PrecisionHnsw;
 use super::native::{CachedSimdDistance, NativeHnsw, ResumableSearch};
@@ -452,12 +452,13 @@ impl NativeHnswInner {
     }
 
     /// What `cut` keeps of the nodes `admits` lets through, among those a walk
-    /// `ef_search` wide finds. Same routes as [`Self::search_auto`]; the nodes come with
-    /// the score of the metric.
+    /// `ef_search` wide finds, `sure` of some of them. Same routes as
+    /// [`Self::search_auto`]; the nodes come with the score of the metric.
     pub(crate) fn search_admitted(
         &self,
         query: &[f32],
         cut: Cut,
+        sure: Sure,
         ef_search: usize,
         admits: impl Fn(usize) -> bool,
     ) -> Admitted {
@@ -467,8 +468,20 @@ impl NativeHnswInner {
                 let found = self.search_auto(query, width, width);
                 self.admitted(&found, cut, width, admits)
             }
-            HnswBackend::RaBitQ(rabitq) => rabitq.search_admitted(query, cut, ef_search, admits),
-            HnswBackend::Sq8(sq8) => sq8.search_admitted(query, cut, ef_search, admits),
+            HnswBackend::RaBitQ(rabitq) => {
+                rabitq.search_admitted(query, cut, sure, ef_search, admits)
+            }
+            HnswBackend::Sq8(sq8) => sq8.search_admitted(query, cut, sure, ef_search, admits),
+        }
+    }
+
+    /// How wide the walk of [`Self::search_admitted`] is: more than `ef_search` where the
+    /// nodes asked for, or the codes, need more.
+    pub(crate) fn admitted_width(&self, cut: Cut, ef_search: usize) -> usize {
+        match &self.backend {
+            HnswBackend::Standard(_) => cut.width(ef_search),
+            HnswBackend::RaBitQ(rabitq) => rabitq.width(cut, ef_search),
+            HnswBackend::Sq8(sq8) => sq8.width(cut, ef_search),
         }
     }
 
@@ -515,11 +528,15 @@ impl NativeHnswInner {
         &self,
         query: &[f32],
         cut: Cut,
+        sure: Sure,
         ef_search: usize,
         admits: impl Fn(usize) -> bool,
     ) -> (Admitted, Option<SearchResume>) {
         let HnswBackend::Standard(hnsw) = &self.backend else {
-            return (self.search_admitted(query, cut, ef_search, admits), None);
+            return (
+                self.search_admitted(query, cut, sure, ef_search, admits),
+                None,
+            );
         };
         let width = cut.width(ef_search);
         let (found, resume) = match self.try_gpu_route(query, width, width) {
@@ -544,7 +561,7 @@ impl NativeHnswInner {
     ) -> Admitted {
         let HnswBackend::Standard(hnsw) = &self.backend else {
             // No other backend gives a state to resume.
-            return self.search_admitted(query, cut, ef_search, admits);
+            return self.search_admitted(query, cut, Sure::of(cut.k()), ef_search, admits);
         };
         let width = cut.width(ef_search);
         let found = hnsw.resume_search(resume.0, query, width, width);

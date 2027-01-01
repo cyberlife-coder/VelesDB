@@ -7,6 +7,9 @@
 use super::quantization::ScalarQuantizer;
 use super::sq8_units::Units;
 use crate::error::{Error, Result};
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+use rand::SeedableRng;
 
 /// How far a range reaches past the middle half of the values, on each side, in
 /// widths of that half: four standard deviations from the mean for a normal law.
@@ -138,16 +141,30 @@ fn spreads_of(rows: &[&[f32]]) -> Result<Vec<Spread>> {
 }
 
 /// The quantizer whose ranges reach `reach` widths past the middle of each spread.
+///
+/// Each range starts a part of a step lower, another in each dimension. Where many
+/// dimensions hold the same few values, 0 and 1 for some, the codes would otherwise
+/// round all of them by as much, and the differences would add up over the dimensions
+/// instead of cancelling.
 fn over(spreads: &[Spread], reach: f64) -> ScalarQuantizer {
     let mut min_vals = Vec::with_capacity(spreads.len());
     let mut scales = Vec::with_capacity(spreads.len());
     #[allow(clippy::cast_possible_truncation)] // rounded, within the range of `f32`
-    for spread in spreads {
+    for (spread, part) in spreads.iter().zip(parts_of_a_step(spreads.len())) {
         let (low, high) = spread.range(reach);
-        min_vals.push(low as f32);
-        scales.push(((high - low) / 255.0).max(LEAST_STEP).recip() as f32);
+        let step = (high - low) / 255.0;
+        min_vals.push((low - part * step).max(f32::MIN.into()) as f32);
+        scales.push(step.max(LEAST_STEP).recip() as f32);
     }
     ScalarQuantizer::of_scales(min_vals, scales)
+}
+
+/// `count` parts of 1 at equal distances, in no order.
+fn parts_of_a_step(count: usize) -> Vec<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    let mut parts: Vec<f64> = (0..count).map(|i| i as f64 / count as f64).collect();
+    parts.shuffle(&mut StdRng::seed_from_u64(0));
+    parts
 }
 
 #[cfg(test)]

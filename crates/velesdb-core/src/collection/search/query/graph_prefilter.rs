@@ -383,6 +383,7 @@ impl Collection {
         };
         let scorer = read.row_scores(&self.storage.index, anchors.bitmap.is_some());
         let want = want.asking(candidates_k).scored_by(scorer);
+        let read = read.for_page(limit);
         // The pending points get the same restriction as the index. The search
         // reaches the bitmap's members alone: an answer holding every stored
         // one settles the read, however short, and an exact scan scores them

@@ -5,7 +5,6 @@
 //! therefore coded whole. As it grows, the quantizer is held against a new sample,
 //! and one that no longer suits the rows is replaced.
 
-use super::admitted::Cut;
 use super::distance::DistanceEngine;
 use super::quantized_precision::{QuantizedPrecisionHnsw, TraversalCodec};
 use crate::perf_optimizations::ContiguousVectors;
@@ -21,16 +20,6 @@ pub(super) const SAMPLE: usize = 1_000;
 /// of its size. A row is then coded five times on average, if each time calls for a
 /// new quantizer.
 const GROWTH: usize = 4;
-
-/// How many rows the codes are tried on, each as the query of a search for ten rows
-/// this wide.
-const TRIALS: usize = 32;
-const TRIAL_WIDTH: usize = 128;
-
-/// The codes are left aside when more than one trial in so many ends in doubt. A search
-/// in doubt is done twice, and one by the codes takes about two thirds of the time of
-/// one by the vectors.
-const DOUBTFUL: usize = 3;
 
 /// The size at which a graph of `rows` is looked at next: after a part of growth, and
 /// once at `least`, from which its codes serve.
@@ -122,20 +111,6 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
         }
     }
 
-    /// Settles whether searches go by the codes: not when these cannot tell the nearest
-    /// rows of most rows apart, as among near-duplicates. Each search would find out
-    /// for itself, and start again by the vectors.
-    fn try_codes(&self) {
-        let asked = self.sample(TRIALS);
-        let is_in_doubt = |row: &&Vec<f32>| {
-            let found = self.search_by_codes(row, Cut::At(10), (TRIAL_WIDTH, 0), &|_| true);
-            found.is_none()
-        };
-        let doubts = asked.iter().filter(is_in_doubt).count();
-        let is_doubtful = doubts * DOUBTFUL > asked.len();
-        self.are_codes_aside.store(is_doubtful, Ordering::Relaxed);
-    }
-
     /// The code of every row by `quantizer`.
     ///
     /// # Errors
@@ -174,4 +149,4 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
 
 #[cfg(test)]
 #[path = "quantized_fit_tests.rs"]
-mod tests;
+pub(super) mod tests;
