@@ -111,7 +111,7 @@ what you just ran — go read that job.
 |---|---|
 | `test` | the test matrix: one `cargo test` leg per crate group, then the `velesdb-python` Rust unit tests, the MCP stdio e2e and the agent-hook contract. [CONTRIBUTING.md](CONTRIBUTING.md#pre-push-validation) says how to run a leg |
 | `security` | `cargo deny` on the workspace (advisories, licences, bans, sources), then advisories on every other tracked lockfile |
-| `semver-checks` | `cargo-semver-checks` of `velesdb-core` and `velesdb-memory` against the last published release |
+| `semver-checks` | `cargo-semver-checks` of `velesdb-core` and `velesdb-memory` against the last published release; when `next-release` in `Cargo.toml` names a new major, `scripts/check-semver-breaks.py` lets through the breaks `scripts/semver-breaks.txt` records |
 | `wasm-check` | the `wasm32-unknown-unknown` build of `velesdb-wasm`, wasm-bindgen tests under Node, the TypeScript SDK over that build and a browser suite. Its first command is step 5 of CONTRIBUTING.md's sequence |
 | `mobile-cross-build` | Android link, iOS type-check and UniFFI binding generation, on the mobile targets |
 | `memory-feature-matrix` | `cargo check` of `velesdb-memory` under four feature sets, one at a time |

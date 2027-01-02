@@ -2003,6 +2003,41 @@
       }
     },
     {
+      "script": "scripts/check-semver-breaks.py",
+      "purpose": "While Cargo.toml declares a next major release, a break of velesdb-core's public API passes only when scripts/semver-breaks.txt records it.",
+      "workflow": ".github/workflows/ci.yml",
+      "job": "semver-checks",
+      "required": true,
+      "mode": "strict",
+      "self_test": "scripts.tests.test_check_semver_breaks",
+      "self_test_required": true,
+      "must_refuse": [
+        {
+          "vector": "a public method removed without a line in the list of recorded breaks",
+          "files": {
+            "report.txt": "     Checked [   0.588s] 196 checks: 195 pass, 1 fail, 0 warn, 49 skip\n\n--- failure inherent_method_missing: pub method removed or renamed ---\n\nFailed in:\n  Index::gone, previously in file /tmp/v8/search.rs:16\n",
+            "breaks.txt": "# none\n"
+          },
+          "accepts": {
+            "report.txt": "     Checked [   0.588s] 196 checks: 195 pass, 1 fail, 0 warn, 49 skip\n\n--- failure inherent_method_missing: pub method removed or renamed ---\n\nFailed in:\n  Index::gone, previously in file /tmp/v8/search.rs:16\n",
+            "breaks.txt": "inherent_method_missing: Index::gone\n"
+          },
+          "argv": [
+            "--root",
+            "{root}",
+            "--recorded",
+            "breaks.txt",
+            "--report-file",
+            "{root}/report.txt"
+          ]
+        }
+      ],
+      "blind_spot": {
+        "issue": null,
+        "summary": "It sees what cargo-semver-checks sees: a return type that changes between two non-unit types passes, and so does an argument whose type changes. Traits have check-public-trait-api.py for that; an inherent method has the review."
+      }
+    },
+    {
       "script": "scripts/miri-step.sh",
       "purpose": "Each Miri step of the weekly deep-quality job tested at least one test of the module it names.",
       "workflow": ".github/workflows/quality-deep.yml",

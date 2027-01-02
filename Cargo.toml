@@ -48,6 +48,11 @@ categories = ["database", "data-structures", "algorithms", "science"]
 description = "VelesDB: The Local Vector Database for Rust & AI. Sub-millisecond semantic search, zero network latency, runs anywhere."
 authors = ["Julien Lange <contact@wiscale.fr>"]
 
+# The major release whose breaks `develop` may hold before the version is
+# raised, each a line of scripts/semver-breaks.txt (`semver-checks` job).
+[workspace.metadata.velesdb]
+next-release = "9.0.0"
+
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1.52", features = ["full"] }

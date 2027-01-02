@@ -41,12 +41,14 @@ pub fn velesdb_core::index::hnsw::native::NativeHnswBackend::parallel_insert(&se
 pub fn velesdb_core::index::hnsw::native::NativeHnswBackend::search(&self, &[f32], usize, usize) -> alloc::vec::Vec<velesdb_core::index::hnsw::native::NativeNeighbour>
 pub fn velesdb_core::index::hnsw::native::NativeHnswBackend::set_searching_mode(&mut self, bool)
 pub fn velesdb_core::index::hnsw::native::NativeHnswBackend::transform_score(&self, f32) -> f32
+pub fn velesdb_core::index::hnsw::native::TraversalCodec::best_score(&Self::Prepared, velesdb_core::distance::DistanceMetric, Self::Dist) -> core::option::Option<f32>
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::can_train() -> bool
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::distance(&Self::Quantizer, &Self::Store, &Self::Prepared, velesdb_core::index::hnsw::native::NodeId) -> core::option::Option<Self::Dist>
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::encode_push(&Self::Quantizer, &[f32], &mut Self::Store) -> velesdb_core::error::Result<()>
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::new_store(&alloc::rcs::arc::Arc<Self::Quantizer>, usize, usize) -> Self::Store
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::new_store_for(velesdb_core::distance::DistanceMetric, &alloc::rcs::arc::Arc<Self::Quantizer>, usize, usize) -> Self::Store
-pub fn velesdb_core::index::hnsw::native::TraversalCodec::prepare(&Self::Quantizer, &[f32], &[f32]) -> core::option::Option<Self::Prepared>
+pub fn velesdb_core::index::hnsw::native::TraversalCodec::prepare(&Self::Quantizer, &Self::Store, &[f32], &[f32]) -> core::option::Option<Self::Prepared>
+pub fn velesdb_core::index::hnsw::native::TraversalCodec::retrained(&Self::Quantizer, &[alloc::vec::Vec<f32>]) -> velesdb_core::error::Result<core::option::Option<Self::Quantizer>>
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::supports_metric(velesdb_core::distance::DistanceMetric) -> bool
 pub fn velesdb_core::index::hnsw::native::TraversalCodec::train(&[alloc::vec::Vec<f32>]) -> velesdb_core::error::Result<Self::Quantizer>
 pub fn velesdb_core::observer::DatabaseObserver::on_collection_created(&self, &str, &velesdb_core::CollectionType)

@@ -1,0 +1,10 @@
+# What the next major release breaks in velesdb-core's public API, as
+# cargo-semver-checks reports it against the last release, `lint: item` a line.
+# Each has a BREAKING entry in the CHANGELOG. Written by
+# `python3 scripts/check-semver-breaks.py --write`; empty it once released.
+inherent_method_missing: HnswIndex::rerank_latency_ema_us
+inherent_method_missing: HnswIndex::rerank_latency_target_us
+inherent_method_missing: HnswIndex::set_rerank_latency_target_us
+inherent_method_missing: ScalarQuantizer::distance_l2_quantized
+inherent_method_missing: ScalarQuantizer::distance_l2_quantized_slice
+trait_method_parameter_count_changed: TraversalCodec::prepare now takes 4 instead of 3 parameters
