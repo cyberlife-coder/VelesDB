@@ -1,12 +1,11 @@
-//! `SemanticMemory`'s relation accessors — a `#[path]` child of
-//! `semantic_memory.rs` that keeps it under the file budget. Each read
-//! delegates to `memory_helpers`, which consults the database's read gate
-//! before it reads the graph (`AgentMemory` reads are collection reads).
+//! The relations of semantic memory, a child module of `semantic_memory.rs`
+//! for its size. Each read asks the database's read gate first.
 
 use super::super::error::AgentMemoryError;
-use super::super::memory_helpers;
-use super::super::ttl::MemoryKind;
+use super::super::memory_store::Side;
+use super::super::BoundedRelations;
 use super::SemanticMemory;
+use crate::collection::graph::GraphEdge;
 
 impl SemanticMemory {
     /// Returns the outgoing relations of a fact (edges it points from).
@@ -14,17 +13,8 @@ impl SemanticMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Semantic,
-        )
+    pub fn relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Outgoing)
     }
 
     /// Returns the incoming relations of a fact (edges pointing at it).
@@ -35,17 +25,8 @@ impl SemanticMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn incoming_relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::incoming_relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Semantic,
-        )
+    pub fn incoming_relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Incoming)
     }
 
     /// Returns at most `cap` outgoing relations of a fact, plus whether its
@@ -64,15 +45,8 @@ impl SemanticMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<crate::agent::BoundedRelations, AgentMemoryError> {
-        memory_helpers::relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Semantic,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Outgoing, cap)
     }
 
     /// Returns at most `cap` incoming relations of a fact, plus whether its
@@ -86,14 +60,7 @@ impl SemanticMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<crate::agent::BoundedRelations, AgentMemoryError> {
-        memory_helpers::incoming_relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Semantic,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Incoming, cap)
     }
 }

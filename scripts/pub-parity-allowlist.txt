@@ -142,3 +142,53 @@ crates/velesdb-core/src/database/collection_ops.rs fn get_any_collection
 crates/velesdb-core/src/database/graph_ops.rs fn get_graph_collection
 crates/velesdb-core/src/database/metadata_ops.rs fn get_metadata_collection
 crates/velesdb-core/src/database/vector_ops.rs fn get_vector_collection
+# BREAKING in 9.0.0: when an entry of an agent memory expires, and when an
+# event happened, are fields of its row. The maps that copied them are gone,
+# with the setters that differed from `set_*_ttl` only by writing the row.
+crates/velesdb-core/src/agent/episodic_memory.rs fn set_ttl_durable
+crates/velesdb-core/src/agent/memory.rs fn set_episodic_ttl_durable
+crates/velesdb-core/src/agent/memory.rs fn set_procedural_ttl_durable
+crates/velesdb-core/src/agent/memory.rs fn set_semantic_ttl_durable
+crates/velesdb-core/src/agent/mod.rs mod temporal_index
+crates/velesdb-core/src/agent/procedural_memory.rs fn set_ttl_durable
+crates/velesdb-core/src/agent/semantic_memory.rs fn set_ttl_durable
+crates/velesdb-core/src/agent/temporal_index.rs fn all_ids
+crates/velesdb-core/src/agent/temporal_index.rs fn clear
+crates/velesdb-core/src/agent/temporal_index.rs fn deserialize
+crates/velesdb-core/src/agent/temporal_index.rs fn get_timestamp
+crates/velesdb-core/src/agent/temporal_index.rs fn insert
+crates/velesdb-core/src/agent/temporal_index.rs fn is_empty
+crates/velesdb-core/src/agent/temporal_index.rs fn len
+crates/velesdb-core/src/agent/temporal_index.rs fn new
+crates/velesdb-core/src/agent/temporal_index.rs fn older_than
+crates/velesdb-core/src/agent/temporal_index.rs fn range
+crates/velesdb-core/src/agent/temporal_index.rs fn rebuild_from_entries
+crates/velesdb-core/src/agent/temporal_index.rs fn recent
+crates/velesdb-core/src/agent/temporal_index.rs fn remove
+crates/velesdb-core/src/agent/temporal_index.rs fn serialize
+crates/velesdb-core/src/agent/temporal_index.rs fn stats
+crates/velesdb-core/src/agent/temporal_index.rs struct TemporalEntry
+crates/velesdb-core/src/agent/temporal_index.rs struct TemporalIndex
+crates/velesdb-core/src/agent/temporal_index.rs struct TemporalIndexStats
+crates/velesdb-core/src/agent/ttl.rs enum MemoryKind
+crates/velesdb-core/src/agent/ttl.rs fn clear
+crates/velesdb-core/src/agent/ttl.rs fn deserialize
+crates/velesdb-core/src/agent/ttl.rs fn expire
+crates/velesdb-core/src/agent/ttl.rs fn expired_count
+crates/velesdb-core/src/agent/ttl.rs fn get
+crates/velesdb-core/src/agent/ttl.rs fn get_expired
+crates/velesdb-core/src/agent/ttl.rs fn is_empty
+crates/velesdb-core/src/agent/ttl.rs fn is_expired
+crates/velesdb-core/src/agent/ttl.rs fn len
+crates/velesdb-core/src/agent/ttl.rs fn new
+crates/velesdb-core/src/agent/ttl.rs fn now
+crates/velesdb-core/src/agent/ttl.rs fn remove
+crates/velesdb-core/src/agent/ttl.rs fn replace_from
+crates/velesdb-core/src/agent/ttl.rs fn serialize
+crates/velesdb-core/src/agent/ttl.rs fn set_expiry
+crates/velesdb-core/src/agent/ttl.rs fn set_ttl
+crates/velesdb-core/src/agent/ttl.rs struct MemoryTtl
+crates/velesdb-core/src/agent/ttl.rs struct TtlEntry
+# Moved to velesdb-core/src/expiry.rs, which a build without `persistence`
+# has, and re-exported from `collection` by `pub use`: the path is unchanged.
+crates/velesdb-core/src/collection/expiry.rs const EXPIRES_AT_KEY

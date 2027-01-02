@@ -386,7 +386,7 @@ pub(super) fn enumerate_page(
 
 /// Both walks must exclude exactly the SAME expired facts.
 ///
-/// They filter with the same predicate (`is_payload_expired`) and the same clock
+/// They filter with the same predicate (`is_expired`) and the same clock
 /// function (`now_unix_secs`), but at two different sites: `collection/core/scroll.rs`
 /// for the cursor, `search/query/similarity_filter.rs` for the scan. The predicate
 /// is therefore not where they can disagree.

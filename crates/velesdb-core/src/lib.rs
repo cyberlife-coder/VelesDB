@@ -124,6 +124,7 @@ mod distance_tests;
 pub mod error;
 #[cfg(test)]
 mod error_tests;
+pub mod expiry;
 #[cfg(feature = "test-fault-injection")]
 pub mod fault_injection;
 pub mod filter;

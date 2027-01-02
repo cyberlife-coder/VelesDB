@@ -49,8 +49,8 @@ function memoryTypeFilter(memoryType: MemoryType): Filter {
 
 /**
  * Episodic events inside an optional timestamp window. Both bounds are
- * exclusive, as in core: `TemporalIndex::recent` skips `ts <= since` and
- * `TemporalIndex::older_than` skips `ts >= before`.
+ * exclusive, as in core: `episodic.recent` skips `ts <= since` and
+ * `episodic.older_than` skips `ts >= before`.
  */
 function episodicWindowFilter(window: { since?: number; before?: number }): Filter {
   const bounds: Filter[] = [];

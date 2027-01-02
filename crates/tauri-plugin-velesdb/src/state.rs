@@ -31,10 +31,7 @@ struct StateInner {
     /// Persistent unified `AgentMemory` handle.
     ///
     /// Built lazily on first memory command and shared across all subsequent
-    /// commands so the TTL registry, temporal index, eviction config, and
-    /// snapshot manager survive between invocations. Re-opening a fresh memory
-    /// per command (the previous behaviour) silently dropped the in-memory TTL
-    /// registry, so TTL / auto-expire / snapshot versioning never worked.
+    /// commands, which use one eviction config and one snapshot manager.
     memory: RwLock<Option<Arc<AgentMemory>>>,
     /// Path to the database directory.
     path: PathBuf,
@@ -316,8 +313,7 @@ impl VelesDbState {
     ///
     /// The handle is built once (lazily) using [`Self::memory_dimension`]
     /// and a snapshot directory under the database path, then reused for every
-    /// later call. This keeps the TTL registry, temporal index, and snapshot
-    /// manager alive across commands. No state lock is held while `f` runs.
+    /// later call. No state lock is held while `f` runs.
     ///
     /// Prefer [`Self::run_memory`] inside async Tauri commands: `f` runs on
     /// the caller's thread here, which must not be an async runtime worker.
@@ -545,8 +541,7 @@ mod tests {
     }
 
     /// The persistent handle must be one shared `AgentMemory`, not a fresh
-    /// instance per call. Different instances would each own a separate TTL
-    /// registry, which is exactly the bug this fix targets.
+    /// instance per call: each would have a snapshot manager of its own.
     #[test]
     fn test_memory_handle_is_shared_across_calls() {
         // Arrange
@@ -557,13 +552,11 @@ mod tests {
         let first = state.memory_handle().expect("first handle");
         let second = state.memory_handle().expect("second handle");
 
-        // Assert - same allocation, so the TTL registry is shared.
+        // Assert - same allocation.
         assert!(Arc::ptr_eq(&first, &second));
     }
 
-    /// A TTL set during one command must persist into a later command. With the
-    /// previous per-command `new_from_db` memory, the TTL registry was dropped
-    /// between calls and `auto_expire` would expire nothing.
+    /// A TTL set during one command holds for a later command.
     #[test]
     fn test_ttl_persists_across_with_memory_calls() {
         // Arrange
@@ -584,7 +577,7 @@ mod tests {
         // Wait past the TTL boundary (whole-second granularity).
         std::thread::sleep(std::time::Duration::from_millis(1_100));
 
-        // Command #2: a separate call expires it via the shared registry.
+        // Command #2: a separate call expires it .
         let result = state
             .with_memory(|mem| Ok(mem.auto_expire()?))
             .expect("auto_expire");

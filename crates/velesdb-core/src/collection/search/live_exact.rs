@@ -150,7 +150,7 @@ impl Collection {
             let score = self.stored_score(scan.want.query, id, &vectors)?;
             Some((id, score))
         }));
-        let now = crate::collection::expiry::now_unix_secs();
+        let now = crate::expiry::now_unix_secs();
         let admits = |&(id, _): &(u64, f32)| scan.admission.admits(id, &vectors, &payloads, now);
         let kept = scan.ranked(scored).filter(admits).take(scan.want.k);
         let page = finish(kept.collect(), &vectors, &payloads);
@@ -175,7 +175,7 @@ impl Collection {
     /// The ids of `ids` that store a vector, hold a live payload and that
     /// `accept` passes, judged a chunk per hold of the storage read guards.
     fn live_matches(&self, ids: &[u64], accept: &Accept<'_>) -> Vec<u64> {
-        let now = crate::collection::expiry::now_unix_secs();
+        let now = crate::expiry::now_unix_secs();
         let mut matches = Vec::new();
         for chunk in ids.chunks(MATCH_CHUNK) {
             let vectors = self.storage.vector_storage.read();
@@ -186,7 +186,7 @@ impl Collection {
                 .filter(|&id| {
                     vectors.contains(id) && {
                         let payload = payloads.retrieve(id).ok().flatten();
-                        !crate::collection::expiry::is_payload_expired(payload.as_ref(), now)
+                        !crate::expiry::is_expired(payload.as_ref(), now)
                             && accept(id, payload.as_ref())
                     }
                 })

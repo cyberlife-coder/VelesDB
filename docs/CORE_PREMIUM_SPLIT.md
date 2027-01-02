@@ -45,7 +45,7 @@ CHANGELOG `[3.9.0]` entry (2026-07-07) documents the public surface. A follow-up
 REST path so any registered observer counts each request exactly once.
 
 **Truth 3 — The "cognitive differentiators" already live in open core.**
-`core/src/agent/` has `reinforcement.rs`, `temporal_index.rs`, `episodic_memory.rs`,
+`core/src/agent/` has `reinforcement.rs`, `episodic_memory.rs`,
 `procedural_memory.rs`, `semantic_memory.rs`, `ttl.rs`, `snapshot.rs`.
 `velesdb-memory` has `dated_context.rs`, `fused_recall.rs`, and `why()` via the
 `Explanation` proof-graph. RL, temporal, episodic memory and replay are **not** things
@@ -98,7 +98,7 @@ role, no cluster enters core.
 | **C0** | **Land the seam.** The `observer/`, `conformance/`, `LockRank`, `WalCursor`, `hash_id` and delta-WAL removal merged to `develop` (`feat(core): control-plane boundary seam`, 3f4dcc11) and tagged `v3.9.0` — see Truth 2. | branch merge | ✅ landed (v3.9.0, 2026-07) |
 | **C1** | **Fix the version truth.** Bumped core's internal `workspace.dependencies velesdb-core` `3.8.1` → `3.9.0` and `velesdb-python/pyproject.toml` `3.8.1` → `3.9.0`; corrected the stale "1.9.1" note. | `Cargo.toml`, `velesdb-python/pyproject.toml` | ✅ resolved 2026-07 |
 | **C2** | **Provenance as a first-class typed field.** Promote `who`/`source`/`created_at`/`confidence`/`validated_by` from ad-hoc `metadata` into a typed `Provenance` struct on `Recollection`/`Link`, and carry it on `MemoryNode` so `why()` returns a structured audit trail, not a blob. | `velesdb-memory/model.rs`, `service.rs` | ❌ genuine gap |
-| **C3** | **Bitemporality on the existing temporal index.** Evolve `temporal_index.rs` from decay-only to valid-time + transaction-time ("what did we know yesterday"). | `core/src/agent/temporal_index.rs` | ⚠️ decay only |
+| **C3** | **Bitemporality of episodic events.** Go from one timestamp to valid-time + transaction-time ("what did we know yesterday"). | `core/src/agent/episodic_memory.rs` | ⚠️ decay only |
 | **C4** | **Auditable RL outcome API.** Formalize `record_outcome(decision_id, result, human_feedback) → score → update` over the existing strategies — deterministic, to preserve "measured, not vibes". | `core/src/agent/reinforcement.rs` | ✅ strategies exist, no outcome API |
 | **C5** | **Scope axis on facts (single-tenant default).** Add an optional `scope` field so premium multi-agent/org memory can narrow without core knowing tenancy. Prepares the axis; doesn't contain it. | `velesdb-memory/model.rs` + `MemoryStore` | ❌ absent |
 

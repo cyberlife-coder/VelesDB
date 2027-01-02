@@ -101,12 +101,6 @@ const CTX_MODEL_FIELD: &str = "_veles_ctx_model";
 /// one. Reserved like every other `_veles_ctx_*` key — a caller can neither
 /// set nor filter on it.
 const CTX_SOURCE_MEDIA_FIELD: &str = "_veles_ctx_source_media";
-/// The durable-TTL payload key set by [`super::positive_ttl`]-backed writes
-/// (`store_with_ttl`, via `store_fact`). Mirrors `velesdb_core::EXPIRES_AT_KEY`
-/// as a literal rather than an import: that re-export is `persistence`-gated,
-/// and this module (unlike `NativeStore`) must keep compiling under `context`
-/// alone (e.g. `velesdb-wasm`, which never enables `persistence`).
-const EXPIRES_AT_FIELD: &str = "_veles_expires_at";
 const CTX_SESSION_FIELD: &str = "_veles_ctx_session";
 const CTX_TOKENS_IN_FIELD: &str = "_veles_ctx_tokens_in";
 const CTX_TOKENS_OUT_FIELD: &str = "_veles_ctx_tokens_out";

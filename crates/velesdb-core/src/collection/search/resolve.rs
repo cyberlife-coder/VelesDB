@@ -7,9 +7,9 @@
 //! These helpers are ready for adoption by search submodules.
 //! Currently tested directly; callers will migrate in a follow-up.
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::{Point, SearchResult};
 use crate::scored_result::ScoredResult;
 use crate::storage::{PayloadStorage, VectorStorage};
@@ -43,7 +43,7 @@ pub(crate) fn hydrate_accepted(
             break;
         }
         let payload = payload_storage.retrieve(id).ok().flatten();
-        if is_payload_expired(payload.as_ref(), now_secs) || !accept(id, payload.as_ref()) {
+        if is_expired(payload.as_ref(), now_secs) || !accept(id, payload.as_ref()) {
             continue;
         }
         let vector = vector_storage.retrieve(id).ok().flatten();

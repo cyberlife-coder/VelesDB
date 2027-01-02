@@ -38,11 +38,11 @@ use super::graph_api_node_payload::PayloadRules;
 use super::row_reads::{payload_to_index, UnreadRow};
 use super::rows::AbsentFields;
 use super::size::RowStores;
-use crate::collection::expiry::{is_payload_expired, now_unix_secs, EXPIRES_AT_KEY};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
+use crate::expiry::{is_expired, now_unix_secs, EXPIRES_AT_KEY};
 use crate::filter::Filter;
 use crate::point::Point;
 use crate::storage::{LogPayloadStorage, PayloadStorage, PayloadVersion, StoredPayload};
@@ -51,12 +51,15 @@ use crate::storage::{LogPayloadStorage, PayloadStorage, PayloadVersion, StoredPa
 type Keeps<'a> = dyn Fn(u64, Option<&Value>) -> bool + 'a;
 
 /// The rows a write takes by what they hold: those of `ids` that are live
-/// rows and that `keeps` keeps.
+/// rows, or that are expired ones, and that `keeps` keeps.
 pub(crate) struct RowSelection<'a> {
     /// Each id once.
     ids: Vec<u64>,
     keeps: Box<Keeps<'a>>,
     unread: UnreadRow,
+    /// Whether the rows taken are those a TTL expired, which no statement
+    /// sees, and not the live ones.
+    expired: bool,
 }
 
 impl<'a> RowSelection<'a> {
@@ -67,8 +70,21 @@ impl<'a> RowSelection<'a> {
         keeps: impl Fn(u64, Option<&Value>) -> bool + 'a,
         unread: UnreadRow,
     ) -> Self {
-        let keeps = Box::new(keeps);
-        Self { ids, keeps, unread }
+        Self {
+            ids,
+            keeps: Box::new(keeps),
+            unread,
+            expired: false,
+        }
+    }
+
+    /// The rows of `ids`, each named once, that a TTL expired. One whose
+    /// payload cannot be read is not known to be expired: it stays.
+    pub(crate) fn expired_among(ids: Vec<u64>) -> Self {
+        Self {
+            expired: true,
+            ..Self::among(ids, |_, _| true, UnreadRow::IsAbsent)
+        }
     }
 
     /// The row `id`, whatever it holds.
@@ -127,7 +143,7 @@ impl SeenRow {
 
 /// How many payloads a selection reads in one hold of the payload store: what a
 /// write waits for, once the rows are listed.
-const READ_AT_ONCE: usize = 256;
+pub(super) const READ_AT_ONCE: usize = 256;
 
 /// A selection read against one collection.
 struct Selecting<'c> {
@@ -229,7 +245,8 @@ impl<'c> Selecting<'c> {
             Err(error) if self.rows.unread.hides(id, &error) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let taken = !has_expired(payload.as_ref()) && (self.rows.keeps)(id, payload.as_ref());
+        let taken = self.rows.expired == has_expired(payload.as_ref())
+            && (self.rows.keeps)(id, payload.as_ref());
         Ok(taken.then_some(SeenRow {
             id,
             payload,
@@ -238,13 +255,13 @@ impl<'c> Selecting<'c> {
     }
 
     /// Whether `seen` is still the row that was read: no write replaced its
-    /// payload, it is still stored, and it has not expired. Asked under its
-    /// node locks, the answer holds until they are released.
+    /// payload, it is still stored, and a live one has not expired. Asked
+    /// under its node locks, the answer holds until they are released.
     fn is_as_seen(&self, payloads: &LogPayloadStorage, seen: &SeenRow) -> bool {
         let version = payloads.version_of(seen.id);
         version == seen.version
             && self.is_row(seen.id, version)
-            && !has_expired(seen.payload.as_ref())
+            && self.rows.expired == has_expired(seen.payload.as_ref())
     }
 
     fn is_row(&self, id: u64, version: PayloadVersion) -> bool {
@@ -255,22 +272,18 @@ impl<'c> Selecting<'c> {
     /// What to remove of the rows `seen`, under their node locks: each still
     /// as it was read, or changed and still selected.
     fn removal(&self, payloads: &LogPayloadStorage, seen: Vec<SeenRow>) -> Result<Removal> {
-        let mut removal = Removal {
-            ids: Vec::with_capacity(seen.len()),
-            old_payloads: Vec::with_capacity(seen.len()),
-        };
-        for row in seen {
-            let row = if self.is_as_seen(payloads, &row) {
-                Some(row)
+        let now = |row: SeenRow| {
+            if self.is_as_seen(payloads, &row) {
+                Ok(Some(row))
             } else {
-                self.row(payloads, row.id)?
-            };
-            if let Some(row) = row {
-                removal.ids.push(row.id);
-                removal.old_payloads.push(row.payload);
+                self.row(payloads, row.id)
             }
-        }
-        Ok(removal)
+        };
+        let rows: Vec<SeenRow> = seen
+            .into_iter()
+            .filter_map(|row| now(row).transpose())
+            .collect::<Result<_>>()?;
+        Ok(removal_of(rows))
     }
 }
 
@@ -467,6 +480,31 @@ impl Collection {
         upserted.map(drop)
     }
 
+    /// Stores row `id` with `vector` and `payload` if nothing is stored under
+    /// that id, an expired row no sweep removed included, and says whether it
+    /// did. Asked and written under the same locks: of two calls made at once
+    /// for one id, one stores its row.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::upsert`].
+    pub(crate) fn insert_row(&self, id: u64, vector: &[f32], payload: Value) -> Result<bool> {
+        self.check_row_vector(Some(vector), 1)?;
+        self.payload_rules().check(id, &payload)?;
+        let inserted = self.run_write(|| {
+            self.write_over(&[id], Some(vector), AbsentFields::Replace, |payloads| {
+                let taken = payloads.holds(id) || self.storage.held_vector_ids.contains(id);
+                let row = Replaced {
+                    id,
+                    old: None,
+                    new: payload,
+                };
+                Ok((!taken).then_some(row).into_iter().collect())
+            })
+        })?;
+        Ok(!inserted.is_empty())
+    }
+
     /// Deletes the selected rows, as [`Self::delete`] deletes the ids it is
     /// given, and returns the ids of those it deleted (module doc).
     ///
@@ -485,6 +523,24 @@ impl Collection {
             self.delete_decided(&ids, |payloads| selecting.removal(payloads, seen))
         })?;
         deleted.map(|removed| removed.ids)
+    }
+
+    /// Deletes the row `seen` if it still is what was read, and says whether
+    /// it did: [`Self::replace_seen`], for a row that goes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::delete`].
+    pub(crate) fn delete_seen(&self, seen: SeenRow) -> Result<bool> {
+        let (id, rows) = (seen.id, RowSelection::one(seen.id));
+        let selecting = Selecting::of(self, &rows);
+        let deleted = self.run_write(|| {
+            self.delete_decided(&[id], |payloads| {
+                let as_seen = selecting.is_as_seen(payloads, &seen);
+                Ok(removal_of(as_seen.then_some(seen)))
+            })
+        })?;
+        deleted.map(|removed| !removed.ids.is_empty())
     }
 
     /// What a vector given to `rows` rows passes, as an upsert of it does:
@@ -593,9 +649,16 @@ impl Collection {
     }
 }
 
+/// The removal of `rows`.
+fn removal_of(rows: impl IntoIterator<Item = SeenRow>) -> Removal {
+    let removed = rows.into_iter().map(|row| (row.id, row.payload));
+    let (ids, old_payloads) = removed.unzip();
+    Removal { ids, old_payloads }
+}
+
 /// Whether a TTL expired the row holding `payload`.
 fn has_expired(payload: Option<&Value>) -> bool {
-    is_payload_expired(payload, now_unix_secs())
+    is_expired(payload, now_unix_secs())
 }
 
 /// Whether a metadata `filter` keeps a row; every row without one.

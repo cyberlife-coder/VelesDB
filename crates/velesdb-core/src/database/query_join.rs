@@ -5,7 +5,8 @@ use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::collection::{expiry, Collection};
+use crate::collection::Collection;
+use crate::expiry;
 use crate::index::JsonValue;
 use crate::velesql::{JoinClause, JoinKeys, JoinSide};
 use crate::{Error, Result, SearchResult};
@@ -131,7 +132,7 @@ impl Database {
     /// older than it is, forcing a new read on the next query — never a stale
     /// hit. Expiry is evaluated at read time and bumps no counter: a copy
     /// serves until `now_secs`, the clock of the read, reaches the earliest
-    /// expiry of its points (`collection::expiry`).
+    /// expiry of its points (`crate::expiry`).
     pub(super) fn cached_join_points(
         &self,
         name: &str,

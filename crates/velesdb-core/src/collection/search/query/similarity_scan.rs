@@ -24,9 +24,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::{Point, SearchResult};
 use crate::storage::{PayloadStorage, VectorStorage};
 use crate::velesql::Condition;
@@ -291,7 +291,7 @@ impl Collection {
         let payload = scan.payload_storage.retrieve(id).ok().flatten();
         // A candidate id (a GraphFirst anchor) may name no row.
         if !scan.universe.admits(vector.is_some(), payload.is_some())
-            || is_payload_expired(payload.as_ref(), scan.now_secs)
+            || is_expired(payload.as_ref(), scan.now_secs)
         {
             return Ok(None);
         }

@@ -514,7 +514,7 @@ impl FactStore for NativeStore {
             .map_err(MemoryError::from)?;
         self.memory
             .semantic()
-            .set_ttl_durable(id, ttl_seconds)
+            .set_ttl(id, ttl_seconds)
             .map_err(MemoryError::from)
     }
 

@@ -327,9 +327,9 @@ fn test_set_ttl_functions() {
         .unwrap();
 
     // Setting TTLs should not panic
-    memory.set_semantic_ttl(1, 3600);
-    memory.set_episodic_ttl(2, 7200);
-    memory.set_procedural_ttl(3, 1800);
+    memory.set_semantic_ttl(1, 3600).unwrap();
+    memory.set_episodic_ttl(2, 7200).unwrap();
+    memory.set_procedural_ttl(3, 1800).unwrap();
 
     // Non-expired entries should still be queryable
     let results = memory.semantic().query(&embedding, 1).unwrap();
@@ -350,7 +350,7 @@ fn test_auto_expire_removes_expired() {
         .unwrap();
 
     // Set a TTL of 0 seconds — expires immediately
-    memory.set_semantic_ttl(1, 0);
+    memory.set_semantic_ttl(1, 0).unwrap();
 
     let result = memory.auto_expire().unwrap();
     // #1041: each expired key is namespaced by subsystem, so only the semantic
@@ -375,7 +375,7 @@ fn test_auto_expire_nothing_expired() {
     memory.semantic().store(1, "keep me", &embedding).unwrap();
 
     // TTL far in the future — should not expire
-    memory.set_semantic_ttl(1, 999_999);
+    memory.set_semantic_ttl(1, 999_999).unwrap();
 
     let result = memory.auto_expire().unwrap();
     assert_eq!(result.semantic_expired, 0);
@@ -573,7 +573,7 @@ fn test_auto_expire_no_cross_subsystem_expiry() {
         .unwrap();
 
     // Expire ONLY the semantic id 5.
-    memory.set_semantic_ttl(5, 0);
+    memory.set_semantic_ttl(5, 0).unwrap();
 
     let result = memory.auto_expire().unwrap();
     assert_eq!(result.semantic_expired, 1, "semantic id 5 must expire");
@@ -712,7 +712,7 @@ fn test_snapshot_round_trip_restores_data_and_ttl() {
         .record(2, "persisted event", 1_000, Some(&embedding))
         .unwrap();
     // A long-lived TTL on the semantic fact so it survives but is tracked.
-    memory.set_semantic_ttl(1, 9_999);
+    memory.set_semantic_ttl(1, 9_999).unwrap();
 
     let version = memory.snapshot().unwrap();
 
@@ -887,7 +887,7 @@ fn test_ttl_survives_reopen_all_kinds() {
         "TTL'd procedure must stay expired after reopen"
     );
 
-    // The rebuilt TTL map must also drive physical deletion on auto_expire.
+    // auto_expire removes them too.
     let stats = memory.auto_expire().unwrap();
     assert_eq!(stats.semantic_expired, 1, "expired semantic fact deleted");
     assert_eq!(stats.episodic_expired, 1, "expired episodic event deleted");

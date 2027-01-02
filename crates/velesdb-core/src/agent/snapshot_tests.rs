@@ -31,6 +31,47 @@ mod tests {
         assert_eq!(state.ttl, loaded_state.ttl);
     }
 
+    /// The bytes of a TTL section, as the versions that had one wrote it.
+    fn ttl_section(entries: &[(u8, u64, u64)]) -> Vec<u8> {
+        let mut bytes = (entries.len() as u64).to_le_bytes().to_vec();
+        for (store, id, expires_at) in entries {
+            bytes.push(*store);
+            for number in [*id, *expires_at, 1] {
+                bytes.extend(number.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_ttl_section_of_an_older_snapshot_is_read() {
+        let section = ttl_section(&[(0, 7, 100), (1, 7, 200), (2, 9, 300), (0, 8, 400)]);
+        let [facts, events, procedures] = read_expiries(&section).expect("test: a section");
+        assert_eq!((facts.len(), facts[&7], facts[&8]), (2, 100, 400));
+        assert_eq!((events.len(), events[&7]), (1, 200));
+        assert_eq!((procedures.len(), procedures[&9]), (1, 300));
+        for empty in [Vec::new(), ttl_section(&[])] {
+            let read = read_expiries(&empty).expect("test: no entry");
+            assert!(read.iter().all(rustc_hash::FxHashMap::is_empty));
+        }
+    }
+
+    #[test]
+    fn a_ttl_section_that_is_none_is_refused() {
+        let section = ttl_section(&[(0, 7, 100), (1, 7, 200)]);
+        let mut more_announced = section.clone();
+        more_announced[0] = 3;
+        let mut endless = section.clone();
+        endless[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        let cut = section[..section.len() - 1].to_vec();
+        let no_store = ttl_section(&[(3, 7, 100)]);
+        for bytes in [more_announced, endless, cut, no_store, vec![1, 2, 3]] {
+            let read = read_expiries(&bytes);
+            let refused = matches!(read, Err(SnapshotError::CorruptedData(_)));
+            assert!(refused, "{bytes:?}: {read:?}");
+        }
+    }
+
     #[test]
     fn test_snapshot_invalid_magic() {
         let data = vec![

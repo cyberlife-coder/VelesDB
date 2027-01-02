@@ -2,27 +2,44 @@
 //!
 //! Records events with timestamps and contextual information.
 //! Supports temporal queries and similarity-based retrieval.
-//! Uses a B-tree temporal index for efficient O(log N) time-based queries.
+//! An event is found by its time through the collection's index on it.
 
-use crate::{Database, Point};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use super::error::AgentMemoryError;
-use super::memory_helpers;
-use super::temporal_index::TemporalIndex;
-use super::ttl::{MemoryKind, MemoryTtl};
+use super::memory_store::{
+    attach_expiry, collection_result, expiry_after, MemoryStore, OnMissing, Side,
+};
+use super::BoundedRelations;
+use crate::collection::graph::GraphEdge;
+use crate::collection::Collection;
+use crate::{Database, Point};
 
 /// Episodic memory for storing event timelines with temporal context.
 ///
 /// Records events with timestamps, descriptions, and embeddings.
 /// Supports similarity-based retrieval and time-range queries.
+///
+/// An event is a row of the collection [`Self::collection_name`], its time
+/// and its expiry fields of that row: two views of one database, or a
+/// `VelesQL` statement over the collection, see the same events.
 pub struct EpisodicMemory {
-    collection_name: String,
-    db: Arc<Database>,
-    dimension: usize,
-    ttl: Arc<MemoryTtl>,
-    temporal_index: Arc<TemporalIndex>,
+    pub(super) store: MemoryStore,
+}
+
+/// An event: its id, its description and its timestamp.
+type Event = (u64, String, i64);
+
+/// The field an event's time is stored under.
+const TIMESTAMP: &str = "timestamp";
+
+/// The events to read: those of `times`, the first `limit` from one end.
+struct EventRange {
+    times: (Bound<i64>, Bound<i64>),
+    latest_first: bool,
+    limit: usize,
 }
 
 impl EpisodicMemory {
@@ -31,7 +48,7 @@ impl EpisodicMemory {
     /// Returns the embedding dimension for this collection.
     #[must_use]
     pub fn dimension(&self) -> usize {
-        self.dimension
+        self.store.dimension()
     }
 
     /// Creates or opens the episodic memory collection.
@@ -40,26 +57,7 @@ impl EpisodicMemory {
     ///
     /// Returns an error when collection creation/opening fails or dimensions mismatch.
     pub fn new_from_db(db: Arc<Database>, dimension: usize) -> Result<Self, AgentMemoryError> {
-        Self::new(
-            db,
-            dimension,
-            Arc::new(MemoryTtl::new()),
-            Arc::new(TemporalIndex::new()),
-        )
-    }
-    pub(crate) fn new(
-        db: Arc<Database>,
-        dimension: usize,
-        ttl: Arc<MemoryTtl>,
-        temporal_index: Arc<TemporalIndex>,
-    ) -> Result<Self, AgentMemoryError> {
-        Self::open(
-            db,
-            dimension,
-            ttl,
-            temporal_index,
-            memory_helpers::OnMissing::Create,
-        )
+        Self::open(db, dimension, OnMissing::Create)
     }
 
     /// Opens the collection, creating or refusing it when absent as
@@ -67,53 +65,17 @@ impl EpisodicMemory {
     pub(super) fn open(
         db: Arc<Database>,
         dimension: usize,
-        ttl: Arc<MemoryTtl>,
-        temporal_index: Arc<TemporalIndex>,
-        on_missing: memory_helpers::OnMissing,
+        on_missing: OnMissing,
     ) -> Result<Self, AgentMemoryError> {
-        let collection_name = Self::COLLECTION_NAME.to_string();
-        let actual_dimension =
-            memory_helpers::open_collection(&db, &collection_name, dimension, on_missing)?;
-
-        if temporal_index.is_empty() {
-            if let Some(collection) = db.get_vector_collection(&collection_name) {
-                Self::rebuild_temporal_index(&collection.inner, &temporal_index)?;
-            }
-        }
-        memory_helpers::rebuild_ttl_from_payloads(
-            &db,
-            &collection_name,
-            &ttl,
-            MemoryKind::Episodic,
-        )?;
-
-        Ok(Self {
-            collection_name,
-            db,
-            dimension: actual_dimension,
-            ttl,
-            temporal_index,
-        })
-    }
-    fn rebuild_temporal_index(
-        collection: &crate::collection::Collection,
-        temporal_index: &TemporalIndex,
-    ) -> Result<(), AgentMemoryError> {
-        let all_ids = collection.all_ids();
-        let points = collection.live_rows_to_index(&all_ids)?;
-        for point in points.into_iter().flatten() {
-            let timestamp = point.payload.as_ref().and_then(|p| p.get("timestamp"));
-            if let Some(ts) = timestamp.and_then(serde_json::Value::as_i64) {
-                temporal_index.insert(point.id, ts);
-            }
-        }
-        Ok(())
+        let (name, ordered) = (Self::COLLECTION_NAME, &[TIMESTAMP]);
+        let store = MemoryStore::open(db, name, dimension, on_missing, ordered)?;
+        Ok(Self { store })
     }
 
     /// Returns the name of the underlying `VelesDB` collection.
     #[must_use]
     pub fn collection_name(&self) -> &str {
-        &self.collection_name
+        self.store.name()
     }
 
     /// Stores an event in episodic memory.
@@ -132,8 +94,8 @@ impl EpisodicMemory {
         self.record_internal(event_id, description, timestamp, embedding, None)
     }
 
-    /// Shared store path: persists the event, optionally with a durable
-    /// `_veles_expires_at` payload field (epoch seconds) for TTL'd records.
+    /// Shared store path: stores the event, with its expiry (epoch seconds)
+    /// when it has one.
     fn record_internal(
         &self,
         event_id: u64,
@@ -142,20 +104,11 @@ impl EpisodicMemory {
         embedding: Option<&[f32]>,
         expires_at: Option<u64>,
     ) -> Result<(), AgentMemoryError> {
-        let vector = memory_helpers::resolve_embedding(self.dimension, embedding)?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-
-        let mut payload = json!({
-            "description": description,
-            "timestamp": timestamp
-        });
-        memory_helpers::attach_expiry(&mut payload, expires_at);
-        let point = Point::new(event_id, vector, Some(payload));
-
-        memory_helpers::upsert_points(&collection, vec![point])?;
-        self.temporal_index.insert(event_id, timestamp);
-
-        Ok(())
+        let vector = self.store.vector_of(embedding)?;
+        let mut payload = json!({ "description": description, TIMESTAMP: timestamp });
+        attach_expiry(&mut payload, expires_at);
+        let event = Point::new(event_id, vector, Some(payload));
+        collection_result(self.store.collection()?.upsert([event]))
     }
 
     /// Stores an event and assigns a TTL for automatic expiration.
@@ -167,9 +120,8 @@ impl EpisodicMemory {
     /// embedding is still dimension-validated so callers get the same error
     /// contract as a real record.
     ///
-    /// The expiry is persisted as a reserved `_veles_expires_at` (epoch
-    /// seconds) payload field, so the TTL survives a process restart: the
-    /// in-memory map is rebuilt from payloads when the collection is reopened.
+    /// The expiry is stored in the event, under the reserved
+    /// `_veles_expires_at` payload field (epoch seconds).
     ///
     /// # Errors
     ///
@@ -183,44 +135,25 @@ impl EpisodicMemory {
         ttl_seconds: u64,
     ) -> Result<(), AgentMemoryError> {
         if ttl_seconds == 0 {
-            if let Some(emb) = embedding {
-                memory_helpers::validate_dimension(self.dimension, emb.len())?;
-            }
+            self.store.vector_of(embedding)?;
             return self.delete(event_id);
         }
-        let expires_at = MemoryTtl::now().saturating_add(ttl_seconds);
-        self.record_internal(
-            event_id,
-            description,
-            timestamp,
-            embedding,
-            Some(expires_at),
-        )?;
-        self.ttl
-            .set_expiry(MemoryKind::Episodic, event_id, expires_at);
-        Ok(())
+        let expires_at = Some(expiry_after(ttl_seconds));
+        self.record_internal(event_id, description, timestamp, embedding, expires_at)
     }
 
-    /// Durably sets (or refreshes) the TTL of an existing event.
+    /// Sets when an event expires: `ttl_seconds` from now, whatever it was. 0
+    /// expires it at once.
     ///
-    /// Unlike `AgentMemory::set_episodic_ttl` (in-memory map only, lost on
-    /// restart), this persists the expiry to the reserved `_veles_expires_at`
-    /// payload field, so it survives a restart. A `ttl_seconds` of 0 expires
-    /// the event immediately.
+    /// The expiry is stored in the event, under the reserved
+    /// `_veles_expires_at` payload field, and nothing else of it changes.
     ///
     /// # Errors
     ///
-    /// Returns `NotFound` when no event with `event_id` exists, or
-    /// `CollectionError` when persistence fails.
-    pub fn set_ttl_durable(&self, event_id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
-        memory_helpers::set_ttl_durable(
-            &self.db,
-            &self.collection_name,
-            &self.ttl,
-            MemoryKind::Episodic,
-            event_id,
-            ttl_seconds,
-        )
+    /// Returns `NotFound` when no live event has this id, or
+    /// `CollectionError` when the write fails.
+    pub fn set_ttl(&self, event_id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
+        self.store.set_ttl(event_id, ttl_seconds)
     }
 
     /// Relates two live events with a typed, durable graph edge (e.g.
@@ -237,18 +170,7 @@ impl EpisodicMemory {
         rel_type: &str,
         properties: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Result<u64, AgentMemoryError> {
-        memory_helpers::relate_memory_points(
-            &memory_helpers::MemorySubsystem {
-                db: &self.db,
-                collection_name: &self.collection_name,
-                ttl: &self.ttl,
-                kind: MemoryKind::Episodic,
-            },
-            from_id,
-            to_id,
-            rel_type,
-            properties,
-        )
+        self.store.relate(from_id, to_id, rel_type, properties)
     }
 
     /// Returns the outgoing relations of an event.
@@ -256,17 +178,8 @@ impl EpisodicMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Episodic,
-        )
+    pub fn relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Outgoing)
     }
 
     /// Returns the incoming relations of an event (edges pointing at it).
@@ -277,17 +190,8 @@ impl EpisodicMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn incoming_relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::incoming_relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Episodic,
-        )
+    pub fn incoming_relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Incoming)
     }
 
     /// Returns at most `cap` outgoing relations of an event, plus whether its
@@ -301,15 +205,8 @@ impl EpisodicMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<super::BoundedRelations, AgentMemoryError> {
-        memory_helpers::relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Episodic,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Outgoing, cap)
     }
 
     /// Returns at most `cap` incoming relations of an event, plus whether its
@@ -323,15 +220,8 @@ impl EpisodicMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<super::BoundedRelations, AgentMemoryError> {
-        memory_helpers::incoming_relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Episodic,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Incoming, cap)
     }
 
     /// Removes a relation edge created by [`Self::relate`].
@@ -340,10 +230,12 @@ impl EpisodicMemory {
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
     pub fn unrelate(&self, edge_id: u64) -> Result<bool, AgentMemoryError> {
-        memory_helpers::unrelate_edge(&self.db, &self.collection_name, edge_id)
+        self.store.unrelate(edge_id)
     }
 
-    /// Returns recent events, optionally filtered by a lower timestamp bound.
+    /// Returns the latest events, the latest first, those after
+    /// `since_timestamp` when it is given. Two of one time come in the
+    /// reverse order of their ids.
     ///
     /// # Errors
     ///
@@ -354,40 +246,30 @@ impl EpisodicMemory {
         &self,
         limit: usize,
         since_timestamp: Option<i64>,
-    ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "episodic memory recent",
-        )?;
-        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
-
-        Ok(self.fetch_temporal_events(
+    ) -> Result<Vec<Event>, AgentMemoryError> {
+        self.store.select("episodic memory recent")?;
+        let collection = self.store.admitting(limit)?;
+        let since = since_timestamp.map_or(Bound::Unbounded, Bound::Excluded);
+        let range = EventRange {
+            times: (since, Bound::Unbounded),
+            latest_first: true,
             limit,
-            |fetch_limit| {
-                let entries = self.temporal_index.recent(fetch_limit, since_timestamp);
-                entries.iter().map(|e| e.id).collect()
-            },
-            &collection,
-        ))
+        };
+        events(&collection, &range)
     }
 
-    /// Returns events older than `timestamp`.
+    /// Returns events older than `timestamp`, the oldest first. Two of one
+    /// time come in the order of their ids.
     ///
     /// # Errors
     ///
     /// Returns an error when the collection is unavailable, and
     /// [`AgentMemoryError::DatabaseError`] (`GuardRail` / `Capacity`) when
     /// `limit` is above the `Database`'s `search.max_results`.
-    pub fn older_than(
-        &self,
-        timestamp: i64,
-        limit: usize,
-    ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
-        self.gate_older_than()?;
-        let collection = super::result_ceiling::admitted(&self.db, &self.collection_name, limit)?;
-        Ok(self.events_before(timestamp, limit, &collection))
+    pub fn older_than(&self, timestamp: i64, limit: usize) -> Result<Vec<Event>, AgentMemoryError> {
+        self.store.select("episodic memory older_than")?;
+        let collection = self.store.admitting(limit)?;
+        events(&collection, &EventRange::before(timestamp, limit))
     }
 
     /// [`Self::older_than`] without the ceiling: consolidation's own read of
@@ -396,35 +278,9 @@ impl EpisodicMemory {
         &self,
         timestamp: i64,
         limit: usize,
-    ) -> Result<Vec<(u64, String, i64)>, AgentMemoryError> {
-        self.gate_older_than()?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        Ok(self.events_before(timestamp, limit, &collection))
-    }
-
-    fn gate_older_than(&self) -> Result<(), AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "episodic memory older_than",
-        )
-    }
-
-    fn events_before(
-        &self,
-        timestamp: i64,
-        limit: usize,
-        collection: &crate::collection::Collection,
-    ) -> Vec<(u64, String, i64)> {
-        self.fetch_temporal_events(
-            limit,
-            |fetch_limit| {
-                let entries = self.temporal_index.older_than(timestamp, fetch_limit);
-                entries.iter().map(|e| e.id).collect()
-            },
-            collection,
-        )
+    ) -> Result<Vec<Event>, AgentMemoryError> {
+        let collection = self.store.select("episodic memory older_than")?;
+        events(&collection, &EventRange::before(timestamp, limit))
     }
 
     /// Retrieves the `k` most similar episodic events to a query embedding.
@@ -440,20 +296,12 @@ impl EpisodicMemory {
         query_embedding: &[f32],
         k: usize,
     ) -> Result<Vec<(u64, String, i64, f32)>, AgentMemoryError> {
-        let results = memory_helpers::search_filtered(
-            &self.db,
-            &self.collection_name,
-            self.dimension,
-            query_embedding,
-            k,
-            &self.ttl,
-            MemoryKind::Episodic,
-        )?;
+        let results = self.store.search(query_embedding, k, None)?;
 
         Ok(results
             .into_iter()
             .filter_map(|r| {
-                let (desc, ts) = extract_event_fields(&r.point)?;
+                let (desc, ts) = event_fields(r.point.payload.as_ref())?;
                 Some((r.point.id, desc, ts, r.score))
             })
             .collect())
@@ -469,38 +317,15 @@ impl EpisodicMemory {
         &self,
         id: u64,
     ) -> Result<Option<(String, i64, Vec<f32>)>, AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "episodic memory get_with_embedding",
-        )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-
-        let points = collection.get(&[id]);
-        let Some(point) = points.into_iter().flatten().next() else {
-            return Ok(None);
-        };
-
-        if self.ttl.is_expired(MemoryKind::Episodic, point.id) {
-            return Ok(None);
-        }
-
-        let Some(payload) = point.payload.as_ref() else {
-            return Ok(None);
-        };
-
-        let desc = payload
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let ts = payload
-            .get("timestamp")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-
-        Ok(Some((desc, ts, point.vector.clone())))
+        let collection = self.store.select("episodic memory get_with_embedding")?;
+        let point = collection.get(&[id]).into_iter().flatten().next();
+        Ok(point.and_then(|point| {
+            let payload = point.payload.as_ref()?;
+            let text = payload.get("description").and_then(Value::as_str);
+            let time = payload.get(TIMESTAMP).and_then(Value::as_i64);
+            let description = text.unwrap_or_default().to_string();
+            Some((description, time.unwrap_or(0), point.vector))
+        }))
     }
 
     /// Deletes an episodic event by id.
@@ -509,118 +334,103 @@ impl EpisodicMemory {
     ///
     /// Returns an error when the collection is unavailable or delete fails.
     pub fn delete(&self, id: u64) -> Result<(), AgentMemoryError> {
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        memory_helpers::delete_from_collection(&collection, &[id])?;
-
-        self.temporal_index.remove(id);
-        self.ttl.remove(MemoryKind::Episodic, id);
-        Ok(())
+        self.store.delete(id)
     }
 
-    /// Serializes episodic points in temporal-order id set.
+    /// Serializes the events, each with its expiry, and their relations.
     ///
     /// # Errors
     ///
     /// Returns an error when the collection is unavailable or JSON encoding fails.
     pub fn serialize(&self) -> Result<Vec<u8>, AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "episodic memory serialization",
-        )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        let all_ids = self.temporal_index.all_ids();
-        memory_helpers::serialize_points(&collection, &all_ids)
+        self.store.serialize()
     }
 
-    /// Replaces episodic storage with previously serialized points.
+    /// Replaces the events and their relations with those
+    /// [`Self::serialize`] wrote. A refused write leaves the memory as it was.
     ///
     /// # Errors
     ///
     /// Returns an error when JSON decoding fails, collection access fails, or
     /// persistence operations fail.
     pub fn deserialize(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        if let Some(points) = memory_helpers::deserialize_into_collection(data, &collection)? {
-            self.rebuild_temporal_from_points(&points);
-        }
-        Ok(())
-    }
-
-    /// Fetches temporal events with progressive widening, filtering expired entries.
-    fn fetch_temporal_events(
-        &self,
-        limit: usize,
-        id_fetcher: impl Fn(usize) -> Vec<u64>,
-        collection: &crate::collection::Collection,
-    ) -> Vec<(u64, String, i64)> {
-        // Clamp the pre-allocation: the number of events can never exceed the
-        // total indexed entries, so a huge caller-supplied `limit` must not
-        // pre-allocate beyond available data.
-        let indexed = self.temporal_index.len();
-        let mut events = Vec::with_capacity(limit.min(indexed));
-        let mut fetch_limit = limit.saturating_mul(2);
-        // Saturating to keep an attacker-supplied `limit` near `usize::MAX` from
-        // overflowing the loop ceiling (panic under `panic=abort`, silent wrap in
-        // release). The `id_count < fetch_limit` break still terminates the loop.
-        let max_fetch = indexed.max(limit).saturating_mul(2);
-
-        while events.len() < limit && fetch_limit <= max_fetch {
-            let ids = id_fetcher(fetch_limit);
-            if ids.is_empty() {
-                break;
-            }
-            let id_count = ids.len();
-
-            events = Self::filter_live_events(&self.ttl, collection, &ids, limit);
-
-            if events.len() >= limit || id_count < fetch_limit {
-                break;
-            }
-            fetch_limit = fetch_limit.saturating_mul(2);
-        }
-
-        events
-    }
-
-    /// Fetches points by IDs, filters expired ones, and extracts event fields.
-    fn filter_live_events(
-        ttl: &MemoryTtl,
-        collection: &crate::collection::Collection,
-        ids: &[u64],
-        limit: usize,
-    ) -> Vec<(u64, String, i64)> {
-        collection
-            .get(ids)
-            .into_iter()
-            .flatten()
-            .filter(|p| !ttl.is_expired(MemoryKind::Episodic, p.id))
-            .filter_map(|p| {
-                let (desc, ts) = extract_event_fields(&p)?;
-                Some((p.id, desc, ts))
-            })
-            .take(limit)
-            .collect()
-    }
-
-    /// Clears and rebuilds the temporal index from a set of points.
-    fn rebuild_temporal_from_points(&self, points: &[Point]) {
-        self.temporal_index.clear();
-        for point in points {
-            if let Some(payload) = &point.payload {
-                if let Some(ts) = payload.get("timestamp").and_then(serde_json::Value::as_i64) {
-                    self.temporal_index.insert(point.id, ts);
-                }
-            }
-        }
+        self.store.restore(data, &rustc_hash::FxHashMap::default())
     }
 }
 
-/// Extracts `(description, timestamp)` from a point's payload.
-fn extract_event_fields(point: &Point) -> Option<(String, i64)> {
-    let payload = point.payload.as_ref()?;
-    let desc = payload.get("description")?.as_str()?.to_string();
-    let ts = payload.get("timestamp")?.as_i64()?;
-    Some((desc, ts))
+impl EventRange {
+    fn before(timestamp: i64, limit: usize) -> Self {
+        Self {
+            times: (Bound::Unbounded, Bound::Excluded(timestamp)),
+            latest_first: false,
+            limit,
+        }
+    }
+
+    /// The range of the index that holds the events: its keys are floats, and
+    /// past 2^53 one key stands for several times, those of `times` and
+    /// others.
+    fn keys(&self) -> (Bound<f64>, Bound<f64>) {
+        (key_bound(self.times.0), key_bound(self.times.1))
+    }
+
+    fn holds(&self, timestamp: i64) -> bool {
+        std::ops::RangeBounds::contains(&self.times, &timestamp)
+    }
+}
+
+/// `bound` on the keys of an index: one whose key other times share is let
+/// in, and the events are judged by their time.
+fn key_bound(bound: Bound<i64>) -> Bound<f64> {
+    /// 2^53: under it, a time is a key of its own.
+    const EXACT: u64 = 1 << 53;
+    // Reason: a time that is rounded is one of those let in.
+    #[allow(clippy::cast_precision_loss)]
+    let key = |time: i64| time as f64;
+    match bound {
+        Bound::Excluded(time) if time.unsigned_abs() < EXACT => Bound::Excluded(key(time)),
+        Bound::Excluded(time) | Bound::Included(time) => Bound::Included(key(time)),
+        Bound::Unbounded => Bound::Unbounded,
+    }
+}
+
+/// The events of `range`, in its order.
+///
+/// The index of their times gives the ids, as many as asked for, and their
+/// rows are read. When some are no events of the range (expired, or changed
+/// since), twice as many are asked for, until there are enough or no id is
+/// left.
+fn events(collection: &Collection, range: &EventRange) -> Result<Vec<Event>, AgentMemoryError> {
+    let mut wanted = range.limit;
+    while wanted > 0 {
+        let ids = collection.ids_in_order(TIMESTAMP, range.keys(), range.latest_first, wanted);
+        let ids = collection_result(ids)?;
+        let rows = collection.live_payloads(&ids).into_iter();
+        let mut events: Vec<Event> = rows
+            .filter_map(|(id, payload)| {
+                let (description, timestamp) = event_fields(payload.as_ref())?;
+                range
+                    .holds(timestamp)
+                    .then_some((id, description, timestamp))
+            })
+            .collect();
+        if events.len() >= range.limit || ids.len() < wanted {
+            events.sort_unstable_by_key(|&(id, _, timestamp)| (timestamp, id));
+            if range.latest_first {
+                events.reverse();
+            }
+            events.truncate(range.limit);
+            return Ok(events);
+        }
+        wanted = wanted.saturating_mul(2);
+    }
+    Ok(Vec::new())
+}
+
+/// The description and the time of an event; `None` for a payload that is no
+/// event's.
+fn event_fields(payload: Option<&Value>) -> Option<(String, i64)> {
+    let payload = payload?;
+    let description = payload.get("description")?.as_str()?.to_string();
+    Some((description, payload.get(TIMESTAMP)?.as_i64()?))
 }

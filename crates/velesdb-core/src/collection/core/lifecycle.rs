@@ -478,10 +478,8 @@ impl Collection {
             .iter()
             .cloned()
             .collect();
-        for field in fields {
-            self.build_and_backfill_secondary_index(&field)?;
-        }
-        Ok(())
+        let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+        self.build_secondary_indexes(&fields).map(drop)
     }
 
     /// Restores the [`AutoReindexManager`](crate::collection::auto_reindex::AutoReindexManager)

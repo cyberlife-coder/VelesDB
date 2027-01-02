@@ -9,7 +9,7 @@
 //!
 //! - **TTL/Eviction**: Automatic expiration and eviction policies
 //! - **Snapshots**: Versioned state persistence and rollback
-//! - **Temporal Index**: Efficient time-based queries for episodic memory
+//! - **Time queries**: events read in the order of their time, by an index
 //! - **Adaptive Reinforcement**: Extensible strategies for procedural learning
 //!
 //! # Example
@@ -36,9 +36,9 @@ mod episodic_memory;
 mod episodic_memory_tests;
 mod error;
 mod memory;
-pub(crate) mod memory_helpers;
 #[cfg(test)]
 mod memory_open_tests;
+mod memory_store;
 #[cfg(test)]
 mod memory_tests;
 mod procedural_memory;
@@ -47,21 +47,17 @@ mod procedural_memory_tests;
 pub mod reinforcement;
 #[cfg(test)]
 mod reinforcement_tests;
-mod result_ceiling;
 #[cfg(test)]
 mod row_change_tests;
 mod semantic_memory;
 #[cfg(test)]
 mod semantic_memory_tests;
+#[cfg(test)]
+mod shared_rows_tests;
 pub mod snapshot;
 #[cfg(test)]
 mod snapshot_tests;
-pub mod temporal_index;
-#[cfg(test)]
-mod temporal_index_tests;
 pub mod ttl;
-#[cfg(test)]
-mod ttl_tests;
 #[cfg(test)]
 mod velesql_bridge_tests;
 
@@ -97,5 +93,4 @@ pub use snapshot::{
     load_snapshot, load_snapshot_from_file, save_snapshot_to_file, MemoryState, SnapshotManager,
     SnapshotMetadata,
 };
-pub use temporal_index::{TemporalEntry, TemporalIndex, TemporalIndexStats};
-pub use ttl::{EvictionConfig, ExpireResult, MemoryKind, MemoryTtl, TtlEntry};
+pub use ttl::{EvictionConfig, ExpireResult};

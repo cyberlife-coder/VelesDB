@@ -5,7 +5,6 @@ mod tests {
     use super::super::error::AgentMemoryError;
     use super::super::procedural_memory::ProceduralMemory;
     use super::super::reinforcement::FixedRate;
-    use super::super::ttl::{MemoryKind, MemoryTtl};
     use crate::Database;
     use std::sync::Arc;
     use tempfile::tempdir;
@@ -15,8 +14,7 @@ mod tests {
     }
 
     fn make_procedural(db: Arc<Database>) -> ProceduralMemory {
-        ProceduralMemory::new(db, 4, Arc::new(MemoryTtl::new()))
-            .expect("ProceduralMemory::new failed")
+        ProceduralMemory::new_from_db(db, 4).expect("ProceduralMemory::new failed")
     }
 
     // ── Basic API ──────────────────────────────────────────────────────────────
@@ -242,11 +240,7 @@ mod tests {
     fn test_learn_with_ttl_zero_expires_immediately() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        // Build with an explicit shared TTL so the assertion can bypass TTL
-        // filtering and prove *physical* removal (not a shadow-persisted point).
-        let ttl = Arc::new(MemoryTtl::new());
-        let pm =
-            ProceduralMemory::new(db, 4, Arc::clone(&ttl)).expect("ProceduralMemory::new failed");
+        let pm = ProceduralMemory::new_from_db(db, 4).expect("ProceduralMemory::new failed");
 
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         pm.learn_with_ttl(77, "ephemeral", &steps(1), Some(&emb), 0.8, 0)
@@ -258,14 +252,9 @@ mod tests {
             "TTL-0 procedure must not appear in list_all()"
         );
 
-        // Clear the TTL entry: list_all no longer filters id 77 by expiry, so it
-        // only stays absent if the point was physically removed (stored_ids +
-        // collection), not merely shadow-persisted behind the TTL filter.
-        ttl.remove(MemoryKind::Procedural, 77);
-        let all_after = pm.list_all().unwrap();
         assert!(
-            all_after.iter().all(|p| p.id != 77),
-            "TTL-0 procedure must be physically removed, not shadow-persisted"
+            pm.store.collection().unwrap().stored_ids().is_empty(),
+            "TTL-0 procedure must be removed, not hidden"
         );
     }
 
@@ -287,18 +276,12 @@ mod tests {
     fn test_reinforce_on_expired_procedure_returns_not_found() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        // Shared TTL so the entry can be marked expired without physically
-        // removing the point — the "expired but not yet swept" window that
-        // every other write path on this struct already rejects via
-        // `memory_helpers::ensure_live`.
-        let ttl = Arc::new(MemoryTtl::new());
-        let pm =
-            ProceduralMemory::new(db, 4, Arc::clone(&ttl)).expect("ProceduralMemory::new failed");
+        let pm = ProceduralMemory::new_from_db(db, 4).expect("ProceduralMemory::new failed");
 
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         pm.learn(1, "about_to_expire", &steps(1), Some(&emb), 0.5)
             .unwrap();
-        ttl.set_expiry(MemoryKind::Procedural, 1, 0);
+        pm.set_ttl(1, 0).unwrap();
 
         let err = pm.reinforce(1, true).unwrap_err();
         assert!(

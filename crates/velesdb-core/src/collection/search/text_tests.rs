@@ -274,7 +274,7 @@ fn resolving_fused_hits_skips_an_expired_one_without_losing_a_place() {
         make_point_with_payload(
             1,
             vec![1.0, 0.0, 0.0, 0.0],
-            serde_json::json!({ crate::collection::expiry::EXPIRES_AT_KEY: 1 }),
+            serde_json::json!({ crate::expiry::EXPIRES_AT_KEY: 1 }),
         ),
         make_point_with_payload(2, vec![0.0, 1.0, 0.0, 0.0], serde_json::json!({})),
         make_point_with_payload(3, vec![0.0, 0.0, 1.0, 0.0], serde_json::json!({})),

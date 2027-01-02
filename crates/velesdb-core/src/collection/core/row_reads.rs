@@ -30,11 +30,12 @@ use std::io;
 use serde_json::Value;
 
 use super::held_rows::HeldRows;
+use super::row_changes::READ_AT_ONCE;
 use crate::collection::any_collection::AnyCollection;
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::Point;
 use crate::storage::presence::is_system_failure;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
@@ -145,8 +146,7 @@ impl Collection {
     /// TTL-expired points (payload `_veles_expires_at <= now`) are returned
     /// as `None`, like deleted points: expired-but-not-yet-swept entries are
     /// invisible on every read surface. Internal maintenance paths that must
-    /// see them (TTL rebuild, snapshots, PQ training) use
-    /// `get_raw` and its kin.
+    /// see them (snapshots, PQ training) use `get_raw` and its kin.
     ///
     /// A point whose payload is there and cannot be read is returned without
     /// one. To write back what a read returned, use [`Self::try_get`].
@@ -195,31 +195,52 @@ impl Collection {
         Ok(self.rows_by(ids, self.raw_universe(), payload_to_write)?)
     }
 
-    /// The rows [`Self::get_raw`] reads, for something derived from their
-    /// payloads: a payload whose bytes do not decode is in nothing derived.
-    /// The agent memory's TTL map is rebuilt from it: read through
-    /// [`Self::get`], an expired point no sweep removed yet would be missing
-    /// from the map, and `auto_expire` would never reclaim it.
+    /// Those of `ids` that are live rows, in that order, each with the
+    /// payload it holds: [`Self::get`] without a read of the vectors. A
+    /// payload that cannot be read is none.
     ///
-    /// # Errors
+    /// The payloads are read [`READ_AT_ONCE`] per hold of the store, and
+    /// decoded with no lock: a write waits for one hold, however many rows
+    /// are read.
     ///
-    /// As [`payload_to_index`].
-    pub(crate) fn rows_to_index(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(self.rows_by(ids, self.raw_universe(), payload_to_index)?)
+    /// LOCK ORDER: config(1), released; payload_storage(3), read, released,
+    /// several times.
+    pub(crate) fn live_payloads(&self, ids: &[u64]) -> Vec<(u64, Option<Value>)> {
+        let (universe, now_secs) = (self.row_universe(), now_unix_secs());
+        let is_row = |id, has_payload| {
+            let has_vector = self.storage.held_vector_ids.contains(id);
+            universe.admits(has_vector, has_payload)
+        };
+        let mut rows = Vec::with_capacity(ids.len());
+        self.each_payload(ids, is_row, |id, payload| {
+            if !is_expired(payload.as_ref(), now_secs) {
+                rows.push((id, payload));
+            }
+        });
+        rows
     }
 
-    /// The rows [`Self::get`] reads, for something derived from their
-    /// payloads.
-    ///
-    /// # Errors
-    ///
-    /// As [`payload_to_index`].
-    pub(crate) fn live_rows_to_index(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(live(self.rows_by(
-            ids,
-            self.row_universe(),
-            payload_to_index,
-        )?))
+    /// Gives `with` the payload of each of `ids` that `keeps` keeps, told
+    /// whether the id holds one, as [`Self::live_payloads`] reads them.
+    pub(super) fn each_payload(
+        &self,
+        ids: &[u64],
+        keeps: impl Fn(u64, bool) -> bool,
+        mut with: impl FnMut(u64, Option<Value>),
+    ) {
+        for ids in ids.chunks(READ_AT_ONCE) {
+            let payloads = self.storage.payload_storage.read();
+            let held = ids.iter().filter_map(|&id| {
+                let version = payloads.version_of(id);
+                keeps(id, version.is_stored()).then(|| (id, payloads.stored_version(id, version)))
+            });
+            let held: Vec<_> = held.collect();
+            drop(payloads);
+            for (id, stored) in held {
+                let payload = stored.ok().flatten().and_then(|it| it.decoded().ok());
+                with(id, payload);
+            }
+        }
     }
 
     /// The rows internal maintenance reads: a graph's too are the ones with
@@ -269,6 +290,6 @@ pub(super) fn readable(
 pub(super) fn live(rows: Vec<Option<Point>>) -> Vec<Option<Point>> {
     let now_secs = now_unix_secs();
     rows.into_iter()
-        .map(|row| row.filter(|row| !is_payload_expired(row.payload.as_ref(), now_secs)))
+        .map(|row| row.filter(|row| !is_expired(row.payload.as_ref(), now_secs)))
         .collect()
 }

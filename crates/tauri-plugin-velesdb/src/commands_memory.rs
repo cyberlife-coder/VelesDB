@@ -7,10 +7,8 @@
 //! conversion in [`crate::error`].
 //!
 //! All commands route through the single persistent [`AgentMemory`] handle held
-//! in [`VelesDbState`] (see `state::run_memory`), so the in-memory TTL registry,
-//! temporal index, and snapshot manager survive across invocations. Re-opening a
-//! fresh memory per command silently dropped the TTL registry, which is why TTL,
-//! auto-expire, and snapshot versioning previously had no effect.
+//! in [`VelesDbState`] (see `state::run_memory`), so its eviction configuration
+//! and its snapshot manager are those of every invocation.
 #![allow(clippy::missing_errors_doc)]
 
 use crate::error::{CommandError, Error};
@@ -418,8 +416,8 @@ pub async fn procedural_deserialize<R: Runtime>(
 
 /// Sets a TTL on a single memory entry in the persistent registry.
 ///
-/// Unconditional: unlike the Python binding, this does not verify the `id`
-/// exists first — a TTL set on an unknown id is simply a no-op at eviction.
+/// The expiry is stored with the entry, so it survives a restart. An `id` no
+/// live entry of the subsystem has is an error.
 #[command]
 pub async fn memory_set_ttl<R: Runtime>(
     _app: AppHandle<R>,
@@ -428,14 +426,13 @@ pub async fn memory_set_ttl<R: Runtime>(
 ) -> std::result::Result<(), CommandError> {
     state
         .run_memory(move |mem| {
-            match request.kind {
-                MemoryKindDto::Semantic => mem.set_semantic_ttl(request.id, request.ttl_seconds),
-                MemoryKindDto::Episodic => mem.set_episodic_ttl(request.id, request.ttl_seconds),
-                MemoryKindDto::Procedural => {
-                    mem.set_procedural_ttl(request.id, request.ttl_seconds);
-                }
-            }
-            Ok(())
+            let (id, ttl_seconds) = (request.id, request.ttl_seconds);
+            let set = match request.kind {
+                MemoryKindDto::Semantic => mem.set_semantic_ttl(id, ttl_seconds),
+                MemoryKindDto::Episodic => mem.set_episodic_ttl(id, ttl_seconds),
+                MemoryKindDto::Procedural => mem.set_procedural_ttl(id, ttl_seconds),
+            };
+            Ok(set?)
         })
         .await
         .map_err(CommandError::from)

@@ -9,17 +9,14 @@
 //!
 //! - **TTL/Eviction**: Automatic expiration and memory consolidation
 //! - **Snapshots**: Versioned state persistence and rollback
-//! - **Temporal Index**: Efficient O(log N) time-based queries
+//! - **Time queries**: events read in the order of their time, by an index
 //! - **Adaptive Reinforcement**: Extensible confidence update strategies
 
-// Reason: Numeric casts in agent memory are intentional:
-// - u64 <-> i64 casts for timestamps (SystemTime uses u64, DB schema uses i64)
-// - Values are always positive (elapsed time) and bounded by reasonable ranges
-// - Casts verified by temporal index tests and snapshot functionality
-#![allow(clippy::cast_possible_wrap)]
-#![allow(clippy::cast_sign_loss)]
-
-use super::memory_helpers::OnMissing;
+use super::memory_store::{collection_result, OnMissing};
+use super::semantic_memory::{FreeIds, NewFact, StoredFact};
+use super::snapshot::{read_expiries, SectionExpiries};
+use crate::collection::{Collection, SeenRow};
+use crate::expiry::{expiry_of, now_unix_secs};
 use crate::{Database, Error};
 use std::sync::Arc;
 
@@ -28,8 +25,7 @@ pub use super::error::AgentMemoryError;
 pub use super::procedural_memory::{ProceduralMemory, ProcedureMatch};
 pub use super::semantic_memory::SemanticMemory;
 pub use super::snapshot::{MemoryState, SnapshotManager};
-pub use super::temporal_index::TemporalIndex;
-pub use super::ttl::{EvictionConfig, ExpireResult, MemoryKind, MemoryTtl};
+pub use super::ttl::{EvictionConfig, ExpireResult};
 
 /// Default embedding dimension for memory collections.
 pub const DEFAULT_DIMENSION: usize = 384;
@@ -45,14 +41,15 @@ pub const DEFAULT_DIMENSION: usize = 384;
 ///
 /// - TTL management for automatic expiration
 /// - Snapshot/restore for state persistence
-/// - Temporal indexing for efficient time-based queries
+/// - Events read in the order of their time, by an index
 /// - Configurable eviction policies
+///
+/// It holds no state of its own beside its configuration: several of them on
+/// one database, or statements over the three collections, see one memory.
 pub struct AgentMemory {
-    db: Arc<Database>,
     semantic: SemanticMemory,
     episodic: EpisodicMemory,
     procedural: ProceduralMemory,
-    ttl: Arc<MemoryTtl>,
     eviction_config: EvictionConfig,
     snapshot_manager: Option<SnapshotManager>,
 }
@@ -126,26 +123,10 @@ impl AgentMemory {
         dimension: usize,
         on_missing: OnMissing,
     ) -> Result<Self, AgentMemoryError> {
-        let ttl = Arc::new(MemoryTtl::new());
-
-        let semantic =
-            SemanticMemory::open(Arc::clone(&db), dimension, Arc::clone(&ttl), on_missing)?;
-        let episodic = EpisodicMemory::open(
-            Arc::clone(&db),
-            dimension,
-            Arc::clone(&ttl),
-            Arc::new(TemporalIndex::new()),
-            on_missing,
-        )?;
-        let procedural =
-            ProceduralMemory::open(Arc::clone(&db), dimension, Arc::clone(&ttl), on_missing)?;
-
         Ok(Self {
-            db,
-            semantic,
-            episodic,
-            procedural,
-            ttl,
+            semantic: SemanticMemory::open(Arc::clone(&db), dimension, on_missing)?,
+            episodic: EpisodicMemory::open(Arc::clone(&db), dimension, on_missing)?,
+            procedural: ProceduralMemory::open(db, dimension, on_missing)?,
             eviction_config: EvictionConfig::default(),
             snapshot_manager: None,
         })
@@ -199,78 +180,46 @@ impl AgentMemory {
         &self.procedural
     }
 
-    /// Sets TTL for a semantic memory entry (in-memory only; lost on restart).
-    ///
-    /// Use [`Self::set_semantic_ttl_durable`] to persist the expiry.
-    pub fn set_semantic_ttl(&self, id: u64, ttl_seconds: u64) {
-        self.ttl.set_ttl(MemoryKind::Semantic, id, ttl_seconds);
-    }
-
-    /// Sets TTL for an episodic memory entry (in-memory only; lost on restart).
-    ///
-    /// Use [`Self::set_episodic_ttl_durable`] to persist the expiry.
-    pub fn set_episodic_ttl(&self, id: u64, ttl_seconds: u64) {
-        self.ttl.set_ttl(MemoryKind::Episodic, id, ttl_seconds);
-    }
-
-    /// Sets TTL for a procedural memory entry (in-memory only; lost on restart).
-    ///
-    /// Use [`Self::set_procedural_ttl_durable`] to persist the expiry.
-    pub fn set_procedural_ttl(&self, id: u64, ttl_seconds: u64) {
-        self.ttl.set_ttl(MemoryKind::Procedural, id, ttl_seconds);
-    }
-
-    /// Durably sets the TTL of an existing semantic fact: the expiry is
-    /// persisted to the reserved `_veles_expires_at` payload field and
-    /// survives a restart.
+    /// Sets when a semantic fact expires: `ttl_seconds` from now, whatever
+    /// it was. 0 expires it at once. The expiry is stored in its row, and
+    /// kept across a restart.
     ///
     /// # Errors
     ///
-    /// Returns `NotFound` when no fact with `id` exists, or
-    /// `CollectionError` when persistence fails.
-    pub fn set_semantic_ttl_durable(
-        &self,
-        id: u64,
-        ttl_seconds: u64,
-    ) -> Result<(), AgentMemoryError> {
-        self.semantic.set_ttl_durable(id, ttl_seconds)
+    /// Returns `NotFound` when there is no live one with this `id`, or
+    /// `CollectionError` when the write fails.
+    pub fn set_semantic_ttl(&self, id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
+        self.semantic.set_ttl(id, ttl_seconds)
     }
 
-    /// Durably sets the TTL of an existing episodic event: the expiry is
-    /// persisted to the reserved `_veles_expires_at` payload field and
-    /// survives a restart.
+    /// Sets when an episodic event expires: `ttl_seconds` from now, whatever
+    /// it was. 0 expires it at once. The expiry is stored in its row, and
+    /// kept across a restart.
     ///
     /// # Errors
     ///
-    /// Returns `NotFound` when no event with `id` exists, or
-    /// `CollectionError` when persistence fails.
-    pub fn set_episodic_ttl_durable(
-        &self,
-        id: u64,
-        ttl_seconds: u64,
-    ) -> Result<(), AgentMemoryError> {
-        self.episodic.set_ttl_durable(id, ttl_seconds)
+    /// Returns `NotFound` when there is no live one with this `id`, or
+    /// `CollectionError` when the write fails.
+    pub fn set_episodic_ttl(&self, id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
+        self.episodic.set_ttl(id, ttl_seconds)
     }
 
-    /// Durably sets the TTL of an existing procedure: the expiry is
-    /// persisted to the reserved `_veles_expires_at` payload field and
-    /// survives a restart.
+    /// Sets when a procedure expires: `ttl_seconds` from now, whatever
+    /// it was. 0 expires it at once. The expiry is stored in its row, and
+    /// kept across a restart.
     ///
     /// # Errors
     ///
-    /// Returns `NotFound` when no procedure with `id` exists, or
-    /// `CollectionError` when persistence fails.
-    pub fn set_procedural_ttl_durable(
-        &self,
-        id: u64,
-        ttl_seconds: u64,
-    ) -> Result<(), AgentMemoryError> {
-        self.procedural.set_ttl_durable(id, ttl_seconds)
+    /// Returns `NotFound` when there is no live one with this `id`, or
+    /// `CollectionError` when the write fails.
+    pub fn set_procedural_ttl(&self, id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
+        self.procedural.set_ttl(id, ttl_seconds)
     }
 
-    /// Performs automatic expiration of entries that have exceeded their TTL.
+    /// Removes the entries that have exceeded their TTL.
     ///
-    /// This method should be called periodically to clean up expired entries.
+    /// No read returns an expired entry, swept or not. This method should be
+    /// called periodically to reclaim their storage.
     /// It also handles consolidation of old episodic memories to semantic memory
     /// based on the configured eviction policy.
     ///
@@ -280,30 +229,19 @@ impl AgentMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when consolidation operations fail.
+    /// Returns an error when a removal or a consolidation fails.
     pub fn auto_expire(&self) -> Result<ExpireResult, AgentMemoryError> {
-        // Read expired keys WITHOUT dropping their TTL entries yet. The entry is
-        // removed (via the subsystem `delete`, which calls `ttl.remove`) only
-        // after the point is actually deleted, so a failed delete leaves the TTL
-        // entry intact and the id is retried on the next `auto_expire`. This
-        // preserves the expiry invariant: a tracked-expired id is never forgotten
-        // while its point still exists.
-        //
-        // Each key carries its owning `MemoryKind`, so an expired semantic id is
-        // only ever deleted from semantic memory — it can never clobber a live
-        // row that happens to share the numeric id in another subsystem.
-        let expired_keys = self.ttl.get_expired();
-        let mut result = ExpireResult::default();
+        let mut result = ExpireResult {
+            semantic_expired: self.semantic.store.sweep()?,
+            episodic_expired: self.episodic.store.sweep()?,
+            procedural_expired: self.procedural.store.sweep()?,
+            ..ExpireResult::default()
+        };
 
-        for &(kind, id) in &expired_keys {
-            self.expire_one(kind, id, &mut result)?;
-        }
-
-        if self.eviction_config.consolidation_age_threshold > 0 {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
-            let cutoff = now - self.eviction_config.consolidation_age_threshold as i64;
+        let threshold = self.eviction_config.consolidation_age_threshold;
+        if threshold > 0 {
+            let seconds = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
+            let cutoff = seconds(now_unix_secs()).saturating_sub(seconds(threshold));
             let outcome = self.consolidate_old_episodes(cutoff)?;
             result.episodic_consolidated = outcome.consolidated;
             result.consolidation_truncated = outcome.truncated;
@@ -313,31 +251,6 @@ impl AgentMemory {
             self.evict_low_confidence_procedures(self.eviction_config.min_confidence_threshold)?;
 
         Ok(result)
-    }
-
-    /// Deletes a single expired entry from the subsystem that owns it and
-    /// increments the matching counter only on a real deletion.
-    fn expire_one(
-        &self,
-        kind: MemoryKind,
-        id: u64,
-        result: &mut ExpireResult,
-    ) -> Result<(), AgentMemoryError> {
-        match kind {
-            MemoryKind::Semantic => {
-                self.semantic.delete(id)?;
-                result.semantic_expired += 1;
-            }
-            MemoryKind::Episodic => {
-                self.episodic.delete(id)?;
-                result.episodic_expired += 1;
-            }
-            MemoryKind::Procedural => {
-                self.procedural.delete(id)?;
-                result.procedural_expired += 1;
-            }
-        }
-        Ok(())
     }
 
     /// Evicts procedures with confidence below the threshold.
@@ -387,7 +300,7 @@ impl AgentMemory {
             semantic: self.semantic.serialize()?,
             episodic: self.episodic.serialize()?,
             procedural: self.procedural.serialize()?,
-            ttl: self.ttl.serialize(),
+            ttl: Vec::new(),
         };
 
         Ok(manager.create_versioned_snapshot(&state)?)
@@ -450,14 +363,7 @@ impl AgentMemory {
         sql: &str,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Vec<crate::SearchResult>, AgentMemoryError> {
-        super::memory_helpers::execute_velesql(
-            &self.db,
-            self.semantic.collection_name(),
-            sql,
-            params,
-            &self.ttl,
-            MemoryKind::Semantic,
-        )
+        self.semantic.store.velesql(sql, params)
     }
 
     /// Executes a `VelesQL` query against the episodic memory collection.
@@ -475,14 +381,7 @@ impl AgentMemory {
         sql: &str,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Vec<crate::SearchResult>, AgentMemoryError> {
-        super::memory_helpers::execute_velesql(
-            &self.db,
-            self.episodic.collection_name(),
-            sql,
-            params,
-            &self.ttl,
-            MemoryKind::Episodic,
-        )
+        self.episodic.store.velesql(sql, params)
     }
 
     /// Executes a `VelesQL` query against the procedural memory collection.
@@ -500,47 +399,27 @@ impl AgentMemory {
         sql: &str,
         params: &std::collections::HashMap<String, serde_json::Value>,
     ) -> Result<Vec<crate::SearchResult>, AgentMemoryError> {
-        super::memory_helpers::execute_velesql(
-            &self.db,
-            self.procedural.collection_name(),
-            sql,
-            params,
-            &self.ttl,
-            MemoryKind::Procedural,
-        )
+        self.procedural.store.velesql(sql, params)
     }
 
     fn restore_state(&self, state: &MemoryState) -> Result<(), AgentMemoryError> {
-        self.semantic.deserialize(&state.semantic)?;
-        self.episodic.deserialize(&state.episodic)?;
-        self.procedural.deserialize(&state.procedural)?;
-
-        // An empty TTL section is legitimately empty state; anything else that
-        // fails to deserialize is a corrupt/incompatible snapshot and must not
-        // silently drop every TTL (which would make expiring entries immortal).
-        if state.ttl.is_empty() {
-            self.ttl.clear();
-        } else if let Some(ttl) = MemoryTtl::deserialize(&state.ttl) {
-            self.ttl.replace_from(&ttl);
-        } else {
-            return Err(AgentMemoryError::SnapshotError(
-                "TTL state failed to deserialize (corrupt or incompatible snapshot)".to_string(),
-            ));
-        }
-
-        Ok(())
+        // Read before anything is written: a section that is no such one
+        // leaves the memory as it was.
+        let [facts, events, procedures]: SectionExpiries = read_expiries(&state.ttl)?;
+        self.semantic.store.restore(&state.semantic, &facts)?;
+        self.episodic.store.restore(&state.episodic, &events)?;
+        self.procedural
+            .store
+            .restore(&state.procedural, &procedures)
     }
 
     /// Migrates episodic events older than `cutoff_timestamp` into semantic
     /// memory, capped at `eviction_config.max_entries_per_cycle` per call.
     ///
-    /// # Preconditions
-    ///
-    /// The episodic id is *not* reused verbatim as the semantic id: semantic
-    /// stores are upserts, so [`SemanticMemory::store_unique`] relocates the
-    /// fact to a fresh semantic id on collision. This guarantees consolidation
-    /// never clobbers an existing semantic fact even when the two subsystems
-    /// share a numeric id.
+    /// The episodic id is *not* reused verbatim as the semantic id: the fact
+    /// goes to a free id when that one is taken, so consolidation never
+    /// clobbers an existing fact even when the two subsystems share a numeric
+    /// id.
     fn consolidate_old_episodes(
         &self,
         cutoff_timestamp: i64,
@@ -552,20 +431,53 @@ impl AgentMemory {
             .episodic
             .older_than_unchecked(cutoff_timestamp, cap.saturating_add(1))?;
         let truncated = old_events.len() > cap;
-        let mut consolidated = 0;
-
-        for (id, _description, _timestamp) in old_events.into_iter().take(cap) {
-            if let Some((description, _ts, embedding)) = self.episodic.get_with_embedding(id)? {
-                self.semantic.store_unique(id, &description, &embedding)?;
-                self.episodic.delete(id)?;
-                consolidated += 1;
-            }
+        let (mut consolidated, mut free) = (0, FreeIds::default());
+        for (id, _, _) in old_events.into_iter().take(cap) {
+            consolidated += usize::from(self.consolidate(id, &mut free)?);
         }
-
         Ok(ConsolidationOutcome {
             consolidated,
             truncated,
         })
+    }
+
+    /// Makes a fact of event `id`, with the event's expiry if it has one, and
+    /// says whether it did. An event another write changed or removed
+    /// meanwhile is left to the next cycle, and its fact taken back.
+    fn consolidate(&self, id: u64, free: &mut FreeIds) -> Result<bool, AgentMemoryError> {
+        let events = self.episodic.store.collection()?;
+        let Some((seen, fact)) = self.fact_of(&events, id, free)? else {
+            return Ok(false);
+        };
+        if collection_result(events.delete_seen(seen))? {
+            return Ok(true);
+        }
+        self.semantic.take_back(&fact)?;
+        Ok(false)
+    }
+
+    /// Stores the fact that event `id` becomes, and returns it with the row it
+    /// is made of. That row is read before the description and the embedding:
+    /// when it is still the same at the end, so were they.
+    fn fact_of(
+        &self,
+        events: &Collection,
+        id: u64,
+        free: &mut FreeIds,
+    ) -> Result<Option<(SeenRow, StoredFact)>, AgentMemoryError> {
+        let Some(seen) = collection_result(events.see_row(id))? else {
+            return Ok(None);
+        };
+        let Some((description, _, embedding)) = self.episodic.get_with_embedding(id)? else {
+            return Ok(None);
+        };
+        let fact = NewFact {
+            content: &description,
+            embedding: &embedding,
+            expires_at: expiry_of(seen.payload()),
+        };
+        let stored = self.semantic.store_free(id, &fact, free)?;
+        Ok(Some((seen, stored)))
     }
 }
 

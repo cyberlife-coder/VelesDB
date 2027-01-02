@@ -114,7 +114,7 @@ impl Collection {
         crate::collection::search::resolve::hydrate_accepted(
             fused.iter().copied(),
             k,
-            crate::collection::expiry::now_unix_secs(),
+            crate::expiry::now_unix_secs(),
             crate::collection::search::query::row_universe::RowUniverse::Vectors,
             &*vector_storage,
             &*payload_storage,

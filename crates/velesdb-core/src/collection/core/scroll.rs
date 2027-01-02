@@ -3,10 +3,10 @@
 //! Provides `ScrollBatch` and `Collection::scroll_batch` for deterministic,
 //! ascending-ID iteration with optional payload filtering.
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::filter::Filter;
 use crate::point::Point;
 use crate::storage::{PayloadStorage, VectorStorage};
@@ -94,8 +94,7 @@ impl Collection {
             .iter()
             .map(|&id| Self::build_point(id, is_metadata_only, &*payload_storage, &*vector_storage))
             .filter(|point| {
-                !is_payload_expired(point.payload.as_ref(), now_secs)
-                    && Self::passes_filter(point, filter)
+                !is_expired(point.payload.as_ref(), now_secs) && Self::passes_filter(point, filter)
             })
             .take(batch_size)
             .collect()

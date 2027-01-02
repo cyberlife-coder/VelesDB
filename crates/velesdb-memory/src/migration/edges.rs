@@ -20,11 +20,9 @@
 //!
 //! An edge is exported when it lies between two facts the fact export also
 //! carries. That is not a filter this module implements: the edge walk and the
-//! fact walk already agree on which endpoints are live, because
-//! `MemoryTtl`'s map is refilled from the durable `_veles_expires_at` key by
-//! every subsystem constructor (`rebuild_ttl_from_payloads`). The agreement is
-//! MEASURED, three-armed, in `tests::edges::the_two_walks_agree_on_which_endpoints_are_live`
-//! — it was reasoned wrongly twice before it was measured once.
+//! fact walk agree on which endpoints are live, because both read the
+//! `_veles_expires_at` key of the fact itself. Pinned by
+//! `tests::edges::the_two_walks_agree_on_which_endpoints_are_live`.
 //!
 //! # The one shape this refuses
 //!

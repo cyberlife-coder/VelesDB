@@ -297,11 +297,7 @@ class TestTtlAndEviction:
     """Tests for TTL helpers and eviction controls on AgentMemory."""
 
     def test_store_with_ttl_immediately_queryable(self, memory):
-        """store_with_ttl stores a fact that is still queryable before expiry.
-
-        Note: the TTL registry lives on the SemanticMemory instance, so the
-        same ``semantic`` handle must be reused for store and query.
-        """
+        """store_with_ttl stores a fact that is still queryable before expiry."""
         semantic = memory.semantic
         semantic.store_with_ttl(1, "ephemeral", [0.1, 0.2, 0.3, 0.4], 3600)
         results = semantic.query([0.1, 0.2, 0.3, 0.4], top_k=1)
@@ -309,11 +305,7 @@ class TestTtlAndEviction:
         assert results[0]["content"] == "ephemeral"
 
     def test_store_with_ttl_zero_expires_on_query(self, memory):
-        """A TTL of 0 seconds makes the fact expire and be filtered on query.
-
-        The same ``semantic`` handle is reused so the in-memory TTL registry
-        set by ``store_with_ttl`` is honoured by the subsequent ``query``.
-        """
+        """A TTL of 0 seconds makes the fact expire and be filtered on query."""
         semantic = memory.semantic
         semantic.store_with_ttl(1, "already stale", [0.1, 0.2, 0.3, 0.4], 0)
         results = semantic.query([0.1, 0.2, 0.3, 0.4], top_k=10)
@@ -359,39 +351,24 @@ class TestTtlAndEviction:
         proc.learn_with_ttl(1, "stale", ["s1"], 0)
         assert proc.list_all() == []
 
-    def test_set_ttl_durable_expires_via_auto_expire(self, memory):
-        """set_*_ttl_durable(id, 0) makes each subsystem's entry expirable."""
+    def test_set_ttl_zero_expires_via_auto_expire(self, memory):
+        """set_*_ttl(id, 0) makes each subsystem's entry expirable."""
         memory.semantic.store(1, "fact", [0.1, 0.2, 0.3, 0.4])
         memory.episodic.record(2, "event", int(time.time()))
         memory.procedural.learn(3, "proc", ["s1"])
-        memory.set_semantic_ttl_durable(1, 0)
-        memory.set_episodic_ttl_durable(2, 0)
-        memory.set_procedural_ttl_durable(3, 0)
+        memory.set_semantic_ttl(1, 0)
+        memory.set_episodic_ttl(2, 0)
+        memory.set_procedural_ttl(3, 0)
         result = memory.auto_expire()
         assert result["semantic_expired"] == 1
         assert result["episodic_expired"] == 1
         assert result["procedural_expired"] == 1
 
-    def test_set_ttl_durable_raises_keyerror_for_unknown_id(self, memory):
-        """set_*_ttl_durable raises KeyError for a non-existent id."""
-        with pytest.raises(KeyError):
-            memory.set_semantic_ttl_durable(999, 3600)
-        with pytest.raises(KeyError):
-            memory.set_episodic_ttl_durable(999, 3600)
-        with pytest.raises(KeyError):
-            memory.set_procedural_ttl_durable(999, 3600)
-
-    def test_set_ttl_durable_survives_new_handle(self, temp_db):
-        """A durable TTL is rebuilt from payloads by a fresh AgentMemory.
-
-        ``set_episodic_ttl_durable`` persists the expiry to the reserved
-        ``_veles_expires_at`` payload field; a second handle (own in-memory
-        TTL registry) must rebuild it and expire the event — proving the
-        durability contract end-to-end from Python.
-        """
+    def test_set_ttl_holds_for_another_handle(self, temp_db):
+        """A TTL is stored with its entry: another handle expires it too."""
         mem1 = temp_db.agent_memory(dimension=4)
         mem1.episodic.record(1, "mortal event", int(time.time()))
-        mem1.set_episodic_ttl_durable(1, 0)
+        mem1.set_episodic_ttl(1, 0)
 
         mem2 = temp_db.agent_memory(dimension=4)
         result = mem2.auto_expire()
@@ -404,8 +381,7 @@ class TestTtlAndEviction:
         Stores three distinct entries under the SAME numeric id (5) across the
         three subsystems, then sets an already-elapsed (0s) TTL on the semantic
         one only. auto_expire must delete exactly the semantic row and leave the
-        episodic event and the procedure intact — proving the binding routes
-        through the namespaced ``(MemoryKind, id)`` core key.
+        episodic event and the procedure intact.
         """
         now = int(time.time())
         memory.semantic.store(5, "sem", [0.1, 0.2, 0.3, 0.4])

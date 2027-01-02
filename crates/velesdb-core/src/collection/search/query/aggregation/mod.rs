@@ -56,8 +56,7 @@ pub(super) fn live_rows<'a>(
 ) -> impl Iterator<Item = (u64, Option<serde_json::Value>)> + 'a {
     ids.iter().filter_map(move |&id| {
         let payload = payload_storage.retrieve(id).ok().flatten();
-        (!crate::collection::expiry::is_payload_expired(payload.as_ref(), now_secs))
-            .then_some((id, payload))
+        (!crate::expiry::is_expired(payload.as_ref(), now_secs)).then_some((id, payload))
     })
 }
 
@@ -286,7 +285,7 @@ impl Collection {
         filter: Option<&crate::filter::Filter>,
         columns: &AggregateColumns,
     ) -> crate::velesql::AggregateResult {
-        let now_secs = crate::collection::expiry::now_unix_secs();
+        let now_secs = crate::expiry::now_unix_secs();
         let aggregate_chunk = |chunk: &[u64]| {
             let mut chunk_agg = Aggregator::new();
             for (id, payload) in live_rows(chunk, payload_storage, now_secs) {
@@ -378,7 +377,7 @@ impl Collection {
             .is_some_and(Self::condition_requires_vector_eval);
         let mut aggregator = Aggregator::new();
         let mut graph_cache = GraphMatchEvalCache::default();
-        let now_secs = crate::collection::expiry::now_unix_secs();
+        let now_secs = crate::expiry::now_unix_secs();
 
         for (id, payload) in live_rows(ids, ctx.payload_storage, now_secs) {
             if !self.record_passes_filter(

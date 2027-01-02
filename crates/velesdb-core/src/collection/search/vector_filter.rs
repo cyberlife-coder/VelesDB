@@ -192,6 +192,30 @@ impl Collection {
         self.nearest_by_filtered_search(search, query, k, first_ask, opts, accept)
     }
 
+    /// [`Self::search_accepting`] for a caller outside this module, at
+    /// `quality`, the collection's own when `None`. The index is asked for
+    /// twice the page first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::search_with_filter_and_opts`].
+    pub(crate) fn search_where(
+        &self,
+        query: &[f32],
+        k: usize,
+        quality: Option<crate::SearchQuality>,
+        bound: Option<&crate::filter::Filter>,
+        accept: &dyn Fn(u64, Option<&serde_json::Value>) -> bool,
+    ) -> Result<Vec<SearchResult>> {
+        let opts = crate::collection::search::query::QuerySearchOptions {
+            quality,
+            ..Default::default()
+        };
+        crate::validation::validate_vector_is_finite(query)?;
+        let first_ask = k.saturating_mul(2).max(k.saturating_add(8));
+        self.search_accepting(query, k, first_ask, bound, &opts, accept)
+    }
+
     /// The `k` nearest live rows `accept` takes of those `search` finds, the
     /// index asked for `first_ask` candidates first.
     fn nearest_by_filtered_search<T: LiveHit>(

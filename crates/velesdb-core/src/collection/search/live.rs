@@ -353,7 +353,7 @@ fn judge(
         }
         judged.stored += usize::from(want.reach.holds(candidate.id));
         let payload = payload_storage.retrieve(candidate.id).ok().flatten();
-        if crate::collection::expiry::is_payload_expired(payload.as_ref(), now_secs) {
+        if crate::expiry::is_expired(payload.as_ref(), now_secs) {
             continue;
         }
         if accept(candidate.id, payload.as_ref()) {
@@ -489,7 +489,7 @@ impl Collection {
             }
             let rows = std::mem::take(&mut candidates.rows);
             let best_first = BestFirst::new(rows, asked, want.metric.higher_is_better());
-            let now = crate::collection::expiry::now_unix_secs();
+            let now = crate::expiry::now_unix_secs();
             let judged = judge(
                 best_first,
                 &candidates,

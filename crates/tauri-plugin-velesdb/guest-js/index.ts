@@ -1539,9 +1539,10 @@ export interface LoadSnapshotVersionRequest {
 }
 
 /**
- * Sets a TTL on a single memory entry.
+ * Sets when a memory entry expires: `ttlSeconds` from now, 0 at once.
  *
- * The id is not checked: a TTL set on an unknown id is a no-op at expiry.
+ * The expiry is stored with the entry, so it survives a restart. Rejects when
+ * no live entry of the subsystem has the id.
  *
  * @param request - Subsystem, entry ID and TTL
  *

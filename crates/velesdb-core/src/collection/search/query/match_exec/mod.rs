@@ -221,7 +221,7 @@ impl<'a> PayloadMemo<'a> {
     ) -> Self {
         Self {
             storage,
-            now_secs: crate::collection::expiry::now_unix_secs(),
+            now_secs: crate::expiry::now_unix_secs(),
             cache: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             annotations,
             united: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
@@ -265,7 +265,7 @@ impl<'a> PayloadMemo<'a> {
 
     /// Whether node `id` has expired by the query's clock.
     fn is_expired(&self, id: u64) -> bool {
-        crate::collection::expiry::is_payload_expired(self.get(id).as_deref(), self.now_secs)
+        crate::expiry::is_expired(self.get(id).as_deref(), self.now_secs)
     }
 
     /// The properties of node `id` as the alias `alias` binds it: its own

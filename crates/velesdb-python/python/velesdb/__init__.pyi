@@ -2864,11 +2864,7 @@ class PySemanticMemory:
         ...
 
     def serialize(self) -> bytes:
-        """Serialize all stored facts to a bytes blob for snapshotting.
-
-        The blob omits TTL state; use :meth:`AgentMemory.snapshot` for a
-        full round-trip including expiry.
-        """
+        """Serialize all stored facts, each with its expiry, to a bytes blob."""
         ...
 
     def deserialize(self, data: bytes) -> None:
@@ -3053,75 +3049,41 @@ class AgentMemory:
     def dimension(self) -> int: ...
 
     def set_semantic_ttl(self, id: int, ttl_seconds: int) -> bool:
-        """Set a TTL (seconds) for a semantic memory entry.
+        """Set when a semantic fact expires: ``ttl_seconds`` from now.
 
-        The TTL is namespaced to semantic memory and never expires an
-        episodic or procedural row sharing the same numeric id.
+        The expiry is stored in the fact's ``_veles_expires_at`` payload
+        field, so it survives a restart. A ``ttl_seconds`` of ``0`` expires
+        it immediately.
 
         Returns:
-            ``True`` if ``id`` names a live semantic fact and the TTL was
-            set; ``False`` (no-op) when no such fact exists.
+            ``True`` if ``id`` names a live fact and the TTL was set;
+            ``False`` (no-op) when there is none.
         """
         ...
 
     def set_episodic_ttl(self, id: int, ttl_seconds: int) -> bool:
-        """Set a TTL (seconds) for an episodic memory entry.
+        """Set when an episodic event expires: ``ttl_seconds`` from now.
 
-        Namespaced to episodic memory (no cross-subsystem expiry).
+        The expiry is stored in the event's ``_veles_expires_at`` payload
+        field, so it survives a restart. A ``ttl_seconds`` of ``0`` expires
+        it immediately.
 
         Returns:
             ``True`` if ``id`` names a live event and the TTL was set;
-            ``False`` (no-op) when no such event exists.
+            ``False`` (no-op) when there is none.
         """
         ...
 
     def set_procedural_ttl(self, id: int, ttl_seconds: int) -> bool:
-        """Set a TTL (seconds) for a procedural memory entry.
+        """Set when a procedure expires: ``ttl_seconds`` from now.
 
-        Namespaced to procedural memory (no cross-subsystem expiry).
+        The expiry is stored in the procedure's ``_veles_expires_at`` payload
+        field, so it survives a restart. A ``ttl_seconds`` of ``0`` expires
+        it immediately.
 
         Returns:
             ``True`` if ``id`` names a live procedure and the TTL was set;
-            ``False`` (no-op) when no such procedure exists.
-        """
-        ...
-
-    def set_semantic_ttl_durable(self, id: int, ttl_seconds: int) -> None:
-        """Durably set the TTL (seconds) of an existing semantic fact.
-
-        Unlike :meth:`set_semantic_ttl` (in-memory map only, lost on
-        restart), the expiry is persisted to the reserved
-        ``_veles_expires_at`` payload field and survives a restart.
-        A ``ttl_seconds`` of ``0`` expires the fact immediately.
-
-        Raises:
-            KeyError: If no semantic fact with ``id`` exists.
-        """
-        ...
-
-    def set_episodic_ttl_durable(self, id: int, ttl_seconds: int) -> None:
-        """Durably set the TTL (seconds) of an existing episodic event.
-
-        Unlike :meth:`set_episodic_ttl` (in-memory map only, lost on
-        restart), the expiry is persisted to the reserved
-        ``_veles_expires_at`` payload field and survives a restart.
-        A ``ttl_seconds`` of ``0`` expires the event immediately.
-
-        Raises:
-            KeyError: If no event with ``id`` exists.
-        """
-        ...
-
-    def set_procedural_ttl_durable(self, id: int, ttl_seconds: int) -> None:
-        """Durably set the TTL (seconds) of an existing procedure.
-
-        Unlike :meth:`set_procedural_ttl` (in-memory map only, lost on
-        restart), the expiry is persisted to the reserved
-        ``_veles_expires_at`` payload field and survives a restart.
-        A ``ttl_seconds`` of ``0`` expires the procedure immediately.
-
-        Raises:
-            KeyError: If no procedure with ``id`` exists.
+            ``False`` (no-op) when there is none.
         """
         ...
 

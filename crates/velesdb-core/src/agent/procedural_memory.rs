@@ -14,19 +14,21 @@
 #![allow(clippy::cast_precision_loss)]
 #![allow(clippy::cast_possible_truncation)]
 
-use crate::collection::{RowSelection, UnreadRow};
-use crate::{Database, Point};
-use parking_lot::RwLock;
-use serde_json::json;
-use std::collections::HashSet;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 use super::error::AgentMemoryError;
-use super::memory_helpers;
+use super::memory_store::{
+    attach_expiry, collection_result, expiry_after, MemoryStore, OnMissing, Side,
+};
 use super::reinforcement::{
     power_law_decay, FixedRate, ReinforcementContext, ReinforcementStrategy,
 };
-use super::ttl::{MemoryKind, MemoryTtl};
+use super::BoundedRelations;
+use crate::collection::graph::GraphEdge;
+use crate::collection::{RowSelection, UnreadRow};
+use crate::expiry::now_unix_secs;
+use crate::{Database, Point};
 
 struct ProcedureState {
     confidence: f32,
@@ -86,13 +88,13 @@ pub struct ProcedureMatch {
 /// base-level power-law formula: `c × max(1, t_days)^(-d)` where `d` is the
 /// decay exponent (Anderson 1996, default ≈ 0.5).  The stored value is
 /// unchanged — decay is applied read-only at retrieval time.
+///
+/// A procedure is a row of the collection [`Self::collection_name`], and its
+/// expiry a field of that row: two views of one database, or a `VelesQL`
+/// statement over the collection, see the same procedures.
 pub struct ProceduralMemory {
-    collection_name: String,
-    db: Arc<Database>,
-    dimension: usize,
-    ttl: Arc<MemoryTtl>,
+    pub(super) store: MemoryStore,
     reinforcement_strategy: Arc<dyn ReinforcementStrategy>,
-    stored_ids: RwLock<HashSet<u64>>,
     /// ACT-R decay exponent `d` for passive confidence decay at recall time.
     /// `None` disables decay (default — backward-compatible behaviour).
     activation_decay_exponent: Option<f32>,
@@ -104,13 +106,13 @@ impl ProceduralMemory {
     /// Returns the name of the underlying `VelesDB` collection.
     #[must_use]
     pub fn collection_name(&self) -> &str {
-        &self.collection_name
+        self.store.name()
     }
 
     /// Returns the embedding dimension for this collection.
     #[must_use]
     pub fn dimension(&self) -> usize {
-        self.dimension
+        self.store.dimension()
     }
 
     /// Creates or opens procedural memory.
@@ -119,15 +121,7 @@ impl ProceduralMemory {
     ///
     /// Returns an error when collection creation/opening fails or dimensions mismatch.
     pub fn new_from_db(db: Arc<Database>, dimension: usize) -> Result<Self, AgentMemoryError> {
-        Self::new(db, dimension, Arc::new(MemoryTtl::new()))
-    }
-
-    pub(crate) fn new(
-        db: Arc<Database>,
-        dimension: usize,
-        ttl: Arc<MemoryTtl>,
-    ) -> Result<Self, AgentMemoryError> {
-        Self::open(db, dimension, ttl, memory_helpers::OnMissing::Create)
+        Self::open(db, dimension, OnMissing::Create)
     }
 
     /// Opens the collection, creating or refusing it when absent as
@@ -135,25 +129,12 @@ impl ProceduralMemory {
     pub(super) fn open(
         db: Arc<Database>,
         dimension: usize,
-        ttl: Arc<MemoryTtl>,
-        on_missing: memory_helpers::OnMissing,
+        on_missing: OnMissing,
     ) -> Result<Self, AgentMemoryError> {
-        let (collection_name, dimension, stored_ids) =
-            memory_helpers::init_tracked_memory(&db, Self::COLLECTION_NAME, dimension, on_missing)?;
-        memory_helpers::rebuild_ttl_from_payloads(
-            &db,
-            &collection_name,
-            &ttl,
-            MemoryKind::Procedural,
-        )?;
-
+        let store = MemoryStore::open(db, Self::COLLECTION_NAME, dimension, on_missing, &[])?;
         Ok(Self {
-            collection_name,
-            db,
-            dimension,
-            ttl,
+            store,
             reinforcement_strategy: Arc::new(FixedRate::default()),
-            stored_ids,
             activation_decay_exponent: None,
         })
     }
@@ -196,8 +177,8 @@ impl ProceduralMemory {
         self.learn_internal(procedure_id, name, steps, embedding, confidence, None)
     }
 
-    /// Shared store path: persists the procedure, optionally with a durable
-    /// `_veles_expires_at` payload field (epoch seconds) for TTL'd procedures.
+    /// Shared store path: stores the procedure, with its expiry (epoch
+    /// seconds) when it has one.
     fn learn_internal(
         &self,
         procedure_id: u64,
@@ -207,13 +188,8 @@ impl ProceduralMemory {
         confidence: f32,
         expires_at: Option<u64>,
     ) -> Result<(), AgentMemoryError> {
-        let vector = memory_helpers::resolve_embedding(self.dimension, embedding)?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-
+        let vector = self.store.vector_of(embedding)?;
+        let now = now_unix_secs();
         let mut payload = json!({
             "name": name,
             "steps": steps,
@@ -224,12 +200,9 @@ impl ProceduralMemory {
             "success_count": 0,
             "failure_count": 0
         });
-        memory_helpers::attach_expiry(&mut payload, expires_at);
-        let point = Point::new(procedure_id, vector, Some(payload));
-
-        memory_helpers::upsert_points(&collection, vec![point])?;
-        self.stored_ids.write().insert(procedure_id);
-        Ok(())
+        attach_expiry(&mut payload, expires_at);
+        let procedure = Point::new(procedure_id, vector, Some(payload));
+        collection_result(self.store.collection()?.upsert([procedure]))
     }
 
     /// Learns a procedure and assigns a TTL for auto-expiration.
@@ -240,9 +213,8 @@ impl ProceduralMemory {
     /// embedding is still dimension-validated so callers get the same error
     /// contract as a real learn.
     ///
-    /// The expiry is persisted as a reserved `_veles_expires_at` (epoch
-    /// seconds) payload field, so the TTL survives a process restart: the
-    /// in-memory map is rebuilt from payloads when the collection is reopened.
+    /// The expiry is stored in the procedure, under the reserved
+    /// `_veles_expires_at` payload field (epoch seconds).
     ///
     /// # Errors
     ///
@@ -257,49 +229,25 @@ impl ProceduralMemory {
         ttl_seconds: u64,
     ) -> Result<(), AgentMemoryError> {
         if ttl_seconds == 0 {
-            if let Some(emb) = embedding {
-                memory_helpers::validate_dimension(self.dimension, emb.len())?;
-            }
+            self.store.vector_of(embedding)?;
             return self.delete(procedure_id);
         }
-        let expires_at = MemoryTtl::now().saturating_add(ttl_seconds);
-        self.learn_internal(
-            procedure_id,
-            name,
-            steps,
-            embedding,
-            confidence,
-            Some(expires_at),
-        )?;
-        self.ttl
-            .set_expiry(MemoryKind::Procedural, procedure_id, expires_at);
-        Ok(())
+        let expires_at = Some(expiry_after(ttl_seconds));
+        self.learn_internal(procedure_id, name, steps, embedding, confidence, expires_at)
     }
 
-    /// Durably sets (or refreshes) the TTL of an existing procedure.
+    /// Sets when a procedure expires: `ttl_seconds` from now, whatever it
+    /// was. 0 expires it at once.
     ///
-    /// Unlike `AgentMemory::set_procedural_ttl` (in-memory map only, lost on
-    /// restart), this persists the expiry to the reserved `_veles_expires_at`
-    /// payload field, so it survives a restart. A `ttl_seconds` of 0 expires
-    /// the procedure immediately.
+    /// The expiry is stored in the procedure, under the reserved
+    /// `_veles_expires_at` payload field, and nothing else of it changes.
     ///
     /// # Errors
     ///
-    /// Returns `NotFound` when no procedure with `procedure_id` exists, or
-    /// `CollectionError` when persistence fails.
-    pub fn set_ttl_durable(
-        &self,
-        procedure_id: u64,
-        ttl_seconds: u64,
-    ) -> Result<(), AgentMemoryError> {
-        memory_helpers::set_ttl_durable(
-            &self.db,
-            &self.collection_name,
-            &self.ttl,
-            MemoryKind::Procedural,
-            procedure_id,
-            ttl_seconds,
-        )
+    /// Returns `NotFound` when no live procedure has this id, or
+    /// `CollectionError` when the write fails.
+    pub fn set_ttl(&self, procedure_id: u64, ttl_seconds: u64) -> Result<(), AgentMemoryError> {
+        self.store.set_ttl(procedure_id, ttl_seconds)
     }
 
     /// Relates two live procedures with a typed, durable graph edge (e.g.
@@ -314,15 +262,9 @@ impl ProceduralMemory {
         from_id: u64,
         to_id: u64,
         rel_type: &str,
-        properties: Option<&serde_json::Map<String, serde_json::Value>>,
+        properties: Option<&serde_json::Map<String, Value>>,
     ) -> Result<u64, AgentMemoryError> {
-        memory_helpers::relate_memory_points(
-            &self.subsystem(),
-            from_id,
-            to_id,
-            rel_type,
-            properties,
-        )
+        self.store.relate(from_id, to_id, rel_type, properties)
     }
 
     /// Returns the outgoing relations of a procedure.
@@ -330,17 +272,8 @@ impl ProceduralMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Procedural,
-        )
+    pub fn relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Outgoing)
     }
 
     /// Returns the incoming relations of a procedure (edges pointing at it).
@@ -351,17 +284,8 @@ impl ProceduralMemory {
     /// # Errors
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
-    pub fn incoming_relations(
-        &self,
-        id: u64,
-    ) -> Result<Vec<crate::collection::graph::GraphEdge>, AgentMemoryError> {
-        memory_helpers::incoming_relations_of(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Procedural,
-        )
+    pub fn incoming_relations(&self, id: u64) -> Result<Vec<GraphEdge>, AgentMemoryError> {
+        self.store.relations(id, Side::Incoming)
     }
 
     /// Returns at most `cap` outgoing relations of a procedure, plus whether
@@ -375,15 +299,8 @@ impl ProceduralMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<super::BoundedRelations, AgentMemoryError> {
-        memory_helpers::relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Procedural,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Outgoing, cap)
     }
 
     /// Returns at most `cap` incoming relations of a procedure, plus whether
@@ -397,15 +314,8 @@ impl ProceduralMemory {
         &self,
         id: u64,
         cap: usize,
-    ) -> Result<super::BoundedRelations, AgentMemoryError> {
-        memory_helpers::incoming_relations_of_bounded(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.ttl,
-            MemoryKind::Procedural,
-            cap,
-        )
+    ) -> Result<BoundedRelations, AgentMemoryError> {
+        self.store.relations_bounded(id, Side::Incoming, cap)
     }
 
     /// Removes a relation edge created by [`Self::relate`].
@@ -414,7 +324,7 @@ impl ProceduralMemory {
     ///
     /// Returns `CollectionError` when the collection cannot be resolved.
     pub fn unrelate(&self, edge_id: u64) -> Result<bool, AgentMemoryError> {
-        memory_helpers::unrelate_edge(&self.db, &self.collection_name, edge_id)
+        self.store.unrelate(edge_id)
     }
 
     /// Recalls matching procedures by vector similarity.
@@ -436,31 +346,20 @@ impl ProceduralMemory {
         k: usize,
         min_confidence: f32,
     ) -> Result<Vec<ProcedureMatch>, AgentMemoryError> {
-        let results = memory_helpers::search_filtered(
-            &self.db,
-            &self.collection_name,
-            self.dimension,
-            query_embedding,
-            k,
-            &self.ttl,
-            MemoryKind::Procedural,
-        )?;
+        let results = self.store.search(query_embedding, k, None)?;
 
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-
+        let now_secs = now_unix_secs();
         Ok(results
             .into_iter()
             .filter_map(|r| {
-                let mut pm = extract_procedure_match(&r.point, r.score)?;
+                let mut pm = procedure_match(r.point.id, r.point.payload.as_ref(), r.score)?;
                 if let Some(exponent) = self.activation_decay_exponent {
                     let last_used = r
                         .point
                         .payload
                         .as_ref()
                         .and_then(|p| p.get("last_used_at"))
-                        .and_then(serde_json::Value::as_i64)
+                        .and_then(Value::as_i64)
                         .unwrap_or(0);
                     let elapsed_secs = (now_secs as i64).saturating_sub(last_used).max(0) as u64;
                     pm.confidence = power_law_decay(pm.confidence, elapsed_secs, exponent);
@@ -502,7 +401,7 @@ impl ProceduralMemory {
         success: bool,
         strategy: &dyn ReinforcementStrategy,
     ) -> Result<(), AgentMemoryError> {
-        self.subsystem().recompute(procedure_id, |stored| {
+        self.store.recompute(procedure_id, |stored| {
             Self::reinforced(stored, success, strategy)
         })
     }
@@ -511,22 +410,20 @@ impl ProceduralMemory {
     /// confidence and its counts of use changed. Every other field, the
     /// durable TTL included, is as it was.
     fn reinforced(
-        stored: Option<&serde_json::Value>,
+        stored: Option<&Value>,
         success: bool,
         strategy: &dyn ReinforcementStrategy,
-    ) -> Result<serde_json::Value, AgentMemoryError> {
+    ) -> Result<Value, AgentMemoryError> {
         let stored = stored
             .ok_or_else(|| AgentMemoryError::CollectionError("Missing payload".to_string()))?;
-        let serde_json::Value::Object(fields) = stored else {
+        let Value::Object(fields) = stored else {
             return Err(AgentMemoryError::CollectionError(
                 "the payload of the procedure is not an object: it has no confidence to change"
                     .to_string(),
             ));
         };
         let state = Self::extract_procedure_state(stored);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now = now_unix_secs() as i64;
 
         let context = state.build_reinforcement_context(now);
         let new_confidence = strategy.update_confidence(state.confidence, success, &context);
@@ -545,70 +442,48 @@ impl ProceduralMemory {
             ("failure_count", json!(new_failure)),
         ];
         payload.extend(changed.map(|(field, value)| (field.to_string(), value)));
-        Ok(serde_json::Value::Object(payload))
+        Ok(Value::Object(payload))
     }
 
-    fn subsystem(&self) -> memory_helpers::MemorySubsystem<'_> {
-        memory_helpers::MemorySubsystem {
-            db: &self.db,
-            collection_name: &self.collection_name,
-            ttl: &self.ttl,
-            kind: MemoryKind::Procedural,
-        }
-    }
-
-    fn extract_procedure_state(payload: &serde_json::Value) -> ProcedureState {
+    fn extract_procedure_state(payload: &Value) -> ProcedureState {
         ProcedureState {
             confidence: payload
                 .get("confidence")
-                .and_then(serde_json::Value::as_f64)
+                .and_then(Value::as_f64)
                 .unwrap_or(0.5) as f32,
             usage_count: payload
                 .get("usage_count")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(Value::as_u64)
                 .unwrap_or(0),
             created_at: payload
                 .get("created_at")
-                .and_then(serde_json::Value::as_i64)
+                .and_then(Value::as_i64)
                 .unwrap_or(0),
             last_used_at: payload
                 .get("last_used_at")
-                .and_then(serde_json::Value::as_i64)
+                .and_then(Value::as_i64)
                 .unwrap_or(0),
             success_count: payload
                 .get("success_count")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(Value::as_u64)
                 .unwrap_or(0),
             failure_count: payload
                 .get("failure_count")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(Value::as_u64)
                 .unwrap_or(0),
         }
     }
 
-    /// Lists all tracked procedures.
+    /// Lists all live (non-expired) procedures, by id.
     ///
     /// # Errors
     ///
     /// Returns an error when collection access fails.
     pub fn list_all(&self) -> Result<Vec<ProcedureMatch>, AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "procedural memory list_all",
-        )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-
-        let all_ids: Vec<u64> = self.stored_ids.read().iter().copied().collect();
-        let points = collection.get(&all_ids);
-
-        Ok(points
-            .into_iter()
-            .flatten()
-            .filter(|p| !self.ttl.is_expired(MemoryKind::Procedural, p.id))
-            .filter_map(|p| extract_procedure_match(&p, 0.0))
-            .collect())
+        let collection = self.store.select("procedural memory list_all")?;
+        let rows = collection.live_payloads(&collection.all_ids()).into_iter();
+        let procedures = rows.filter_map(|(id, row)| procedure_match(id, row.as_ref(), 0.0));
+        Ok(procedures.collect())
     }
 
     /// Deletes the procedures whose confidence is below `min_confidence`, and
@@ -620,33 +495,15 @@ impl ProceduralMemory {
     ///
     /// Returns an error when collection access or deletion fails.
     pub(super) fn evict_below(&self, min_confidence: f32) -> Result<usize, AgentMemoryError> {
-        memory_helpers::authorize_memory_read(
-            &self.db,
-            &self.collection_name,
-            crate::observer::QueryOperationKind::Select,
-            "procedural memory eviction",
-        )?;
-        let collection = memory_helpers::get_collection(&self.db, &self.collection_name)?;
-        let is_live = |id: &u64| !self.ttl.is_expired(MemoryKind::Procedural, *id);
-        let ids = self
-            .stored_ids
-            .read()
-            .iter()
-            .copied()
-            .filter(is_live)
-            .collect();
-        let is_below = |_, payload: Option<&serde_json::Value>| {
+        let collection = self.store.select("procedural memory eviction")?;
+        let is_below = |_, payload: Option<&Value>| {
             payload
                 .and_then(procedure_confidence)
                 .is_some_and(|confidence| confidence < min_confidence)
         };
         // One that cannot be read shows no confidence to evict it for.
-        let low = RowSelection::among(ids, is_below, UnreadRow::IsAbsent);
-        let evicted = memory_helpers::collection_result(collection.delete_selected(&low))?;
-        for id in &evicted {
-            self.stored_ids.write().remove(id);
-            self.ttl.remove(MemoryKind::Procedural, *id);
-        }
+        let low = RowSelection::among(collection.all_ids(), is_below, UnreadRow::IsAbsent);
+        let evicted = collection_result(collection.delete_selected(&low))?;
         Ok(evicted.len())
     }
 
@@ -656,66 +513,48 @@ impl ProceduralMemory {
     ///
     /// Returns an error when collection access or deletion fails.
     pub fn delete(&self, id: u64) -> Result<(), AgentMemoryError> {
-        memory_helpers::delete_tracked_point(
-            &self.db,
-            &self.collection_name,
-            id,
-            &self.stored_ids,
-            &self.ttl,
-            MemoryKind::Procedural,
-        )
+        self.store.delete(id)
     }
 
-    /// Serializes all procedures into snapshot bytes.
+    /// Serializes the procedures, each with its expiry, and their relations.
     ///
     /// # Errors
     ///
     /// Returns an error when collection access or JSON encoding fails.
     pub fn serialize(&self) -> Result<Vec<u8>, AgentMemoryError> {
-        memory_helpers::serialize_tracked_points(&self.db, &self.collection_name, &self.stored_ids)
+        self.store.serialize()
     }
 
-    /// Replaces procedural memory state from serialized snapshot bytes.
+    /// Replaces the procedures and their relations with those
+    /// [`Self::serialize`] wrote. A refused write leaves the memory as it was.
     ///
     /// # Errors
     ///
     /// Returns an error when JSON decoding fails, collection access fails,
     /// or persistence operations fail.
     pub fn deserialize(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
-        memory_helpers::deserialize_tracked_points(
-            &self.db,
-            &self.collection_name,
-            data,
-            &self.stored_ids,
-        )
+        self.store.restore(data, &rustc_hash::FxHashMap::default())
     }
 }
 
 /// The confidence of the procedure `payload` holds, `None` when it is that of
 /// no procedure.
-fn procedure_confidence(payload: &serde_json::Value) -> Option<f32> {
+fn procedure_confidence(payload: &Value) -> Option<f32> {
     payload.get("name")?.as_str()?;
     payload.get("steps")?.as_array()?;
     Some(payload.get("confidence")?.as_f64()? as f32)
 }
 
-/// Extracts a `ProcedureMatch` from a point's payload with the given similarity score.
-fn extract_procedure_match(point: &Point, score: f32) -> Option<ProcedureMatch> {
-    let payload = point.payload.as_ref()?;
-    let confidence = procedure_confidence(payload)?;
-    let name = payload.get("name")?.as_str()?.to_string();
-    let steps: Vec<String> = payload
-        .get("steps")?
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-
+/// The procedure `payload` holds, found under `id` with this score; `None`
+/// for a payload that is no procedure's.
+fn procedure_match(id: u64, payload: Option<&Value>, score: f32) -> Option<ProcedureMatch> {
+    let payload = payload?;
+    let steps = payload.get("steps")?.as_array()?.iter();
     Some(ProcedureMatch {
-        id: point.id,
-        name,
-        steps,
-        confidence,
+        id,
+        name: payload.get("name")?.as_str()?.to_string(),
+        steps: steps.filter_map(|v| v.as_str().map(String::from)).collect(),
+        confidence: procedure_confidence(payload)?,
         score,
     })
 }

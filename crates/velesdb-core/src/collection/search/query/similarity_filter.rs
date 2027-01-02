@@ -2,9 +2,9 @@
 //!
 //! Extracted from query/mod.rs for complexity reduction (EPIC-044).
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::pending::PendingSnapshot;
 use crate::collection::types::Collection;
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
 use crate::storage::{PayloadStorage, VectorStorage};
@@ -218,7 +218,7 @@ impl Collection {
         let mut results = Vec::new();
         for id in ids {
             let payload = payload_storage.retrieve(id).ok().flatten();
-            if is_payload_expired(payload.as_ref(), now_secs) {
+            if is_expired(payload.as_ref(), now_secs) {
                 continue;
             }
             let matches = filter.matches_point(id, payload.as_ref());

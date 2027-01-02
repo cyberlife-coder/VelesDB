@@ -166,6 +166,12 @@ impl IdSet {
             .chain(self.overflow.iter().copied())
     }
 
+    /// [`Self::iter_ascending`] from its end.
+    fn iter_descending(&self) -> impl Iterator<Item = u64> + '_ {
+        let over = self.overflow.iter().rev().copied();
+        over.chain(self.bitmap.iter().rev().map(u64::from))
+    }
+
     pub(crate) fn to_vec(&self) -> Vec<u64> {
         self.iter_ascending().collect()
     }
@@ -343,6 +349,50 @@ impl SecondaryIndex {
         walk_ordered(&tree.read(), descending, limit)
     }
 
+    /// The ids under the number keys of `range`, in key order, or from the
+    /// last key to the first when `descending`; those of one key in id order,
+    /// or the reverse. The first `wanted`, or all of them.
+    ///
+    /// A key at or past 2^53 may stand for several numbers, which the engine
+    /// orders apart: its ids are returned whole, past `wanted`, so that a
+    /// caller who sorts them exactly has every row that may come first.
+    pub(crate) fn ids_in_order(
+        &self,
+        range: (Bound<f64>, Bound<f64>),
+        descending: bool,
+        wanted: usize,
+    ) -> Vec<u64> {
+        let (from, to) = (number_bound(range.0, true), number_bound(range.1, false));
+        if !btree_range_is_valid(&from, &to) {
+            return Vec::new();
+        }
+        let Self::BTree(tree) = self;
+        let tree = tree.read();
+        let mut buckets = tree.range((from, to));
+        let mut ids = Vec::new();
+        while ids.len() < wanted {
+            let bucket = if descending {
+                buckets.next_back()
+            } else {
+                buckets.next()
+            };
+            let Some((key, bucket)) = bucket else { break };
+            let room = if is_exact(key) {
+                wanted - ids.len()
+            } else {
+                usize::MAX
+            };
+            if descending {
+                ids.extend(bucket.iter_descending().take(room));
+            } else {
+                ids.extend(bucket.iter_ascending().take(room));
+            }
+        }
+        drop(buckets);
+        drop(tree);
+        ids
+    }
+
     /// Returns the top `limit` ordered IDs **only when the index fully covers**
     /// `point_count` rows — i.e. every point carries the indexed field
     /// (`Σ bucket lengths == point_count`). Returns `None` otherwise.
@@ -407,17 +457,36 @@ impl SecondaryIndex {
 /// exactly instead. Number keys are contiguous in key order, so the smallest
 /// and the largest tell.
 fn numbers_exact(tree: &BTreeMap<JsonValue, IdSet>) -> bool {
-    /// 2^53: every key strictly within ±2^53 is one integer or a float.
+    let all = (Bound::Unbounded, Bound::Unbounded);
+    let (from, to) = (number_bound(all.0, true), number_bound(all.1, false));
+    let mut numbers = tree.range((from, to)).map(|(key, _)| key);
+    numbers.next().is_none_or(is_exact) && numbers.next_back().is_none_or(is_exact)
+}
+
+/// Whether `key` stands for one value: every number key strictly within
+/// ±2^53 is one integer or a float.
+fn is_exact(key: &JsonValue) -> bool {
+    /// 2^53.
     const LIMIT: f64 = 9_007_199_254_740_992.0;
-    // The extremes of `f64::total_cmp`: negative and positive NaN.
-    let lowest = JsonValue::Number(F64Key(u64::MAX));
-    let highest = JsonValue::Number(F64Key(0x7FFF_FFFF_FFFF_FFFF));
-    let exact = |key: &JsonValue| match key {
+    match key {
         JsonValue::Number(F64Key(bits)) => f64::from_bits(*bits).abs() < LIMIT,
         _ => true,
-    };
-    let mut numbers = tree.range(lowest..=highest).map(|(key, _)| key);
-    numbers.next().is_none_or(exact) && numbers.next_back().is_none_or(exact)
+    }
+}
+
+/// `bound` as a bound of the keys. An open end, the `lower` one or the upper
+/// one, is that of the numbers, which are contiguous among the keys.
+fn number_bound(bound: Bound<f64>, lower: bool) -> Bound<JsonValue> {
+    // The extremes of `f64::total_cmp`: negative and positive NaN.
+    const LOWEST: F64Key = F64Key(u64::MAX);
+    const HIGHEST: F64Key = F64Key(0x7FFF_FFFF_FFFF_FFFF);
+    let key = |number: f64| JsonValue::Number(F64Key::from(number));
+    match bound {
+        Bound::Included(number) => Bound::Included(key(number)),
+        Bound::Excluded(number) => Bound::Excluded(key(number)),
+        Bound::Unbounded if lower => Bound::Included(JsonValue::Number(LOWEST)),
+        Bound::Unbounded => Bound::Included(JsonValue::Number(HIGHEST)),
+    }
 }
 
 /// Walks the B-tree in key order (ascending, or descending when `descending`)

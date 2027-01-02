@@ -78,11 +78,11 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::FxHashMap;
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::search::resolve;
 use crate::collection::types::Collection;
 use crate::distance::hit_rank_key as rank_key;
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::SearchResult;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
 
@@ -394,7 +394,7 @@ where
             return false;
         }
         let payload = payload_storage.retrieve(id).ok().flatten();
-        !is_payload_expired(payload.as_ref(), now_secs) && (self.accept)(id, payload.as_ref())
+        !is_expired(payload.as_ref(), now_secs) && (self.accept)(id, payload.as_ref())
     }
 }
 

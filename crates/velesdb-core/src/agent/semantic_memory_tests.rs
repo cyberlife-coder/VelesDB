@@ -4,14 +4,14 @@
 mod tests {
     use super::super::error::AgentMemoryError;
     use super::super::semantic_memory::SemanticMemory;
-    use super::super::ttl::{MemoryKind, MemoryTtl};
+    use crate::expiry::expiry_of;
     use crate::Database;
     use std::collections::HashSet;
     use std::sync::Arc;
     use tempfile::tempdir;
 
     fn make_semantic(db: Arc<Database>) -> SemanticMemory {
-        SemanticMemory::new(db, 4, Arc::new(MemoryTtl::new())).expect("SemanticMemory::new failed")
+        SemanticMemory::new_from_db(db, 4).expect("SemanticMemory::new failed")
     }
 
     // ── Basic API ──────────────────────────────────────────────────────────────
@@ -213,17 +213,13 @@ mod tests {
     fn test_expired_topk_point_freed_slot_filled_by_live_point() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        // Shared TTL so we can mark an already-persisted live point as expired
-        // without physically deleting it (the bug shape: expired-but-present).
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).unwrap();
 
         let q = vec![1.0_f32, 0.0, 0.0, 0.0];
         let near = vec![0.99_f32, 0.14, 0.0, 0.0];
         // id=1 is the absolute best match and physically present, but expired.
         sm.store(1, "expired best match", &q).unwrap();
-        // Keyed by the semantic namespace so the subsystem observes the expiry.
-        ttl.set_ttl(MemoryKind::Semantic, 1, 0); // expires immediately, point still persisted
+        sm.set_ttl(1, 0).unwrap(); // expires immediately, point still persisted
         sm.store(2, "live runner up", &near).unwrap();
 
         // Asking for k=1 must still return the live point, not an empty result.
@@ -239,37 +235,18 @@ mod tests {
     // ── #1043(a): TTL-bearing serialize roundtrip ───────────────────────────────
 
     #[test]
-    fn test_serialize_omits_ttl_facts_survive_roundtrip() {
-        let dir1 = tempdir().unwrap();
-        let db1 = Arc::new(Database::open(dir1.path()).unwrap());
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm1 = SemanticMemory::new(Arc::clone(&db1), 4, Arc::clone(&ttl)).unwrap();
-
+    fn test_serialize_carries_the_expiry() {
+        let (dir1, dir2) = (tempdir().unwrap(), tempdir().unwrap());
+        let sm1 = make_semantic(Arc::new(Database::open(dir1.path()).unwrap()));
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         sm1.store_with_ttl(10, "fact with ttl", &emb, 9_999)
             .unwrap();
-        assert!(
-            ttl.get(MemoryKind::Semantic, 10).is_some(),
-            "TTL entry tracked before serialize"
-        );
 
-        let bytes = sm1.serialize().unwrap();
+        let sm2 = make_semantic(Arc::new(Database::open(dir2.path()).unwrap()));
+        sm2.deserialize(&sm1.serialize().unwrap()).unwrap();
 
-        // Restore into a fresh subsystem with an independent TTL map.
-        let dir2 = tempdir().unwrap();
-        let db2 = Arc::new(Database::open(dir2.path()).unwrap());
-        let ttl2 = Arc::new(MemoryTtl::new());
-        let sm2 = SemanticMemory::new(Arc::clone(&db2), 4, Arc::clone(&ttl2)).unwrap();
-        sm2.deserialize(&bytes).unwrap();
-
-        // The fact survives the per-subsystem roundtrip.
-        let results = sm2.query(&emb, 5).unwrap();
-        assert!(results.iter().any(|r| r.0 == 10));
-        // Documented limitation: TTL is NOT carried by per-subsystem serialize.
-        assert!(
-            ttl2.get(MemoryKind::Semantic, 10).is_none(),
-            "per-subsystem serialize intentionally omits TTL state"
-        );
+        assert!(expiry(&sm1, 10).is_some());
+        assert_eq!(expiry(&sm2, 10), expiry(&sm1, 10));
     }
 
     // ── #1043(b): ttl=0 physical removal ────────────────────────────────────────
@@ -427,7 +404,7 @@ mod tests {
         let sm = make_semantic(Arc::clone(&db));
 
         sm.store(1, "will expire", &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        sm.set_ttl_durable(1, 0).unwrap();
+        sm.set_ttl(1, 0).unwrap();
         sm.store(2, "live", &[0.0, 1.0, 0.0, 0.0]).unwrap();
 
         let batch = sm.get_metadata_batch(&[1, 2]).unwrap();
@@ -576,12 +553,11 @@ mod tests {
     fn test_update_metadata_expired_id_errors() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        let ttl = Arc::new(super::super::ttl::MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).expect("init failed");
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).expect("init failed");
 
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         sm.store(1, "fact", &emb).unwrap();
-        ttl.set_ttl(MemoryKind::Semantic, 1, 0); // immediate expiry
+        sm.set_ttl(1, 0).unwrap(); // immediate expiry
 
         let updates = serde_json::Map::new();
         assert!(
@@ -650,8 +626,7 @@ mod tests {
     fn test_query_filtered_skips_expired() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        let ttl = Arc::new(super::super::ttl::MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).expect("init failed");
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).expect("init failed");
 
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         let mut meta = serde_json::Map::new();
@@ -660,7 +635,7 @@ mod tests {
         sm.store_with_metadata(1, "live fact", &emb, &meta).unwrap();
         sm.store_with_metadata(2, "expired fact", &emb, &meta)
             .unwrap();
-        ttl.set_ttl(MemoryKind::Semantic, 2, 0); // expire id=2
+        sm.set_ttl(2, 0).unwrap(); // expire id=2
 
         let mut filter = serde_json::Map::new();
         filter.insert("kind".to_string(), serde_json::json!("test"));
@@ -780,13 +755,16 @@ mod tests {
 
     // ── Reserved durable-TTL key: user "expires_at" metadata is business data ──
 
-    /// Reopens the database at `path` into a fresh `SemanticMemory` with its
-    /// own TTL map, mimicking a process restart (payload-driven TTL rebuild).
-    fn reopen_semantic(path: &std::path::Path) -> (Arc<MemoryTtl>, SemanticMemory) {
+    /// Opens the database at `path` again, as after a restart.
+    fn reopen_semantic(path: &std::path::Path) -> SemanticMemory {
         let db = Arc::new(Database::open(path).unwrap());
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm = SemanticMemory::new(db, 4, Arc::clone(&ttl)).unwrap();
-        (ttl, sm)
+        SemanticMemory::new_from_db(db, 4).unwrap()
+    }
+
+    /// When live fact `id` expires, as its row says.
+    fn expiry(sm: &SemanticMemory, id: u64) -> Option<u64> {
+        let fields = sm.get_metadata(id).unwrap().expect("test: a live fact");
+        expiry_of(Some(&serde_json::Value::Object(fields)))
     }
 
     /// Builds a one-entry metadata map.
@@ -796,10 +774,9 @@ mod tests {
         map
     }
 
-    /// `set_ttl_durable` on an existing fact persists the expiry: after a
-    /// reopen the TTL map is rebuilt from the payload and the fact expires.
+    /// `set_ttl` stores the expiry in the fact: it still holds after a reopen.
     #[test]
-    fn test_set_ttl_durable_survives_restart() {
+    fn test_set_ttl_survives_restart() {
         let dir = tempdir().unwrap();
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
 
@@ -808,29 +785,21 @@ mod tests {
             let sm = make_semantic(Arc::clone(&db));
             sm.store(1, "post-hoc expiring fact", &emb).unwrap();
             // Post-hoc durable TTL: already elapsed (0 seconds).
-            sm.set_ttl_durable(1, 0).unwrap();
+            sm.set_ttl(1, 0).unwrap();
         }
 
-        let (ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
 
-        assert!(
-            ttl.get(MemoryKind::Semantic, 1).is_some(),
-            "durable post-hoc TTL must be rebuilt into the TTL map on reopen"
-        );
-        assert!(
-            ttl.is_expired(MemoryKind::Semantic, 1),
-            "a 0-second TTL must be expired after reopen"
-        );
         assert!(
             sm.get(1).unwrap().is_none(),
             "expired fact must be invisible after reopen"
         );
     }
 
-    /// `set_ttl_durable` keeps the fact's existing metadata intact and only
+    /// `set_ttl` keeps the fact's existing metadata intact and only
     /// adds the reserved expiry key.
     #[test]
-    fn test_set_ttl_durable_preserves_existing_metadata() {
+    fn test_set_ttl_preserves_existing_metadata() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
         let sm = make_semantic(Arc::clone(&db));
@@ -839,7 +808,7 @@ mod tests {
         let meta = meta_one("source", serde_json::json!("chat"));
         sm.store_with_metadata(1, "fact with metadata", &emb, &meta)
             .unwrap();
-        sm.set_ttl_durable(1, 3600).unwrap();
+        sm.set_ttl(1, 3600).unwrap();
 
         let fact = sm.get(1).unwrap().expect("fact still alive (1h TTL)");
         assert_eq!(fact.0, "fact with metadata", "content preserved");
@@ -847,21 +816,21 @@ mod tests {
         assert!(results.iter().any(|r| r.0 == 1), "fact stays queryable");
     }
 
-    /// `set_ttl_durable` on an expired-but-not-yet-swept id must surface
+    /// `set_ttl` on an expired-but-not-yet-swept id must surface
     /// `NotFound` instead of resurrecting the dead fact with a fresh TTL
     /// (expired entries are invisible on every read AND write surface).
     #[test]
-    fn test_set_ttl_durable_expired_id_is_not_found() {
+    fn test_set_ttl_expired_id_is_not_found() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
         let sm = make_semantic(Arc::clone(&db));
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
 
         sm.store(1, "fact to expire", &emb).unwrap();
-        sm.set_ttl_durable(1, 0).unwrap(); // expires immediately
+        sm.set_ttl(1, 0).unwrap(); // expires immediately
         assert!(sm.get(1).unwrap().is_none(), "fact invisible once expired");
 
-        let err = sm.set_ttl_durable(1, 3600).unwrap_err();
+        let err = sm.set_ttl(1, 3600).unwrap_err();
         assert!(
             matches!(err, AgentMemoryError::NotFound(_)),
             "refreshing an expired id must not resurrect it, got: {err:?}"
@@ -869,15 +838,15 @@ mod tests {
         assert!(sm.get(1).unwrap().is_none(), "fact must stay invisible");
     }
 
-    /// `set_ttl_durable` on a missing id surfaces a `NotFound` error instead
+    /// `set_ttl` on a missing id surfaces a `NotFound` error instead
     /// of silently arming a TTL for a nonexistent fact.
     #[test]
-    fn test_set_ttl_durable_missing_id_is_not_found() {
+    fn test_set_ttl_missing_id_is_not_found() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
         let sm = make_semantic(Arc::clone(&db));
 
-        let err = sm.set_ttl_durable(999, 60).unwrap_err();
+        let err = sm.set_ttl(999, 60).unwrap_err();
         assert!(
             matches!(err, AgentMemoryError::NotFound(_)),
             "missing id must yield NotFound, got: {err:?}"
@@ -967,7 +936,7 @@ mod tests {
         sm.store(2, "fact", &emb).unwrap();
         sm.relate(1, 2, "RELATES_TO", None).unwrap();
 
-        sm.set_ttl_durable(1, 0).unwrap(); // source expires immediately
+        sm.set_ttl(1, 0).unwrap(); // source expires immediately
 
         assert!(
             sm.incoming_relations(2).unwrap().is_empty(),
@@ -989,7 +958,7 @@ mod tests {
         assert!(matches!(err, AgentMemoryError::NotFound(_)));
 
         sm.store(2, "ephemeral", &emb).unwrap();
-        sm.set_ttl_durable(2, 0).unwrap(); // expires immediately
+        sm.set_ttl(2, 0).unwrap(); // expires immediately
         let err = sm.relate(1, 2, "RELATES_TO", None).unwrap_err();
         assert!(matches!(err, AgentMemoryError::NotFound(_)));
     }
@@ -1027,7 +996,7 @@ mod tests {
             first_edge = sm.relate(1, 2, "RELATES_TO", None).unwrap();
         }
 
-        let (_ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
         let rels = sm.relations(1).unwrap();
         assert_eq!(rels.len(), 1, "edge must survive the restart (edge WAL)");
         assert_eq!(rels[0].id(), first_edge);
@@ -1120,7 +1089,7 @@ mod tests {
         let wal_len = std::fs::metadata(collection_dir.join("edges.wal")).map_or(0, |m| m.len());
         assert_eq!(wal_len, 0, "flush must truncate the compacted edge WAL");
 
-        let (_ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
         assert_eq!(
             sm.relations(1).unwrap().len(),
             1,
@@ -1140,7 +1109,7 @@ mod tests {
         sm.store(2, "ephemeral fact", &emb).unwrap();
         sm.relate(1, 2, "RELATES_TO", None).unwrap();
 
-        sm.set_ttl_durable(2, 0).unwrap(); // expires immediately
+        sm.set_ttl(2, 0).unwrap(); // expires immediately
         assert!(
             sm.relations(1).unwrap().is_empty(),
             "edges to expired endpoints must be invisible"
@@ -1194,8 +1163,8 @@ mod tests {
     }
 
     /// A user business field named `expires_at` (subscription, offer, token…)
-    /// stored via `store_with_metadata` must stay plain metadata: visible in
-    /// session AND after a reopen, never rebuilt into the durable TTL map.
+    /// stored via `store_with_metadata` must stay plain metadata: the fact is
+    /// live in session AND after a reopen.
     #[test]
     fn test_user_expires_at_metadata_survives_restart() {
         let dir = tempdir().unwrap();
@@ -1211,11 +1180,11 @@ mod tests {
             assert!(sm.get(1).unwrap().is_some(), "fact visible in session");
         }
 
-        let (ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
 
         assert!(
-            ttl.get(MemoryKind::Semantic, 1).is_none(),
-            "user expires_at metadata must not be rebuilt into the TTL map"
+            expiry(&sm, 1).is_none(),
+            "user expires_at metadata must not make the fact expire"
         );
         assert!(
             sm.get(1).unwrap().is_some(),
@@ -1249,11 +1218,11 @@ mod tests {
             sm.update_metadata(1, &updates).unwrap();
         }
 
-        let (ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
 
         assert!(
-            ttl.get(MemoryKind::Semantic, 1).is_none(),
-            "user expires_at update must not be rebuilt into the TTL map"
+            expiry(&sm, 1).is_none(),
+            "user expires_at update must not make the fact expire"
         );
         assert!(
             sm.get(1).unwrap().is_some(),
@@ -1276,18 +1245,18 @@ mod tests {
                 .unwrap();
         }
 
-        let (ttl, sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
 
         assert!(
-            ttl.get(MemoryKind::Semantic, 1).is_none(),
+            expiry(&sm, 1).is_none(),
             "reserved key must be stripped at store time"
         );
         assert!(sm.get(1).unwrap().is_some());
     }
 
     /// `update_metadata` must neither inject nor clobber the reserved durable
-    /// expiry: a legitimate `store_with_ttl` expiry survives a metadata update
-    /// and is rebuilt identically at reopen.
+    /// expiry: the one `store_with_ttl` stated survives a metadata update and a
+    /// reopen.
     #[test]
     fn test_update_metadata_preserves_legit_durable_ttl() {
         let dir = tempdir().unwrap();
@@ -1296,26 +1265,20 @@ mod tests {
 
         {
             let db = Arc::new(Database::open(dir.path()).unwrap());
-            let ttl = Arc::new(MemoryTtl::new());
-            let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+            let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).unwrap();
             sm.store_with_ttl(1, "mortal fact", &emb, 9_999).unwrap();
-            original_expiry = ttl
-                .get(MemoryKind::Semantic, 1)
-                .expect("TTL tracked at store time")
-                .expires_at;
+            original_expiry = expiry(&sm, 1).expect("test: a mortal fact");
 
             let mut updates = meta_one("tag", serde_json::json!("updated"));
             updates.insert("_veles_expires_at".to_string(), serde_json::json!(1_u64));
             sm.update_metadata(1, &updates).unwrap();
         }
 
-        let (ttl, _sm) = reopen_semantic(dir.path());
+        let sm = reopen_semantic(dir.path());
 
-        let entry = ttl
-            .get(MemoryKind::Semantic, 1)
-            .expect("durable TTL must survive a metadata update");
         assert_eq!(
-            entry.expires_at, original_expiry,
+            expiry(&sm, 1),
+            Some(original_expiry),
             "reserved key in updates must not clobber the durable expiry"
         );
     }
@@ -1405,27 +1368,20 @@ mod tests {
     fn test_restore_explicit_ttl_wins_over_carried_forward_expiry() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).unwrap();
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
 
         sm.store_with_ttl(1, "mortal fact", &emb, 10).unwrap();
-        let first = ttl
-            .get(MemoryKind::Semantic, 1)
-            .expect("TTL tracked at store time")
-            .expires_at;
+        let first = expiry(&sm, 1);
 
         sm.store_with_ttl(1, "mortal fact, refreshed", &emb, 9_999)
             .unwrap();
-        let second = ttl
-            .get(MemoryKind::Semantic, 1)
-            .expect("TTL still tracked after re-store")
-            .expires_at;
+        let second = expiry(&sm, 1);
 
         assert!(
             second > first,
             "the explicit expiry must overwrite the carried-forward one \
-             (first={first}, second={second})"
+             (first={first:?}, second={second:?})"
         );
     }
 
@@ -1435,17 +1391,14 @@ mod tests {
     fn test_restore_after_expiry_carries_nothing_forward() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).unwrap();
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
 
         let meta = meta_one("_veles_confidence", serde_json::json!(0.75));
         sm.store_with_metadata(1, "doomed", &emb, &meta).unwrap();
-        ttl.set_ttl(MemoryKind::Semantic, 1, 0);
+        sm.set_ttl(1, 0).unwrap();
         assert!(sm.get(1).unwrap().is_none(), "fact must be expired");
 
-        // `store_with_ttl` re-arms the TTL map, so the refreshed fact is live
-        // again and its payload observable.
         sm.store_with_ttl(1, "fresh start", &emb, 9_999).unwrap();
 
         let after = sm.get_metadata(1).unwrap().expect("fact re-stored");
@@ -1473,8 +1426,7 @@ mod tests {
     fn test_restore_keeps_a_freshly_supplied_reserved_key_over_the_carried_one() {
         let dir = tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
-        let ttl = Arc::new(MemoryTtl::new());
-        let sm = SemanticMemory::new(Arc::clone(&db), 4, Arc::clone(&ttl)).unwrap();
+        let sm = SemanticMemory::new_from_db(Arc::clone(&db), 4).unwrap();
         let emb = vec![1.0_f32, 0.0, 0.0, 0.0];
         let mut learned = serde_json::Map::new();
         learned.insert("_veles_confidence".to_string(), serde_json::json!(0.10));

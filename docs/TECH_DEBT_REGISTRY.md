@@ -256,24 +256,22 @@ break unseen.
 **Finding.** The contract's target is 500 NLOC per production file, and no
 job measures it. Measured on 2026-12-14 with lizard 1.26.1 over the 924 Rust
 files tracked under `crates/*/src` that are not test files (`*_tests.rs`,
-`*_test.rs`, `tests.rs`, a `tests/` directory, `test_*.rs`): 19 files are over
-the target. Eight of them sit under an exclusion of
-[`.codacy.yml`](../.codacy.yml) — the global `exclude_paths`, or the list of
-its Lizard engine — and eleven under none.
+`*_test.rs`, `tests.rs`, a `tests/` directory, `test_*.rs`): 19 files were over
+the target. Two, of the agent memory, have left the list since. Eight of the
+others sit under an exclusion of [`.codacy.yml`](../.codacy.yml) — the global `exclude_paths`, or the list of
+its Lizard engine — and nine under none.
 
 | File | NLOC | Exclusion in `.codacy.yml` |
 |------|------|----------------------------|
 | `crates/tauri-plugin-velesdb/src/commands.rs` | 669 | Lizard list: `crates/tauri-plugin-velesdb/src/**` |
 | `crates/velesdb-core/src/index/hnsw/native/graph_io.rs` | 605 | Lizard list, by path |
 | `crates/velesdb-core/src/collection/core/lifecycle.rs` | 586 | — |
-| `crates/velesdb-core/src/agent/memory_helpers.rs` | 584 | — |
 | `crates/velesdb-node/src/lib.rs` | 567 | — |
 | `crates/velesdb-core/src/simd_native/x86_avx512.rs` | 563 | global list: `crates/velesdb-core/src/simd_native/**` |
 | `crates/velesdb-memory/src/context/memory_bridge_compile.rs` | 555 | — |
 | `crates/velesdb-python/src/collection/search.rs` | 554 | global list: `crates/velesdb-python/**` |
 | `crates/velesdb-memory/src/context/segment.rs` | 551 | — |
 | `crates/velesdb-python/src/agent.rs` | 549 | global list: `crates/velesdb-python/**` |
-| `crates/velesdb-core/src/agent/semantic_memory.rs` | 537 | — |
 | `crates/velesdb-memory/src/service_graph_wiring.rs` | 528 | — |
 | `crates/velesdb-memory/src/mcp.rs` | 520 | — |
 | `crates/velesdb-wasm/src/velesql_match.rs` | 518 | global list: `crates/velesdb-wasm/**` |

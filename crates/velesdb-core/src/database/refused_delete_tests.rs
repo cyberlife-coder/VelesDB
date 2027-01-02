@@ -55,7 +55,7 @@ fn the_caches_never_answer_without_a_write_made_after_a_refused_delete() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = Database::open(dir.path()).expect("test: database");
     vectors(&db, "v").upsert(row(1, "a")).expect("test: row 1");
-    let now = crate::collection::expiry::now_unix_secs();
+    let now = crate::expiry::now_unix_secs();
     let cached = |db: &Database| {
         let side = db.cached_join_points("v", &registered(db).inner, now);
         side.points().len()

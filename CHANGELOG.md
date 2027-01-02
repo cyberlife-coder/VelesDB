@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: an agent memory has one TTL, stored with the entry** (core,
+  Python, Tauri, 2027-01-02). `set_semantic_ttl`, `set_episodic_ttl` and
+  `set_procedural_ttl` wrote a map held by one `AgentMemory`: a restart lost it,
+  a second view of the same database did not see it, and a TTL on an unknown id
+  was accepted. They now store the expiry in the row, as `store_with_ttl` does.
+  The maps of ids and of timestamps are gone too, so a memory sees what another
+  `AgentMemory` or a VelesQL statement wrote.
+  **What to change:** in Rust, `set_*_ttl` return
+  `Result<(), AgentMemoryError>`, `NotFound` when no live entry has the id; call
+  them, and `set_ttl` on a subsystem, where you called `set_*_ttl_durable` and
+  `set_ttl_durable`, which are removed. `MemoryTtl`, `TtlEntry`, `MemoryKind`,
+  `TemporalIndex`, `TemporalEntry` and `TemporalIndexStats` are removed: nothing
+  takes or returns them. In Python, `set_*_ttl` keep their signature and
+  `set_*_ttl_durable` are removed; the former return `False` where the latter
+  raised `KeyError`. In Tauri, `memorySetTtl` rejects for an unknown id. The
+  snapshots of earlier versions are read, with their TTLs.
+
+- **BREAKING: `_veles_expires_at` is a number in every collection** (core,
+  server, and every binding but the browser's, 2027-01-02). A write that gives it a string, a boolean, an array or an
+  object is refused (`VELES-017`); it was stored, and the row never expired. A
+  float, or a number below zero, is an expiry now: it was ignored.
+  **What to change:** write epoch seconds as a number. A row that holds a float
+  reached already stops being returned.
+
 - **BREAKING for a server with an observer (core, REST server): every REST
   write asks the access policy** (2027-01-02). A policy that refused
   `DELETE FROM docs WHERE id = 1` was not asked about
@@ -4638,6 +4662,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **Agent memory: what two views, or two threads, do at once no longer loses or
+  doubles an entry** (core, 2027-01-02). `store_unique` never overwrites a fact
+  stored meanwhile. A sweep leaves an entry that was stored again. Consolidation
+  leaves an event changed meanwhile to the next cycle, and the fact it makes of
+  an event keeps that event's expiry, which it dropped. A snapshot restore writes
+  the restored entries before it removes the others, so a refused one leaves the
+  memory as it was: it was emptied first.
+
+- **Agent memory: a filtered or excluding search finds every match** (core,
+  2027-01-02). `query_filtered` looked among a bounded number of neighbours and
+  returned fewer than `k` facts when the matching ones were further.
+
+- **Agent memory: `recent` and `older_than` order events of one timestamp by id,
+  and tell apart timestamps past 2^53** (core, 2027-01-02), such as nanoseconds.
 
 - **An `sq8` collection ranks its rows by their distance** (core, every surface
   over it, 2026-12-31). The distance added the steps of the codes as if they were

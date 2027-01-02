@@ -22,6 +22,7 @@ use crate::context::{fragment_id, ContextAction};
 use crate::embedder::HashEmbedder;
 
 use crate::storage::NativeStore;
+use velesdb_core::expiry::EXPIRES_AT_KEY;
 
 const DIM: usize = 384;
 
@@ -110,7 +111,7 @@ fn test_permanent_compile_upgrades_ttl_slot_to_permanent() {
         .expect("meta lookup")
         .expect("marked as a stored source");
     assert!(
-        meta.contains_key(EXPIRES_AT_FIELD),
+        meta.contains_key(EXPIRES_AT_KEY),
         "sanity: the first compile must carry a TTL"
     );
 
@@ -125,7 +126,7 @@ fn test_permanent_compile_upgrades_ttl_slot_to_permanent() {
         .expect("meta lookup")
         .expect("still marked as a stored source");
     assert!(
-        !meta_after.contains_key(EXPIRES_AT_FIELD),
+        !meta_after.contains_key(EXPIRES_AT_KEY),
         "a later permanent compile must upgrade an existing TTL slot to \
          permanent, not leave it to expire silently: {meta_after:?}"
     );
@@ -148,7 +149,7 @@ fn test_ttl_compile_never_downgrades_permanent_slot() {
         .expect("meta lookup")
         .expect("marked as a stored source");
     assert!(
-        !meta.contains_key(EXPIRES_AT_FIELD),
+        !meta.contains_key(EXPIRES_AT_KEY),
         "sanity: the first compile must be permanent"
     );
 
@@ -169,7 +170,7 @@ fn test_ttl_compile_never_downgrades_permanent_slot() {
         .expect("meta lookup")
         .expect("still marked as a stored source");
     assert!(
-        !meta_after.contains_key(EXPIRES_AT_FIELD),
+        !meta_after.contains_key(EXPIRES_AT_KEY),
         "a later TTL compile must never downgrade an existing permanent slot: {meta_after:?}"
     );
 }
@@ -196,7 +197,7 @@ fn test_ttl_extension_only_never_shrinks_a_longer_ttl() {
         .context_source_metadata(slot)
         .expect("meta lookup")
         .expect("marked")
-        .get(EXPIRES_AT_FIELD)
+        .get(EXPIRES_AT_KEY)
         .and_then(Value::as_u64)
         .expect("the long-TTL compile must set an expiry");
 
@@ -216,7 +217,7 @@ fn test_ttl_extension_only_never_shrinks_a_longer_ttl() {
         .context_source_metadata(slot)
         .expect("meta lookup")
         .expect("still marked")
-        .get(EXPIRES_AT_FIELD)
+        .get(EXPIRES_AT_KEY)
         .and_then(Value::as_u64)
         .expect("still carries an expiry");
     assert_eq!(
@@ -247,7 +248,7 @@ fn test_ttl_extension_only_extends_a_shorter_ttl() {
         .context_source_metadata(slot)
         .expect("meta lookup")
         .expect("marked")
-        .get(EXPIRES_AT_FIELD)
+        .get(EXPIRES_AT_KEY)
         .and_then(Value::as_u64)
         .expect("the short-TTL compile must set an expiry");
 
@@ -267,7 +268,7 @@ fn test_ttl_extension_only_extends_a_shorter_ttl() {
         .context_source_metadata(slot)
         .expect("meta lookup")
         .expect("still marked")
-        .get(EXPIRES_AT_FIELD)
+        .get(EXPIRES_AT_KEY)
         .and_then(Value::as_u64)
         .expect("still carries an expiry");
     assert!(

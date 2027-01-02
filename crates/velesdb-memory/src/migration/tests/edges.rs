@@ -5,18 +5,9 @@
 //! edge walk already agree on which endpoints are live, so an edge export can
 //! be defined as "the edges between exported facts" without inventing a filter.
 //!
-//! That claim was reasoned, not measured, and reasoning got it wrong once in
-//! each direction while this file was being written. It is now MEASURED, in
-//! [`the_two_walks_agree_on_which_endpoints_are_live`], because the mechanism is
-//! not where reading `AgentMemory::with_dimension` suggests. `MemoryTtl` is
-//! indeed built empty there (`velesdb-core/src/agent/memory.rs:82`) and
-//! `is_expired` does read that in-process map only
-//! (`velesdb-core/src/agent/ttl.rs:191`) — but every subsystem constructor
-//! immediately refills it from the durable payload key via
-//! `memory_helpers::rebuild_ttl_from_payloads`
-//! (`velesdb-core/src/agent/semantic_memory.rs:62`). The convergence is real,
-//! and it hangs entirely on that one call: drop it and the edge export starts
-//! carrying edges into facts the fact export refused, silently.
+//! [`the_two_walks_agree_on_which_endpoints_are_live`] holds them to it: were
+//! the edge walk to stop reading the expiry of the far end, the export would
+//! carry edges into facts the fact export refused.
 
 use super::*;
 use crate::GraphStore;
@@ -100,11 +91,8 @@ fn the_two_walks_agree_on_which_endpoints_are_live() {
     assert_eq!(
         outgoing_targets(dir.path(), LIVE),
         BTreeSet::from([ALSO_LIVE]),
-        "REGRESSION GUARD for `rebuild_ttl_from_payloads`: the edge walk must drop \
-         an edge into a DURABLY expired fact on a store it has only just opened. \
-         The filter is `MemoryTtl`, whose map is refilled from the payload key at \
-         construction — remove that refill and this assertion is the only thing \
-         standing between a rebuild and an edge pointing at nothing"
+        "the edge walk must drop an edge into an expired fact on a store it has \
+         only just opened"
     );
 
     // ...and the fact walk, reading the durable key directly, drops exactly the

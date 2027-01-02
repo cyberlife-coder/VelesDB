@@ -76,7 +76,6 @@ use velesdb_core::agent::{
     EvictionConfig,     // TTL and eviction policy
     ExpireResult,       // auto_expire() report
     SnapshotManager,    // versioned snapshot persistence
-    TemporalIndex,      // B-tree temporal index, O(log N) time queries
     BoundedRelations,   // relations_bounded() result: edges + truncated
 };
 ```

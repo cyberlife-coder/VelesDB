@@ -3,13 +3,13 @@
 //! Exposes Knowledge Graph operations on Collection for use by
 //! Tauri plugin, REST API, and other consumers.
 
-use crate::collection::expiry::{is_payload_expired, now_unix_secs};
 use crate::collection::graph::{
     EdgeRemoval, GraphEdge, GraphSchema, TraversalConfig, TraversalResult,
 };
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
+use crate::expiry::{is_expired, now_unix_secs};
 use crate::lock_audit::ReadGuard;
 use crate::point::SearchResult;
 use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
@@ -661,7 +661,7 @@ impl Collection {
     /// Retrieves the JSON payload for a graph node.
     ///
     /// A TTL-expired node the sweep has not removed yet reads `None`, as
-    /// [`get`](Self::get) and every search read it (`collection/expiry.rs`).
+    /// [`get`](Self::get) and every search read it (`expiry.rs`).
     /// Whether a node is stored at all is [`node_is_stored`](Self::node_is_stored).
     ///
     /// # Errors
@@ -669,7 +669,7 @@ impl Collection {
     /// Returns an error if retrieval fails.
     pub fn get_node_payload(&self, node_id: u64) -> Result<Option<serde_json::Value>> {
         let payload = self.storage.payload_storage.read().retrieve(node_id)?;
-        Ok(payload.filter(|payload| !is_payload_expired(Some(payload), now_unix_secs())))
+        Ok(payload.filter(|payload| !is_expired(Some(payload), now_unix_secs())))
     }
 
     // -------------------------------------------------------------------------

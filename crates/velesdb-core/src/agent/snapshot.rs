@@ -16,8 +16,8 @@
 //! [Episodic state: N bytes]
 //! [Procedural state length: 8 bytes]
 //! [Procedural state: N bytes]
-//! [TTL state length: 8 bytes]
-//! [TTL state: N bytes]
+//! [TTL entries length: 8 bytes]
+//! [TTL entries: N bytes, empty since an expiry is in its row]
 //! [CRC32: 4 bytes]
 //! ```
 
@@ -29,6 +29,7 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use crate::storage::presence::present;
+use rustc_hash::FxHashMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -40,7 +41,7 @@ pub const SNAPSHOT_MAGIC: &[u8; 4] = b"VAMM";
 
 /// Current snapshot format version.
 ///
-/// Bumped to 2 when the TTL entry layout gained a 1-byte `MemoryKind` tag
+/// Bumped to 2 when the TTL entry layout gained a 1-byte tag of its store
 /// (24 -> 25 bytes/entry). A v1 snapshot written by an earlier release is now
 /// rejected with [`SnapshotError::UnsupportedVersion`] instead of silently
 /// loading with every TTL dropped.
@@ -55,7 +56,8 @@ pub struct MemoryState {
     pub episodic: Vec<u8>,
     /// Serialized procedural memory entries.
     pub procedural: Vec<u8>,
-    /// Serialized TTL state.
+    /// Expiries beside the rows, in a snapshot of an earlier version. A
+    /// memory's expiry is in its row: this is empty in one written since.
     pub ttl: Vec<u8>,
 }
 
@@ -121,6 +123,54 @@ impl From<io::Error> for SnapshotError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
+}
+
+/// The expiry each memory of the three stores has in the TTL section of a
+/// snapshot, by its id: semantic, episodic, procedural.
+pub(super) type SectionExpiries = [FxHashMap<u64, u64>; 3];
+
+/// Reads the TTL section of a snapshot. Only one of an earlier version has
+/// one: a memory's expiry is in its row, and the section is written empty.
+///
+/// # Errors
+///
+/// [`SnapshotError::CorruptedData`] for bytes that are no such section. To
+/// restore without it would make its memories permanent.
+pub(super) fn read_expiries(section: &[u8]) -> Result<SectionExpiries, SnapshotError> {
+    let mut expiries = SectionExpiries::default();
+    if section.is_empty() {
+        return Ok(expiries);
+    }
+    for entry in ttl_entries(section)? {
+        let (store, id, expires_at) = ttl_entry(entry)?;
+        let store = expiries.get_mut(store).ok_or_else(corrupted_ttl)?;
+        store.insert(id, expires_at);
+    }
+    Ok(expiries)
+}
+
+fn corrupted_ttl() -> SnapshotError {
+    SnapshotError::CorruptedData("TTL entries".to_string())
+}
+
+/// The entries of the TTL section, as many as its count says.
+fn ttl_entries(section: &[u8]) -> Result<std::slice::ChunksExact<'_, u8>, SnapshotError> {
+    /// The store (1), the id (8), the expiry (8), the creation (8).
+    const ENTRY: usize = 1 + 8 + 8 + 8;
+    let (count, entries) = section.split_at_checked(8).ok_or_else(corrupted_ttl)?;
+    let entries = entries.chunks_exact(ENTRY);
+    let is_whole = entries.remainder().is_empty();
+    if is_whole && read_u64(count)? == entries.len() as u64 {
+        Ok(entries)
+    } else {
+        Err(corrupted_ttl())
+    }
+}
+
+/// The store, the id and the expiry of an entry of the TTL section.
+fn ttl_entry(entry: &[u8]) -> Result<(usize, u64, u64), SnapshotError> {
+    let (id, expires_at) = (read_u64(&entry[1..])?, read_u64(&entry[9..])?);
+    Ok((usize::from(entry[0]), id, expires_at))
 }
 
 /// Creates a snapshot from memory state.

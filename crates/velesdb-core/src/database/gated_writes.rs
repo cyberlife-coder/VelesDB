@@ -7,8 +7,8 @@
 
 use std::path::PathBuf;
 
-use crate::collection::expiry::now_unix_secs;
 use crate::collection::RowSelection;
+use crate::expiry::now_unix_secs;
 use crate::observer::WriteOperation;
 use crate::{Error, Filter, Result};
 

@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
+use velesdb_core::expiry::{expiry_in, EXPIRES_AT_KEY};
 use velesdb_memory::{
     column_value_matches, BoundedMemoryEdges, ColumnFilter, ColumnStore, FactStore, GraphStore,
     MemoryEdge, MemoryError, Metadata, RecallStore, Recollection,
@@ -23,13 +24,6 @@ use velesdb_memory::{
 
 use crate::graph_store::WasmGraphStore;
 use crate::{vector_ops, DistanceMetric};
-
-/// Reserved payload key for a fact's durable expiry, in epoch seconds — the
-/// key and the unit of `velesdb-core`'s `_veles_expires_at`, which is the
-/// contract of `velesdb-memory`'s store: `get_metadata` hands the raw payload
-/// back, and `MemoryService` compares this value with `now + ttl` in seconds
-/// to decide whether a re-stored fact's TTL extends.
-const EXPIRES_AT_KEY: &str = "_veles_expires_at";
 
 /// Current wall-clock time in seconds since the Unix epoch. Real time on
 /// both targets — `web-time` reads `Date.now()` on `wasm32`, `SystemTime`
@@ -50,10 +44,7 @@ struct Fact {
 
 impl Fact {
     fn is_expired(&self) -> bool {
-        self.payload
-            .get(EXPIRES_AT_KEY)
-            .and_then(Value::as_u64)
-            .is_some_and(|expires_at| expires_at <= now_secs())
+        expiry_in(&self.payload).is_some_and(|expires_at| expires_at <= now_secs())
     }
 }
 

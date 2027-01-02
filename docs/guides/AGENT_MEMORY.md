@@ -68,7 +68,7 @@ AgentMemory
   |     - Per-entry TTL
   |
   +-- EpisodicMemory   --> VelesDB VectorCollection ("_episodic_memory")
-  |     - B-tree temporal index (O(log N))
+  |     - Secondary index on `timestamp`
   |     - Time-range + similarity queries
   |
   +-- ProceduralMemory --> VelesDB VectorCollection ("_procedural_memory")
@@ -601,16 +601,11 @@ over REST / TypeScript only the durable per-point form is available, via the
 client's `db.setTtlDurable(collection, pointId, ttlSeconds)` — see the API
 availability table.
 
-### Namespaced by subsystem (`MemoryKind`)
-
-TTL is keyed by `(MemoryKind, id)`, not by the bare `u64` id. The three
-subsystems allocate ids independently, so semantic id `5`, episodic id `5`, and
-procedural id `5` are three distinct TTL entries. Setting a TTL on a semantic
-fact never expires an episodic event that happens to share the same numeric id,
-and `auto_expire()` only deletes a row from the subsystem that actually owns the
-key. The TTL map is serialized into snapshots with the same `(kind, id)`
-namespacing, so a save/restore round-trip preserves which subsystem each TTL
-belongs to.
+The expiry is a field of the entry itself: the reserved payload key
+`_veles_expires_at`, in epoch seconds. Every `AgentMemory` opened on a database
+sees it, a VelesQL statement over the collection too, and it survives a
+restart. Semantic id `5`, episodic id `5` and procedural id `5` are three rows
+of three collections: a TTL on one changes nothing for the others.
 
 ### Configuration (Rust)
 
@@ -621,17 +616,10 @@ use velesdb_core::{Database, agent::AgentMemory};
 let db = Arc::new(Database::open("./agent_data")?);
 let memory = AgentMemory::new(Arc::clone(&db))?;
 
-// In-memory TTLs (fast, but lost on restart):
-memory.set_semantic_ttl(fact_id, 3600);       // 1-hour TTL on a semantic fact
-memory.set_episodic_ttl(event_id, 86_400);    // 24-hour TTL on an event
-memory.set_procedural_ttl(proc_id, 604_800);  // 7-day TTL on a procedure
-
-// Durable TTLs: persisted to the reserved `_veles_expires_at` payload field
-// (like `store_with_ttl`), so they survive a restart. Result-returning —
-// fails with NotFound when the id does not exist.
-memory.set_semantic_ttl_durable(fact_id, 3600)?;
-memory.set_episodic_ttl_durable(event_id, 86_400)?;
-memory.set_procedural_ttl_durable(proc_id, 604_800)?;
+// NotFound when no live entry has the id.
+memory.set_semantic_ttl(fact_id, 3600)?;       // 1-hour TTL on a semantic fact
+memory.set_episodic_ttl(event_id, 86_400)?;    // 24-hour TTL on an event
+memory.set_procedural_ttl(proc_id, 604_800)?;  // 7-day TTL on a procedure
 
 // Remove all expired entries (returns an ExpireResult with per-subsystem counts)
 let result = memory.auto_expire()?;
@@ -708,20 +696,12 @@ materialize the memory's whole degree first.
 ### Configuration (Python)
 
 ```python
-# Set a TTL (seconds) per subsystem — ids are namespaced by subsystem.
-# In-memory TTLs (fast, but lost on restart):
+# Set a TTL (seconds) per subsystem. False when no live entry has the id.
 memory.set_semantic_ttl(fact_id, 3600)        # 1 hour
 memory.set_episodic_ttl(event_id, 86_400)     # 24 hours
 memory.set_procedural_ttl(proc_id, 604_800)   # 7 days
 
-# Durable TTLs: persisted to the reserved `_veles_expires_at` payload field
-# (like `store_with_ttl`), so they survive a restart. Raise KeyError when
-# the id does not exist.
-memory.set_semantic_ttl_durable(fact_id, 3600)
-memory.set_episodic_ttl_durable(event_id, 86_400)
-memory.set_procedural_ttl_durable(proc_id, 604_800)
-
-# Store an entry with its (durable) TTL in one call:
+# Store an entry with its TTL in one call:
 memory.semantic.store_with_ttl(fact_id, "ephemeral fact", embedding, 60)
 memory.episodic.record_with_ttl(event_id, "transient event", timestamp, 60)
 memory.procedural.learn_with_ttl(proc_id, "draft proc", ["step 1"], 60)
@@ -738,10 +718,9 @@ stats = memory.auto_expire()
 ### Behavior
 
 - Expired entries are **filtered from results** on every read surface: the native queries (query, recent, recall) and the `AgentMemory` VelesQL bridges (`query_semantic` / `query_episodic` / `query_procedural`)
-- TTLs assigned at store time (`store_with_ttl` / `record_with_ttl` / `learn_with_ttl`) are **durable**: the expiry is persisted as a reserved `_veles_expires_at` (epoch seconds) payload field and the TTL map is rebuilt from payloads when the database is reopened, so TTL'd entries stay mortal across restarts — no snapshot required. TTLs set after the fact via `set_*_ttl` live in memory and persist only through snapshots
-- `_veles_expires_at` is a **reserved system key**: `store_with_metadata` and `update_metadata` strip it from user metadata, so it can only be written by the `*_with_ttl` store paths. A plain `expires_at` metadata field is ordinary business data — it is stored, filterable, and never interpreted as a TTL
+- `_veles_expires_at` is a **reserved system key**: `store_with_metadata` and `update_metadata` strip it from user metadata. A statement or a point write over the collection may set it to any number, `1700000000.5` included; a write that gives it another type is refused. A plain `expires_at` metadata field is ordinary business data — it is stored, filterable, and never interpreted as a TTL
 - `auto_expire()` **physically deletes** expired entries and returns per-subsystem counts
-- Old episodic events can be **consolidated** into semantic memory (configurable via `EvictionConfig`); the migrated fact is stored under a **fresh** semantic id on collision, so consolidation never overwrites an existing semantic fact (see [Snapshots & Restore](#snapshots--restore))
+- Old episodic events can be **consolidated** into semantic memory (configurable via `EvictionConfig`); the migrated fact keeps the expiry of the event, and is stored under a **fresh** semantic id on collision, so consolidation never overwrites an existing semantic fact (see [Snapshots & Restore](#snapshots--restore))
 
 ---
 
@@ -749,9 +728,8 @@ stats = memory.auto_expire()
 
 Versioned snapshots with CRC32 integrity verification. Available in **both** the
 Rust and Python embedded bindings (not over REST / TypeScript). A snapshot
-serializes all three subsystems **and** the namespaced TTL map, so a
-save/restore round-trip preserves both the stored data and each entry's
-remaining time-to-live.
+serializes all three subsystems, each entry with its expiry. Restoring one
+replaces what the memory holds; one that cannot be read changes nothing.
 
 ### Create & Restore (Rust API)
 
@@ -806,8 +784,7 @@ snapshots/
 ```
 
 Each `.vamm` file contains:
-- Serialized state of all 3 memory subsystems
-- TTL state
+- Serialized state of all 3 memory subsystems, expiries included
 - CRC32 checksum for integrity validation
 
 ---
@@ -890,8 +867,8 @@ pre-seeded:
 | `semantic.store()` | ~12 ms | durable single upsert — WAL fsync dominates; use `store_batch()` for bulk loads (the benchmark seeds 10K facts in seconds) |
 | `semantic.query()` k=10 | ~55 µs | HNSW search over 10K facts |
 | `query_semantic()` NEAR + MATCH | ~5.5 ms | hybrid vector + graph, 1 000-anchor `RELATES_TO` set scored exactly |
-| `episodic.record()` | ~19 ms | durable single upsert + temporal index |
-| `episodic.recent()` (10) | ~25 µs | B-tree temporal index O(log N) |
+| `episodic.record()` | ~19 ms | durable single upsert + index on `timestamp` |
+| `episodic.recent()` (10) | ~25 µs | index on `timestamp`, O(log N) |
 | `procedural.recall()` k=5 | ~45 µs | HNSW + confidence filter over 1K procedures |
 
 ### Recommended Limits
@@ -985,7 +962,7 @@ let all = memory.procedural().list_all()?;
 memory.procedural().delete(1)?;
 
 // TTL
-memory.set_semantic_ttl(1, 3600);    // 1 hour
+memory.set_semantic_ttl(1, 3600)?;   // 1 hour
 let stats = memory.auto_expire()?;    // purge expired entries -> ExpireResult
 
 // Evict low-confidence procedures
@@ -1063,19 +1040,15 @@ per deployment — `VELESDB_MEMORY_SEARCH_QUALITY` for the
 [Node binding](../../crates/velesdb-node/README.md).
 
 > **Using `SemanticMemory` on its own.** The supported path is `AgentMemory`,
-> which owns the shared `MemoryTtl` and snapshot manager, so TTL and snapshots
-> round-trip across restarts. If you reach for a `SemanticMemory` directly:
-> - **Rust core** — `SemanticMemory::new_from_db(db, dim)` still requires a
->   backing `Database`, but allocates a *fresh* `MemoryTtl` that is **not** wired
->   to any snapshot manager; `serialize`/`deserialize` carry stored facts and
->   intentionally omit the TTL map. TTLs assigned via `store_with_ttl` persist
->   their expiry in the reserved `_veles_expires_at` payload field and are
->   rebuilt at reopen, so store-time expiry **survives restarts**; map-only
->   TTLs do not.
+> which owns the snapshot manager and `auto_expire`. If you reach for a
+> `SemanticMemory` directly:
+> - **Rust core** — `SemanticMemory::new_from_db(db, dim)` is a view of the same
+>   facts as `AgentMemory::semantic()` on that `Database`. `serialize` /
+>   `deserialize` carry the facts with their expiry.
 > - **WASM** — a fully standalone, DB-less `SemanticMemory::new(dim)` exists
 >   (no auto-snapshot, no auto-load, payloads are not serialized).
 > - **Python** has no standalone `SemanticMemory` constructor — it is reachable
->   only through `AgentMemory.semantic` (shared, snapshot-backed TTL).
+>   only through `AgentMemory.semantic` .
 > - **TypeScript** is REST-backed with no in-process engine, so none of this
 >   applies.
 
@@ -1090,7 +1063,6 @@ per deployment — `VELESDB_MEMORY_SEARCH_QUALITY` for the
 | `ProcedureMatch` | Recall result: `id`, `name`, `steps: Vec<String>`, `confidence: f32`, `score: f32` |
 | `EvictionConfig` | `consolidation_age_threshold: u64`, `min_confidence_threshold: f32`, `max_entries_per_cycle: usize` |
 | `SnapshotManager` | `new(dir, max_snapshots)` — versioned state persistence with automatic rotation |
-| `TemporalIndex` | B-tree temporal index for O(log N) time-range queries |
 | `BoundedRelations` | Returned by `relations_bounded` / `incoming_relations_bounded` on every subsystem: `edges: Vec<GraphEdge>` (at most `cap`), `truncated: bool` |
 | `ExpireResult` | Returned by `auto_expire()`: `semantic_expired`, `episodic_expired`, `procedural_expired`, `episodic_consolidated`, `procedural_evicted`, `consolidation_truncated` |
 
@@ -1131,7 +1103,7 @@ the embedded bindings expose each subsystem as its own object (`semantic.store`,
 | `procedural.reinforce()` | Yes | Yes | No (confidence scoring embedded-only) |
 | `procedural.list_all()` | Yes | Yes | No (embedded-only) |
 | `procedural.delete()` | Yes | Yes | Yes (`deleteMemory`) |
-| TTL management (`set_*_ttl`, `set_*_ttl_durable`, `store_with_ttl` / `record_with_ttl` / `learn_with_ttl`, `auto_expire`) | Yes | Yes | Partial — durable per-point TTL via `db.setTtlDurable()`; subsystem helpers embedded-only |
+| TTL management (`set_*_ttl`, `store_with_ttl` / `record_with_ttl` / `learn_with_ttl`, `auto_expire`) | Yes | Yes | Partial — durable per-point TTL via `db.setTtlDurable()`; subsystem helpers embedded-only |
 | Snapshots (`snapshot`, `load_*_snapshot`, `list_snapshot_versions`) | Yes | Yes | No (embedded-only) |
 | VelesQL bridges (`query_semantic` / `query_episodic` / `query_procedural`) | Yes | Yes | No (embedded-only) |
 | Relations (`relate` / `relations` / `incoming_relations` / `relations_bounded` / `incoming_relations_bounded` / `unrelate`) | No (the `MemoryService` wedge has its own `relate`) | Yes, on all three subsystems | Partial — `client.relate()` / `getRelations()` (outgoing) / `unrelate()` over REST; no incoming or bounded form |

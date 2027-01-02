@@ -83,11 +83,7 @@ pub enum SourceProvenance {
     },
 }
 
-/// What the expiries in a collection amount to.
-///
-/// Counted from the payloads rather than from the in-memory TTL map, because
-/// the map is rebuilt from those payloads on open and a diagnosis must describe
-/// the DISK, not a derived view of it.
+/// What the expiries in a collection amount to, as its payloads hold them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TtlSummary {
     /// Facts carrying an absolute `_veles_expires_at`.

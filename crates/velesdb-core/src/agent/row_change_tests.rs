@@ -7,10 +7,10 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use tempfile::TempDir;
 
-use super::memory_helpers::get_collection;
 use super::reinforcement::{ReinforcementContext, ReinforcementStrategy};
-use super::AgentMemory;
+use super::{AgentMemory, EvictionConfig};
 use crate::collection::write_hooks::{self, pause_before_text_wal};
+use crate::collection::Collection;
 use crate::hook_guard::Armed;
 use crate::storage::presence::fault::payloads_read;
 use crate::Database;
@@ -40,6 +40,10 @@ fn memory() -> (TempDir, Arc<Database>, AgentMemory) {
     (dir, db, memory)
 }
 
+fn get_collection(db: &Database, name: &str) -> crate::Result<Collection> {
+    Ok(db.find_vector_collection(name)?.inner)
+}
+
 fn run(db: &Database, sql: &str) {
     let query = crate::velesql::Parser::parse(sql).expect("test: a statement");
     db.execute_query(&query, &std::collections::HashMap::new())
@@ -50,8 +54,13 @@ fn run(db: &Database, sql: &str) {
 /// this thread has read its row and before it takes a lock.
 fn crossed_by(db: &Arc<Database>, sql: String) -> Armed {
     let db = Arc::clone(db);
+    crossed_by_write(move || run(&db, &sql))
+}
+
+/// [`crossed_by`], for a write that is no statement.
+fn crossed_by_write(write: impl FnOnce() + Send + 'static) -> Armed {
     pause_before_text_wal(move || {
-        let other = std::thread::spawn(move || run(&db, &sql));
+        let other = std::thread::spawn(write);
         other.join().expect("test: the other write");
     })
 }
@@ -77,9 +86,9 @@ fn a_ttl_keeps_what_another_wrote_meanwhile() {
         let before = vector_work(&db, name);
         let crossing = crossed_by(&db, format!("UPDATE {name} SET tag = 'x' WHERE id = 1"));
         let set = match name {
-            FACT => memory.semantic().set_ttl_durable(1, 3_600),
-            EVENT => memory.episodic().set_ttl_durable(1, 3_600),
-            _ => memory.procedural().set_ttl_durable(1, 3_600),
+            FACT => memory.semantic().set_ttl(1, 3_600),
+            EVENT => memory.episodic().set_ttl(1, 3_600),
+            _ => memory.procedural().set_ttl(1, 3_600),
         };
         set.expect("test: ttl");
         drop(crossing);
@@ -94,10 +103,7 @@ fn a_ttl_keeps_what_another_wrote_meanwhile() {
 fn a_ttl_reads_its_row_once() {
     let (_dir, _db, memory) = memory();
     let before = payloads_read();
-    memory
-        .semantic()
-        .set_ttl_durable(1, 3_600)
-        .expect("test: ttl");
+    memory.semantic().set_ttl(1, 3_600).expect("test: ttl");
     assert_eq!(payloads_read() - before, 1);
 }
 
@@ -266,4 +272,85 @@ fn a_reinforcement_replaces_no_payload_without_fields() {
     assert!(refused.is_err(), "{refused:?}");
     let kept = procedures.get(&[1]).pop().flatten();
     assert_eq!(kept.and_then(|row| row.payload), Some(json!("text")));
+}
+
+/// A fact that expired and is stored again while the sweep is under way is
+/// another fact: the sweep leaves it.
+#[test]
+fn a_sweep_leaves_a_fact_stored_again_meanwhile() {
+    let (_dir, db, memory) = memory();
+    memory.semantic().set_ttl(1, 0).expect("test: expired");
+    let other = AgentMemory::with_dimension(Arc::clone(&db), 4).expect("test: a second view");
+    let crossing = crossed_by_write(move || {
+        let stored = other.semantic().store(1, "back", &VECTOR);
+        stored.expect("test: stored again");
+    });
+    let swept = memory.auto_expire().expect("test: a sweep");
+    drop(crossing);
+    assert_eq!(swept.semantic_expired, 0);
+    let fact = memory.semantic().get(1).expect("test: a read");
+    assert_eq!(fact.expect("test: the fact").0, "back");
+}
+
+/// Two facts that ask for one free id at once, through two views, get one
+/// each.
+#[test]
+fn two_new_facts_never_share_an_id() {
+    let (_dir, db, memory) = memory();
+    let other = AgentMemory::with_dimension(Arc::clone(&db), 4).expect("test: a second view");
+    let crossing = crossed_by_write(move || {
+        let stored = other.semantic().store_unique(7, "theirs", &VECTOR);
+        assert_eq!(stored.expect("test: the other"), 7);
+    });
+    let ours = memory.semantic().store_unique(7, "ours", &VECTOR);
+    drop(crossing);
+    assert_eq!(ours.expect("test: ours"), 8);
+    let facts = memory.semantic().list_all().expect("test: a list");
+    let stored = [(1, "first"), (7, "theirs"), (8, "ours")];
+    assert_eq!(facts, stored.map(|(id, fact)| (id, fact.to_owned())));
+}
+
+/// A memory that makes facts of the events older than a second, whose one
+/// event, of time 10, is.
+fn consolidating() -> (TempDir, Arc<Database>, AgentMemory) {
+    let (dir, db, memory) = memory();
+    let config = EvictionConfig {
+        consolidation_age_threshold: 1,
+        ..EvictionConfig::default()
+    };
+    (dir, db, memory.with_eviction_config(config))
+}
+
+/// An event another write changed while it became a fact keeps its change,
+/// and is a fact at the next cycle, once.
+#[test]
+fn an_event_changed_while_it_is_consolidated_stays_an_event() {
+    let (_dir, db, memory) = consolidating();
+    let changed = format!("UPDATE {EVENT} SET description = 'met twice' WHERE id = 1");
+    let crossing = crossed_by(&db, changed);
+    let first = memory.auto_expire().expect("test: a cycle");
+    drop(crossing);
+    assert_eq!(first.episodic_consolidated, 0);
+    assert_eq!(fields(&db, EVENT)["description"], json!("met twice"));
+    assert_eq!(memory.semantic().count().expect("test: count"), 1);
+
+    let second = memory.auto_expire().expect("test: a cycle");
+    assert_eq!(second.episodic_consolidated, 1);
+    let facts = memory.semantic().list_all().expect("test: a list");
+    let stored = [(1, "first"), (2, "met twice")];
+    assert_eq!(facts, stored.map(|(id, fact)| (id, fact.to_owned())));
+    let events = memory.episodic().recent(10, None).expect("test: events");
+    assert!(events.is_empty(), "{events:?}");
+}
+
+/// A fact made of an event that expires expires when the event would have.
+#[test]
+fn a_consolidated_event_keeps_its_expiry() {
+    let (_dir, db, memory) = consolidating();
+    memory.episodic().set_ttl(1, 3_600).expect("test: ttl");
+    let expiry = fields(&db, EVENT)["_veles_expires_at"].clone();
+    memory.auto_expire().expect("test: a cycle");
+    let fact = memory.semantic().get_metadata(2).expect("test: a read");
+    let fact = fact.expect("test: the fact");
+    assert_eq!(fact.get("_veles_expires_at"), Some(&expiry));
 }

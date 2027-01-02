@@ -1,7 +1,7 @@
 //! Agent Memory: namespaced TTL, auto-expire, and snapshot round-trip.
 //!
 //! Exercises the `velesdb_core::agent` public surface an agent runtime relies on:
-//! - namespaced TTL keyed by `MemoryKind` (a semantic id never cross-expires an
+//! - TTL per subsystem (a semantic id never cross-expires an
 //!   episodic id that happens to share the same integer),
 //! - `auto_expire` to reclaim entries past their TTL,
 //! - `snapshot` / `load_latest_snapshot` for versioned state with rollback.
@@ -60,8 +60,8 @@ fn seed_durable_facts(memory: &AgentMemory) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-/// TTL keys are namespaced by `MemoryKind`: the same integer id in two
-/// subsystems expires independently. We attach a 1s TTL to semantic id 99 and
+/// The same integer id in two subsystems is two entries, which expire
+/// independently. We attach a 1s TTL to semantic id 99 and
 /// episodic id 99, wait past the boundary, then `auto_expire` reclaims both —
 /// while the durable facts (ids 1-3) are untouched.
 fn demo_namespaced_ttl(memory: &AgentMemory) -> Result<(), Box<dyn std::error::Error>> {
@@ -72,8 +72,8 @@ fn demo_namespaced_ttl(memory: &AgentMemory) -> Result<(), Box<dyn std::error::E
         .episodic()
         .record(99, "ephemeral turn", now_secs(), Some(&fake_embed(scratch)))?;
 
-    memory.set_semantic_ttl(99, 1);
-    memory.set_episodic_ttl(99, 1);
+    memory.set_semantic_ttl(99, 1)?;
+    memory.set_episodic_ttl(99, 1)?;
 
     // Cross past the 1s expiry boundary deterministically.
     std::thread::sleep(Duration::from_millis(1_200));

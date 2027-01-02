@@ -95,9 +95,8 @@ fn to_py_err(e: AgentMemoryError) -> PyErr {
 ///     >>> memory.semantic.store(1, "Paris is the capital of France", embedding)
 #[pyclass]
 pub struct AgentMemory {
-    /// Persistent core handle that owns the shared TTL registry, eviction
-    /// config, and (optional) snapshot manager. TTL/eviction/snapshot and the
-    /// VelesQL bridges route through this instance so state stays coherent.
+    /// The core handle, which owns the eviction config and the snapshot
+    /// manager, if any.
     core: Arc<CoreAgentMemory>,
     dimension: usize,
 }
@@ -131,8 +130,8 @@ impl AgentMemory {
         let owned_db = db.shared();
 
         // Initialize memory subsystems — this creates the underlying collections
-        // if they do not already exist. The returned handle owns the shared TTL
-        // registry used by set_*_ttl / auto_expire and the snapshot manager.
+        // if they do not already exist. The returned handle owns the
+        // snapshot manager.
         let mut core = CoreAgentMemory::with_dimension(owned_db, dim).map_err(to_py_err)?;
         if let Some(dir) = snapshot_dir {
             core = core.with_snapshots(&dir, max_snapshots);
@@ -178,124 +177,43 @@ impl AgentMemory {
         self.dimension
     }
 
-    /// Sets a TTL (in seconds) for a semantic memory entry.
+    /// Sets when a semantic fact expires: `ttl_seconds` from now.
     ///
-    /// The TTL is namespaced to semantic memory: it can never expire an
-    /// episodic or procedural row that happens to share the same numeric id.
+    /// The expiry is stored in the fact's `_veles_expires_at` payload field,
+    /// so it survives a restart. A `ttl_seconds` of 0 expires it immediately.
     ///
     /// Returns:
-    ///     ``True`` when `id` names a live semantic fact and the TTL was set;
-    ///     ``False`` when no such fact exists (the call is a no-op).
+    ///     ``True`` when `id` names a live fact and the TTL was set;
+    ///     ``False`` when there is none (the call is a no-op).
     #[pyo3(signature = (id, ttl_seconds))]
     fn set_semantic_ttl(&self, py: Python<'_>, id: u64, ttl_seconds: u64) -> PyResult<bool> {
-        let exists = py.detach(|| self.core.semantic().get(id).map_err(to_py_err))?;
-        Ok(
-            self.apply_ttl(exists.is_some(), id, ttl_seconds, |c, i, t| {
-                c.set_semantic_ttl(i, t);
-            }),
-        )
+        py.detach(|| ttl_was_set(self.core.set_semantic_ttl(id, ttl_seconds)))
     }
 
-    /// Sets a TTL (in seconds) for an episodic memory entry.
+    /// Sets when an episodic event expires: `ttl_seconds` from now.
     ///
-    /// The TTL is namespaced to episodic memory (no cross-subsystem expiry).
+    /// The expiry is stored in the event's `_veles_expires_at` payload field,
+    /// so it survives a restart. A `ttl_seconds` of 0 expires it immediately.
     ///
     /// Returns:
     ///     ``True`` when `id` names a live event and the TTL was set;
-    ///     ``False`` when no such event exists (the call is a no-op).
+    ///     ``False`` when there is none (the call is a no-op).
     #[pyo3(signature = (id, ttl_seconds))]
     fn set_episodic_ttl(&self, py: Python<'_>, id: u64, ttl_seconds: u64) -> PyResult<bool> {
-        let exists = py.detach(|| {
-            self.core
-                .episodic()
-                .get_with_embedding(id)
-                .map_err(to_py_err)
-        })?;
-        Ok(
-            self.apply_ttl(exists.is_some(), id, ttl_seconds, |c, i, t| {
-                c.set_episodic_ttl(i, t);
-            }),
-        )
+        py.detach(|| ttl_was_set(self.core.set_episodic_ttl(id, ttl_seconds)))
     }
 
-    /// Sets a TTL (in seconds) for a procedural memory entry.
+    /// Sets when a procedure expires: `ttl_seconds` from now.
     ///
-    /// The TTL is namespaced to procedural memory (no cross-subsystem expiry).
+    /// The expiry is stored in the procedure's `_veles_expires_at` payload field,
+    /// so it survives a restart. A `ttl_seconds` of 0 expires it immediately.
     ///
     /// Returns:
     ///     ``True`` when `id` names a live procedure and the TTL was set;
-    ///     ``False`` when no such procedure exists (the call is a no-op).
+    ///     ``False`` when there is none (the call is a no-op).
     #[pyo3(signature = (id, ttl_seconds))]
     fn set_procedural_ttl(&self, py: Python<'_>, id: u64, ttl_seconds: u64) -> PyResult<bool> {
-        let exists = py.detach(|| {
-            self.core
-                .procedural()
-                .list_all()
-                .map(|procs| procs.iter().any(|p| p.id == id))
-                .map_err(to_py_err)
-        })?;
-        Ok(self.apply_ttl(exists, id, ttl_seconds, |c, i, t| {
-            c.set_procedural_ttl(i, t);
-        }))
-    }
-
-    /// Durably sets the TTL (in seconds) of an existing semantic fact.
-    ///
-    /// Unlike `set_semantic_ttl` (in-memory map only, lost on restart), the
-    /// expiry is persisted to the reserved `_veles_expires_at` payload field
-    /// and survives a restart. A `ttl_seconds` of 0 expires the fact
-    /// immediately.
-    ///
-    /// Raises:
-    ///     KeyError: If no semantic fact with `id` exists.
-    #[pyo3(signature = (id, ttl_seconds))]
-    fn set_semantic_ttl_durable(&self, py: Python<'_>, id: u64, ttl_seconds: u64) -> PyResult<()> {
-        py.detach(|| {
-            self.core
-                .set_semantic_ttl_durable(id, ttl_seconds)
-                .map_err(to_py_err)
-        })
-    }
-
-    /// Durably sets the TTL (in seconds) of an existing episodic event.
-    ///
-    /// Unlike `set_episodic_ttl` (in-memory map only, lost on restart), the
-    /// expiry is persisted to the reserved `_veles_expires_at` payload field
-    /// and survives a restart. A `ttl_seconds` of 0 expires the event
-    /// immediately.
-    ///
-    /// Raises:
-    ///     KeyError: If no event with `id` exists.
-    #[pyo3(signature = (id, ttl_seconds))]
-    fn set_episodic_ttl_durable(&self, py: Python<'_>, id: u64, ttl_seconds: u64) -> PyResult<()> {
-        py.detach(|| {
-            self.core
-                .set_episodic_ttl_durable(id, ttl_seconds)
-                .map_err(to_py_err)
-        })
-    }
-
-    /// Durably sets the TTL (in seconds) of an existing procedure.
-    ///
-    /// Unlike `set_procedural_ttl` (in-memory map only, lost on restart), the
-    /// expiry is persisted to the reserved `_veles_expires_at` payload field
-    /// and survives a restart. A `ttl_seconds` of 0 expires the procedure
-    /// immediately.
-    ///
-    /// Raises:
-    ///     KeyError: If no procedure with `id` exists.
-    #[pyo3(signature = (id, ttl_seconds))]
-    fn set_procedural_ttl_durable(
-        &self,
-        py: Python<'_>,
-        id: u64,
-        ttl_seconds: u64,
-    ) -> PyResult<()> {
-        py.detach(|| {
-            self.core
-                .set_procedural_ttl_durable(id, ttl_seconds)
-                .map_err(to_py_err)
-        })
+        py.detach(|| ttl_was_set(self.core.set_procedural_ttl(id, ttl_seconds)))
     }
 
     /// Expires entries past their TTL and consolidates old episodes.
@@ -412,23 +330,16 @@ impl AgentMemory {
     }
 }
 
-impl AgentMemory {
-    /// Shared TTL gate for the three namespaced `set_*_ttl` methods.
-    ///
-    /// Only sets the TTL (via `set`, which routes to the subsystem's own
-    /// `MemoryKind` namespace) when `exists` is true, so a TTL is never
-    /// registered against an id no subsystem holds. Returns whether the TTL
-    /// was applied.
-    fn apply_ttl<F>(&self, exists: bool, id: u64, ttl_seconds: u64, set: F) -> bool
-    where
-        F: FnOnce(&CoreAgentMemory, u64, u64),
-    {
-        if exists {
-            set(&self.core, id, ttl_seconds);
-        }
-        exists
+/// Whether a TTL was set: it is not when no live memory has the id.
+fn ttl_was_set(set: Result<(), AgentMemoryError>) -> PyResult<bool> {
+    match set {
+        Ok(()) => Ok(true),
+        Err(AgentMemoryError::NotFound(_)) => Ok(false),
+        Err(error) => Err(to_py_err(error)),
     }
+}
 
+impl AgentMemory {
     /// Shared driver for the three VelesQL memory bridges: converts params,
     /// runs the core query off the GIL, then builds result dicts.
     fn run_memory_query<F>(

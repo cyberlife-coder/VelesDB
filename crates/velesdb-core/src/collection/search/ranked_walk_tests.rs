@@ -399,7 +399,7 @@ fn a_payload_only_write_between_holds_makes_the_walk_start_over() {
 /// that hold and dropped, and the walk goes on to the next match.
 #[test]
 fn a_kept_row_that_expires_between_two_holds_is_dropped() {
-    use crate::collection::expiry::now_unix_secs;
+    use crate::expiry::now_unix_secs;
     let dir = tempfile::tempdir().expect("test: tempdir");
     let n = 3 * WALK_BATCH as u64;
     let collection = collection(dir.path(), n);
@@ -434,7 +434,7 @@ fn a_kept_row_that_expires_between_two_holds_is_dropped() {
 /// match: they displace 2600, 2500 expires, and 2600 comes back.
 #[test]
 fn rows_a_write_admits_above_the_kept_displace_the_worst() {
-    use crate::collection::expiry::now_unix_secs;
+    use crate::expiry::now_unix_secs;
     let dir = tempfile::tempdir().expect("test: tempdir");
     let n = 4 * WALK_BATCH as u64;
     let collection = collection(dir.path(), n);

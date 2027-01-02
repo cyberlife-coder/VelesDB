@@ -15,7 +15,7 @@ use super::{
     Value, CTX_AT_FIELD, CTX_COST_FIELD, CTX_CURRENCY_FIELD, CTX_EVENT_FIELD, CTX_MODEL_FIELD,
     CTX_PROJECT_FIELD, CTX_SOURCE_FIELD, CTX_SOURCE_MEDIA_FIELD, CTX_TOKENS_IN_FIELD,
     CTX_TOKENS_OUT_FIELD, CTX_TOKENS_SAVED_FIELD, DEFAULT_MEMORY_K, EVENT_ANCHOR, EVENT_ID_SALT,
-    EVENT_SEQ, EXPIRES_AT_FIELD, NEUTRAL_CONFIDENCE, SOURCE_ID_SALT,
+    EVENT_SEQ, NEUTRAL_CONFIDENCE, SOURCE_ID_SALT,
 };
 use crate::service::embeddable_prefix;
 
@@ -442,7 +442,7 @@ impl<E: Embedder, S: FactStore> MemoryService<E, S> {
     /// shortens. The clock read here is fine — this is the storage/expiry
     /// layer, not the clock-free `compile` pipeline.
     fn should_upgrade_ttl(existing: &Metadata, requested_ttl: Option<u64>) -> bool {
-        let existing_expiry = existing.get(EXPIRES_AT_FIELD).and_then(Value::as_u64);
+        let existing_expiry = velesdb_core::expiry::expiry_in(existing);
         match (requested_ttl, existing_expiry) {
             // Permanent requested, slot still carries a TTL: upgrade.
             (None, Some(_)) => true,

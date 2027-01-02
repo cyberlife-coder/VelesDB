@@ -643,7 +643,7 @@ mod tests {
             .store(2, "live fact", &[0.0, 1.0, 0.0, 0.0])
             .unwrap();
         // TTL of 0 seconds: expires immediately.
-        memory.set_semantic_ttl(1, 0);
+        memory.set_semantic_ttl(1, 0).unwrap();
 
         let params = HashMap::new();
         let results = memory
@@ -670,7 +670,7 @@ mod tests {
             .episodic()
             .record(2, "live event", 2_000_000, Some(&[0.0, 1.0, 0.0, 0.0]))
             .unwrap();
-        memory.set_episodic_ttl(1, 0);
+        memory.set_episodic_ttl(1, 0).unwrap();
 
         let params = HashMap::new();
         let results = memory
@@ -709,7 +709,7 @@ mod tests {
                 0.8,
             )
             .unwrap();
-        memory.set_procedural_ttl(1, 0);
+        memory.set_procedural_ttl(1, 0).unwrap();
 
         let params = HashMap::new();
         let results = memory

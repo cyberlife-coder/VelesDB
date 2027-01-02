@@ -6,8 +6,8 @@
 
 #![cfg(all(test, feature = "persistence"))]
 
-use crate::collection::expiry::now_unix_secs;
 use crate::collection::types::Collection;
+use crate::expiry::now_unix_secs;
 use crate::test_fixtures::fixtures::{make_point_with_payload, setup_collection};
 use std::collections::HashMap;
 

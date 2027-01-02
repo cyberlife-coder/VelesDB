@@ -1325,7 +1325,7 @@ fn test_search_by_embedding_tags_the_vector_score() {
 fn test_len_counts_an_expired_unswept_node_that_get_hides() {
     let (_dir, graph) = make_test_collection(None);
     let expired = serde_json::Value::Object(serde_json::Map::from_iter([(
-        crate::collection::expiry::EXPIRES_AT_KEY.to_string(),
+        crate::expiry::EXPIRES_AT_KEY.to_string(),
         serde_json::json!(1),
     )]));
     graph.upsert_node_payload(1, &expired).unwrap();
@@ -1392,7 +1392,7 @@ fn test_a_vector_written_to_a_graph_without_embeddings_is_refused_with_veles_014
 
 /// A TTL-expired node is invisible to `get` (`get_stored_nodes`) — and so
 /// must be to the embedding search on the same collection, as it is to
-/// every vector-collection search (`collection/expiry.rs`).
+/// every vector-collection search (`expiry.rs`).
 #[test]
 fn test_search_by_embedding_excludes_ttl_expired_node() {
     let (_dir, col) = make_test_collection(Some(4));
@@ -1424,7 +1424,7 @@ fn test_search_by_embedding_excludes_ttl_expired_node() {
 }
 
 /// `get_node_payload` reads a node by the rule `get` reads it by
-/// (`collection/expiry.rs`): a TTL-expired node the sweep has not removed
+/// (`expiry.rs`): a TTL-expired node the sweep has not removed
 /// yet has no payload to return.
 #[test]
 fn test_get_node_payload_hides_ttl_expired_node() {

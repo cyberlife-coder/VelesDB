@@ -32,7 +32,7 @@ fn upsert_order(db: &Database, id: u64, sku: &str) {
 
 fn cached_store(db: &Database) -> std::sync::Arc<JoinSide> {
     let coll = db.resolve_collection("orders").unwrap();
-    db.cached_join_points("orders", &coll, crate::collection::expiry::now_unix_secs())
+    db.cached_join_points("orders", &coll, crate::expiry::now_unix_secs())
 }
 
 fn ids(side: &JoinSide) -> Vec<u64> {
@@ -101,7 +101,7 @@ fn expiring_points_are_cached_until_the_first_one_expires() {
     let coll = db.resolve_collection("orders").unwrap();
     let first_expiry = 4_000_000_000_u64;
     let expiring = [(2, first_expiry + 60), (3, first_expiry)].map(|(id, at)| {
-        let payload = serde_json::json!({ crate::collection::expiry::EXPIRES_AT_KEY: at });
+        let payload = serde_json::json!({ crate::expiry::EXPIRES_AT_KEY: at });
         Point::new(id, vec![1.0, 0.0, 0.0, 0.0], Some(payload))
     });
     coll.upsert(expiring.clone()).unwrap();
@@ -118,8 +118,7 @@ fn expiring_points_are_cached_until_the_first_one_expires() {
         let read = read_at(now);
         let reused = std::sync::Arc::ptr_eq(&read, &cached);
         assert_eq!(reused, serves, "read at {now}");
-        let expired =
-            crate::collection::expiry::is_payload_expired(expiring[1].payload.as_ref(), now);
+        let expired = crate::expiry::is_expired(expiring[1].payload.as_ref(), now);
         assert_eq!(expired, !serves, "the point itself at {now}");
     }
 }
@@ -132,9 +131,9 @@ fn a_join_stops_returning_a_point_that_expired_in_the_cache() {
     let dir = tempdir().unwrap();
     let db = open_db_with_collection(dir.path());
     let coll = db.resolve_collection("orders").unwrap();
-    let soon = crate::collection::expiry::now_unix_secs() + 3;
+    let soon = crate::expiry::now_unix_secs() + 3;
     let payload = serde_json::json!({
-        "sku": "a", crate::collection::expiry::EXPIRES_AT_KEY: soon,
+        "sku": "a", crate::expiry::EXPIRES_AT_KEY: soon,
     });
     coll.upsert([Point::new(2, vec![1.0, 0.0, 0.0, 0.0], Some(payload))])
         .unwrap();
@@ -144,11 +143,11 @@ fn a_join_stops_returning_a_point_that_expired_in_the_cache() {
         rows.len()
     };
     let before = joined();
-    if crate::collection::expiry::now_unix_secs() < soon {
+    if crate::expiry::now_unix_secs() < soon {
         assert_eq!(before, 2);
         assert!(db.join_store_cache.read().contains_key("orders"));
     }
-    while crate::collection::expiry::now_unix_secs() < soon {
+    while crate::expiry::now_unix_secs() < soon {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(joined(), 1);

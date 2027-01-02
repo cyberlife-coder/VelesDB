@@ -175,8 +175,9 @@ impl Collection {
 
     /// Rejects a JSON payload that nests deeper than
     /// [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH), which
-    /// could not be read back from storage, or whose serialized size exceeds
-    /// the cap.
+    /// could not be read back from storage, whose expiry is no number
+    /// ([`check_expiry`](crate::expiry::check_expiry)), or whose serialized
+    /// size exceeds the cap.
     ///
     /// The single shared payload gate, reused by every ingest path
     /// (`Point` upsert, raw bulk, and graph node writes). Measures the
@@ -191,6 +192,7 @@ impl Collection {
         cap: usize,
     ) -> crate::error::Result<()> {
         crate::validation::validate_payload_depth(id, payload)?;
+        crate::expiry::check_expiry(id, payload)?;
         let mut counter = crate::collection::payload_size::BoundedCounter::new(cap);
         if serde_json::to_writer(&mut counter, payload).is_err() && !counter.exceeded() {
             // A real I/O error from the counter only ever signals "over cap"

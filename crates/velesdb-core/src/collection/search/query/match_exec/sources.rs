@@ -205,9 +205,7 @@ impl Annotations<'_> {
             .retrieve(id)
             .ok()
             .flatten()
-            .filter(|payload| {
-                !crate::collection::expiry::is_payload_expired(Some(payload), now_secs)
-            })
+            .filter(|payload| !crate::expiry::is_expired(Some(payload), now_secs))
     }
 }
 

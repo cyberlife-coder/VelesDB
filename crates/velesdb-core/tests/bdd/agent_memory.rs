@@ -319,7 +319,7 @@ fn test_expired_ttl_is_reclaimed_by_auto_expire_after_reopen() {
             .expect("store fact");
         memory
             .semantic()
-            .set_ttl_durable(1, 0)
+            .set_ttl(1, 0)
             .expect("persist immediate expiry");
     }
 

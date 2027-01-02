@@ -394,11 +394,11 @@ fn test_procedural_recall_min_confidence_floor_exact() {
 }
 
 // ============================================================================
-// (6) set_ttl_durable(id,0) + auto_expire -> exact expired count, gone from recall
+// (6) set_ttl(id,0) + auto_expire -> exact expired count, gone from recall
 // ============================================================================
 
 /// GIVEN five facts; ids 10 and 40 get an immediate durable TTL
-/// (`set_ttl_durable(id, 0)` persists `_veles_expires_at = now`, it does NOT
+/// (`set_ttl(id, 0)` persists `_veles_expires_at = now`, it does NOT
 /// delete the point). WHEN `auto_expire()` runs after a reopen. THEN
 /// `semantic_expired == 2` (exactly the two TTL'd facts) and recall returns the
 /// surviving three in cosine order [20,30,50].
@@ -409,8 +409,8 @@ fn test_ttl_zero_then_auto_expire_exact_count_and_recall() {
         let db = Arc::new(Database::open(dir.path()).expect("open db"));
         let memory = AgentMemory::with_dimension(Arc::clone(&db), 4).expect("create AgentMemory");
         store_five_facts(&memory);
-        memory.semantic().set_ttl_durable(10, 0).expect("ttl 10");
-        memory.semantic().set_ttl_durable(40, 0).expect("ttl 40");
+        memory.semantic().set_ttl(10, 0).expect("ttl 10");
+        memory.semantic().set_ttl(40, 0).expect("ttl 40");
     }
 
     let db = Arc::new(Database::open(dir.path()).expect("reopen db"));

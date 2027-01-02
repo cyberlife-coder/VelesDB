@@ -35,8 +35,6 @@ mod core;
 #[cfg(feature = "persistence")]
 pub mod diagnostics;
 #[cfg(feature = "persistence")]
-pub(crate) mod expiry;
-#[cfg(feature = "persistence")]
 pub mod graph;
 #[cfg(feature = "persistence")]
 mod graph_collection;
@@ -108,11 +106,13 @@ mod write_gate_tests;
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::replaced_files::is_replaced;
 #[cfg(feature = "persistence")]
-pub(crate) use self::core::row_changes::{RowChange, RowSelection};
+pub(crate) use self::core::row_changes::{RowChange, RowSelection, SeenRow};
 #[cfg(feature = "persistence")]
 pub(crate) use self::core::row_reads::UnreadRow;
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::write_hooks;
+#[cfg(feature = "persistence")]
+pub use crate::expiry::EXPIRES_AT_KEY;
 #[cfg(feature = "persistence")]
 pub use any_collection::AnyCollection;
 #[cfg(feature = "persistence")]
@@ -121,8 +121,6 @@ pub use collection_config::{CollectionConfig, CURRENT_SCHEMA_VERSION};
 pub use core::{IndexInfo, ScrollBatch, MAX_DIMENSION, MIN_DIMENSION};
 #[cfg(feature = "persistence")]
 pub use diagnostics::{CollectionDiagnostics, IndexHealth};
-#[cfg(feature = "persistence")]
-pub use expiry::EXPIRES_AT_KEY;
 #[cfg(feature = "persistence")]
 pub use graph::{
     ConcurrentEdgeStore, EdgeStore, EdgeType, GraphEdge, GraphNode, GraphSchema, NodeType,

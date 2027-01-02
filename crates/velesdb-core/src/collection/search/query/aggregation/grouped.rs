@@ -147,7 +147,7 @@ impl Collection {
             filter.as_ref(),
         );
         let mut graph_cache = GraphMatchEvalCache::default();
-        let now_secs = crate::collection::expiry::now_unix_secs();
+        let now_secs = crate::expiry::now_unix_secs();
 
         for (id, payload) in super::live_rows(&ids, &*payload_storage, now_secs) {
             let passes = if use_runtime {

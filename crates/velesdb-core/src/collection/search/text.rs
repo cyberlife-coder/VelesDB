@@ -1,10 +1,10 @@
 //! Text and hybrid search methods for Collection.
 
 use super::resolve;
-use crate::collection::expiry::now_unix_secs;
 use crate::collection::search::query::row_universe::{RowScope, RowUniverse};
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::expiry::now_unix_secs;
 use crate::fusion::dense_sparse_candidate_k;
 use crate::point::SearchResult;
 use std::collections::HashSet;

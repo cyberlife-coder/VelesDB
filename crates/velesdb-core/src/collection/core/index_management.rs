@@ -9,11 +9,32 @@ use crate::error::Result;
 use crate::index::secondary::IdSet;
 use crate::index::{JsonValue, SecondaryIndex};
 use crate::lock_audit::RwLock;
-use crate::storage::PayloadStorage;
+use crate::storage::{LogPayloadStorage, PayloadStorage};
 use crate::velesql::json_path::payload_path;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::ops::Bound;
 use std::sync::Arc;
+
+/// What the index of each of `fields` holds: the ids under each value.
+fn index_trees(
+    payloads: &LogPayloadStorage,
+    fields: &[&str],
+) -> Result<Vec<BTreeMap<JsonValue, IdSet>>> {
+    let mut trees: Vec<BTreeMap<JsonValue, IdSet>> = vec![BTreeMap::new(); fields.len()];
+    for id in payloads.ids() {
+        let Some(payload) = payload_to_index(payloads, id)? else {
+            continue;
+        };
+        for (field, tree) in fields.iter().zip(&mut trees) {
+            let value = payload_path(&payload, field);
+            if let Some(key) = value.and_then(JsonValue::from_json) {
+                tree.entry(key).or_default().insert(id);
+            }
+        }
+    }
+    Ok(trees)
+}
 
 /// Shared secondary-index map, matching [`QueryState::secondary_indexes`](crate::collection::types::QueryState::secondary_indexes).
 type SecondaryIndexMap = Arc<RwLock<HashMap<String, SecondaryIndex>>>;
@@ -86,7 +107,7 @@ impl Collection {
                 "index field `{field_name}` is reserved for VelesQL's point id"
             )));
         }
-        let is_new = self.build_and_backfill_secondary_index(field_name)?;
+        let is_new = self.build_secondary_indexes(&[field_name])? > 0;
         // Record the field in the persisted authority. `BTreeSet::insert`
         // returns `false` when the field is already tracked, so a no-op CREATE
         // does not rewrite + fsync config.json. The write guard is released at
@@ -114,13 +135,14 @@ impl Collection {
         Ok(())
     }
 
-    /// Builds the secondary index of `field_name` from the payloads and puts
-    /// it in place, whether one was there or not — a path that skipped
-    /// per-point index updates once left points out — **without** touching
-    /// the persisted authority: [`create_index`](Self::create_index) then
-    /// records the field in `config.indexed_fields`, and for
-    /// `restore_secondary_indexes_from_config` it is there. Returns whether
-    /// the field had no index.
+    /// Builds the secondary index of each of `fields` from the payloads, each
+    /// payload read once, and puts them in place, whether one was there or
+    /// not — a path that skipped per-point index updates once left points out
+    /// — **without** touching the persisted authority:
+    /// [`create_index`](Self::create_index) then records the field in
+    /// `config.indexed_fields`, for `restore_secondary_indexes_from_config`
+    /// it is there, and [`Self::index_in_memory`] wants none. Returns how
+    /// many of the fields had no index.
     ///
     /// The index is whole before any reader can see it, and no write lands
     /// while it is built: a filtered search builds its prefilter bitmap from
@@ -134,28 +156,73 @@ impl Collection {
     ///
     /// LOCK ORDER: payload_storage(3), read, held throughout →
     /// secondary_indexes(6), write.
-    pub(crate) fn build_and_backfill_secondary_index(&self, field_name: &str) -> Result<bool> {
-        let payload_storage = self.storage.payload_storage.read();
-        let mut tree: BTreeMap<JsonValue, IdSet> = BTreeMap::new();
-        for id in payload_storage.ids() {
-            let payload = payload_to_index(&payload_storage, id)?;
-            let value = payload.as_ref().and_then(|p| payload_path(p, field_name));
-            if let Some(key) = value.and_then(JsonValue::from_json) {
-                tree.entry(key).or_default().insert(id);
-            }
+    pub(crate) fn build_secondary_indexes(&self, fields: &[&str]) -> Result<usize> {
+        if fields.is_empty() {
+            return Ok(0);
         }
-        let index = SecondaryIndex::BTree(parking_lot::RwLock::new(tree));
+        let payload_storage = self.storage.payload_storage.read();
+        let trees = index_trees(&payload_storage, fields)?;
         let mut indexes = self.query.secondary_indexes.write();
-        let replaced = indexes.insert(field_name.to_string(), index);
+        let before = indexes.len();
+        for (field, tree) in fields.iter().zip(trees) {
+            let index = SecondaryIndex::BTree(parking_lot::RwLock::new(tree));
+            indexes.insert((*field).to_string(), index);
+        }
+        let new = indexes.len() - before;
         drop(indexes);
         drop(payload_storage);
-        let is_new = replaced.is_none();
-        if is_new {
+        if new > 0 {
             self.bump_index_generation();
         }
         #[cfg(test)]
         super::write_hooks::after_index_visible();
-        Ok(is_new)
+        Ok(new)
+    }
+
+    /// Builds the indexes of those of `fields` that have none, for a reader
+    /// that walks them ([`Self::ids_in_order`]). Nothing is saved: a reader
+    /// writes nothing, and the next one to open the collection builds them
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build_secondary_indexes`].
+    pub(crate) fn index_in_memory(&self, fields: &[&str]) -> Result<()> {
+        let without = |field: &&str| !self.has_secondary_index(field);
+        let missing: Vec<&str> = fields.iter().copied().filter(without).collect();
+        self.build_secondary_indexes(&missing).map(drop)
+    }
+
+    /// The ids of the rows whose `field` is a number of `range`, in the order
+    /// of that number, or the reverse of it when `descending`; rows of one
+    /// number in the order of their ids, or the reverse. At least the first
+    /// `wanted` of them, or all: two numbers the index cannot tell apart are
+    /// both in or both out ([`SecondaryIndex::ids_in_order`]), and the caller
+    /// judges the rows.
+    ///
+    /// The index is built first when there is none, one dropped since
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::build_secondary_indexes`].
+    pub(crate) fn ids_in_order(
+        &self,
+        field: &str,
+        range: (Bound<f64>, Bound<f64>),
+        descending: bool,
+        wanted: usize,
+    ) -> Result<Vec<u64>> {
+        loop {
+            let ids = self.read_indexes(|indexes| {
+                let index = indexes.get(field)?;
+                Some(index.ids_in_order(range, descending, wanted))
+            });
+            if let Some(ids) = ids {
+                return Ok(ids);
+            }
+            self.index_in_memory(&[field])?;
+        }
     }
 
     /// Drops a secondary metadata index for a payload field.

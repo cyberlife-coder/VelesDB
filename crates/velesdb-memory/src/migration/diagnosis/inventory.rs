@@ -154,10 +154,7 @@ fn fold_payload(inventory: &mut CollectionInventory, payload: &str) {
     if map.contains_key(crate::storage::CTX_WORKING_FIELD) {
         inventory.working_contexts += 1;
     }
-    if let Some(expiry) = map
-        .get(velesdb_core::collection::EXPIRES_AT_KEY)
-        .and_then(Value::as_u64)
-    {
+    if let Some(expiry) = velesdb_core::expiry::expiry_in(&map) {
         inventory.ttl.observe(expiry);
     }
 }
