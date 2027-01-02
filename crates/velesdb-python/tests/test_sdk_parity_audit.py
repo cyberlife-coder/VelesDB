@@ -487,8 +487,7 @@ def test_rebuild_index_and_all_point_ids(temp_db):
     col = temp_db.create_collection("ri", dimension=4, metric="cosine")
     col.upsert([{"id": i, "vector": [1.0, 0, 0, 0]} for i in range(1, 6)])
     col.delete([4, 5])
-    reclaimed = col.rebuild_index()
-    assert isinstance(reclaimed, int)
+    assert col.rebuild_index() == 3
     assert sorted(col.all_point_ids()) == [1, 2, 3]
 
 

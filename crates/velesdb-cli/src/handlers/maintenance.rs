@@ -172,8 +172,8 @@ fn vacuum_targets(db: &Database, only: Option<&str>) -> Result<Vec<(String, Vect
 }
 
 fn vacuum_one(name: &str, col: &VectorCollection, compact: bool) -> Result<()> {
-    let removed = col.rebuild_index()?;
-    print!("{name}: index rebuilt, {removed} tombstoned entries removed");
+    let held = col.rebuild_index()?;
+    print!("{name}: index rebuilt, {held} vector(s) indexed");
     if compact {
         let reclaimed = col.compact_storage()?;
         print!(", storage compacted, {reclaimed} byte(s) reclaimed");

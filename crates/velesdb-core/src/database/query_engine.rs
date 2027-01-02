@@ -391,31 +391,28 @@ impl Database {
         match observer.on_query_request(&ctx)? {
             AccessDecision::Allow => Ok(RawGateOutcome::Allow),
             AccessDecision::Deny(err) => Ok(RawGateOutcome::Deny(err)),
-            AccessDecision::AllowWithScope(scope) => {
-                Self::check_scope_expressible(&scope)?;
-                Ok(RawGateOutcome::Scope(scope))
-            }
+            AccessDecision::AllowWithScope(scope) => Ok(Self::applied_scope(scope)),
         }
     }
 
-    /// Fails closed on a scope filter the row-filter lowering cannot express
+    /// What a read under `scope` is: narrowed by it, or denied when the
+    /// row-filter lowering cannot express its filter
     /// (VELES-009): a `similarity()`/vector/graph conjunct would lower to a
     /// match-all tautology — silently unscoped — and a full-text `MATCH`, a
     /// `$param` or a subquery would silently narrow by the wrong predicate.
     /// The refusal is [`Error::Config`], the same answer a scope gets on a
     /// read that has no filter channel at all.
-    fn check_scope_expressible(scope: &AccessScope) -> Result<()> {
-        let Some(filter) = &scope.filter else {
-            return Ok(());
-        };
-        if let Some(construct) = crate::filter::inexpressible_scope_construct(filter) {
-            return Err(Error::Config(format!(
+    fn applied_scope(scope: AccessScope) -> RawGateOutcome {
+        let filter = scope.filter.as_ref();
+        let foreign = filter.and_then(crate::filter::inexpressible_scope_construct);
+        if let Some(construct) = foreign {
+            return RawGateOutcome::Deny(Error::Config(format!(
                 "observer scope filter contains {construct}, which cannot be \
                  expressed as a row-level metadata predicate; refusing to run \
                  unscoped"
             )));
         }
-        Ok(())
+        RawGateOutcome::Scope(scope)
     }
 
     /// Test-only accessor exposing the [`Cow`] statement

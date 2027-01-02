@@ -33,7 +33,7 @@ use velesdb_core::{Point, WriteOperation};
 
 use crate::handlers::helpers::{
     admit_read, and_scope, auto_core_error_response, error_response, get_vector_collection_or_404,
-    run_blocking, vector_collection_to_delete_from, vector_collection_to_write, worker_failure,
+    grant_to_delete_points, run_blocking, vector_collection_to_write, worker_failure,
 };
 
 use velesdb_core::index::sparse::SparseVector;
@@ -265,13 +265,13 @@ pub async fn delete_point(
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, u64)>,
 ) -> impl IntoResponse {
-    let (grant, collection) = match vector_collection_to_delete_from(&state, &name).await {
-        Ok(admitted) => admitted,
+    let grant = match grant_to_delete_points(&state, &name).await {
+        Ok(grant) => grant,
         Err(resp) => return resp,
     };
 
     // Deletion takes write locks and fsyncs — run it on the blocking pool.
-    match run_blocking(move || grant.delete_from(&collection, &[id])).await {
+    match run_blocking(move || grant.delete_in(&state.db, &[id])).await {
         Ok(Ok(0)) => auto_core_error_response(&velesdb_core::Error::PointNotFound(id)),
         // ID as a string for JS precision-safety (see `serde_id`), consistent
         // with the string ID accepted in the path and returned by reads.
@@ -454,8 +454,8 @@ pub async fn bulk_delete_points(
     Path(name): Path<String>,
     Json(req): Json<BulkDeleteRequest>,
 ) -> impl IntoResponse {
-    let (grant, collection) = match vector_collection_to_delete_from(&state, &name).await {
-        Ok(admitted) => admitted,
+    let grant = match grant_to_delete_points(&state, &name).await {
+        Ok(grant) => grant,
         Err(resp) => return resp,
     };
 
@@ -481,7 +481,7 @@ pub async fn bulk_delete_points(
     let ids = req.ids;
     let coll_name = name.clone();
 
-    let result = tokio::task::spawn_blocking(move || grant.delete_from(&collection, &ids)).await;
+    let result = tokio::task::spawn_blocking(move || grant.delete_in(&state.db, &ids)).await;
     match result {
         Ok(Ok(count)) => Json(serde_json::json!({
             "message": "Points deleted",

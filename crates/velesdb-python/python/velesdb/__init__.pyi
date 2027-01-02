@@ -902,7 +902,7 @@ class Collection:
         or updated vectors (the REST ``POST /collections/{name}/index/rebuild``).
 
         Returns:
-            Number of entries reclaimed.
+            Number of vectors the new index holds.
         """
         ...
 

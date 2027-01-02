@@ -380,34 +380,111 @@ fn training_a_quantizer_is_asked_about_as_an_alter() {
     assert_eq!(asked, [("ddl ALTER".to_owned(), "absent".to_owned())]);
 }
 
-/// A grant serves the collection it was asked for, told by its directory: one
-/// moved by hand keeps the name it had.
+/// A grant serves the collection of the name it was asked for, in the database
+/// that gave it.
 #[test]
-fn a_delete_grant_serves_no_other_collection() {
+fn a_delete_grant_serves_no_other_database() {
+    let (dir, elsewhere) = (tempfile::tempdir(), tempfile::tempdir());
+    let dir = dir.expect("test: tempdir");
+    let elsewhere = elsewhere.expect("test: tempdir");
+    let (db, foreign) = (database(dir.path()), database(elsewhere.path()));
+    let granted = foreign.admit_delete("docs").expect("test: granted");
+    let refused = granted.delete_in(&db, &[1]);
+    assert!(
+        matches!(refused, Err(Error::AccessDenied(_))),
+        "{refused:?}"
+    );
+    assert!(stored(&db, "docs", 1).is_some());
+    let granted = db.admit_delete("docs").expect("test: granted");
+    assert_eq!(granted.delete_in(&db, &[1]).expect("test: deleted"), 1);
+}
+
+/// A collection may be kept on another disk behind a link, or have been moved
+/// by hand, which leaves the old name in its configuration.
+#[cfg(unix)]
+#[test]
+fn points_are_deleted_from_a_collection_kept_elsewhere() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let disk = tempfile::tempdir().expect("test: tempdir");
+    drop(database(dir.path()));
+    let kept = disk.path().join("big");
+    std::fs::rename(dir.path().join("docs"), &kept).expect("test: moved");
+    std::os::unix::fs::symlink(&kept, dir.path().join("linked")).expect("test: linked");
+    for observer in [None, Some(Arc::new(Policy::default()))] {
+        let id = if observer.is_some() { 1 } else { 2 };
+        let db = match observer {
+            Some(policy) => Database::open_with_observer(dir.path(), policy),
+            None => Database::open(dir.path()),
+        };
+        let db = db.expect("test: reopen");
+        assert_eq!(db.delete_points("linked", &[id]).expect("test: deleted"), 1);
+        assert_eq!(stored(&db, "linked", id), None);
+    }
+}
+
+/// Shows rows by a scope a filter of rows cannot express, or cannot answer.
+struct Unsure {
+    fails: bool,
+}
+
+impl DatabaseObserver for Unsure {
+    fn on_query_request(&self, _ctx: &QueryAccessContext) -> Result<AccessDecision> {
+        if self.fails {
+            return Err(Error::Internal("policy down".to_owned()));
+        }
+        let scope = Parser::parse("SELECT * FROM docs WHERE owner MATCH 'alice'");
+        #[allow(clippy::field_reassign_with_default)] // `AccessScope` is non_exhaustive
+        let scope = {
+            let mut shown = AccessScope::default();
+            shown.filter = scope.expect("test: parse").select.where_clause;
+            shown
+        };
+        Ok(AccessDecision::AllowWithScope(scope))
+    }
+}
+
+/// What a write counts is told or withheld: no scope refuses the write.
+#[test]
+fn a_scope_no_row_filter_expresses_withholds_a_count() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(database(dir.path()));
+    let observer = Arc::new(Unsure { fails: false });
+    let db = Database::open_with_observer(dir.path(), observer).expect("test: open");
+    assert!(!db.reads_every_row("docs").expect("test: told"));
+    for statement in [
+        "TRAIN QUANTIZER ON docs WITH (m = 1, k = 2)",
+        "TRUNCATE COLLECTION docs",
+    ] {
+        run(&db, statement).unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+    let refused = db.delete_points("docs", &[1]);
+    assert!(matches!(refused, Err(Error::Config(_))), "{refused:?}");
+}
+
+/// The policy is asked everything before a training changes anything.
+#[test]
+fn a_policy_that_fails_leaves_the_quantizer_as_it_was() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    drop(database(dir.path()));
+    let observer = Arc::new(Unsure { fails: true });
+    let db = Database::open_with_observer(dir.path(), observer).expect("test: open");
+    let failed = run(&db, "TRAIN QUANTIZER ON docs WITH (m = 1, k = 2)");
+    assert!(matches!(failed, Err(Error::Internal(_))), "{failed:?}");
+    let docs = db.resolve_collection("docs").expect("test: docs");
+    assert!(docs.pq_quantizer_read().is_none());
+}
+
+/// The error of a training reaches who may not count the rows.
+#[test]
+fn a_refused_training_does_not_say_how_many_rows_there_are() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let db = database(dir.path());
-    let docs = db.find_vector_collection("docs").expect("test: docs");
-    db.create_collection("mine", 2, crate::DistanceMetric::Cosine)
-        .expect("test: mine");
-    let elsewhere = tempfile::tempdir().expect("test: tempdir");
-    let foreign = database(elsewhere.path());
-    for (granting, name) in [(&db, "mine"), (&foreign, "docs")] {
-        let granted = granting.admit_delete(name).expect("test: granted");
-        let refused = granted.delete_from(&docs, &[1]);
-        assert!(
-            matches!(refused, Err(Error::AccessDenied(_))),
-            "{name}: {refused:?}"
-        );
+    for kind in ["pq", "opq"] {
+        let sql = format!("TRAIN QUANTIZER ON docs WITH (m = 1, k = 200, type = '{kind}')");
+        let refused = run(&db, &sql).expect_err("test: refused").to_string();
+        assert!(refused.contains("(200) exceeds"), "{refused}");
+        assert!(!refused.contains('3'), "{refused}");
     }
-    assert!(stored(&db, "docs", 1).is_some());
-
-    drop((docs, db));
-    std::fs::rename(dir.path().join("docs"), dir.path().join("moved")).expect("test: moved");
-    let db = Database::open(dir.path()).expect("test: reopen");
-    let moved = db.find_vector_collection("moved").expect("test: moved");
-    assert_eq!(moved.name(), "docs", "test: it keeps the name it had");
-    let granted = db.admit_delete("moved").expect("test: granted");
-    assert_eq!(granted.delete_from(&moved, &[1]).expect("test: deleted"), 1);
 }
 
 /// How many rows a collection holds is a read of it: a training tells it to

@@ -329,7 +329,8 @@ impl Database {
     /// Whether the observer lets the caller read every row of `collection`:
     /// asked before a write whose answer would tell more of the rows than the
     /// write states, as how many an index was rebuilt over. A read that is
-    /// denied, or narrowed to some rows, answers `false`.
+    /// denied, or narrowed to some rows by a scope of any kind, answers
+    /// `false`.
     ///
     /// With no observer registered this is `true`, and asks nothing.
     ///
@@ -348,8 +349,7 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// The observer's own failure, or a scope it cannot express: before any
-    /// row is written.
+    /// The observer's own failure, before any row is written.
     pub(super) fn readable_unscoped(
         &self,
         collection: &str,

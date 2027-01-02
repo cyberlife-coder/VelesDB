@@ -38,13 +38,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database opened with `observer=` now raises the `ddl_request` event.
   **What to change:** allow `ALTER` to whoever trains a quantizer.
 
-- **BREAKING behind an observer (core, REST server, TypeScript SDK): a rebuild
-  and a training no longer count the rows for a caller who may not read them
-  all** (2027-01-02). `index/rebuild` and `vacuum` answer
+- **BREAKING behind an observer (core, REST server, Python, TypeScript SDK): a
+  rebuild by REST and a training no longer count the rows for a caller who may
+  not read them all** (2027-01-02). `index/rebuild` and `vacuum` answer
   `"compacted_entries": null`, and `TRAIN QUANTIZER` leaves `training_vectors`
-  out, as `TRUNCATE` already did with its count. Both routes ask the read after
-  `ALTER`. **What to change:** in TypeScript, `compactedEntries` is
-  `number | null`.
+  out, as `TRUNCATE` already did with its count. All three ask the read after
+  `ALTER`: an observer hears one more `on_query_request` (`query_request` in
+  Python). The error for more centroids than vectors no longer says how many
+  vectors there are, to anyone. **What to change:** in TypeScript,
+  `compactedEntries` is `number | null`; in Python, `training_vectors` may be
+  missing from the row that `TRAIN QUANTIZER` returns.
+
+- **Behind an observer, an `INSERT`, an `UPSERT` and a `TRUNCATE` run under a scope
+  that no filter of rows expresses** (core, REST server, Python, 2027-01-02), such
+  as a text `MATCH`. They were refused with `VELES-009`, where a caller who may
+  read nothing had them run. They answer without the rows or the count, as they do
+  to that caller.
+
+- **CLI: `db vacuum` says how many vectors the new index holds** (2027-01-02). It
+  gave that number as the one of entries removed. The documentation of Python's
+  `rebuild_index()` made the same mistake.
 
 - **`PATCH /collections/{name}/points/{id}/ttl` asks the access policy**
   (core, REST server, 2027-01-01). The route changed a stored row without
@@ -4050,7 +4063,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statement uses. `delete_points` removes points by their ids, within the rows the
   observer lets the caller choose, and returns how many were removed.
   `admit_delete` asks the same and returns a `DeleteGrant`, good for that
-  collection alone, for a caller that looks it up itself before it deletes.
+  collection alone, for a caller that checks something before it deletes.
   `Database::reads_every_row(collection)` tells whether the observer lets the
   caller read all of it.
 

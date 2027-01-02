@@ -624,7 +624,7 @@ impl Collection {
     /// ``POST /collections/{name}/index/rebuild``.
     ///
     /// Returns:
-    ///     int: Number of entries reclaimed.
+    ///     int: Number of vectors the new index holds.
     fn rebuild_index(&self, py: Python<'_>) -> PyResult<usize> {
         use crate::collection_helpers::core_err;
         py.detach(|| self.inner.rebuild_index().map_err(core_err))

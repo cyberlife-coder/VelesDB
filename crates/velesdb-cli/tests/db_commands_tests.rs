@@ -74,7 +74,7 @@ fn vacuum_rebuilds_vector_collections_and_skips_the_rest() {
         .arg(&db)
         .assert()
         .success()
-        .stdout(predicate::str::contains("docs: index rebuilt"))
+        .stdout(predicate::str::contains("docs: index rebuilt, "))
         .stdout(predicate::str::contains("meta").not());
     velesdb()
         .args(["db", "vacuum", "--collection", "docs", "--compact"])

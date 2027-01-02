@@ -123,8 +123,7 @@ fn validate_dimension(
     }
     if num_centroids > vectors.len() {
         return Err(Error::InvalidQuantizerConfig(format!(
-            "num_centroids ({num_centroids}) exceeds number of training vectors ({})",
-            vectors.len()
+            "num_centroids ({num_centroids}) exceeds the number of training vectors"
         )));
     }
     Ok(())

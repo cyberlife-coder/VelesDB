@@ -5,11 +5,10 @@
 //! is looked at, so that a refused caller learns nothing of the collection. A
 //! method of a collection handle asks nothing: it is the internal API.
 
-use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use crate::collection::expiry::now_unix_secs;
-use crate::collection::{Collection, RowSelection, VectorCollection};
+use crate::collection::RowSelection;
 use crate::observer::WriteOperation;
 use crate::{Error, Filter, Result};
 
@@ -24,29 +23,34 @@ use super::Database;
 #[must_use = "an admitted delete is made, or the gate was asked for nothing"]
 pub struct DeleteGrant {
     scope: Option<Filter>,
-    /// What it was granted for: the directory `name` of the data directory
-    /// `data_dir`. A collection is told by where it is, never by the name its
-    /// configuration gives it: a directory moved by hand keeps the old one.
+    /// The database that gave it, told by its directory.
     data_dir: PathBuf,
+    /// The collection it was asked for.
     name: String,
 }
 
 impl DeleteGrant {
-    /// Deletes the points `ids` of `collection` and returns how many were
-    /// removed. [`Database::delete_points`] says which are.
+    /// Deletes the points `ids` of the collection this was granted for, which
+    /// `database` finds by its name, and returns how many were removed.
+    /// [`Database::delete_points`] says which are.
+    ///
+    /// Without a scope a point is removed by its id alone, whatever it holds:
+    /// nothing of it is read to decide.
     ///
     /// # Errors
     ///
-    /// [`Error::AccessDenied`] when `collection` is not the one this was
-    /// granted for; those of [`VectorCollection::delete_counted`].
-    pub fn delete_from(self, collection: &VectorCollection, ids: &[u64]) -> Result<usize> {
-        self.delete_rows(&collection.inner, ids)
-    }
-
-    /// Without a scope a point is removed by its id alone, whatever it
-    /// holds: nothing of it is read to decide.
-    fn delete_rows(self, collection: &Collection, ids: &[u64]) -> Result<usize> {
-        self.require_granted(collection)?;
+    /// [`Error::AccessDenied`] when another database gave this;
+    /// [`Error::CollectionNotFound`] and the other errors of
+    /// [`Database::find_collection`]; those of
+    /// [`VectorCollection::delete_counted`](crate::VectorCollection::delete_counted).
+    pub fn delete_in(self, database: &Database, ids: &[u64]) -> Result<usize> {
+        if self.data_dir != database.data_dir {
+            return Err(Error::AccessDenied(format!(
+                "the delete in '{}' was allowed by another database",
+                self.name
+            )));
+        }
+        let collection = database.resolve_writable_collection(&self.name)?;
         let Some(scope) = &self.scope else {
             return collection.delete_counted(ids);
         };
@@ -54,19 +58,6 @@ impl DeleteGrant {
         collection
             .delete_selected(&rows)
             .map(|removed| removed.len())
-    }
-
-    fn require_granted(&self, collection: &Collection) -> Result<()> {
-        let dir = collection.data_path();
-        let granted = dir.parent() == Some(self.data_dir.as_path())
-            && dir.file_name() == Some(OsStr::new(&self.name));
-        if granted {
-            return Ok(());
-        }
-        Err(Error::AccessDenied(format!(
-            "the delete was allowed for the collection '{}', not for this one",
-            self.name
-        )))
     }
 }
 
@@ -125,17 +116,15 @@ impl Database {
     /// which rows the caller may choose. Within a scope, a row the scope does
     /// not keep, or whose payload cannot be read to tell, is not there: it
     /// stays, and is not counted. Without one, a point is removed whatever it
-    /// holds, and counted as [`VectorCollection::delete_counted`] counts it.
+    /// holds, and counted as [`VectorCollection::delete_counted`](crate::VectorCollection::delete_counted)
+    /// counts it.
     ///
     /// # Errors
     ///
-    /// Those of [`admit_delete`](Self::admit_delete); then [`Error::CollectionNotFound`] and the
-    /// other errors of [`Database::find_collection`]; those of
-    /// [`VectorCollection::delete_counted`].
+    /// Those of [`admit_delete`](Self::admit_delete), then those of
+    /// [`DeleteGrant::delete_in`].
     pub fn delete_points(&self, collection: &str, ids: &[u64]) -> Result<usize> {
-        let grant = self.admit_delete(collection)?;
-        let found = self.resolve_writable_collection(collection)?;
-        grant.delete_rows(&found, ids)
+        self.admit_delete(collection)?.delete_in(self, ids)
     }
 
     /// Sets, or refreshes, when the point `id` of `collection` expires:
@@ -155,8 +144,9 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// The observer's refusal; then [`Error::CollectionNotFound`] and the
-    /// other errors of [`Database::find_collection`];
+    /// The observer's refusal; [`Error::Config`] for a scope a filter of rows
+    /// cannot express; then [`Error::CollectionNotFound`] and the other errors
+    /// of [`Database::find_collection`];
     /// [`Error::PointNotFound`] when there is no such point, or it has
     /// expired already; [`Error::SchemaValidation`] when its payload is not
     /// an object, so that no field can be set in it; those of an upsert of

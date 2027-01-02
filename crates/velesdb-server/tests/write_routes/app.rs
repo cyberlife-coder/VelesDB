@@ -105,13 +105,21 @@ impl App {
         Self::over(db, Arc::default(), dir).await
     }
 
-    async fn over(db: Database, policy: Arc<Policy>, dir: TempDir) -> Self {
+    /// An app over `db`, in `dir`, as it is.
+    pub fn on(db: Database, dir: TempDir) -> Self {
         let (router, state) = crate::common::create_full_app(db);
-        let app = Self {
+        Self {
             router,
             state,
-            policy,
+            policy: Arc::default(),
             dir,
+        }
+    }
+
+    async fn over(db: Database, policy: Arc<Policy>, dir: TempDir) -> Self {
+        let app = Self {
+            policy,
+            ..Self::on(db, dir)
         };
         app.fill().await;
         app.policy.take();

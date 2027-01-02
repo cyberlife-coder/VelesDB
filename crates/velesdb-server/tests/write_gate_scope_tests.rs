@@ -106,15 +106,26 @@ async fn a_rebuild_counts_rows_for_who_may_read_them() {
         let uri = format!("/collections/docs/{path}");
         let app = App::new().await;
         let mut counts = Vec::new();
-        for (denied, scoped) in [(false, false), (true, false), (false, true)] {
+        for (denied, scoped, shows) in [
+            (false, false, None),
+            (true, false, None),
+            (false, true, None),
+            (false, true, Some("owner MATCH 'alice'")),
+        ] {
             app.policy.denies_reads.store(denied, Ordering::SeqCst);
             app.policy.scopes.store(scoped, Ordering::SeqCst);
+            *app.policy.shows.lock().expect("test: lock") = shows;
             let (status, answer) = app.send("POST", &uri, Sent::Nothing).await;
             assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
             let answer: Value = serde_json::from_str(&answer).expect("test: json");
             counts.push(answer["compacted_entries"].clone());
         }
-        assert_eq!(counts, [json!(2), Value::Null, Value::Null], "{uri}");
+        let withheld = Value::Null;
+        assert_eq!(
+            counts,
+            [json!(2), withheld.clone(), withheld.clone(), withheld],
+            "{uri}"
+        );
     }
 }
 
@@ -135,4 +146,38 @@ async fn a_scope_no_row_filter_expresses_is_refused() {
         assert!(answer.contains("VELES-009"), "{uri}: {answer}");
     }
     assert_eq!(app.row(1), Some(json!({"owner": "alice"})));
+}
+
+/// A collection kept on another disk, its directory a link, loses a point by
+/// either route.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_point_of_a_linked_collection_is_deleted() {
+    use velesdb_core::{Database, DistanceMetric, Point};
+
+    let data = tempfile::tempdir().expect("test: data");
+    let disk = tempfile::tempdir().expect("test: disk");
+    let kept = disk.path().join("big");
+    {
+        let db = Database::open(data.path()).expect("test: open");
+        db.create_collection("big", 2, DistanceMetric::Cosine)
+            .expect("test: create");
+        let big = db.find_vector_collection("big").expect("test: big");
+        let rows = (1..=3).map(|id| Point::new(id, vec![1.0, 0.5], None));
+        big.upsert(rows).expect("test: rows");
+        big.flush().expect("test: flush");
+    }
+    std::fs::rename(data.path().join("big"), &kept).expect("test: moved");
+    std::os::unix::fs::symlink(&kept, data.path().join("linked")).expect("test: linked");
+
+    let app = App::on(Database::open(data.path()).expect("test: reopen"), data);
+    let one = "/collections/linked/points/1";
+    let (status, answer) = app.send("DELETE", one, Sent::Nothing).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let many = "/collections/linked/points/delete";
+    let ids = Sent::Json(json!({"ids": [2]}));
+    let (status, answer) = app.send("POST", many, ids).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let linked = app.state.db.find_vector_collection("linked");
+    assert_eq!(linked.expect("test: linked").all_ids(), [3]);
 }

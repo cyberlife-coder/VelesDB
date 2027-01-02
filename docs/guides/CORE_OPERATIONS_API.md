@@ -51,7 +51,7 @@ caller may read every row, for a write whose answer would tell how many there ar
   removed whatever it holds.
 - `admit_delete(collection)` asks the same and returns a `DeleteGrant`, for a
   caller that checks something between the question and the delete
-  (`DeleteGrant::delete_from`). It serves that collection alone.
+  (`DeleteGrant::delete_in(&database, ids)`). It serves that collection alone.
 - `set_point_ttl(collection, id, ttl_seconds)` asks `UPDATE`, then the scope.
 
 A write that states its rows is not bounded by a scope: an `UPSERT`, by

@@ -164,17 +164,17 @@ pub(crate) async fn vector_collection_to_rebuild(
     Ok((counted, collection))
 }
 
-/// The vector collection `name`, with the right to delete its points the
-/// observer gives.
-pub(crate) async fn vector_collection_to_delete_from(
+/// The right the observer gives to delete points of the vector collection
+/// `name`, which exists.
+pub(crate) async fn grant_to_delete_points(
     state: &Arc<AppState>,
     name: &str,
-) -> Result<(DeleteGrant, VectorCollection), axum::response::Response> {
+) -> Result<DeleteGrant, axum::response::Response> {
     let grant = ask_the_gate(state, name, Database::admit_delete)
         .await
         .map_err(|refusal| auto_core_error_response(&refusal))?;
-    let collection = get_vector_collection_or_404(state, name).await?;
-    Ok((grant, collection))
+    get_vector_collection_or_404(state, name).await?;
+    Ok(grant)
 }
 
 /// [`admit_read`] for a route that cannot narrow what it reads (the graph
