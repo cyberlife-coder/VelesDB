@@ -229,14 +229,15 @@ impl VelesCollection {
     ///
     /// # Errors
     ///
-    /// Returns the read gate's denial.
+    /// Returns the read gate's denial, or the error of a point that is there
+    /// and cannot be read.
     pub fn get(&self, ids: Vec<u64>) -> Result<Vec<VelesPoint>, VelesError> {
         let scope = self
             .db
             .authorize_read(&self.name, QueryOperationKind::Select, None, None)?;
         Ok(self
             .inner
-            .get(&ids)
+            .get(&ids)?
             .into_iter()
             .flatten()
             .filter(|p| {

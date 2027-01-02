@@ -80,10 +80,10 @@ impl Database {
         where_clause: &crate::velesql::Condition,
         unread: UnreadRow,
     ) -> Result<()> {
-        if let Some(named) = point_ids_named(where_clause) {
-            return collection.delete(&named?);
-        }
         let filter = Self::build_dml_filter("DELETE", where_clause)?;
+        if let Some(named) = filter.condition.exact_point_ids() {
+            return collection.delete(&named);
+        }
         let rows = collection.rows_matching(Some(&filter), unread);
         collection.delete_selected(&rows).map(drop)
     }
@@ -204,41 +204,6 @@ fn build_graph_edge(
     }
     let props = crate::velesql::EdgeQuery::literal_properties(&stmt.properties)?;
     Ok(edge.with_properties(props.into_iter().collect()))
-}
-
-/// The point ids a DELETE WHERE names outright — `id = N` or
-/// `id IN (N1, N2, ...)` — or `None` for any other WHERE.
-///
-/// # Errors
-///
-/// A named id that is not a point id.
-fn point_ids_named(condition: &crate::velesql::Condition) -> Option<Result<Vec<u64>>> {
-    match condition {
-        crate::velesql::Condition::Comparison(cmp)
-            if cmp.column == "id" && cmp.operator == crate::velesql::CompareOp::Eq =>
-        {
-            Some(extract_single_id(cmp))
-        }
-        crate::velesql::Condition::In(in_cond) if in_cond.column == "id" && !in_cond.negated => {
-            Some(extract_in_ids(in_cond))
-        }
-        _ => None,
-    }
-}
-
-/// Extracts a single ID from a comparison `id = N`.
-fn extract_single_id(cmp: &crate::velesql::Comparison) -> Result<Vec<u64>> {
-    let id = crate::velesql::literal_id(&cmp.value)?;
-    Ok(vec![id])
-}
-
-/// Extracts multiple IDs from an IN condition `id IN (N1, N2, ...)`.
-fn extract_in_ids(in_cond: &crate::velesql::InCondition) -> Result<Vec<u64>> {
-    in_cond
-        .values
-        .iter()
-        .map(crate::velesql::literal_id)
-        .collect()
 }
 
 // ---------------------------------------------------------------------------

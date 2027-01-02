@@ -103,7 +103,10 @@ fn a_delete_after_a_write_leaves_nothing(
     write(&collection, row);
     drop(deleted);
 
-    assert!(collection.get(&[1])[0].is_none(), "the delete came last");
+    assert!(
+        collection.get(&[1]).expect("test: read")[0].is_none(),
+        "the delete came last"
+    );
     assert_eq!(
         posted(&collection, 7),
         Vec::<u64>::new(),

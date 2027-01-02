@@ -72,7 +72,12 @@ fn a_refusing_walk_lets_a_writer_in_between_its_batches() {
         written.get()
     );
     assert_eq!(
-        collection.get(&[1_000_000]).into_iter().flatten().count(),
+        collection
+            .get(&[1_000_000])
+            .expect("test: read")
+            .into_iter()
+            .flatten()
+            .count(),
         1
     );
 }
@@ -355,6 +360,7 @@ fn a_kept_row_is_judged_once_under_the_finishing_hold() {
             true
         },
     );
+    let hits = hits.expect("test: read");
 
     assert_eq!(ids(&hits), [1, 2]);
     assert_eq!(judged.into_inner(), HashMap::from([(1, 1), (2, 1)]));

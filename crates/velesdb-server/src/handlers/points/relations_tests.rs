@@ -47,6 +47,10 @@ fn a_ttl_is_not_set_on_a_point_whose_payload_cannot_be_read() {
 
     assert!(answer.status().is_server_error(), "{}", answer.status());
     std::fs::write(&log, written).expect("test: whole again");
-    let point = docs.get(&[1]).remove(0).expect("test: row 1");
+    let point = docs
+        .get(&[1])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: row 1");
     assert_eq!(point.payload, Some(serde_json::json!({ "text": "kept" })));
 }

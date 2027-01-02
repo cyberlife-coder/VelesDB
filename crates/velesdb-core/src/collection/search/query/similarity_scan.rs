@@ -28,7 +28,7 @@ use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::{Point, SearchResult};
-use crate::storage::{PayloadStorage, VectorStorage};
+use crate::storage::answer_reads::{payload_of, vector_of};
 use crate::velesql::Condition;
 
 use super::bounded_top_k::BoundedTopK;
@@ -272,6 +272,7 @@ impl Collection {
                 rows.offer(row, scored);
             }
         }
+        match_guards.settle()?;
         Ok(rows.into_ranked())
     }
 
@@ -287,8 +288,8 @@ impl Collection {
         guards: &super::match_exec::MatchStorageGuards<'_>,
         graph_cache: &mut super::where_eval::GraphMatchEvalCache,
     ) -> Result<Option<(SearchResult, bool)>> {
-        let vector = scan.vector_storage.retrieve(id).ok().flatten();
-        let payload = scan.payload_storage.retrieve(id).ok().flatten();
+        let vector = vector_of(scan.vector_storage, id)?;
+        let payload = payload_of(scan.payload_storage, id)?;
         // A candidate id (a GraphFirst anchor) may name no row.
         if !scan.universe.admits(vector.is_some(), payload.is_some())
             || is_expired(payload.as_ref(), scan.now_secs)
@@ -310,7 +311,20 @@ impl Collection {
         if !holds {
             return Ok(None);
         }
-        let score = row_score(scan.score, vector.as_deref(), payload.as_ref(), scan.metric);
+        Ok(Some(scan.ranked(id, vector, payload)))
+    }
+}
+
+impl ScanCtx<'_> {
+    /// The row `id` holding `vector` and `payload`, under the ranking's score,
+    /// and whether the ranking gave it one.
+    fn ranked(
+        &self,
+        id: u64,
+        vector: Option<Vec<f32>>,
+        payload: Option<serde_json::Value>,
+    ) -> (SearchResult, bool) {
+        let score = row_score(self.score, vector.as_deref(), payload.as_ref(), self.metric);
         let mut row = SearchResult::new(
             Point {
                 id,
@@ -325,7 +339,7 @@ impl Collection {
         if score.is_some() {
             crate::collection::search::tag_vector_component_scores(std::slice::from_mut(&mut row));
         }
-        Ok(Some((row, score.is_some())))
+        (row, score.is_some())
     }
 }
 

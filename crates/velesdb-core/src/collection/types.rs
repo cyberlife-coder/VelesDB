@@ -369,6 +369,14 @@ pub(crate) struct QueryState {
     /// Lock order position: **6**.
     pub(super) secondary_indexes: Arc<RwLock<HashMap<String, SecondaryIndex>>>,
 
+    /// Held by a `CREATE INDEX` or a `DROP INDEX` of a payload field for the
+    /// whole of it: the index and its record in `config.json` are one change.
+    ///
+    /// Lock order position: **0aa**, before `config_file`. A plain mutex, as
+    /// the one of `config_file`: no store or index guard may be held when the
+    /// configuration is taken, this one is.
+    pub(super) index_changes: Arc<parking_lot::Mutex<()>>,
+
     /// Scalar `ORDER BY <field>` index advisor (EPIC-081 phase 3a).
     ///
     /// Records eligible `ORDER BY` queries that fell back to the exhaustive

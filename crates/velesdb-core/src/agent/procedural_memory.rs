@@ -481,7 +481,7 @@ impl ProceduralMemory {
     /// Returns an error when collection access fails.
     pub fn list_all(&self) -> Result<Vec<ProcedureMatch>, AgentMemoryError> {
         let collection = self.store.select("procedural memory list_all")?;
-        let rows = collection.live_payloads(&collection.all_ids()).into_iter();
+        let rows = collection_result(collection.live_payloads(&collection.all_ids()))?.into_iter();
         let procedures = rows.filter_map(|(id, row)| procedure_match(id, row.as_ref(), 0.0));
         Ok(procedures.collect())
     }

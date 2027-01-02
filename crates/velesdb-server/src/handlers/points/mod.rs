@@ -147,12 +147,13 @@ pub async fn get_point(
     // The lookup takes storage read locks. A scope hides a point outside it,
     // which then reads as not found.
     let read = run_blocking(move || {
-        let point = collection.get(&[id]).into_iter().next().flatten();
-        point.filter(|p| in_scope(p, scope.as_ref()))
+        let point = collection.get(&[id])?.into_iter().next().flatten();
+        velesdb_core::Result::Ok(point.filter(|p| in_scope(p, scope.as_ref())))
     })
     .await;
     let point = match read {
-        Ok(point) => point,
+        Ok(Ok(point)) => point,
+        Ok(Err(error)) => return auto_core_error_response(&error),
         Err(resp) => return resp,
     };
 

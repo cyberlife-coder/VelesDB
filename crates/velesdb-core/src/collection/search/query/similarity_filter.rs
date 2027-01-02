@@ -4,9 +4,11 @@
 
 use crate::collection::search::pending::PendingSnapshot;
 use crate::collection::types::Collection;
+use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::index::hnsw::index::IndexRowScores;
 use crate::point::{Point, SearchResult};
+use crate::storage::answer_reads::{payload_of, vector_of};
 use crate::storage::{PayloadStorage, VectorStorage};
 
 use super::row_universe::{AscendingIds, RowScope, RowUniverse};
@@ -116,8 +118,10 @@ impl Collection {
         filter: &crate::filter::Filter,
         limit: usize,
         cond: Option<&crate::velesql::Condition>,
-    ) -> Vec<SearchResult> {
-        self.execute_scan_query_tracked(filter, limit, cond).results
+    ) -> Result<Vec<SearchResult>> {
+        Ok(self
+            .execute_scan_query_tracked(filter, limit, cond)?
+            .results)
     }
 
     /// Like [`Self::execute_scan_query`], but also reports how many candidate
@@ -132,7 +136,7 @@ impl Collection {
         filter: &crate::filter::Filter,
         limit: usize,
         cond: Option<&crate::velesql::Condition>,
-    ) -> TrackedScan {
+    ) -> Result<TrackedScan> {
         self.scan_rows_tracked(RowScope::All, filter, limit, cond)
     }
 
@@ -150,7 +154,7 @@ impl Collection {
         filter: &crate::filter::Filter,
         limit: usize,
         cond: Option<&crate::velesql::Condition>,
-    ) -> TrackedScan {
+    ) -> Result<TrackedScan> {
         // Try index-accelerated scan: extract the first Eq condition and use
         // the secondary index to get candidate IDs, then post-filter.
         // The cost model (audit F-4.7, issue #1391) decides whether hydrating
@@ -189,15 +193,15 @@ impl Collection {
             counted_ids,
             filter,
             limit,
-        );
+        )?;
         self.storage.payload_mirror.add_scan_debt(scanned);
         // `scanned` counts visited ids out of `total_ids`; on 64-bit targets
         // the conversion is lossless (falls back to "all visited" otherwise).
         let visited = usize::try_from(scanned).unwrap_or(total_ids);
-        TrackedScan {
+        Ok(TrackedScan {
             results,
             unscanned_ids: total_ids.saturating_sub(visited),
-        }
+        })
     }
 
     /// Shared scan body: iterates `ids`, hydrates each matching point, and
@@ -208,7 +212,7 @@ impl Collection {
         ids: impl IntoIterator<Item = u64>,
         filter: &crate::filter::Filter,
         limit: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let now_secs = now_unix_secs();
         let ScanStores {
             vector_storage,
@@ -217,13 +221,13 @@ impl Collection {
         } = *stores;
         let mut results = Vec::new();
         for id in ids {
-            let payload = payload_storage.retrieve(id).ok().flatten();
+            let payload = payload_of(payload_storage, id)?;
             if is_expired(payload.as_ref(), now_secs) {
                 continue;
             }
             let matches = filter.matches_point(id, payload.as_ref());
             if matches {
-                let vector = vector_storage.retrieve(id).ok().flatten();
+                let vector = vector_of(vector_storage, id)?;
                 // Candidate lists can name ids outside the row universe
                 // (`id IN (...)` literals, bitmap supersets): a payload-only
                 // id of a vector collection (the residue of a torn delete)
@@ -245,7 +249,7 @@ impl Collection {
                 break;
             }
         }
-        results
+        Ok(results)
     }
 
     /// Tries to extract candidate IDs from secondary indexes for the filter.
@@ -297,7 +301,7 @@ impl Collection {
         candidate_ids: &[u64],
         filter: &crate::filter::Filter,
         limit: usize,
-    ) -> TrackedScan {
+    ) -> Result<TrackedScan> {
         // LOCK ORDER: config(1), then vector_storage(2) before
         // payload_storage(3) — the pair was reversed here. See
         // tests/tokio_blocking_lock_contention_repro.rs.
@@ -314,11 +318,11 @@ impl Collection {
             candidate_ids.iter().copied().inspect(|_| scanned += 1),
             filter,
             limit,
-        );
-        TrackedScan {
+        )?;
+        Ok(TrackedScan {
             results,
             unscanned_ids: candidate_ids.len().saturating_sub(scanned),
-        }
+        })
     }
 
     /// Scans all metadata-matching points and rescores them by exact vector similarity.
@@ -363,7 +367,7 @@ impl Collection {
         query: &[f32],
         limit: usize,
         scores: IndexRowScores,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         const SCAN_CAP: usize = 100_000;
         self.scan_and_score_by_vector_capped(metadata_filter, query, limit, SCAN_CAP, scores)
     }
@@ -381,13 +385,13 @@ impl Collection {
         limit: usize,
         scan_cap: usize,
         scores: IndexRowScores,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let config = self.config();
         let metric = config.metric;
         let higher_is_better = metric.higher_is_better();
 
         let snapshot = self.snapshot_pending();
-        let scan = self.scan_rows_tracked(RowScope::Embedded, metadata_filter, scan_cap, None);
+        let scan = self.scan_rows_tracked(RowScope::Embedded, metadata_filter, scan_cap, None)?;
         if scan.results.len() >= scan_cap && scan.unscanned_ids > 0 {
             // Observability (WO-D2): the #901 pathological-query guard
             // otherwise degrades recall silently once a collection outgrows
@@ -414,7 +418,7 @@ impl Collection {
         // component, tagged as the HNSW path tags it.
         let mut results = topk.into_sorted_vec();
         crate::collection::search::tag_vector_component_scores(&mut results);
-        results
+        Ok(results)
     }
 }
 

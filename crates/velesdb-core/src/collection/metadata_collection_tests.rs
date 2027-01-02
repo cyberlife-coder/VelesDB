@@ -38,7 +38,7 @@ fn test_upsert_and_get() {
     assert_eq!(coll.len(), 2);
     assert!(!coll.is_empty());
 
-    let results = coll.get(&[1, 2, 999]);
+    let results = coll.get(&[1, 2, 999]).expect("test: read");
     assert!(results[0].is_some());
     assert_eq!(results[0].as_ref().unwrap().id, 1);
     assert!(results[1].is_some());
@@ -85,7 +85,7 @@ fn test_delete_points() {
     coll.delete(&[10, 30]).unwrap();
     assert_eq!(coll.len(), 1);
 
-    let remaining = coll.get(&[10, 20, 30]);
+    let remaining = coll.get(&[10, 20, 30]).expect("test: read");
     assert!(remaining[0].is_none());
     assert!(remaining[1].is_some());
     assert!(remaining[2].is_none());
@@ -193,7 +193,7 @@ fn test_open_after_create_persistence() {
         assert_eq!(coll.name(), "persist");
         assert_eq!(coll.len(), 2);
 
-        let results = coll.get(&[1, 2]);
+        let results = coll.get(&[1, 2]).expect("test: read");
         assert!(results[0].is_some());
         assert!(results[1].is_some());
     }

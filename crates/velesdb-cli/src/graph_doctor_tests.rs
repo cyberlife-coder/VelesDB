@@ -407,7 +407,7 @@ fn test_doctor_leaves_an_embedding_only_node_and_its_edges_alone() {
             "purge={purge} stub={stub}: the node is not given a stub payload"
         );
         assert!(
-            col.get(&[2]).pop().flatten().is_some(),
+            col.get(&[2]).expect("test: read").pop().flatten().is_some(),
             "purge={purge} stub={stub}: the node is still stored"
         );
     }

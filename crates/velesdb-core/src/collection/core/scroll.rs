@@ -60,7 +60,9 @@ impl Collection {
         };
 
         let candidates = &ids[start..];
-        let points = self.hold_rows().first_whole(candidates, batch_size, filter);
+        let points = self
+            .hold_rows()
+            .first_whole(candidates, batch_size, filter)?;
 
         let next_cursor = points.last().map(|p| p.id);
         Ok(ScrollBatch {

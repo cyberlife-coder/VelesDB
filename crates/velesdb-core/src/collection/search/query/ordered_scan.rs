@@ -472,6 +472,7 @@ impl Collection {
                 rows.push(row);
             }
         }
+        guards.settle()?;
         Ok(rows)
     }
 }

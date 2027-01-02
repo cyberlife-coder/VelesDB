@@ -71,7 +71,7 @@ impl VectorCollection {
     /// ```rust,no_run
     /// # use velesdb_core::{VectorCollection, DistanceMetric, StorageMode};
     /// # let coll = VectorCollection::create("./data/v".into(), "v", 128, DistanceMetric::Cosine, StorageMode::Full)?;
-    /// let points = coll.get(&[1, 2, 3]);
+    /// let points = coll.get(&[1, 2, 3])?;
     /// for (id, maybe_point) in [1, 2, 3].iter().zip(&points) {
     ///     if let Some(p) = maybe_point {
     ///         println!("Found point {id} with payload {:?}", p.payload);
@@ -79,8 +79,12 @@ impl VectorCollection {
     /// }
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
+    ///
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read: `None` says that there
+    /// is none.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
         self.inner.get(ids)
     }
 

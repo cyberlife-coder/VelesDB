@@ -9,9 +9,11 @@
 
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::{Point, SearchResult};
 use crate::scored_result::ScoredResult;
+use crate::storage::answer_reads::{payload_of, vector_of};
 use crate::storage::{PayloadStorage, VectorStorage};
 
 /// Hydrates, in `pairs` order, the first `limit` points that are rows of
@@ -28,6 +30,10 @@ use crate::storage::{PayloadStorage, VectorStorage};
 /// A point's payload is read and judged before its vector is copied, so a
 /// filtered search copies the vectors of the `limit` points it returns, not
 /// of every candidate it rejects.
+///
+/// # Errors
+///
+/// That of a row it reads and cannot (`storage::answer_reads`).
 pub(crate) fn hydrate_accepted(
     pairs: impl IntoIterator<Item = (u64, f32)>,
     limit: usize,
@@ -36,17 +42,17 @@ pub(crate) fn hydrate_accepted(
     vector_storage: &dyn VectorStorage,
     payload_storage: &dyn PayloadStorage,
     accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
-) -> Vec<SearchResult> {
+) -> Result<Vec<SearchResult>> {
     let mut results = Vec::new();
     for (id, score) in pairs {
         if results.len() >= limit {
             break;
         }
-        let payload = payload_storage.retrieve(id).ok().flatten();
+        let payload = payload_of(payload_storage, id)?;
         if is_expired(payload.as_ref(), now_secs) || !accept(id, payload.as_ref()) {
             continue;
         }
-        let vector = vector_storage.retrieve(id).ok().flatten();
+        let vector = vector_of(vector_storage, id)?;
         if !universe.admits(vector.is_some(), payload.is_some()) {
             continue;
         }
@@ -58,7 +64,7 @@ pub(crate) fn hydrate_accepted(
         };
         results.push(SearchResult::new(point, score));
     }
-    results
+    Ok(results)
 }
 
 /// Hydrates `rows`, in order, as SELECT reads them: rows the caller admitted
@@ -66,24 +72,24 @@ pub(crate) fn hydrate_accepted(
 /// without a vector (a metadata row, a graph node without an embedding)
 /// gets an empty one. What a ranked walk hands back
 /// (`Collection::ranked_hits`).
+///
+/// # Errors
+///
+/// As [`hydrate_accepted`].
 pub(crate) fn hydrate_rows(
     rows: Vec<(u64, f32)>,
     vector_storage: &dyn VectorStorage,
     payload_storage: &dyn PayloadStorage,
-) -> Vec<SearchResult> {
+) -> Result<Vec<SearchResult>> {
     rows.into_iter()
         .map(|(id, score)| {
             let point = Point {
                 id,
-                vector: vector_storage
-                    .retrieve(id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                payload: payload_storage.retrieve(id).ok().flatten(),
+                vector: vector_of(vector_storage, id)?.unwrap_or_default(),
+                payload: payload_of(payload_storage, id)?,
                 sparse_vectors: None,
             };
-            SearchResult::new(point, score)
+            Ok(SearchResult::new(point, score))
         })
         .collect()
 }
@@ -96,13 +102,17 @@ impl Collection {
     /// fused ranking resolves by — a multi-query search's, a dense+sparse
     /// hybrid's.
     ///
+    /// # Errors
+    ///
+    /// As [`hydrate_accepted`].
+    ///
     /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read.
     pub(crate) fn first_rows(
         &self,
         pairs: impl IntoIterator<Item = (u64, f32)>,
         limit: usize,
         universe: RowUniverse,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let vector_storage = self.storage.vector_storage.read();
         let payload_storage = self.storage.payload_storage.read();
         hydrate_accepted(

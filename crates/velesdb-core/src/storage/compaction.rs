@@ -106,8 +106,8 @@ fn allocate(file: &File, mode: FallocateFlags, offset: u64, len: u64) -> Result<
 /// the caller is about to write through a mapping: a page that gets no block
 /// there cannot refuse the write, it kills the process (`SIGBUS`).
 ///
-/// Linux only: Windows gives a file its blocks with its length. A file
-/// system that cannot be asked answers `Ok`.
+/// Linux only: Windows gives a file its blocks with its length, and nothing
+/// is asked elsewhere. A file system that cannot be asked answers `Ok`.
 ///
 /// # Errors
 ///
@@ -120,6 +120,11 @@ pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(super) fn reserve_blocks(_: &File, _: u64, _: u64) -> io::Result<()> {
+    Ok(())
+}
+
 /// Makes the new `file` `len` bytes long, with blocks from the disk for the
 /// first `written` bytes.
 ///
@@ -128,13 +133,10 @@ pub(super) fn reserve_blocks(file: &File, offset: u64, len: u64) -> io::Result<(
 /// The refusal of a full disk: the file is then empty.
 fn make_room(file: &File, len: u64, written: u64) -> io::Result<()> {
     file.set_len(len)?;
-    #[cfg(target_os = "linux")]
     if let Err(full) = reserve_blocks(file, 0, written) {
         file.set_len(0)?;
         return Err(full);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = written;
     Ok(())
 }
 
@@ -249,18 +251,10 @@ fn stage_flat_index(path: &Path, idx_path: &Path, index: &FxHashMap<u64, usize>)
     file.sync_all()
 }
 
-/// Renames a fully written index file over `idx_path`.
-///
-/// On Unix, `rename` atomically replaces the destination. On other platforms
-/// the destination is removed first; a crash in between leaves the source in
-/// place with the destination missing — startup then either promotes a
-/// `vectors.idx.tmp` sidecar (the compaction data swap already committed) or
-/// treats the absent `vectors.idx` as empty and rebuilds it from WAL replay.
+/// Renames a fully written index file over `idx_path`, which a crash leaves
+/// whole: the old file or the new one. `rename` replaces the destination on
+/// every platform, Windows included (the index is never memory-mapped).
 fn promote_index_sidecar(sidecar: &Path, idx_path: &Path) -> io::Result<()> {
-    #[cfg(not(unix))]
-    if is_there(idx_path)? {
-        std::fs::remove_file(idx_path)?;
-    }
     std::fs::rename(sidecar, idx_path)
 }
 
@@ -395,10 +389,11 @@ pub(super) fn settle_index_before_staging(
     Ok(())
 }
 
-/// Cross-platform atomic file replacement.
+/// Puts `src` in the place of the data file `dst`, which is memory-mapped.
 ///
-/// On Unix, `rename()` atomically replaces the destination.
-/// On Windows, `rename()` fails if destination exists, so we use a backup strategy.
+/// On Unix, `rename` replaces it atomically. Windows refuses to replace a
+/// mapped file and lets it be renamed: it is moved aside, and the copy kept
+/// until `src` is in place.
 fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -407,8 +402,7 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
 
     #[cfg(windows)]
     {
-        // Windows: rename fails if dst exists
-        // Strategy: dst -> backup, src -> dst, remove backup
+        // dst -> backup, src -> dst, remove backup
         let backup = dst.with_extension("dat.bak");
 
         // A failed rollback can leave the backup as the only old copy. On

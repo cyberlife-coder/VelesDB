@@ -567,6 +567,20 @@ impl Collection {
     /// atomic load and is optimised out entirely when the feature
     /// is disabled.
     pub(crate) fn save_config(&self) -> Result<()> {
+        self.change_config(|_| {})
+    }
+
+    /// Makes `change` to the configuration: saved, then in force. One that
+    /// cannot be saved is not made, and neither a reader nor another save
+    /// sees it before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save_config`].
+    pub(crate) fn change_config(
+        &self,
+        change: impl Fn(&mut crate::collection::CollectionConfig),
+    ) -> Result<()> {
         let _alive = self.alive()?;
         #[cfg(feature = "test-fault-injection")]
         {
@@ -580,7 +594,14 @@ impl Collection {
 
         // `config()` carries the live size as `point_count`, and releases the
         // config lock before the disk I/O, which ends in two fsyncs.
-        self.storage.config_file.save(|| self.config())
+        let changed = || {
+            let mut config = self.config();
+            change(&mut config);
+            config
+        };
+        self.storage
+            .config_file
+            .save(changed, || change(&mut self.storage.config.write()))
     }
 
     /// Vacuums the HNSW index of this collection, rebuilding the

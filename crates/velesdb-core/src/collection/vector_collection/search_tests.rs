@@ -451,7 +451,7 @@ async fn test_enable_streaming_with_a_huge_batch_size_flushes_on_the_timer() {
         .expect("test: stream_insert ok");
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while coll.get(&[1])[0].is_none() {
+    while coll.get(&[1]).expect("test: read")[0].is_none() {
         assert!(
             tokio::time::Instant::now() < deadline,
             "the timer flush never stored the point"

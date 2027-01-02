@@ -143,7 +143,7 @@ const ACTS: [Named<fn(&Database)>; 5] = [
         db.list_collections();
         for name in ["v", "g", "m"] {
             let coll = db.get_any_collection(name).expect("test: there");
-            assert_eq!(coll.get(&[1, 2]).len(), 2);
+            assert_eq!(coll.get(&[1, 2]).expect("test: read").len(), 2);
         }
         run(db, "SELECT * FROM v LIMIT 1").expect("test: read");
     }),

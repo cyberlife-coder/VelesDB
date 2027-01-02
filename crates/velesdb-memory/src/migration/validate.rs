@@ -439,5 +439,7 @@ pub(crate) fn divergence_explained_by_expiry(db: &Database, collection: &str, id
     let Some(any) = db.get_any_collection(collection) else {
         return false;
     };
-    !matches!(any.get(&[id]).into_iter().next(), Some(Some(_)))
+    // A fact that cannot be read is there: no expiry explains it.
+    any.get(&[id])
+        .is_ok_and(|read| read.iter().flatten().next().is_none())
 }

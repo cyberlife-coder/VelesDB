@@ -8,20 +8,19 @@
 //! index gives is true of the rows only if both are read in one hold.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::ops::Range;
 
-use serde_json::Value;
-
-use super::row_reads::{live, readable};
+use super::row_reads::live;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::filter::Filter;
 use crate::lock_audit::ReadGuard;
 use crate::point::Point;
 use crate::sparse_index::SparseVector;
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+use crate::storage::answer_reads::{payload_of, vector_of};
+use crate::storage::{LogPayloadStorage, MmapStorage};
 
 /// The stores of a collection, held for one read. No other read guard of
 /// them may be asked for meanwhile: a writer queued between the two would
@@ -62,22 +61,26 @@ impl<'c> HeldRows<'c> {
 
     /// The live rows of `ids`, as a SELECT returns them: without their
     /// sparse vectors.
-    pub(crate) fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        live(readable(|payload_of| self.read(ids, payload_of)))
+    ///
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read.
+    pub(crate) fn get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
+        Ok(live(self.read(ids)?))
     }
 
     /// The first `limit` live rows of `ids` that `filter` keeps, whole.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`], for a row among those read to find them.
     pub(super) fn first_whole(
         &self,
         ids: &[u64],
         limit: usize,
         filter: Option<&Filter>,
-    ) -> Vec<Point> {
+    ) -> Result<Vec<Point>> {
         let now_secs = now_unix_secs();
-        // A payload that cannot be read is none, as for `Collection::get`.
-        let payload_of = |payloads: &LogPayloadStorage, id| -> Result<_, Infallible> {
-            Ok(payloads.retrieve(id).ok().flatten())
-        };
         let is_kept = |point: &Point| {
             let payload = point.payload.as_ref();
             !is_expired(payload, now_secs)
@@ -85,30 +88,28 @@ impl<'c> HeldRows<'c> {
         };
         // Grows with the rows found, not with `limit`: it is the caller's,
         // and `usize::MAX` would abort the process.
-        let mut rows: Vec<Point> = ids
-            .iter()
-            .filter_map(|&id| {
-                let Ok(row) = self.row(id, payload_of);
-                row
-            })
-            .filter(is_kept)
-            .take(limit)
-            .collect();
+        let mut rows: Vec<Point> = Vec::new();
+        for &id in ids {
+            if rows.len() == limit {
+                break;
+            }
+            rows.extend(self.row(id)?.filter(is_kept));
+        }
         self.add_sparse(rows.iter_mut());
-        rows
+        Ok(rows)
     }
 
     /// Reads `ids` whole: [`Self::read`], and the sparse vectors each row
     /// stores. A write changes a row's sparse vectors under the guards held
     /// here, so they are those stored with its payload and its vector.
     ///
+    /// # Errors
+    ///
+    /// As [`Self::get`].
+    ///
     /// LOCK ORDER: as [`Self::add_sparse`].
-    pub(super) fn read_whole<E>(
-        &self,
-        ids: &[u64],
-        payload_of: impl Fn(&LogPayloadStorage, u64) -> Result<Option<Value>, E>,
-    ) -> Result<Vec<Option<Point>>, E> {
-        let mut rows = self.read::<E, Result<Vec<_>, E>>(ids, payload_of)?;
+    pub(super) fn read_whole(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
+        let mut rows = self.read(ids)?;
         self.add_sparse(rows.iter_mut().flatten());
         Ok(rows)
     }
@@ -132,27 +133,21 @@ impl<'c> HeldRows<'c> {
         drop(indexes);
     }
 
-    /// Reads `ids`, each payload by `payload_of`; `None` for an id that is no
-    /// row. The sparse vectors are left out: [`Self::read_whole`] has them.
-    pub(super) fn read<E, C: FromIterator<Result<Option<Point>, E>>>(
-        &self,
-        ids: &[u64],
-        payload_of: impl Fn(&LogPayloadStorage, u64) -> Result<Option<Value>, E>,
-    ) -> C {
-        ids.iter().map(|&id| self.row(id, &payload_of)).collect()
+    /// Reads `ids`; `None` for an id that is no row. The sparse vectors are
+    /// left out: [`Self::read_whole`] has them.
+    fn read(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
+        ids.iter().map(|&id| self.row(id)).collect()
     }
 
-    fn row<E>(
-        &self,
-        id: u64,
-        payload_of: impl Fn(&LogPayloadStorage, u64) -> Result<Option<Value>, E>,
-    ) -> Result<Option<Point>, E> {
-        let stored = |store: &ReadGuard<'_, MmapStorage>| store.retrieve(id).ok().flatten();
-        let vector = self.vectors.as_ref().and_then(stored);
+    fn row(&self, id: u64) -> Result<Option<Point>> {
+        let vector = match &self.vectors {
+            Some(vectors) => vector_of(&**vectors, id)?,
+            None => None,
+        };
         if self.rows == RowUniverse::Vectors && vector.is_none() {
             return Ok(None);
         }
-        let payload = payload_of(&self.payloads, id)?;
+        let payload = payload_of(&*self.payloads, id)?;
         let is_row = vector.is_some() || payload.is_some();
         Ok(is_row.then(|| Point {
             id,

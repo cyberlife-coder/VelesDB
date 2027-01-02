@@ -64,7 +64,7 @@ fn answers(collection: &Collection) -> Vec<String> {
     ACKNOWLEDGED
         .into_iter()
         .map(|id| {
-            let row = collection.get(&[id]).pop().flatten();
+            let row = collection.get(&[id]).expect("test: read").pop().flatten();
             let row = row.map(|point| (point.vector, point.payload));
             let edge = edges.iter().any(|edge| edge.id() == id);
             let text = texts.iter().any(|hit| hit.point.id == id);

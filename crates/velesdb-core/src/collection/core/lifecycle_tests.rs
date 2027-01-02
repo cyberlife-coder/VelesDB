@@ -579,14 +579,15 @@ fn test_persist_streaming_config_across_reopen() {
         .expect("collection should be created");
 
     // Record a non-default streaming config directly on the persisted config.
-    {
-        let mut cfg = collection.config_write();
-        cfg.streaming_config = Some(StreamingConfig {
-            buffer_size: 2048,
-            batch_size: 64,
-            flush_interval_ms: 25,
-        });
-    }
+    collection
+        .change_config(|config| {
+            config.streaming_config = Some(StreamingConfig {
+                buffer_size: 2048,
+                batch_size: 64,
+                flush_interval_ms: 25,
+            });
+        })
+        .expect("config should be saved");
     collection
         .flush()
         .expect("flush should persist config.json");

@@ -28,7 +28,10 @@ type Read = (&'static str, fn(&Collection) -> Vec<Point>);
 
 /// Every way to read a vector and its payload.
 const READ_BY: [Read; 6] = [
-    ("get", |col| col.get(&ROWS).into_iter().flatten().collect()),
+    ("get", |col| {
+        let rows = col.get(&ROWS).expect("test: read");
+        rows.into_iter().flatten().collect()
+    }),
     ("scroll", |col| {
         let page = col.scroll_batch(None, 10, None).expect("test: scroll");
         page.points

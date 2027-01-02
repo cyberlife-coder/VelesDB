@@ -17,6 +17,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = TempDir::new()?;
     let db = Database::open(temp_dir.path())?;
 
+    // Steps 1 and 2: Create the products collection and fill it
+    let products = create_products(&db)?;
+    println!("✅ Ingested {} products\n", products.len());
+
+    // Step 3: Basic similarity search
+    find_similar_products(&products, 101, 3)?;
+
+    // Step 4: Filtered recommendations
+    let alice_prefs = generate_embedding(100);
+    recommend_in_category(&products, &alice_prefs, "electronics", 100.0, 3)?;
+
+    // Step 5: VelesQL query parsing demo
+    demo_velesql_queries();
+
+    // Step 6: Analytics
+    analyze_catalog(&products)?;
+
+    println!("\n✨ Tutorial complete! See docs/guides/tutorials/MINI_RECOMMENDER.md");
+
+    Ok(())
+}
+
+/// Create the products collection and ingest the catalog
+fn create_products(
+    db: &Database,
+) -> Result<velesdb_core::VectorCollection, Box<dyn std::error::Error>> {
     // Step 1: Create products collection
     db.create_collection("products", 128, DistanceMetric::Cosine)?;
     let products = db.get_vector_collection("products").ok_or("Collection not found")?;
@@ -50,24 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
 
     products.upsert(points)?;
-    println!("✅ Ingested {} products\n", products.len());
-
-    // Step 3: Basic similarity search
-    find_similar_products(&products, 101, 3)?;
-
-    // Step 4: Filtered recommendations
-    let alice_prefs = generate_embedding(100);
-    recommend_in_category(&products, &alice_prefs, "electronics", 100.0, 3)?;
-
-    // Step 5: VelesQL query parsing demo
-    demo_velesql_queries();
-
-    // Step 6: Analytics
-    analyze_catalog(&products);
-
-    println!("\n✨ Tutorial complete! See docs/guides/tutorials/MINI_RECOMMENDER.md");
-
-    Ok(())
+    Ok(products)
 }
 
 /// Generate a deterministic mock embedding for demo purposes
@@ -92,7 +101,7 @@ fn find_similar_products(
     top_k: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let liked = products
-        .get(&[liked_product_id])
+        .get(&[liked_product_id])?
         .into_iter()
         .next()
         .flatten()
@@ -182,14 +191,16 @@ fn demo_velesql_queries() {
 }
 
 /// Analyze the product catalog
-fn analyze_catalog(products: &velesdb_core::VectorCollection) {
+fn analyze_catalog(
+    products: &velesdb_core::VectorCollection,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("\n📊 Catalog Analytics:");
 
     let mut category_counts: HashMap<String, usize> = HashMap::new();
     let mut category_totals: HashMap<String, f64> = HashMap::new();
 
     for id in 101u64..=108 {
-        if let Some(point) = products.get(&[id]).into_iter().next().flatten() {
+        if let Some(point) = products.get(&[id])?.into_iter().next().flatten() {
             if let Some(payload) = &point.payload {
                 let cat = payload["category"]
                     .as_str()
@@ -216,6 +227,7 @@ fn analyze_catalog(products: &velesdb_core::VectorCollection) {
         let avg = category_totals.get(cat).unwrap_or(&0.0) / *count as f64;
         println!("  {cat:11} | {count:5} | ${avg:.2}");
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -12,31 +12,27 @@
 //!   batch, return the system's error, so the caller stops before it changed
 //!   anything. A payload whose bytes do not decode reads as absent there: no
 //!   index holds it, and it can still be overwritten and deleted.
-//! - [`Collection::try_get`] returns every error: what a caller reads to
-//!   write it back is the whole row. So does a write that selects its rows
-//!   by what they hold (`row_changes.rs`): on a payload taken for
-//!   absent, `x IS NULL` holds of a field the row has. For a statement under
-//!   a row scope a row that cannot be read is not there ([`UnreadRow`]).
-//! - [`Collection::get`] answers a reader, and has no error to give: a row
-//!   whose payload cannot be read reads without one. So does
-//!   [`Collection::rows_where`], the rows a JOIN side reads.
+//! - An answer returns every error (`storage::answer_reads`): a read by id,
+//!   a query, a count. So does a write that selects its rows by what they
+//!   hold (`row_changes.rs`): on a payload taken for absent, `x IS NULL`
+//!   holds of a field the row has. For a write under a row scope a row that
+//!   cannot be read is not there ([`UnreadRow`]).
 //!
 //! The rows of an id are what its collection's kind says ([`RowUniverse`]).
 
 use std::collections::HashSet;
-use std::convert::Infallible;
 use std::io;
 
 use serde_json::Value;
 
 use super::held_rows::HeldRows;
 use super::row_changes::READ_AT_ONCE;
-use crate::collection::any_collection::AnyCollection;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::Point;
+use crate::storage::answer_reads::{unread, vector_of};
 use crate::storage::presence::is_system_failure;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
 
@@ -94,19 +90,6 @@ pub(super) fn old_payloads(
     .collect()
 }
 
-/// The payload of `id`, for a row to be written back or written down. The
-/// error does not name the row, and a caller may have asked for all of them:
-/// the log does.
-///
-/// # Errors
-///
-/// The storage error of a payload that is there and cannot be read.
-fn payload_to_write(payloads: &LogPayloadStorage, id: u64) -> io::Result<Option<Value>> {
-    payloads.retrieve(id).inspect_err(|error| {
-        tracing::warn!(id, %error, "a payload that cannot be read is not written back");
-    })
-}
-
 /// What a row whose payload cannot be read is to a statement that writes the
 /// rows it selects. The caller's scope decides, and only the read gate knows
 /// it (`Database::unread_written_row`).
@@ -152,66 +135,76 @@ impl Collection {
     /// upsert it again changes nothing. (A search hit or a row of a query
     /// carries no sparse vector.)
     ///
-    /// A point whose payload is there and cannot be read is returned without
-    /// one. To write back what a read returned, use [`Self::try_get`].
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read
+    /// (`storage::answer_reads`): it is not `None`, which says that there is
+    /// no such row.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
         let held = HeldRows::of(self, self.row_universe());
-        live(readable(|payload_of| held.read_whole(ids, payload_of)))
+        Ok(live(held.read_whole(ids)?))
     }
 
     /// The live rows of `ids` as a query returns them: [`Self::get`] without
     /// a look at the sparse indexes.
-    pub(crate) fn query_rows(&self, ids: &[u64]) -> Vec<Option<Point>> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`].
+    pub(crate) fn query_rows(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
         self.hold_rows().get(ids)
     }
 
     /// Retrieves points by their IDs **without** the TTL-expiry filter: the
-    /// ones with a vector, or on a metadata collection with a payload. Their
-    /// sparse vectors are left out.
-    #[must_use]
-    pub(crate) fn get_raw(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        let held = HeldRows::of(self, self.raw_universe());
-        readable(|payload_of| held.read(ids, payload_of))
-    }
-
-    /// Retrieves points by their IDs, as [`Self::get`] does, for a caller
-    /// that writes back what it read: a row whose payload cannot be read is
-    /// an error, not a row without one.
-    ///
-    /// # Errors
-    ///
-    /// The storage error of a payload that is there and cannot be read.
-    pub fn try_get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(live(self.rows_by(
-            ids,
-            self.row_universe(),
-            payload_to_write,
-        )?))
-    }
-
-    /// The rows [`Self::get_raw`] reads, for a caller that writes them down:
-    /// a memory snapshot holds the points a TTL expired and no sweep removed
+    /// ones with a vector, or on a metadata collection with a payload. A
+    /// memory snapshot holds the points a TTL expired and no sweep removed
     /// yet, so that a restore can still reclaim them.
     ///
     /// # Errors
     ///
-    /// As [`Self::try_get`].
-    pub(crate) fn try_get_raw(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        Ok(self.rows_by(ids, self.raw_universe(), payload_to_write)?)
+    /// As [`Self::get`].
+    pub(crate) fn get_raw(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
+        HeldRows::of(self, self.raw_universe()).read_whole(ids)
+    }
+
+    /// The vectors of `ids`, `at_most` of them, an expired row's included: no
+    /// payload is read.
+    ///
+    /// # Errors
+    ///
+    /// That of a vector that is there and cannot be read.
+    ///
+    /// LOCK ORDER: vector_storage(2), read, released, once per
+    /// [`READ_AT_ONCE`] ids.
+    pub(crate) fn vectors_of(&self, ids: &[u64], at_most: usize) -> Result<Vec<Vec<f32>>> {
+        let mut read = Vec::new();
+        for ids in ids.chunks(READ_AT_ONCE) {
+            let vectors = self.storage.vector_storage.read();
+            for &id in ids {
+                if read.len() == at_most {
+                    return Ok(read);
+                }
+                read.extend(vector_of(&*vectors, id)?.filter(|vector| !vector.is_empty()));
+            }
+            drop(vectors);
+        }
+        Ok(read)
     }
 
     /// Those of `ids` that are live rows, in that order, each with the
-    /// payload it holds: [`Self::get`] without a read of the vectors. A
-    /// payload that cannot be read is none.
+    /// payload it holds: [`Self::get`] without a read of the vectors.
     ///
     /// The payloads are read [`READ_AT_ONCE`] per hold of the store, and
     /// decoded with no lock: a write waits for one hold, however many rows
     /// are read.
     ///
+    /// # Errors
+    ///
+    /// That of a payload that is there and cannot be read.
+    ///
     /// LOCK ORDER: config(1), released; payload_storage(3), read, released,
     /// several times.
-    pub(crate) fn live_payloads(&self, ids: &[u64]) -> Vec<(u64, Option<Value>)> {
+    pub(crate) fn live_payloads(&self, ids: &[u64]) -> Result<Vec<(u64, Option<Value>)>> {
         let (universe, now_secs) = (self.row_universe(), now_unix_secs());
         let is_row = |id, has_payload| {
             let has_vector = self.storage.held_vector_ids.contains(id);
@@ -222,18 +215,22 @@ impl Collection {
             if !is_expired(payload.as_ref(), now_secs) {
                 rows.push((id, payload));
             }
-        });
-        rows
+        })?;
+        Ok(rows)
     }
 
     /// Gives `with` the payload of each of `ids` that `keeps` keeps, told
     /// whether the id holds one, as [`Self::live_payloads`] reads them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::live_payloads`].
     pub(super) fn each_payload(
         &self,
         ids: &[u64],
         keeps: impl Fn(u64, bool) -> bool,
         mut with: impl FnMut(u64, Option<Value>),
-    ) {
+    ) -> Result<()> {
         for ids in ids.chunks(READ_AT_ONCE) {
             let payloads = self.storage.payload_storage.read();
             let held = ids.iter().filter_map(|&id| {
@@ -243,10 +240,11 @@ impl Collection {
             let held: Vec<_> = held.collect();
             drop(payloads);
             for (id, stored) in held {
-                let payload = stored.ok().flatten().and_then(|it| it.decoded().ok());
-                with(id, payload);
+                let decoded = stored.and_then(|it| it.map(|it| it.decoded()).transpose());
+                with(id, decoded.map_err(|error| unread("payload", id, &error))?);
             }
         }
+        Ok(())
     }
 
     /// The rows internal maintenance reads: a graph's too are the ones with
@@ -257,39 +255,6 @@ impl Collection {
             RowUniverse::Vectors | RowUniverse::StoredNodes => RowUniverse::Vectors,
         }
     }
-
-    /// The rows [`HeldRows::read_whole`] reads, or the first error of a payload.
-    fn rows_by<E>(
-        &self,
-        ids: &[u64],
-        rows: RowUniverse,
-        payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
-    ) -> std::result::Result<Vec<Option<Point>>, E> {
-        HeldRows::of(self, rows).read_whole(ids, payload_of)
-    }
-}
-
-impl AnyCollection {
-    /// Retrieves points by IDs as [`Self::get`] does, for a caller that
-    /// writes back what it read: `get` returns a point whose payload cannot
-    /// be read without one.
-    ///
-    /// # Errors
-    ///
-    /// The storage error of a payload that is there and cannot be read.
-    pub fn try_get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
-        self.inner().try_get(ids)
-    }
-}
-
-/// What `read` returns with a payload that cannot be read taken for none.
-pub(super) fn readable(
-    read: impl FnOnce(
-        fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, Infallible>,
-    ) -> std::result::Result<Vec<Option<Point>>, Infallible>,
-) -> Vec<Option<Point>> {
-    let Ok(rows) = read(|payloads, id| Ok(payloads.retrieve(id).ok().flatten()));
-    rows
 }
 
 /// `rows` without those a TTL expired.

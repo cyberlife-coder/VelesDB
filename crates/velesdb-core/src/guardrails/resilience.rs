@@ -215,6 +215,13 @@ struct CircuitCore {
     opened_at: Option<Instant>,
 }
 
+/// Whether `error` is of stored bytes that do not hold what they should, not
+/// of a system that fails to read them.
+fn is_damaged_data(error: &crate::error::Error) -> bool {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    matches!(error, crate::error::Error::Io(io) if matches!(io.kind(), InvalidData | UnexpectedEof))
+}
+
 /// Circuit breaker for automatic failure protection (EPIC-048 US-006).
 #[derive(Debug)]
 pub struct CircuitBreaker {
@@ -320,9 +327,11 @@ impl CircuitBreaker {
     /// a client repeating one typo would open the breaker and refuse every
     /// caller for the recovery window. Nor is the breaker's own refusal
     /// ([`GuardRailKind::CircuitOpen`]): it is the breaker's answer, not a
-    /// failure. Neither is a success, so the failure count and the state are
-    /// left where they are. Every execution path that records a failure goes
-    /// through here.
+    /// failure. Nor are stored bytes that do not decode: the engine carried
+    /// the read, the same one fails however idle the collection is, and the
+    /// rows beside it are whole. None of them is a success, so the failure
+    /// count and the state are left where they are. Every execution path that
+    /// records a failure goes through here.
     ///
     /// [`Error`]: crate::error::Error
     /// [`Error::is_caller_error`]: crate::error::Error::is_caller_error
@@ -335,7 +344,8 @@ impl CircuitBreaker {
                 ..
             }
         );
-        if !error.is_caller_error() && !refused_by_this_breaker {
+        let not_load = error.is_caller_error() || refused_by_this_breaker || is_damaged_data(error);
+        if !not_load {
             self.record_failure();
         }
     }

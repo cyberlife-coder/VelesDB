@@ -45,7 +45,7 @@ fn sparse_hits(collection: &Collection, limit: usize) -> Vec<u64> {
 }
 
 fn payload(collection: &Collection, id: u64) -> Option<Value> {
-    collection.get(&[id])[0]
+    collection.get(&[id]).expect("test: read")[0]
         .as_ref()
         .and_then(|p| p.payload.clone())
 }

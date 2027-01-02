@@ -300,8 +300,9 @@ impl MmapStorage {
     }
 
     /// Grows the data file by the `added` bytes of new vectors, on blocks the
-    /// disk gave it (`reserve_blocks`), and returns the end they reach. `checked_add` before anything is committed, so an
-    /// overflowing batch cannot leave `next_offset` advanced (#898).
+    /// disk gave it (`reserve_blocks`), and returns the end they reach.
+    /// `checked_add` before anything is committed, so an overflowing batch
+    /// cannot leave `next_offset` advanced (#898).
     fn make_room(&mut self, added: usize) -> io::Result<usize> {
         let start = self.next_offset.load(Ordering::Acquire);
         let end = start.checked_add(added).ok_or_else(|| {
@@ -309,7 +310,6 @@ impl MmapStorage {
         })?;
         if added > 0 {
             self.ensure_capacity(end)?;
-            #[cfg(target_os = "linux")]
             crate::storage::compaction::reserve_blocks(
                 &self.data_file,
                 start as u64,

@@ -169,7 +169,7 @@ fn a_graph_predicate_is_refused_as_a_match_is() {
         }
         *gate.policy.lock() = Policy::Allow;
         let d = db.get_vector_collection("d").expect("test: get d");
-        let kept = d.get(&[1, 2]);
+        let kept = d.get(&[1, 2]).expect("test: read");
         assert!(
             kept.iter().flatten().all(|row| row
                 .payload
@@ -245,7 +245,10 @@ fn a_write_holds_no_graph_predicate() {
     }
     *gate.policy.lock() = Policy::Allow;
     let c = db.get_vector_collection("c").expect("test: get c");
-    assert_eq!(c.get(&[1, 2]).iter().flatten().count(), 2);
+    assert_eq!(
+        c.get(&[1, 2]).expect("test: read").iter().flatten().count(),
+        2
+    );
 }
 
 /// The walk of the statement lists the graph beside the rows, and the list of

@@ -333,6 +333,7 @@ fn overwritten(dir: &std::path::Path) -> Collection {
     let collection = crowded(dir, 0, 100);
     let again: Vec<Point> = collection
         .get(&nearest_live(100))
+        .expect("test: read")
         .into_iter()
         .flatten()
         .collect();

@@ -33,17 +33,23 @@ impl ConfigFile {
     }
 
     /// Replaces the file with the `state` of the collection, read once no
-    /// other save is under way.
+    /// other save is under way, then lets `saved` make it the collection's
+    /// own before another save reads it.
     ///
     /// # Errors
     ///
     /// A state that does not serialize, or the write's error; the file is
-    /// then the one before.
-    pub(crate) fn save(&self, state: impl FnOnce() -> CollectionConfig) -> Result<()> {
+    /// then the one before, and `saved` is not called.
+    pub(crate) fn save(
+        &self,
+        state: impl FnOnce() -> CollectionConfig,
+        saved: impl FnOnce(),
+    ) -> Result<()> {
         let saving = self.saving.lock();
         let config = serde_json::to_string_pretty(&state())
             .map_err(|error| Error::Serialization(error.to_string()))?;
         crate::storage::atomic_write::atomic_write(&self.path, config.as_bytes())?;
+        saved();
         drop(saving);
         Ok(())
     }

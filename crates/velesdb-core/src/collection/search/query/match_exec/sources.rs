@@ -31,6 +31,7 @@ use std::sync::Arc;
 use crate::collection::types::Collection;
 use crate::error::Result;
 use crate::lock_audit::ReadGuard;
+use crate::storage::answer_reads::payload_of;
 use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::MatchClause;
 
@@ -198,14 +199,18 @@ impl Annotations<'_> {
     /// The payload of point `id` in annotation `index`: `None` when it has
     /// none, or when it has expired by `now_secs`, as `Collection::get`
     /// answers it.
-    pub(super) fn point(&self, index: usize, id: u64, now_secs: u64) -> Option<serde_json::Value> {
-        use crate::storage::PayloadStorage;
-        self.storages[index]
-            .1
-            .retrieve(id)
-            .ok()
-            .flatten()
-            .filter(|payload| !crate::expiry::is_expired(Some(payload), now_secs))
+    ///
+    /// # Errors
+    ///
+    /// That of a payload that is there and cannot be read.
+    pub(super) fn point(
+        &self,
+        index: usize,
+        id: u64,
+        now_secs: u64,
+    ) -> crate::error::Result<Option<serde_json::Value>> {
+        let payload = payload_of(self.storages[index].1, id)?;
+        Ok(payload.filter(|payload| !crate::expiry::is_expired(Some(payload), now_secs)))
     }
 }
 

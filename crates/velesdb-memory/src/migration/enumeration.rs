@@ -260,7 +260,7 @@ pub fn reinsert(
     let any = db
         .get_any_collection(collection)
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
-    if let Some(Some(existing)) = any.get(&[fact.id]).into_iter().next() {
+    if let Some(Some(existing)) = any.get(&[fact.id])?.into_iter().next() {
         return Ok(Reinsertion::Collision {
             existing: existing
                 .payload
@@ -315,7 +315,7 @@ pub fn reinsert_batch(
         .ok_or_else(|| not_found(format!("collection `{collection}` not found")))?;
     let ids: Vec<u64> = batch.iter().map(|(fact, _)| fact.id).collect();
     let occupied: std::collections::HashSet<u64> = any
-        .get(&ids)
+        .get(&ids)?
         .into_iter()
         .flatten()
         .map(|point| point.id)

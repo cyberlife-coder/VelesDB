@@ -186,8 +186,12 @@ impl MetadataCollection {
     }
 
     /// Retrieves items by IDs.
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
+    ///
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read: `None` says that there
+    /// is none.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
         self.inner.get(ids)
     }
 

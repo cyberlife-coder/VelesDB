@@ -11,7 +11,7 @@
 //! the point among the builder's pending ids, scored on what storage holds
 //! for it (`collection/search/pending.rs`).
 
-use super::crud::{last_writes, PayloadWrite};
+use super::crud::{last_writes, store_payload_writes, PayloadWrite};
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -255,15 +255,18 @@ impl Collection {
             &ids,
             || self.changes_sparse(rows(), absent),
             |stores| {
-                let (old_payloads, written) = stores.both(|vectors, payloads| {
-                    let old_payloads = self.store_payload_writes(writes, &last, payloads)?;
-                    let written = nodes.store(self, &|id| vectors.contains(id), payloads)?;
-                    #[cfg(test)]
-                    super::write_hooks::between_row_stores();
-                    vectors.store_rows(vector_refs)?;
-                    self.write_row_sparse(rows(), absent)?;
-                    Ok((old_payloads, written))
-                })?;
+                let (old_payloads, written) = stores.both(
+                    |vectors, payloads| {
+                        let old_payloads = store_payload_writes(writes, &last, payloads)?;
+                        let written = nodes.store(&|id| vectors.contains(id), payloads)?;
+                        #[cfg(test)]
+                        super::write_hooks::between_row_stores();
+                        vectors.store_rows(vector_refs)?;
+                        self.write_row_sparse(rows(), absent)?;
+                        Ok((old_payloads, written))
+                    },
+                    |stored| self.index_batch_payloads(writes, stored),
+                )?;
                 self.apply_payload_text(writes, &old_payloads, |adds, removes| {
                     stores.change_text_index(adds, removes);
                 });

@@ -183,3 +183,28 @@ fn test_flush_only_mode_writes_to_wal() {
         "WAL should grow in FlushOnly mode"
     );
 }
+
+/// The replay writes its rows through a mapping: it has the disk give their
+/// blocks first, ahead of the rows, or a full disk kills the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_replay_has_the_blocks_of_its_rows_before_it_writes_them() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempdir().expect("temp dir");
+    let mut storage = MmapStorage::new(temp.path(), 4).expect("create");
+    storage.store(1, &[1.0, 2.0, 3.0, 4.0]).expect("store");
+    drop(storage);
+    // What a stop before the first flush leaves: the WAL.
+    for lost in ["vectors.dat", "vectors.idx"] {
+        let _ = std::fs::remove_file(temp.path().join(lost));
+    }
+
+    let storage = MmapStorage::new(temp.path(), 4).expect("replayed");
+
+    let row = storage.retrieve(1).expect("read");
+    assert_eq!(row, Some(vec![1.0, 2.0, 3.0, 4.0]));
+    let file = std::fs::metadata(temp.path().join("vectors.dat")).expect("file");
+    let given = file.blocks() * 512;
+    assert!(given >= 4 * 1024 * 1024, "{given} bytes of blocks");
+}

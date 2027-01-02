@@ -28,7 +28,8 @@ use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::error::{Error, Result};
 use crate::guardrails::QueryContext;
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage as _};
+use crate::storage::answer_reads::{payload_of, vector_of, FirstError};
+use crate::storage::{LogPayloadStorage, MmapStorage};
 use crate::velesql::{GraphPattern, MatchClause};
 use std::collections::{HashMap, HashSet};
 
@@ -148,6 +149,22 @@ impl MatchStorageGuards<'_> {
         self.is_row(id) && !self.payload_memo.is_expired(id)
     }
 
+    /// The vector of node `id`, `None` when it has none.
+    pub(in crate::collection::search::query) fn vector(&self, id: u64) -> Option<Vec<f32>> {
+        let read = vector_of(self.vector_guard, id);
+        self.payload_memo.unread.keep(read)
+    }
+
+    /// Asked before an answer read through these guards is given: a node they
+    /// could not read was taken for one that holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// That of the first row that is there and could not be read.
+    pub(in crate::collection::search::query) fn settle(&self) -> crate::error::Result<()> {
+        self.payload_memo.unread.settle()
+    }
+
     /// Every node of the walk: the collection's rows ([`RowUniverse::ids`]).
     pub(in crate::collection::search::query) fn row_ids(&self) -> Vec<u64> {
         self.rows.ids(self.vector_guard, self.payload_guard)
@@ -203,6 +220,9 @@ pub(in crate::collection::search::query) struct PayloadMemo<'a> {
     annotations: sources::Annotations<'a>,
     /// `(annotation index, id)` → the memoized union payload.
     united: Memo<(usize, u64)>,
+    /// The first row the walk or what reads its rows asked for and could not
+    /// read ([`MatchStorageGuards::settle`]).
+    unread: FirstError,
 }
 
 /// A query-lifetime memo of loaded payloads (`None`: the node has none).
@@ -225,6 +245,7 @@ impl<'a> PayloadMemo<'a> {
             cache: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             annotations,
             united: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
+            unread: FirstError::default(),
         }
     }
 
@@ -239,14 +260,15 @@ impl<'a> PayloadMemo<'a> {
         if let Some(hit) = self.cache.borrow().get(&id) {
             return hit.clone();
         }
-        let loaded = self
-            .storage
-            .retrieve(id)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
+        let loaded = self.read(id);
         self.cache.borrow_mut().insert(id, loaded.clone());
         loaded
+    }
+
+    /// The payload of node `id`, read now.
+    fn read(&self, id: u64) -> Option<std::sync::Arc<serde_json::Value>> {
+        let read = payload_of(self.storage, id);
+        self.unread.keep(read).map(std::sync::Arc::new)
     }
 
     /// Whether a read of node `id`'s own payload is kept.
@@ -303,12 +325,7 @@ impl<'a> PayloadMemo<'a> {
         Option<std::sync::Arc<serde_json::Value>>,
         Option<std::sync::Arc<serde_json::Value>>,
     ) {
-        let own = self
-            .storage
-            .retrieve(id)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
+        let own = self.read(id);
         let properties = match collection.and_then(|c| self.annotations.by_name(c)) {
             None => own.clone(),
             Some(index) => sources::union_payload(own.clone(), self.annotated(index, id)),
@@ -318,7 +335,8 @@ impl<'a> PayloadMemo<'a> {
 
     /// The payload of point `id` in annotation `index`, by the query's clock.
     fn annotated(&self, index: usize, id: u64) -> Option<serde_json::Value> {
-        self.annotations.point(index, id, self.now_secs)
+        let read = self.annotations.point(index, id, self.now_secs);
+        self.unread.keep(read)
     }
 
     fn get_united(
@@ -605,7 +623,9 @@ impl Collection {
         let reads = MatchReads::acquire(self, call.sources);
         let guards = MatchStorageGuards::over(metric, universe, &reads);
         let rows = self.walk_match(clause, call.params, call.ctx, &guards, starts, bound)?;
-        then(rows, &guards)
+        let answer = then(rows, &guards)?;
+        guards.settle()?;
+        Ok(answer)
     }
 
     /// Guard-accepting MATCH execution of a graph predicate's pattern: the

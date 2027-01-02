@@ -86,7 +86,7 @@ fn test_reopen_removes_deleted_id_from_loaded_index() {
     let reopened = Collection::open(PathBuf::from(temp.path())).expect("reopen");
     assert_eq!(reopened.len(), 9, "deleted point must stay deleted");
     assert!(
-        reopened.get(&[3])[0].is_none(),
+        reopened.get(&[3]).expect("test: read")[0].is_none(),
         "get(3) must return None after reopen"
     );
     let results = reopened.search(&[3.0, 4.0, 5.0, 6.0], 10).expect("search");

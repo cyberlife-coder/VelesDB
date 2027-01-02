@@ -404,7 +404,7 @@ fn test_delete_single_id() {
     let result = execute_dml(&db, dml).expect("delete");
     assert!(result.is_empty());
 
-    let points = vc.get(&[1, 2]);
+    let points = vc.get(&[1, 2]).expect("test: read");
     assert!(points[0].is_none(), "point 1 should be deleted");
     assert!(points[1].is_some(), "point 2 should remain");
 }
@@ -435,7 +435,7 @@ fn test_delete_multiple_ids_via_in() {
 
     execute_dml(&db, dml).expect("delete");
 
-    let points = vc.get(&[10, 20, 30]);
+    let points = vc.get(&[10, 20, 30]).expect("test: read");
     assert!(points[0].is_none(), "point 10 should be deleted");
     assert!(points[1].is_some(), "point 20 should remain");
     assert!(points[2].is_none(), "point 30 should be deleted");
@@ -795,8 +795,14 @@ fn test_delete_with_a_payload_where_removes_the_matching_points() {
     });
 
     execute_dml(&db, dml).expect("DELETE by a payload column");
-    assert!(vc.get(&[1])[0].is_none(), "the matching point is gone");
-    assert!(vc.get(&[2])[0].is_some(), "the other point stays");
+    assert!(
+        vc.get(&[1]).expect("test: read")[0].is_none(),
+        "the matching point is gone"
+    );
+    assert!(
+        vc.get(&[2]).expect("test: read")[0].is_some(),
+        "the other point stays"
+    );
 }
 
 #[test]

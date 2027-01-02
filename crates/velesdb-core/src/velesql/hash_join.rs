@@ -84,7 +84,7 @@ impl JoinKeys {
 
 /// The joined collection's points as a JOIN reads them: by ascending id, the
 /// order [`hash_join`] emits them in.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct JoinSide {
     points: Vec<Point>,
     null_columns: OnceLock<Map<String, Value>>,

@@ -13,6 +13,7 @@ use super::row_universe::{RowScope, RowUniverse};
 use super::where_eval::GraphMatchEvalCache;
 use crate::collection::types::Collection;
 use crate::error::Result;
+use crate::storage::answer_reads::{payload_of, vector_of};
 use crate::storage::{PayloadStorage, VectorStorage};
 use crate::velesql::grouping::{select_aggregations, AggregateColumns};
 use crate::velesql::{AggregateFunction, Aggregator, GroupInput, Query};
@@ -49,14 +50,17 @@ struct SequentialAggCtx<'a> {
 /// it has none): every one but a row TTL-expired at `now_secs` — an
 /// aggregate counts the rows a SELECT returns, and a SELECT returns no
 /// expired row. Every aggregate scan reads its rows through this one rule.
+/// A row whose payload cannot be read is an error, in its place.
 pub(super) fn live_rows<'a>(
     ids: &'a [u64],
     payload_storage: &'a dyn PayloadStorage,
     now_secs: u64,
-) -> impl Iterator<Item = (u64, Option<serde_json::Value>)> + 'a {
+) -> impl Iterator<Item = Result<(u64, Option<serde_json::Value>)>> + 'a {
     ids.iter().filter_map(move |&id| {
-        let payload = payload_storage.retrieve(id).ok().flatten();
-        (!crate::expiry::is_expired(payload.as_ref(), now_secs)).then_some((id, payload))
+        let row = payload_of(payload_storage, id).map(|payload| {
+            (!crate::expiry::is_expired(payload.as_ref(), now_secs)).then_some((id, payload))
+        });
+        row.transpose()
     })
 }
 
@@ -209,12 +213,7 @@ impl Collection {
         );
 
         if ids.len() >= PARALLEL_THRESHOLD && !use_runtime_where_eval {
-            Ok(Self::aggregate_parallel(
-                &ids,
-                &*payload_storage,
-                filter.as_ref(),
-                &columns,
-            ))
+            Self::aggregate_parallel(&ids, &*payload_storage, filter.as_ref(), &columns)
         } else {
             let ctx = SequentialAggCtx {
                 payload_storage: &*payload_storage,
@@ -284,11 +283,12 @@ impl Collection {
         payload_storage: &dyn PayloadStorage,
         filter: Option<&crate::filter::Filter>,
         columns: &AggregateColumns,
-    ) -> crate::velesql::AggregateResult {
+    ) -> Result<crate::velesql::AggregateResult> {
         let now_secs = crate::expiry::now_unix_secs();
-        let aggregate_chunk = |chunk: &[u64]| {
+        let aggregate_chunk = |chunk: &[u64]| -> Result<Aggregator> {
             let mut chunk_agg = Aggregator::new();
-            for (id, payload) in live_rows(chunk, payload_storage, now_secs) {
+            for row in live_rows(chunk, payload_storage, now_secs) {
+                let (id, payload) = row?;
                 if let Some(f) = filter {
                     if !f.matches_point(id, payload.as_ref()) {
                         continue;
@@ -296,20 +296,20 @@ impl Collection {
                 }
                 columns.accumulate(&mut chunk_agg, &GroupInput::new(id, 0.0, payload.as_ref()));
             }
-            chunk_agg
+            Ok(chunk_agg)
         };
         // The caller holds the storage guards across this scan, so its chunks
         // run on the pool for work over guarded data, never the global one.
-        let partial_aggregators: Vec<Aggregator> = crate::pools::on_guarded_pool(
+        let partial_aggregators: Vec<Result<Aggregator>> = crate::pools::on_guarded_pool(
             || crate::pools::map_chunks(ids, CHUNK_SIZE, aggregate_chunk),
             || ids.chunks(CHUNK_SIZE).map(aggregate_chunk).collect(),
         );
 
         let mut final_agg = Aggregator::new();
         for partial in partial_aggregators {
-            final_agg.merge(partial);
+            final_agg.merge(partial?);
         }
-        final_agg.finalize()
+        Ok(final_agg.finalize())
     }
 
     /// Evaluates runtime WHERE for a single record, returning whether it passes.
@@ -320,7 +320,7 @@ impl Collection {
         ctx: &mut RuntimeWhereCtx<'_>,
     ) -> Result<bool> {
         let vector = if ctx.needs_vector_eval {
-            ctx.vector_storage.retrieve(id).ok().flatten()
+            vector_of(ctx.vector_storage, id)?
         } else {
             None
         };
@@ -379,7 +379,8 @@ impl Collection {
         let mut graph_cache = GraphMatchEvalCache::default();
         let now_secs = crate::expiry::now_unix_secs();
 
-        for (id, payload) in live_rows(ids, ctx.payload_storage, now_secs) {
+        for row in live_rows(ids, ctx.payload_storage, now_secs) {
+            let (id, payload) = row?;
             if !self.record_passes_filter(
                 id,
                 payload.as_ref(),
@@ -392,6 +393,7 @@ impl Collection {
             ctx.columns
                 .accumulate(&mut aggregator, &GroupInput::new(id, 0.0, payload.as_ref()));
         }
+        ctx.match_guards.settle()?;
         Ok(aggregator.finalize())
     }
 

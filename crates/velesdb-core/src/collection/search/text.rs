@@ -79,7 +79,7 @@ impl Collection {
     /// Returns an error if storage retrieval fails.
     #[allow(clippy::unnecessary_wraps)] // Reason: Public API contract — callers expect Result
     pub fn text_search(&self, query: &str, k: usize) -> Result<Vec<SearchResult>> {
-        Ok(self.text_hits(query, k, None))
+        self.text_hits(query, k, None)
     }
 
     /// Performs full-text search with metadata filtering: the best `k` hits
@@ -107,7 +107,7 @@ impl Collection {
         k: usize,
         filter: &crate::filter::Filter,
     ) -> Result<Vec<SearchResult>> {
-        Ok(self.text_hits(query, k, Some(filter)))
+        self.text_hits(query, k, Some(filter))
     }
 
     /// The best `k` BM25 hits for `query` whose payload `filter`, when
@@ -127,7 +127,7 @@ impl Collection {
         query: &str,
         k: usize,
         filter: Option<&crate::filter::Filter>,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let rows = RowScope::All.universe(self.row_universe());
         let ranked = self.ranked_within_prefilter(self.storage.text_index.score_all(query), filter);
         let mut results = self.ranked_hits(
@@ -136,11 +136,11 @@ impl Collection {
             rows,
             |_| true,
             |id, payload| filter.is_none_or(|filter| filter.matches_point(id, payload)),
-        );
+        )?;
         for result in &mut results {
             result.component_scores = Some(smallvec::smallvec![("bm25_score", result.score)]);
         }
-        results
+        Ok(results)
     }
 
     /// The best `k` BM25 hits for `query` among the ids that are rows of
@@ -160,7 +160,7 @@ impl Collection {
         universe: RowUniverse,
         within: impl Fn(u64) -> bool,
         filter: Option<&crate::filter::Filter>,
-    ) -> Vec<(u64, f32)> {
+    ) -> Result<Vec<(u64, f32)>> {
         let ranked = self.ranked_within_prefilter(self.storage.text_index.score_all(query), filter);
         self.ranked_rows(ranked, k, universe, within, filter)
     }
@@ -238,12 +238,12 @@ impl Collection {
         crate::fusion::sort_fused_results(&mut scored_ids);
         // A point without a payload is judged with a `null` payload, as on
         // every path.
-        Ok(self.resolve_scored_ids_with_components(
+        self.resolve_scored_ids_with_components(
             &scored_ids,
             &component_map,
             |id, payload| query.filter.is_none_or(|f| f.matches_point(id, payload)),
             k,
-        ))
+        )
     }
 
     /// The metric of this collection, once `vector` is checked against it.
@@ -280,7 +280,7 @@ impl Collection {
             RowUniverse::Vectors,
             |id| query.anchors.is_none_or(|anchors| anchors.contains(&id)),
             query.filter,
-        );
+        )?;
         Ok((vector_scored, text_scored))
     }
 
@@ -368,7 +368,7 @@ impl Collection {
         component_map: &rustc_hash::FxHashMap<u64, (f32, f32)>,
         accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
         limit: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let vector_storage = self.storage.vector_storage.read();
         let payload_storage = self.storage.payload_storage.read();
         let mut results = resolve::hydrate_accepted(
@@ -379,13 +379,13 @@ impl Collection {
             &*vector_storage,
             &*payload_storage,
             accept,
-        );
+        )?;
         drop(payload_storage);
         drop(vector_storage);
         for result in &mut results {
             attach_rrf_components(result, component_map);
         }
-        results
+        Ok(results)
     }
 
     /// Performs hybrid search (vector + text) with metadata filtering.

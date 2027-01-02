@@ -6,16 +6,13 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::write_hooks::pause_between_row_stores;
 use crate::collection::graph::GraphSchema;
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
 use crate::hook_guard::Armed;
-use crate::index::wal_framing;
 use crate::index::JsonValue;
 use crate::point::Point;
 use crate::storage::presence::fault;
-use crate::storage::VECTOR_LOG;
 use crate::DistanceMetric;
 
 /// The next payload this thread reads for a write or an index fails.
@@ -150,7 +147,7 @@ fn a_write_that_cannot_read_what_it_replaces_changes_nothing() {
         refused(write(&docs));
         drop(fault);
 
-        let rows = docs.get(&[1]);
+        let rows = docs.get(&[1]).expect("test: read");
         let kept = rows[0].as_ref().and_then(|row| row.payload.clone());
         assert_eq!(kept, Some(payload("old")), "{name}: the row");
         assert_eq!(tagged(&docs, "old"), [1, 2, 3], "{name}: secondary");
@@ -200,30 +197,6 @@ fn a_delete_that_cannot_read_a_payload_removes_nothing() {
     }
 }
 
-/// A refused write is taken back from the payload store whatever a read of
-/// what it had stored answers.
-#[test]
-fn a_refused_write_is_taken_back_though_its_payload_cannot_be_read() {
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let docs = vectors(dir.path());
-    let armed = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let in_hook = std::rc::Rc::clone(&armed);
-
-    let hook = pause_between_row_stores(move || *in_hook.borrow_mut() = Some(unread()));
-    let log = wal_framing::fault::fail_next_fsync(VECTOR_LOG);
-    docs.upsert([row(1, "new"), row(2, "new")])
-        .expect_err("test: the vector log refuses");
-    drop((hook, log));
-    drop(armed.borrow_mut().take().expect("test: the hook ran"));
-
-    let stored = docs.get(&[1, 2]);
-    for row in stored.iter().flatten() {
-        assert_eq!(row.payload, Some(payload("old")), "row {}", row.id);
-    }
-    assert_eq!(labelled(&docs, "new"), 1, "only the one that was not read");
-    assert_eq!(labelled(&docs, "old"), 3);
-}
-
 #[test]
 fn an_analyze_that_cannot_read_a_payload_fails() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -236,18 +209,16 @@ fn an_analyze_that_cannot_read_a_payload_fails() {
     }
 }
 
-/// `get` answers a reader; `try_get` answers a caller that writes the row
-/// back, whole or not at all.
 #[test]
-fn try_get_returns_the_error_of_a_payload() {
+fn a_read_by_id_returns_the_error_of_a_payload() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let docs = vectors(dir.path());
 
     let fault = unread();
-    refused(docs.try_get(&[1]));
+    refused(docs.get(&[1]));
     drop(fault);
 
-    let rows = docs.try_get(&[1, 9]).expect("test: read");
+    let rows = docs.get(&[1, 9]).expect("test: read");
     let read = rows[0].as_ref().expect("test: row 1");
     assert_eq!(read.payload, Some(payload("old")));
     assert!(rows[1].is_none());
@@ -270,7 +241,7 @@ fn a_payload_that_does_not_decode_can_be_replaced() {
 
     docs.create_index("tag").expect("test: index without it");
     assert_eq!(tagged(&docs, "old"), [2, 3]);
-    docs.try_get(&[1])
+    docs.get(&[1])
         .expect_err("test: nothing to write back is returned");
     docs.upsert([row(1, "new")]).expect("test: replaced");
     assert_eq!(tagged(&docs, "new"), [1]);

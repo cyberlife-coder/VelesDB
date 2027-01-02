@@ -7,7 +7,6 @@
 use super::{parse_property_path, MatchResult, MatchStorageGuards};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
-use crate::storage::VectorStorage;
 use crate::velesql::{compare_scores, evaluate_arithmetic, ScoreContext};
 use crate::velesql::{ArithmeticExpr, OrderByExpr, SimilarityOrderBy};
 use std::cmp::Ordering;
@@ -126,7 +125,7 @@ impl Collection {
         let alias = parse_property_path(&sim.field).map(|(alias, _)| alias);
         let key = |row: &MatchResult| -> Option<f32> {
             let node_id = resolve_scored_node_id(row, alias)?;
-            let vector = guards.vector_guard.retrieve(node_id).ok().flatten()?;
+            let vector = guards.vector(node_id)?;
             let raw = metric.checked_score_as_stored(&query_vector, &vector)?;
             Some(if higher_is_better { raw } else { -raw })
         };

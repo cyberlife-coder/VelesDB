@@ -159,7 +159,13 @@ fn the_mirror_drops_the_payload_a_bulk_point_deletes() {
     col.upsert_bulk(&[without_payload, make_point(7)])
         .expect("bulk upsert");
 
-    let stored = col.get(&[4]).into_iter().flatten().next().expect("point 4");
+    let stored = col
+        .get(&[4])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("point 4");
     assert_eq!(stored.payload, None);
     assert_eq!(query_ids(&col, query), Vec::<u64>::new());
 }

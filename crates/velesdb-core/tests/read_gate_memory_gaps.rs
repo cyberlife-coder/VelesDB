@@ -9,7 +9,7 @@
 //!   was written for it (operation `GraphTraversal`, context string
 //!   `"semantic memory edge_count"`) sits inside `clear()` instead.
 //! * `EpisodicMemory::get_with_embedding` resolves the collection and calls
-//!   `collection.get(&[id])` directly, while every sibling read (`recent`,
+//!   `collection.get(&[id]).expect("test: read")` directly, while every sibling read (`recent`,
 //!   `older_than`, `serialize`, `recall_similar`) is gated.
 //! * `Database::authorize_read` hands an observer scope filter to
 //!   `scope_to_core_filter`, whose `velesql::Condition -> filter::Condition`

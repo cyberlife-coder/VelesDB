@@ -137,25 +137,13 @@ impl Database {
         // payloads at all, so training saw an empty corpus and every
         // `TRAIN QUANTIZER` on it — pq, opq, rabitq, sq8 — failed with "no
         // vectors available for training" while the collection held its full
-        // count. `all_point_ids` lists the collection's rows — every vector
-        // of a vector collection, every node of a graph — and the `is_empty`
-        // filter below drops the rows without a vector it also brings in.
+        // count. `all_point_ids` lists the collection's rows: every vector
+        // of a vector collection, every node of a graph, those without a
+        // vector included, which `vectors_of` leaves out.
         let all_ids = collection.all_point_ids();
-        // get_raw: PQ training only consumes vectors; TTL-expired points are
-        // still valid training samples and must not shrink the corpus.
-        let points = collection.get_raw(&all_ids);
-        let mut vectors: Vec<Vec<f32>> = points
-            .into_iter()
-            .flatten()
-            .filter(|p| !p.vector.is_empty())
-            .map(|p| p.vector)
-            .collect();
-
-        if let Some(limit) = sample_limit {
-            if vectors.len() > limit {
-                vectors.truncate(limit);
-            }
-        }
+        // A TTL-expired point is still a valid training sample, and must not
+        // shrink the corpus.
+        let vectors = collection.vectors_of(&all_ids, sample_limit.unwrap_or(usize::MAX))?;
 
         if vectors.is_empty() {
             return Err(Error::TrainingFailed(
@@ -339,12 +327,10 @@ impl Database {
         mode: StorageMode,
         oversampling: u32,
     ) -> Result<()> {
-        {
-            let mut cfg = collection.config_write();
-            cfg.storage_mode = mode;
-            cfg.pq_rescore_oversampling = Some(oversampling);
-        }
-        collection.save_config()
+        collection.change_config(|config| {
+            config.storage_mode = mode;
+            config.pq_rescore_oversampling = Some(oversampling);
+        })
     }
 }
 

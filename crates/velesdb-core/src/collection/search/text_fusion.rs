@@ -93,10 +93,10 @@ impl Collection {
             metric.score_direction(),
             text_stream,
         )?;
-        Ok(match query.filter {
+        match query.filter {
             Some(filter) => self.resolve_fused_matching(&fused, filter, k),
             None => self.resolve_fused_results(&fused, k),
-        })
+        }
     }
 
     /// Resolves the first `k` fused points whose payload `filter` matches,
@@ -108,7 +108,7 @@ impl Collection {
         fused: &[(u64, f32)],
         filter: &crate::filter::Filter,
         k: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let vector_storage = self.storage.vector_storage.read();
         let payload_storage = self.storage.payload_storage.read();
         crate::collection::search::resolve::hydrate_accepted(

@@ -172,7 +172,7 @@ fn test_metadata_only_get_by_id() {
     .unwrap();
 
     // Get by ID should work
-    let results = coll.get(&[42]);
+    let results = coll.get(&[42]).expect("test: read");
     assert_eq!(results.len(), 1);
     assert!(results[0].is_some());
 
@@ -380,7 +380,7 @@ fn test_metadata_only_persistence() {
         assert!(coll.is_metadata_only());
         assert_eq!(coll.len(), 2);
 
-        let results = coll.get(&[1, 2]);
+        let results = coll.get(&[1, 2]).expect("test: read");
         assert!(results[0].is_some());
         assert!(results[1].is_some());
     }

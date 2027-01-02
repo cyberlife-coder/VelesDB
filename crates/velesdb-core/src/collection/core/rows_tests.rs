@@ -36,6 +36,7 @@ fn stored_vectors(collection: &Collection) -> usize {
 fn stored(collection: &Collection, id: u64) -> Option<(Vec<f32>, Option<serde_json::Value>)> {
     collection
         .get(&[id])
+        .expect("test: read")
         .remove(0)
         .map(|point| (point.vector, point.payload))
 }
@@ -63,7 +64,10 @@ fn an_upsert_without_vectors_writes_no_vector_into_a_graph() {
         assert_eq!(stored_vectors(&graph), 0, "{dimension:?}");
         assert_eq!(graph.len(), 2, "{dimension:?}");
         assert_eq!(
-            graph.rows_where(Some(&name_is("x"))).len(),
+            graph
+                .rows_where(Some(&name_is("x")))
+                .expect("test: read")
+                .len(),
             1,
             "{dimension:?}"
         );
@@ -146,7 +150,11 @@ fn a_payload_write_keeps_the_embedding_a_node_has() {
     graph
         .upsert([Point::metadata_only(1, json!({"name": "z"}))])
         .expect("test: payload write");
-    let row = graph.get(&[1]).remove(0).expect("test: node 1");
+    let row = graph
+        .get(&[1])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: node 1");
     assert_eq!(row.vector, vec![1.0, 0.0]);
     assert_eq!(row.payload, Some(json!({"name": "z"})));
 }
@@ -177,7 +185,12 @@ fn rows_where_reads_every_kind_of_node() {
         ])
         .expect("test: upsert");
     let ids = |filter: Option<&Filter>| -> Vec<u64> {
-        graph.rows_where(filter).iter().map(|p| p.id).collect()
+        graph
+            .rows_where(filter)
+            .expect("test: read")
+            .iter()
+            .map(|p| p.id)
+            .collect()
     };
     assert_eq!(ids(None), vec![1, 2, 3]);
     assert_eq!(ids(Some(&name_is("x"))), vec![1, 2]);
@@ -205,7 +218,7 @@ fn rows_where_reads_by_ascending_id() {
             .upsert(written.map(|id| Point::new(id, vector.clone(), named.clone())))
             .expect("test: upsert");
         for filter in [None, Some(name_is("x"))] {
-            let rows = collection.rows_where(filter.as_ref());
+            let rows = collection.rows_where(filter.as_ref()).expect("test: read");
             let read: Vec<u64> = rows.iter().map(|row| row.id).collect();
             assert_eq!(read, [1, 2, 3, 16, 17, 20, 33, 40]);
         }
@@ -580,7 +593,7 @@ fn sent(rows: &Collection, id: u64, payload: bool, sparse: bool) -> Point {
 
 /// What `rows` stores of rows 1 to 4.
 fn all_four(rows: &Collection) -> serde_json::Value {
-    serde_json::to_value(rows.get(&[1, 2, 3, 4])).expect("test: rows")
+    serde_json::to_value(rows.get(&[1, 2, 3, 4]).expect("test: read")).expect("test: rows")
 }
 
 /// A REST upsert, an import and a stream write through `upsert_bulk`, and
@@ -769,13 +782,17 @@ fn rows_with_sparse() -> Vec<(&'static str, TempDir, Collection)> {
 fn a_row_read_and_upserted_again_keeps_all_it_stored() {
     for (kind, dir, collection) in rows_with_sparse() {
         let whole = |collection: &Collection| {
-            let row = collection.get(&[1]).remove(0).expect("test: row 1");
+            let row = collection
+                .get(&[1])
+                .expect("test: read")
+                .remove(0)
+                .expect("test: row 1");
             (row.vector, row.payload, row.sparse_vectors)
         };
         let before = whole(&collection);
         assert_eq!(before.2, Some(sparse("kw", 7)), "{kind}: read by id");
         let scrolled = collection.scroll_batch(None, 10, None).expect("test");
-        let read = collection.try_get(&[1]).expect("test: read");
+        let read = collection.get(&[1]).expect("test: read");
         for rows in [scrolled.points, read.into_iter().flatten().collect()] {
             assert_eq!(rows.len(), 1, "{kind}");
             collection.upsert(rows).expect("test: upsert");
@@ -795,7 +812,11 @@ fn a_row_read_and_upserted_again_keeps_all_it_stored() {
 #[test]
 fn write_back_keeps_the_sparse_vectors_a_row_does_not_carry() {
     for (kind, dir, collection) in rows_with_sparse() {
-        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let mut row = collection
+            .get(&[1])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: row 1");
         row.sparse_vectors = None;
         row.payload = Some(json!({"n": 2}));
         collection
@@ -845,7 +866,11 @@ fn a_payload_write_refuses_a_sparse_vector_and_keeps_the_stored_ones() {
     collection
         .upsert_metadata([Point::new(1, vec![], payload())])
         .expect("test: payload");
-    let row = collection.get(&[1]).remove(0).expect("test: row 1");
+    let row = collection
+        .get(&[1])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: row 1");
     assert_eq!(row.payload, payload());
     assert_eq!(row.sparse_vectors, Some(sparse("kw", 7)));
 }
@@ -855,7 +880,11 @@ fn a_payload_write_refuses_a_sparse_vector_and_keeps_the_stored_ones() {
 #[test]
 fn write_back_writes_the_sparse_vectors_a_row_carries() {
     for (kind, _dir, collection) in rows_with_sparse() {
-        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let mut row = collection
+            .get(&[1])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: row 1");
         row.sparse_vectors = Some(sparse("tags", 9));
         let mut created = row.clone();
         created.id = 2;
@@ -876,7 +905,11 @@ fn write_back_writes_the_sparse_vectors_a_row_carries() {
 #[test]
 fn write_back_resolves_a_repeated_id_as_sequential_writes_do() {
     for (kind, _dir, collection) in rows_with_sparse() {
-        let row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let row = collection
+            .get(&[1])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: row 1");
         let mut tagged = row.clone();
         tagged.payload = Some(json!({"n": 2}));
         tagged.sparse_vectors = Some(sparse("tags", 9));
@@ -912,7 +945,11 @@ fn write_back_stores_a_sparse_vector_in_its_normal_form() {
             .collect()
     };
     for (kind, dir, collection) in rows_with_sparse() {
-        let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let mut row = collection
+            .get(&[1])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: row 1");
         let written = SparseVector {
             indices: vec![5, 5, 9],
             values: vec![1.0, 2.0, 0.0],

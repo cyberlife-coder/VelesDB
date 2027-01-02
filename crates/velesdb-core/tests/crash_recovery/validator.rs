@@ -145,7 +145,7 @@ impl IntegrityValidator {
         // Check all points using public get() API
         for i in 0..count {
             let id = i as u64;
-            let points = collection.get(&[id]);
+            let points = collection.get(&[id]).expect("test: read");
 
             let Some(point) = points.first().and_then(|p| p.as_ref()) else {
                 continue;

@@ -150,3 +150,28 @@ fn an_answer_that_narrows_nothing_leaves_the_error() {
         assert_eq!(refused.code(), "VELES-011", "{sql}: {refused}");
     }
 }
+
+/// A scoped read fails as any other: the row may be the caller's, and an
+/// answer without it would hide that. What it is told is neither which row
+/// nor whose.
+#[test]
+fn a_scoped_read_fails_without_telling_which_row() {
+    for damaged in [2, 3] {
+        for name in KINDS {
+            let (dir, db) = scoped_to(Some("tenant = 'a'"));
+            let _unread = Damaged::row(dir.path(), name, damaged);
+
+            let told = seen(run(&db, &format!("SELECT * FROM {name} WHERE keep >= 1")));
+            let told = told.expect_err("test: a row of the answer cannot be read");
+            assert!(told.contains("cannot be read"), "{told}");
+            for what in [
+                name,
+                &format!("id={damaged}"),
+                &format!("old{damaged}"),
+                "tenant",
+            ] {
+                assert!(!told.contains(what), "{name}, row {damaged}: {told}");
+            }
+        }
+    }
+}

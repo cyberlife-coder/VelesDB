@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::collection::Collection;
 use crate::expiry;
 use crate::index::JsonValue;
+use crate::storage::answer_reads::FirstError;
 use crate::velesql::{JoinClause, JoinKeys, JoinSide};
 use crate::{Error, Result, SearchResult};
 
@@ -45,10 +46,15 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         let collection = self.resolve_collection(&join.table)?;
         let keys = JoinKeys::of(join).ok_or_else(|| Error::join_without_key(&join.table))?;
-        let whole = LazyCell::new(|| self.join_side_points(&join.table, &collection, step.pushed));
+        let unread = FirstError::default();
+        let whole = LazyCell::new(|| {
+            unread.keep(self.join_side_points(&join.table, &collection, step.pushed))
+        });
         let matching = Self::matching_ids(&results, join, &keys, step, &collection)
-            .map(|ids| JoinSide::new(collection.query_rows(&ids).into_iter().flatten().collect()));
-        Ok(crate::velesql::hash_join(
+            .map(|ids| collection.query_rows(&ids))
+            .transpose()?
+            .map(|points| JoinSide::new(points.into_iter().flatten().collect()));
+        let joined = crate::velesql::hash_join(
             results,
             matching.as_ref().unwrap_or_else(|| &whole),
             &|| whole.null_columns(),
@@ -56,7 +62,9 @@ impl Database {
             &keys,
             step.prior_aliases,
             step.row_budget,
-        ))
+        );
+        unread.settle()?;
+        Ok(joined)
     }
 
     /// The ids of the joined points that can match a row of `rows`, ascending,
@@ -138,7 +146,7 @@ impl Database {
         name: &str,
         collection: &Collection,
         now_secs: u64,
-    ) -> Arc<JoinSide> {
+    ) -> Result<Arc<JoinSide>> {
         let stamp = (
             self.schema_version
                 .load(std::sync::atomic::Ordering::Acquire),
@@ -146,11 +154,11 @@ impl Database {
         );
         if let Some(entry) = self.join_store_cache.read().get(name) {
             if entry.stamp == stamp && !expiry::is_reached(entry.expiry, now_secs) {
-                return Arc::clone(&entry.side);
+                return Ok(Arc::clone(&entry.side));
             }
         }
 
-        let side = Arc::new(JoinSide::new(Self::fetch_join_points(collection)));
+        let side = Arc::new(JoinSide::new(Self::fetch_join_points(collection)?));
         let points = side.points().iter();
         let entry = JoinStoreEntry {
             stamp,
@@ -162,7 +170,7 @@ impl Database {
         self.join_store_cache
             .write()
             .insert(name.to_string(), entry);
-        side
+        Ok(side)
     }
 
     /// The joined collection's points a join reads: every live point, cached
@@ -173,13 +181,12 @@ impl Database {
         name: &str,
         collection: &Collection,
         pushed: &[crate::velesql::Condition],
-    ) -> Arc<JoinSide> {
+    ) -> Result<Arc<JoinSide>> {
         if pushed.is_empty() {
             self.cached_join_points(name, collection, expiry::now_unix_secs())
         } else {
-            Arc::new(JoinSide::new(Self::filtered_join_points(
-                collection, pushed,
-            )))
+            let points = Self::filtered_join_points(collection, pushed)?;
+            Ok(Arc::new(JoinSide::new(points)))
         }
     }
 }

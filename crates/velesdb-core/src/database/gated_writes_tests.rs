@@ -49,7 +49,7 @@ fn database(dir: &std::path::Path) -> Arc<Database> {
 
 fn stored(db: &Database, name: &str, id: u64) -> Option<serde_json::Value> {
     let collection = db.resolve_collection(name).expect("test: registered");
-    let row = collection.get(&[id]).pop().flatten();
+    let row = collection.get(&[id]).expect("test: read").pop().flatten();
     row.and_then(|row| row.payload)
 }
 

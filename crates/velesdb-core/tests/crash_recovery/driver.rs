@@ -259,12 +259,14 @@ mod tests {
         for id in 0..count as u64 {
             let p1 = collection1
                 .get(&[id])
+                .expect("test: read")
                 .into_iter()
                 .next()
                 .flatten()
                 .expect("point missing in run 1");
             let p2 = collection2
                 .get(&[id])
+                .expect("test: read")
                 .into_iter()
                 .next()
                 .flatten()

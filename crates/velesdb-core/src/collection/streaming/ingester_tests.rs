@@ -124,7 +124,7 @@ async fn ingester_shutdown_drains_all_pending() {
     // Shutdown flushes everything
     ingester.shutdown().await;
 
-    let results = coll_clone.get(&[1, 2, 3, 4, 5]);
+    let results = coll_clone.get(&[1, 2, 3, 4, 5]).expect("test: read");
     let found = results.iter().filter(|r| r.is_some()).count();
     assert_eq!(found, 5, "shutdown must flush all pending points");
 }
@@ -170,7 +170,7 @@ async fn test_stream_try_send_succeeds_when_capacity_available() {
 
     ingester.shutdown().await;
 
-    let results = coll_clone.get(&[1]);
+    let results = coll_clone.get(&[1]).expect("test: read");
     assert!(
         results[0].is_some(),
         "point accepted by try_send must be flushed to the collection on shutdown"
@@ -221,7 +221,12 @@ async fn test_stream_drain_flushes_at_batch_size() {
     // Poll until batch-size flush completes (max 5s).
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let found_count = coll_clone.get(&[1, 2, 3, 4]).iter().flatten().count();
+        let found_count = coll_clone
+            .get(&[1, 2, 3, 4])
+            .expect("test: read")
+            .iter()
+            .flatten()
+            .count();
         if found_count == 4 {
             break;
         }
@@ -232,7 +237,7 @@ async fn test_stream_drain_flushes_at_batch_size() {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
-    let results = coll_clone.get(&[1, 2, 3, 4]);
+    let results = coll_clone.get(&[1, 2, 3, 4]).expect("test: read");
     let found_count = results.iter().filter(|r| r.is_some()).count();
     assert_eq!(
         found_count, 4,
@@ -259,7 +264,12 @@ async fn test_stream_drain_flushes_partial_batch_after_timeout() {
     // Poll until timer-triggered partial flush completes (max 5s).
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let found_count = coll_clone.get(&[1, 2]).iter().flatten().count();
+        let found_count = coll_clone
+            .get(&[1, 2])
+            .expect("test: read")
+            .iter()
+            .flatten()
+            .count();
         if found_count == 2 {
             break;
         }
@@ -270,7 +280,7 @@ async fn test_stream_drain_flushes_partial_batch_after_timeout() {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 
-    let results = coll_clone.get(&[1, 2]);
+    let results = coll_clone.get(&[1, 2]).expect("test: read");
     let found_count = results.iter().filter(|r| r.is_some()).count();
     assert_eq!(
         found_count, 2,
@@ -298,7 +308,7 @@ async fn test_stream_shutdown_flushes_remaining_points() {
 
     ingester.shutdown().await;
 
-    let results = coll_clone.get(&[10, 11]);
+    let results = coll_clone.get(&[10, 11]).expect("test: read");
     let found_count = results.iter().filter(|r| r.is_some()).count();
     assert_eq!(
         found_count, 2,
@@ -372,7 +382,12 @@ async fn try_send_batch_sends_all_points() {
     // Poll until all 5 points are flushed (max 5s).
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let found = coll_clone.get(&[1, 2, 3, 4, 5]).iter().flatten().count();
+        let found = coll_clone
+            .get(&[1, 2, 3, 4, 5])
+            .expect("test: read")
+            .iter()
+            .flatten()
+            .count();
         if found == 5 {
             break;
         }
@@ -463,5 +478,5 @@ async fn a_drop_waits_for_the_batch_being_written() {
     dropper.join().expect("test: dropper");
 
     assert!(!early, "the drop returned with a batch half written");
-    assert!(coll.get(&[1])[0].is_some());
+    assert!(coll.get(&[1]).expect("test: read")[0].is_some());
 }

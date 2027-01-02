@@ -263,7 +263,11 @@ fn a_stream_enabled_again_keeps_the_points_that_wait() {
             .expect("test: queued");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(v.len(), 4, "the point written, and 0, 1, 2");
-        let latest = v.get(&[0]).remove(0).expect("test: point 0");
+        let latest = v
+            .get(&[0])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: point 0");
         assert_eq!(latest.vector, vec![0.0, 9.0], "the one sent last");
         drop(v);
 

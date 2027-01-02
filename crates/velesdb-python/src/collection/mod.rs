@@ -845,6 +845,7 @@ impl Collection {
         deny_if_scoped(scope, "__contains__")?;
         Ok(self
             .read_points(&[id])
+            .map_err(crate::collection_helpers::core_err)?
             .into_iter()
             .next()
             .flatten()

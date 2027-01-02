@@ -107,7 +107,7 @@ fn after_crash(copy: &Crashed) -> (bool, Vec<String>) {
         created
             .upsert([Point::new(1, vec![0.1, 0.2], None)])
             .expect("a whole collection takes a point");
-        created.get(&[1])[0].is_some()
+        created.get(&[1]).expect("test: read")[0].is_some()
     });
     drop(db);
     (found, entries(crashed.path()))

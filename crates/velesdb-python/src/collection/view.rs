@@ -42,7 +42,10 @@ impl Collection {
     /// The points `ids` name: core's `AnyCollection::get` (a graph's node
     /// without an embedding reads with an empty `vector`). `get` and `in`
     /// read here.
-    pub(super) fn read_points(&self, ids: &[u64]) -> Vec<Option<velesdb_core::Point>> {
+    pub(super) fn read_points(
+        &self,
+        ids: &[u64],
+    ) -> velesdb_core::Result<Vec<Option<velesdb_core::Point>>> {
         self.any.get(ids)
     }
 }

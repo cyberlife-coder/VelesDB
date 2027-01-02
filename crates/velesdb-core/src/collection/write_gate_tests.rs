@@ -31,7 +31,7 @@ const READ_ONLY: &[(&str, &str)] = &[
         "Collection",
         "all_ids all_point_ids get get_node_payload is_empty len node_is_stored",
     ),
-    ("Collection", "scroll_batch try_get"),
+    ("Collection", "scroll_batch"),
     (
         "VectorCollection",
         "all_ids all_point_ids edge_exists get is_empty len max_edge_id",
@@ -48,7 +48,7 @@ const READ_ONLY: &[(&str, &str)] = &[
     ),
     (
         "AnyCollection",
-        "edge_exists get is_empty max_edge_id point_count try_get",
+        "edge_exists get is_empty max_edge_id point_count",
     ),
     // reads configuration, statistics and index metadata.
     (

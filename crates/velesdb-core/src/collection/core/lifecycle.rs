@@ -143,6 +143,7 @@ impl Collection {
             sparse_wal,
             sparse_snapshot: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             secondary_indexes: Arc::new(RwLock::new(HashMap::new())),
+            index_changes: Arc::new(parking_lot::Mutex::new(())),
             order_by_advisor: Arc::new(RwLock::new(
                 crate::collection::order_by_advisor::OrderByIndexAdvisor::default(),
             )),
@@ -619,13 +620,6 @@ impl Collection {
     #[must_use]
     pub(crate) fn data_path(&self) -> &std::path::Path {
         &self.storage.path
-    }
-
-    /// Returns a write guard on the collection config for mutation.
-    pub(crate) fn config_write(
-        &self,
-    ) -> crate::lock_audit::WriteGuard<'_, crate::collection::types::CollectionConfig> {
-        self.storage.config.write()
     }
 
     /// Returns a write guard on the PQ quantizer slot.

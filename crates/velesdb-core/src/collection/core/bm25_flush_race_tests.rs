@@ -210,7 +210,7 @@ fn a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read() {
     let (read_tx, read_rx) = mpsc::channel();
     let reader = collection.clone();
     let reader = std::thread::spawn(move || {
-        let _ = read_tx.send(reader.get(&[2]));
+        let _ = read_tx.send(reader.get(&[2]).expect("test: read"));
     });
     let read = read_rx.recv_timeout(Duration::from_secs(5));
     drop(snapshot);
@@ -219,7 +219,10 @@ fn a_delete_waiting_for_a_bm25_snapshot_holds_up_no_read() {
 
     let read = read.expect("test: a read of another id waited for the BM25 snapshot");
     assert_eq!(read[0].as_ref().map(|p| p.id), Some(2));
-    assert!(collection.get(&[1])[0].is_none(), "the delete ran after it");
+    assert!(
+        collection.get(&[1]).expect("test: read")[0].is_none(),
+        "the delete ran after it"
+    );
 }
 
 fn row(id: u64, text: &str) -> Point {
@@ -229,7 +232,11 @@ fn row(id: u64, text: &str) -> Point {
 }
 
 fn text_of(collection: &Collection, id: u64) -> serde_json::Value {
-    let row = collection.get(&[id]).remove(0).expect("test: row");
+    let row = collection
+        .get(&[id])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: row");
     row.payload.expect("test: payload")["content"].clone()
 }
 

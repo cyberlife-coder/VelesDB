@@ -188,6 +188,7 @@ fn the_pages_of_an_exactly_scored_set_are_windows_of_one_ranking() {
     let rare: Vec<u64> = (FIRST_RARE..FIRST_RARE + RARE).collect();
     let mut exact: Vec<(u64, f32)> = docs
         .get(&rare)
+        .expect("test: read")
         .into_iter()
         .flatten()
         .map(|p| (p.id, DistanceMetric::Cosine.calculate(&QUERY, &p.vector)))

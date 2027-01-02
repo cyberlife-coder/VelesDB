@@ -84,7 +84,7 @@ fn test_update_changes_field_value() {
         .expect("test: UPDATE single field");
 
     let vc = db.get_vector_collection("items").expect("test: get items");
-    let points = vc.get(&[1]);
+    let points = vc.get(&[1]).expect("test: read");
     let point = points[0].as_ref().expect("test: point 1 should exist");
     let status = point
         .payload
@@ -116,7 +116,7 @@ fn test_update_multiple_fields() {
     .expect("test: UPDATE multiple fields");
 
     let vc = db.get_vector_collection("items").expect("test: get items");
-    let points = vc.get(&[3]);
+    let points = vc.get(&[3]).expect("test: read");
     let point = points[0].as_ref().expect("test: point 3 should exist");
     let payload = point.payload.as_ref().expect("test: payload should exist");
 

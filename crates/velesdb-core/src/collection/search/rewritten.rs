@@ -26,7 +26,9 @@ use rustc_hash::FxHashSet;
 
 use super::pending::{Merged, PendingSnapshot};
 use crate::collection::types::Collection;
+use crate::error::Result;
 use crate::scored_result::ScoredResult;
+use crate::storage::answer_reads::vector_ref_of;
 use crate::storage::MmapStorage;
 
 /// How many times a read starts over because more was written while it ran
@@ -139,26 +141,26 @@ impl Collection {
         query: &[f32],
         admits: impl Fn(u64) -> bool,
         vectors: &MmapStorage,
-    ) -> Current {
+    ) -> Result<Current> {
         let Some(seen) = &candidates.seen else {
-            return Current::Settled;
+            return Ok(Current::Settled);
         };
         let rewritten = self.rewritten_since(seen, vectors);
         if rewritten.is_empty() {
-            return Current::Settled;
+            return Ok(Current::Settled);
         }
         let mut found = FxHashSet::default();
         candidates.rows.retain(|row| found.insert(row.id));
         let is_missing = |&id: &u64| !found.contains(&id) && admits(id);
         let missing = rewritten.moved.iter().flatten().copied().filter(is_missing);
         let missing: Vec<u64> = missing.collect();
-        self.rescore(candidates, &rewritten, query, vectors);
-        self.add_rows(candidates, &missing, query, vectors);
-        if rewritten.names_moved() {
+        self.rescore(candidates, &rewritten, query, vectors)?;
+        self.add_rows(candidates, &missing, query, vectors)?;
+        Ok(if rewritten.names_moved() {
             Current::Settled
         } else {
             Current::MayLack
-        }
+        })
     }
 
     /// Scores on what `vectors` holds each of `candidates` that `rewritten`
@@ -169,42 +171,56 @@ impl Collection {
         rewritten: &Rewritten,
         query: &[f32],
         vectors: &MmapStorage,
-    ) {
+    ) -> Result<()> {
         for row in &mut candidates.rows {
             if rewritten.holds(row.id) {
                 candidates.rewritten.insert(row.id);
-                let stored = self.stored_score(query, row.id, vectors);
+                let stored = self.stored_score(query, row.id, vectors)?;
                 row.score = stored.unwrap_or(row.score);
             }
         }
+        Ok(())
     }
 
     /// Adds to `candidates` those of `ids` that `vectors` holds, scored on it.
-    fn add_rows(&self, candidates: &mut Merged, ids: &[u64], query: &[f32], vectors: &MmapStorage) {
+    fn add_rows(
+        &self,
+        candidates: &mut Merged,
+        ids: &[u64],
+        query: &[f32],
+        vectors: &MmapStorage,
+    ) -> Result<()> {
         for &id in ids {
-            if let Some(score) = self.stored_score(query, id, vectors) {
+            if let Some(score) = self.stored_score(query, id, vectors)? {
                 candidates.rewritten.insert(id);
                 candidates.rows.push(ScoredResult::new(id, score));
             }
         }
+        Ok(())
     }
 
     /// The score of the vector `vectors` holds for `id`, in the form the
     /// index stores it ([`crate::index::hnsw::HnswIndex::score_as_stored`]):
     /// the score the index's search gives the row once it is indexed. `None`
     /// when it holds none, or one of another dimension than `query`.
+    ///
+    /// # Errors
+    ///
+    /// That of a vector that is there and cannot be read.
     pub(super) fn stored_score(
         &self,
         query: &[f32],
         id: u64,
         vectors: &MmapStorage,
-    ) -> Option<f32> {
+    ) -> Result<Option<f32>> {
         let index = &self.storage.index;
         let score = |vector: &[f32]| {
             (vector.len() == query.len()).then(|| index.score_as_stored(query, vector))
         };
-        let stored = vectors.retrieve_ref(id).ok().flatten()?;
-        stored.as_slice().ok().and_then(score)
+        let Some(stored) = vector_ref_of(vectors, id)? else {
+            return Ok(None);
+        };
+        Ok(score(stored.as_slice()?))
     }
 
     /// Whether what the index says of `id` may not be what storage holds:

@@ -807,7 +807,7 @@ impl PyGraphCollection {
     #[pyo3(signature = (ids))]
     fn get(&self, py: Python<'_>, ids: Vec<u64>) -> PyResult<Vec<Option<Py<PyAny>>>> {
         self.authorize("get")?;
-        let points = py.detach(|| self.inner.get(&ids));
+        let points = py.detach(|| self.inner.get(&ids)).map_err(core_err)?;
         points
             .into_iter()
             .map(|opt_point| opt_point.map(|p| point_to_dict(py, &p)).transpose())
@@ -866,6 +866,7 @@ impl PyGraphCollection {
         Ok(self
             .inner
             .get(&[node_id])
+            .map_err(core_err)?
             .into_iter()
             .next()
             .flatten()

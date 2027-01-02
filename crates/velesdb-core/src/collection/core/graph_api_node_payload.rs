@@ -91,7 +91,7 @@ impl Collection {
     /// The write half of [`Self::store_node_payloads`], for a batch its
     /// caller has validated ([`Self::validate_node_payload_batch`]): a row
     /// write of its ids ([`Self::write_rows_whole`]) storing them
-    /// ([`Self::store_node_payloads_in`]), then the histograms
+    /// ([`store_node_payloads_in`]), then the histograms
     /// ([`Self::finish_node_payloads`]).
     fn write_node_payloads_as_rows(&self, entries: &[(u64, &Value)]) -> Result<()> {
         let empty = empty_payload();
@@ -100,9 +100,12 @@ impl Collection {
             &ids,
             || false,
             |stores| {
-                let written = stores.payloads(|has_vector, storage| {
-                    self.store_node_payloads_in(has_vector, storage, entries, &[], &empty)
-                })?;
+                let written = stores.payloads(
+                    |has_vector, storage| {
+                        store_node_payloads_in(has_vector, storage, entries, &[], &empty)
+                    },
+                    |written| self.index_node_payloads(written),
+                )?;
                 self.change_node_text(stores, &written);
                 Ok(written)
             },
@@ -111,39 +114,15 @@ impl Collection {
         Ok(())
     }
 
-    /// Stores node payloads in `storage`, under a row write's guard — each id
-    /// once, the last entry of a repeated id winning — with one barrier and an
-    /// `empty` payload for each id of `create_if_absent` that stores no node
-    /// (a row carrying no payload, which keeps the one stored: where no node
-    /// is stored, an upsert of it creates one; it is decided under the
-    /// storage guards, so a node a concurrent write creates is never
-    /// overwritten). The payload mirror, then the secondary, label and range
-    /// indexes, follow what storage then holds under the storage guard, as
-    /// every write maintains them ([`Self::index_payload_writes`]).
-    /// `has_vector` says whether an id holds a vector, which makes it a node
-    /// as a payload does. BM25 follows ([`Self::change_node_text`]) once every
-    /// log of the row write has accepted it.
-    ///
-    /// The histograms are left to [`Self::finish_node_payloads`], once the
-    /// row write released its locks, and the write generation to the caller.
-    ///
-    /// # Errors
-    ///
-    /// The store's refusal, with nothing stored.
-    pub(super) fn store_node_payloads_in<'v>(
-        &self,
-        has_vector: HasVector<'_>,
-        storage: &mut crate::storage::LogPayloadStorage,
-        entries: &[(u64, &'v Value)],
-        create_if_absent: &[u64],
-        empty: &'v Value,
-    ) -> Result<NodePayloads<'v>> {
-        let deduped = dedup_last_wins(entries);
-        let batch = node_batch(&deduped, create_if_absent, empty, has_vector, storage);
-        Ok(NodePayloads {
-            write: self.store_node_batch(storage, batch)?,
-            given: deduped.len(),
-        })
+    /// The change a node-payload write makes to the payload mirror and to the
+    /// secondary, label and range indexes, under the guard it was stored
+    /// under ([`Self::index_payload_writes`]).
+    pub(super) fn index_node_payloads(&self, written: &NodePayloads<'_>) {
+        let NodeBatchWrite {
+            batch,
+            old_payloads,
+        } = &written.write;
+        self.index_payload_writes(node_writes(batch).into_iter(), old_payloads);
     }
 
     /// The BM25 change of a node-payload write, under the row write's
@@ -158,7 +137,7 @@ impl Collection {
         });
     }
 
-    /// The end of a node-payload write ([`Self::store_node_payloads_in`]),
+    /// The end of a node-payload write ([`store_node_payloads_in`]),
     /// once its row write released its locks: the histograms follow the
     /// batch. Returns the ids of `create_if_absent` the write created.
     ///
@@ -170,35 +149,6 @@ impl Collection {
         } = &written.write;
         self.apply_payload_histograms(&node_writes(batch), old_payloads);
         batch[written.given..].iter().map(|&(id, _)| id).collect()
-    }
-
-    /// Stores `batch` — each id once — under the one barrier, and brings the
-    /// secondary, label and range indexes in line with what storage then
-    /// holds, under the guard the caller holds ([`Self::index_payload_writes`]).
-    ///
-    /// `payload_storage` is held across the whole batch, which the single
-    /// write did not do between its store and its property indexing. The
-    /// window it closes matters more here: with the guard dropped, another
-    /// writer could store and index a newer payload for one of these nodes
-    /// before this call reindexes them, and this call would then index the
-    /// payload it just superseded. The old payloads are all read before any
-    /// index lock is taken: the reads hit the WAL, and holding `label_index`
-    /// across N of them would block its readers for the I/O.
-    fn store_node_batch<'v>(
-        &self,
-        storage: &mut crate::storage::LogPayloadStorage,
-        batch: Vec<(u64, &'v Value)>,
-    ) -> Result<NodeBatchWrite<'v>> {
-        let ids = batch.iter().map(|&(node_id, _)| node_id);
-        let old_payloads = old_payloads(ids, storage)?;
-        // The one barrier. `store_batch` applies the configured durability
-        // mode once for the group, where N calls to `store` applied it N times.
-        storage.store_batch(&batch)?;
-        self.index_payload_writes(node_writes(&batch).into_iter(), &old_payloads);
-        Ok(NodeBatchWrite {
-            batch,
-            old_payloads,
-        })
     }
 
     /// Rejects the batch before any mutation, so a bad entry commits nothing.
@@ -283,7 +233,7 @@ impl PayloadRules {
     }
 }
 
-/// A node-payload write as [`Collection::store_node_payloads_in`] left it
+/// A node-payload write as [`store_node_payloads_in`] left it
 /// under its row write's locks, for [`Collection::finish_node_payloads`].
 pub(super) struct NodePayloads<'v> {
     /// What the store wrote.
@@ -292,12 +242,63 @@ pub(super) struct NodePayloads<'v> {
     given: usize,
 }
 
-/// A node batch as [`Collection::store_node_batch`] wrote it.
+/// Stores node payloads in `storage`, under a row write's guard — each id
+/// once, the last entry of a repeated id winning — with one barrier and an
+/// `empty` payload for each id of `create_if_absent` that stores no node
+/// (a row carrying no payload, which keeps the one stored: where no node
+/// is stored, an upsert of it creates one; it is decided under the
+/// storage guards, so a node a concurrent write creates is never
+/// overwritten). `has_vector` says whether an id holds a vector, which
+/// makes it a node as a payload does. Once every log of the row write has
+/// accepted it, the indexes follow: [`Collection::index_node_payloads`] under
+/// the storage guard, then [`Collection::change_node_text`].
+///
+/// The histograms are left to [`Collection::finish_node_payloads`], once the
+/// row write released its locks, and the write generation to the caller.
+///
+/// # Errors
+///
+/// The store's refusal, with nothing stored.
+pub(super) fn store_node_payloads_in<'v>(
+    has_vector: HasVector<'_>,
+    storage: &mut crate::storage::LogPayloadStorage,
+    entries: &[(u64, &'v Value)],
+    create_if_absent: &[u64],
+    empty: &'v Value,
+) -> Result<NodePayloads<'v>> {
+    let deduped = dedup_last_wins(entries);
+    let batch = node_batch(&deduped, create_if_absent, empty, has_vector, storage);
+    Ok(NodePayloads {
+        write: NodeBatchWrite::store(storage, batch)?,
+        given: deduped.len(),
+    })
+}
+
+/// A node batch as the store wrote it.
 struct NodeBatchWrite<'v> {
     /// What the batch wrote, each id once.
     batch: Vec<(u64, &'v Value)>,
     /// Each id's payload before the batch.
     old_payloads: Vec<Option<Value>>,
+}
+
+impl<'v> NodeBatchWrite<'v> {
+    /// Stores `batch` — each id once — under one barrier. The caller's guard
+    /// on `storage` is held from the reads of what it replaces to the change
+    /// of the indexes: another writer storing and indexing one of these nodes
+    /// in between would be overwritten in the indexes by this batch.
+    fn store(
+        storage: &mut crate::storage::LogPayloadStorage,
+        batch: Vec<(u64, &'v Value)>,
+    ) -> Result<Self> {
+        let ids = batch.iter().map(|&(node_id, _)| node_id);
+        let old_payloads = old_payloads(ids, storage)?;
+        storage.store_batch(&batch)?;
+        Ok(Self {
+            batch,
+            old_payloads,
+        })
+    }
 }
 
 /// Each id of `batch`, with the payload it writes.
@@ -309,7 +310,7 @@ fn node_writes<'v>(batch: &[(u64, &'v Value)]) -> Vec<(u64, Option<&'v Value>)> 
 }
 
 /// An empty JSON object: the payload a node-payload write creates a node
-/// with ([`Collection::store_node_payloads_in`]).
+/// with ([`store_node_payloads_in`]).
 pub(super) fn empty_payload() -> Value {
     Value::Object(serde_json::Map::new())
 }

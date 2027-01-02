@@ -218,7 +218,10 @@ fn a_vector_collection_reads_as_rows_only_what_its_size_counts() {
         .expect("test: edge endpoints' payloads");
     assert_size(&vectors, 0, "payloads without a vector");
     assert!(vectors.row_ids().is_empty(), "row ids");
-    assert!(vectors.rows_where(None).is_empty(), "the rows DML reads");
+    assert!(
+        vectors.rows_where(None).expect("test: read").is_empty(),
+        "the rows DML reads"
+    );
     let params = std::collections::HashMap::new();
     let selected = vectors
         .execute_query_str("SELECT * FROM c LIMIT 10", &params)

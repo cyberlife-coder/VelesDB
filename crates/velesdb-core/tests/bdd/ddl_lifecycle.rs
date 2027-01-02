@@ -50,7 +50,7 @@ fn test_vector_collection_full_lifecycle() {
 
     // Step 5: DELETE a single point via SQL
     execute_sql(&db, "DELETE FROM docs WHERE id = 0;").expect("test: DELETE single should succeed");
-    let points = vc.get(&[0, 1, 2, 3]);
+    let points = vc.get(&[0, 1, 2, 3]).expect("test: read");
     assert!(points[0].is_none(), "Point 0 should be deleted");
     assert!(points[1].is_some(), "Point 1 should remain");
     assert!(points[2].is_some(), "Point 2 should remain");
@@ -166,7 +166,7 @@ fn test_metadata_collection_lifecycle() {
     assert_eq!(mc.len(), 2);
 
     // Verify retrieval
-    let points = mc.get(&[1, 2]);
+    let points = mc.get(&[1, 2]).expect("test: read");
     assert!(points[0].is_some(), "Metadata point 1 should exist");
     assert!(points[1].is_some(), "Metadata point 2 should exist");
 
@@ -465,7 +465,7 @@ fn test_delete_with_in_clause() {
     execute_sql(&db, "DELETE FROM multi_del WHERE id IN (1, 3, 5);")
         .expect("test: DELETE IN should succeed");
 
-    let points = vc.get(&[1, 2, 3, 4, 5]);
+    let points = vc.get(&[1, 2, 3, 4, 5]).expect("test: read");
     assert!(points[0].is_none(), "Point 1 should be deleted");
     assert!(points[1].is_some(), "Point 2 should remain");
     assert!(points[2].is_none(), "Point 3 should be deleted");
@@ -903,7 +903,7 @@ fn test_insert_into_via_sql() {
         .get_vector_collection("sql_insert")
         .expect("test: collection should exist");
     assert!(
-        vc.get(&[1])[0].is_none(),
+        vc.get(&[1]).expect("test: read")[0].is_none(),
         "no point should be inserted on a failed INSERT"
     );
 }

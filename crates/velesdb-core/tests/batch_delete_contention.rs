@@ -82,10 +82,14 @@ fn batch_delete_persists_across_reopen() {
 
     let coll = VectorCollection::open(coll_dir).expect("reopen");
 
-    for (id, got) in deleted.iter().zip(coll.get(&deleted)) {
+    for (id, got) in deleted.iter().zip(coll.get(&deleted).expect("read")) {
         assert!(got.is_none(), "deleted point {id} resurrected after reopen");
     }
-    for (id, got) in survivors.iter().copied().zip(coll.get(&survivors)) {
+    for (id, got) in survivors
+        .iter()
+        .copied()
+        .zip(coll.get(&survivors).expect("read"))
+    {
         let point = got.unwrap_or_else(|| panic!("survivor {id} lost after reopen"));
         assert_eq!(
             point.vector,
@@ -148,7 +152,7 @@ fn concurrent_reader_completes_during_batch_delete() {
             // lock-holding window instead of sneaking in before it.
             thread::sleep(Duration::from_millis(100));
             let started = Instant::now();
-            let got = coll.get(&[keeper]);
+            let got = coll.get(&[keeper]).expect("test: read");
             let latency = started.elapsed();
             tx.send((latency, got[0].is_some())).expect("send result");
         })

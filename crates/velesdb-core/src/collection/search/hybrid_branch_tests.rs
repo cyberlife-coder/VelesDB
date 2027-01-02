@@ -121,12 +121,14 @@ fn the_bm25_branch_admits_k_rows_of_the_collection_within_its_restriction() {
 
     let best: Vec<u64> = collection
         .bm25_rows_where("apple", 2, RowUniverse::Vectors, |_| true, None)
+        .expect("test: read")
         .into_iter()
         .map(|(id, _)| id)
         .collect();
     assert_eq!(best, [3, 2]);
     let within: Vec<u64> = collection
         .bm25_rows_where("apple", 5, RowUniverse::Vectors, |id| id == 5, None)
+        .expect("test: read")
         .into_iter()
         .map(|(id, _)| id)
         .collect();

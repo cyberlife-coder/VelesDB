@@ -63,6 +63,10 @@ fn a_row_of_a_statement_carries_no_sparse_vector() {
     }
 
     let docs = db.resolve_collection("docs").expect("test: registered");
-    let read = docs.get(&[1]).remove(0).expect("test: row 1");
+    let read = docs
+        .get(&[1])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: row 1");
     assert!(read.sparse_vectors.is_some(), "an UPDATE keeps them");
 }

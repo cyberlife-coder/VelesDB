@@ -210,7 +210,7 @@ fn show_vector(
     } else {
         print_vector_table(&cfg, type_label);
         if samples > 0 {
-            print_vector_samples(col, samples);
+            print_vector_samples(col, samples)?;
         }
         println!();
     }
@@ -232,19 +232,20 @@ fn print_vector_table(cfg: &velesdb_core::collection::CollectionConfig, type_lab
 }
 
 /// Prints sample vector records.
-fn print_vector_samples(col: &velesdb_core::VectorCollection, samples: usize) {
+fn print_vector_samples(col: &velesdb_core::VectorCollection, samples: usize) -> Result<()> {
     println!("\n{}", "Sample Records".bold().underline());
     // Sample from the collection's actual IDs (complete set, incl. None-payload
     // points), not an assumed contiguous `1..=n` range which showed nothing on
     // sparse/non-sequential IDs.
     let ids: Vec<u64> = col.all_point_ids().into_iter().take(samples).collect();
-    let points = col.get(&ids);
+    let points = col.get(&ids)?;
     for point in points.into_iter().flatten().take(samples) {
         println!("  ID: {}", point.id.to_string().green());
         if let Some(payload) = &point.payload {
             println!("    Payload: {}", payload);
         }
     }
+    Ok(())
 }
 
 /// Displays graph collection details.

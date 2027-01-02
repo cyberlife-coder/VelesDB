@@ -143,7 +143,7 @@ impl Database {
             return Ok(vec![result]);
         }
         Ok(collection
-            .query_rows(&ids)
+            .query_rows(&ids)?
             .into_iter()
             .flatten()
             .map(|point| SearchResult::new(point, 0.0))

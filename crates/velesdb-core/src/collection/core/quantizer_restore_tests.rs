@@ -55,11 +55,8 @@ fn create_pq_mode_collection(dir: &std::path::Path, metric: DistanceMetric, vect
     // Restore is gated on the storage mode, which training flips alongside
     // writing the codebook; without it `restore_persisted_pq` never runs
     // and every assertion below would pass for the wrong reason.
-    {
-        let mut config = coll.config_write();
-        config.storage_mode = crate::StorageMode::ProductQuantization;
-    }
-    coll.save_config().expect("test: persist config");
+    coll.change_config(|config| config.storage_mode = crate::StorageMode::ProductQuantization)
+        .expect("test: persist config");
     coll.flush_full().expect("test: flush");
 }
 

@@ -33,6 +33,7 @@ fn upsert_order(db: &Database, id: u64, sku: &str) {
 fn cached_store(db: &Database) -> std::sync::Arc<JoinSide> {
     let coll = db.resolve_collection("orders").unwrap();
     db.cached_join_points("orders", &coll, crate::expiry::now_unix_secs())
+        .expect("test: read")
 }
 
 fn ids(side: &JoinSide) -> Vec<u64> {
@@ -106,7 +107,10 @@ fn expiring_points_are_cached_until_the_first_one_expires() {
     });
     coll.upsert(expiring.clone()).unwrap();
 
-    let read_at = |now| db.cached_join_points("orders", &coll, now);
+    let read_at = |now| {
+        db.cached_join_points("orders", &coll, now)
+            .expect("test: read")
+    };
     let cached = cached_store(&db);
     assert_eq!(ids(&cached), [1, 2, 3]);
     for (now, serves) in [

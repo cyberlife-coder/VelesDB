@@ -129,7 +129,7 @@ impl MemoryStore {
 /// `CollectionError` for a payload that cannot be read: the snapshot would
 /// hold its memory without it.
 pub(in crate::agent) fn rows_of(collection: &Collection) -> Result<Vec<u8>, AgentMemoryError> {
-    let points = collection_result(collection.try_get_raw(&collection.all_ids()))?;
+    let points = collection_result(collection.get_raw(&collection.all_ids()))?;
     let points = points.into_iter().flatten().collect();
     let edges = collection.get_all_edges();
     let mut snapshot = MemorySnapshot { points, edges };

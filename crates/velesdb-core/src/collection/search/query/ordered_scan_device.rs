@@ -70,7 +70,7 @@ impl Collection {
                 if passing.len() >= max_rows {
                     break;
                 }
-                self.extend_threshold_hits(&mut passing, chunk, leaves, metadata, max_rows);
+                self.extend_threshold_hits(&mut passing, chunk, leaves, metadata, max_rows)?;
             }
             Ok((passing, exhausted))
         })
@@ -83,10 +83,10 @@ impl Collection {
         leaves: &[SimilarityLeaf],
         metadata: Option<&crate::filter::Filter>,
         max_rows: usize,
-    ) {
+    ) -> Result<()> {
         let ids: Vec<_> = chunk.iter().map(|hit| hit.id).collect();
         let rows = self
-            .query_rows(&ids)
+            .query_rows(&ids)?
             .into_iter()
             .zip(chunk)
             .filter_map(|(point, hit)| Some(SearchResult::new(point?, hit.score)))
@@ -103,5 +103,6 @@ impl Collection {
                 .take(max_rows.saturating_sub(passing.len()))
                 .map(|row| ScoredResult::new(row.point.id, row.score)),
         );
+        Ok(())
     }
 }

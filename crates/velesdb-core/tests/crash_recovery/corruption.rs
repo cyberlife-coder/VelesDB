@@ -185,7 +185,7 @@ fn test_truncation_payloads_log() {
                 // dropped. len() tracks vectors (stays 100), so assert on the
                 // recovered payloads directly.
                 let ids: Vec<u64> = (0u64..100).collect();
-                let points = coll.get(&ids);
+                let points = coll.get(&ids).expect("test: read");
                 let with_payload = points
                     .iter()
                     .filter(|p| p.as_ref().is_some_and(|pt| pt.payload.is_some()))
@@ -250,6 +250,7 @@ fn test_bitflip_in_vectors_header() {
     let collection = create_test_collection(temp.path(), 50, 64);
     let original_vec0 = collection
         .get(&[0])
+        .expect("test: read")
         .into_iter()
         .next()
         .flatten()
@@ -269,7 +270,7 @@ fn test_bitflip_in_vectors_header() {
     let result = VectorCollection::open(temp.path().to_path_buf());
     match result {
         Ok(coll) => {
-            let points = coll.get(&[0]);
+            let points = coll.get(&[0]).expect("test: read");
             let point = points
                 .first()
                 .and_then(Option::as_ref)
@@ -330,7 +331,7 @@ fn test_bitflip_in_payload_data() {
                 // Try to read potentially corrupted payload (exercises the
                 // graceful JSON-parse-failure path).
                 for i in 0..coll.len().min(10) {
-                    let points = coll.get(&[i as u64]);
+                    let points = coll.get(&[i as u64]).expect("test: read");
                     if let Some(Some(point)) = points.first() {
                         if let Some(payload) = &point.payload {
                             // Payload might be corrupted JSON
@@ -461,7 +462,7 @@ fn test_multiple_corruptions() {
         Ok(coll) => {
             let n = coll.len();
             assert!(n <= 50, "must not invent rows: got {n}");
-            let _ = coll.get(&[0]); // must not panic on read after corruption
+            let _ = coll.get(&[0]).expect("test: read"); // must not panic on read after corruption
         }
         Err(e) => {
             let msg = e.to_string().to_lowercase();

@@ -69,7 +69,7 @@ impl Collection {
                 self.ordered_index_filtered_results(stmt, field, cond)
             }
             ScanPlan::MultiKey(lead_field) => self.ordered_index_multikey_results(stmt, lead_field),
-        };
+        }?;
         let Some(results) = results else {
             return Ok(None);
         };
@@ -93,7 +93,7 @@ impl Collection {
         &self,
         stmt: &crate::velesql::SelectStatement,
         field: &str,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         let (limit, _) = Self::compute_fetch_limit(stmt);
         let offset = order_offset(stmt);
         // MAX_LIMIT caps the result count. The prefix also includes the skipped rows.
@@ -102,22 +102,22 @@ impl Collection {
         let Some(ids) = rows.ordered_ids(field, order_descending(stmt), page) else {
             drop(rows);
             self.query.order_by_advisor.write().observe(field);
-            return None;
+            return Ok(None);
         };
         if ids.len() <= offset {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let (skipped, page) = ids.split_at(offset);
-        if skipped
-            .chunks(HYDRATION_CHUNK)
-            .any(|chunk| rows.get(chunk).iter().any(Option::is_none))
-        {
-            return None;
+        for chunk in skipped.chunks(HYDRATION_CHUNK) {
+            if rows.get(chunk)?.iter().any(Option::is_none) {
+                return Ok(None);
+            }
         }
-        rows.get(page)
-            .into_iter()
-            .map(|point| point.map(|p| SearchResult::new(p, crate::velesql::METADATA_MATCH_SCORE)))
-            .collect()
+        let result = |point| SearchResult::new(point, crate::velesql::METADATA_MATCH_SCORE);
+        let page = rows.get(page)?;
+        drop(rows);
+        let page = page.into_iter().map(|point| point.map(result));
+        Ok(page.collect())
     }
 
     /// WHERE-filtered route (EPIC-081 phase 3b): walk the fully-covered ordered
@@ -135,29 +135,27 @@ impl Collection {
         stmt: &crate::velesql::SelectStatement,
         field: &str,
         metadata_cond: &Condition,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         if self.len() > MAX_LIMIT {
-            return None;
+            return Ok(None);
         }
         let selectivity = crate::velesql::CostEstimator::new(&self.get_stats())
             .estimate_condition_selectivity(metadata_cond)
             .clamp(0.001, 1.0);
         if selectivity < MIN_FILTERED_ROUTE_SELECTIVITY {
-            return None;
+            return Ok(None);
         }
         let rows = self.hold_rows();
         let Some(ids) = rows.ordered_ids(field, order_descending(stmt), 0..usize::MAX) else {
             drop(rows);
             self.query.order_by_advisor.write().observe(field);
-            return None;
+            return Ok(None);
         };
         let predicate =
             crate::filter::Filter::new(crate::filter::Condition::from(metadata_cond.clone()));
         let (limit, _) = Self::compute_fetch_limit(stmt);
         let offset = order_offset(stmt);
-        Some(collect_filtered_page(
-            &rows, &ids, &predicate, offset, limit,
-        ))
+        collect_filtered_page(&rows, &ids, &predicate, offset, limit).map(Some)
     }
 
     /// Multi-column route (EPIC-081 phase 3c): `ORDER BY <lead_field>, <more…>`
@@ -177,37 +175,36 @@ impl Collection {
         &self,
         stmt: &crate::velesql::SelectStatement,
         lead_field: &str,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         if self.len() > MAX_LIMIT {
-            return None;
+            return Ok(None);
         }
         let (limit, fetch_limit) = Self::compute_fetch_limit(stmt);
         let rows = self.hold_rows();
         let Some(ids) = rows.leading_ids(lead_field, order_descending(stmt), fetch_limit) else {
             drop(rows);
             self.query.order_by_advisor.write().observe(lead_field);
-            return None;
+            return Ok(None);
         };
         let mut hydrated: Vec<SearchResult> = rows
-            .get(&ids)
+            .get(&ids)?
             .into_iter()
             .flatten()
             .map(|point| SearchResult::new(point, crate::velesql::METADATA_MATCH_SCORE))
             .collect();
         drop(rows);
         if hydrated.len() != ids.len() {
-            return None;
+            return Ok(None);
         }
         let order_by = stmt.order_by.as_deref().unwrap_or(&[]);
-        self.apply_order_by(&mut hydrated, order_by, &std::collections::HashMap::new())
-            .ok()?;
-        Some(
+        self.apply_order_by(&mut hydrated, order_by, &std::collections::HashMap::new())?;
+        Ok(Some(
             hydrated
                 .into_iter()
                 .skip(order_offset(stmt))
                 .take(limit)
                 .collect(),
-        )
+        ))
     }
 }
 
@@ -221,14 +218,14 @@ fn collect_filtered_page(
     predicate: &crate::filter::Filter,
     offset: usize,
     limit: usize,
-) -> Vec<SearchResult> {
+) -> Result<Vec<SearchResult>> {
     let mut out: Vec<SearchResult> = Vec::new();
     if limit == 0 {
-        return out;
+        return Ok(out);
     }
     let mut skipped = 0usize;
     for chunk in ids.chunks(HYDRATION_CHUNK) {
-        for point in rows.get(chunk).into_iter().flatten() {
+        for point in rows.get(chunk)?.into_iter().flatten() {
             if !predicate.matches_point(point.id, point.payload.as_ref()) {
                 continue;
             }
@@ -241,11 +238,11 @@ fn collect_filtered_page(
                 crate::velesql::METADATA_MATCH_SCORE,
             ));
             if out.len() >= limit {
-                return out;
+                return Ok(out);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether the leading ORDER BY key is descending.

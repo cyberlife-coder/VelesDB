@@ -118,7 +118,12 @@ fn a_snapshot_with_an_expiry_that_is_no_number_is_restored() {
         assert_eq!(facts(&memory), rows(&[(1, "saved")]));
         assert_eq!(events(&memory), rows(&[(2, "old")]));
         let events = memory.episodic().store.collection().expect("test");
-        let row = events.get(&[2]).pop().flatten().expect("test: event 2");
+        let row = events
+            .get(&[2])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .expect("test: event 2");
         let payload = row.payload.expect("test: a payload");
         assert_eq!(payload.get("_veles_expires_at"), None, "{expiry}");
     }

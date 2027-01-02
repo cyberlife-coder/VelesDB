@@ -250,6 +250,8 @@ impl Collection {
     ///
     /// Raises:
     ///     PermissionError: If the read gate denies the read.
+    ///     VelesDBError: If a stored point cannot be read: it is not given as
+    ///         missing.
     ///
     /// When the read gate returns a scope filter, out-of-scope points are
     /// masked to ``None`` (id-alignment with the input list is preserved).
@@ -262,7 +264,8 @@ impl Collection {
         // observer this is a single `Option` check (behavior unchanged).
         let (points, scope) = py.detach(|| -> PyResult<_> {
             let scope = self.authorize(QueryOperationKind::Select, None, None)?;
-            Ok((self.read_points(&ids), scope))
+            let points = self.read_points(&ids).map_err(core_err)?;
+            Ok((points, scope))
         })?;
 
         // Phase 3: Convert to Python (GIL held)

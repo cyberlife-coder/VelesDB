@@ -11,7 +11,6 @@
 use super::{MatchCall, MatchResult, MatchStorageGuards, RowOrder, StartNodes};
 use crate::collection::types::Collection;
 use crate::error::{Error, Result};
-use crate::storage::VectorStorage as _;
 use crate::validation::validate_dimension_match;
 
 /// One ranked MATCH: what to walk, and the vector that scores its rows.
@@ -92,7 +91,7 @@ impl Collection {
         let metric = guards.metric;
         let mut scored = Vec::new();
         for mut row in rows {
-            let Ok(Some(node_vector)) = guards.vector_guard.retrieve(row.node_id) else {
+            let Some(node_vector) = guards.vector(row.node_id) else {
                 continue;
             };
             validate_dimension_match(dimension, node_vector.len())?;

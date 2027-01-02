@@ -141,7 +141,7 @@ async fn test_pipeline_json_e2e_persists_and_reads_back() {
     let collection = open_collection(destination.path(), "json_docs");
     assert_eq!(collection.len(), 2);
 
-    let points = collection.get(&[1, 2]);
+    let points = collection.get(&[1, 2]).expect("test: read");
     assert_eq!(
         points[0]
             .as_ref()
@@ -180,7 +180,7 @@ async fn test_pipeline_csv_e2e_persists_and_reads_back() {
 
     let collection = open_collection(destination.path(), "csv_docs");
     assert_eq!(collection.len(), 2);
-    let points = collection.get(&[1, 2]);
+    let points = collection.get(&[1, 2]).expect("test: read");
     assert_eq!(
         points[0]
             .as_ref()
@@ -292,8 +292,8 @@ async fn test_pipeline_continue_on_error_skips_invalid_point() {
 
     let collection = open_collection(destination.path(), "fallback_docs");
     assert_eq!(collection.len(), 1);
-    assert!(collection.get(&[1])[0].is_some());
-    assert!(collection.get(&[2])[0].is_none());
+    assert!(collection.get(&[1]).expect("test: read")[0].is_some());
+    assert!(collection.get(&[2]).expect("test: read")[0].is_none());
 }
 
 #[tokio::test]
@@ -475,7 +475,7 @@ async fn test_pipeline_qdrant_sparse_vectors_e2e() {
     let collection = open_collection(destination.path(), "sparse_docs");
     assert_eq!(collection.len(), 2);
 
-    let points = collection.get(&[1, 2]);
+    let points = collection.get(&[1, 2]).expect("test: read");
     assert_eq!(
         points[0]
             .as_ref()
@@ -831,7 +831,7 @@ async fn test_pipeline_pinecone_sparse_vectors_e2e() {
     // pub(crate) stable_point_id (not callable here), so scan the sparse hits
     // to retrieve the payload of the matched point.
     let hit_ids: Vec<u64> = sparse_hits.iter().map(|r| r.point.id).collect();
-    let stored = collection.get(&hit_ids);
+    let stored = collection.get(&hit_ids).expect("test: read");
     let titles: Vec<String> = stored
         .iter()
         .filter_map(|p| p.as_ref())

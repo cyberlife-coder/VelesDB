@@ -33,7 +33,12 @@ impl TraversalCodec for Table {
     fn new_store(_: &Arc<()>, _: usize, _: usize) -> Vec<u32> {
         Vec::new()
     }
-    fn encode_push((): &(), _: &[f32], _: &mut Vec<u32>) -> crate::error::Result<()> {
+    /// A row that holds a NaN has no code.
+    fn encode_push((): &(), row: &[f32], store: &mut Vec<u32>) -> crate::error::Result<()> {
+        if row.iter().any(|x| x.is_nan()) {
+            return Err(crate::error::Error::Internal("test: no code".to_string()));
+        }
+        store.push(0);
         Ok(())
     }
     fn prepare((): &(), _: &Self::Store, _: &[f32], _: &[f32]) -> Option<()> {
@@ -102,5 +107,52 @@ fn expanded(width: usize, patience: usize) -> usize {
 fn a_search_by_codes_stops_when_it_finds_no_better() {
     for (width, patience, nodes) in [(3, 0, 3), (3, 1, 1), (3, 2, 2), (3, 9, 3), (9, 1, 7)] {
         assert_eq!(expanded(width, patience), nodes, "{width} wide, {patience}");
+    }
+}
+
+/// The nodes have moved when a row turns out to have no code: whoever names rows
+/// by node needs the move all the same, or answers the vectors of other rows.
+#[test]
+fn a_reorder_that_codes_no_row_still_says_where_the_nodes_went() {
+    let count = 1_200;
+    let engine = CachedSimdDistance::new(DistanceMetric::Euclidean, 1);
+    let hnsw =
+        QuantizedPrecisionHnsw::<_, Table>::new(engine, 1, 16, 100, count).expect("test: an index");
+    // Not in the order of their numbers, so that a walk renumbers them.
+    let rows: Vec<f32> = (0..count).map(|i| (i * 7 % count) as f32).collect();
+    for row in &rows {
+        hnsw.insert(&[*row]).expect("test: inserted");
+    }
+    let last = count - 1;
+    if let Some(row) = hnsw
+        .inner
+        .vectors
+        .write()
+        .as_mut()
+        .and_then(|all| all.get_mut(last))
+    {
+        row[0] = f32::NAN;
+    }
+    *hnsw.codes.write() = Some(super::super::quantized_fit::Encoded {
+        quantizer: Arc::new(()),
+        store: vec![0; count],
+    });
+
+    let moved = hnsw.reorder_for_locality().expect("test: the nodes moved");
+
+    let moved = moved.expect("PREMISE: nodes are renumbered");
+    assert!(
+        hnsw.codes.read().is_none(),
+        "no code stands for another row"
+    );
+    let vectors = hnsw.inner.vectors.read();
+    let vector = |node| {
+        vectors
+            .as_ref()
+            .and_then(|all| all.get(node))
+            .map(|row| row[0])
+    };
+    for (old, new) in moved.into_iter().enumerate().take(last) {
+        assert_eq!(vector(new), Some(rows[old]), "row {old}");
     }
 }

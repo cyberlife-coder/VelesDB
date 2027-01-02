@@ -619,11 +619,14 @@ impl Collection {
         if let Some(vector) = vector {
             return self.store_over_with_vector(stores, vector, absent, decide);
         }
-        stores.payloads(|_, payloads| {
-            let written = self.store_replaced(decide(payloads)?, &[], payloads)?;
-            self.write_row_sparse(written.points.iter(), absent)?;
-            Ok(written)
-        })
+        stores.payloads(
+            |_, payloads| {
+                let written = StoredOver::store(decide(payloads)?, &[], payloads)?;
+                self.write_row_sparse(written.points.iter(), absent)?;
+                Ok(written)
+            },
+            |written| self.index_replaced(written),
+        )
     }
 
     /// [`Self::store_over`] of a statement that assigns the vector.
@@ -634,28 +637,32 @@ impl Collection {
         absent: AbsentFields,
         decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
     ) -> Result<StoredOver> {
-        stores.both(|vectors, payloads| {
-            let written = self.store_replaced(decide(payloads)?, vector, payloads)?;
-            #[cfg(test)]
-            super::write_hooks::between_row_stores();
-            let rows = written.points.iter().map(|point| (point.id, vector));
-            vectors.store_rows(&rows.collect::<Vec<_>>())?;
-            self.write_row_sparse(written.points.iter(), absent)?;
-            Ok(written)
-        })
+        stores.both(
+            |vectors, payloads| {
+                let written = StoredOver::store(decide(payloads)?, vector, payloads)?;
+                #[cfg(test)]
+                super::write_hooks::between_row_stores();
+                let rows = written.points.iter().map(|point| (point.id, vector));
+                vectors.store_rows(&rows.collect::<Vec<_>>())?;
+                self.write_row_sparse(written.points.iter(), absent)?;
+                Ok(written)
+            },
+            |written| self.index_replaced(written),
+        )
     }
 
-    /// Stores the new payloads under one barrier, and brings the secondary,
-    /// label and range indexes in line, under the caller's guard.
-    ///
-    /// LOCK ORDER: payload_storage(3, held by the caller) → as
-    /// [`Self::index_payload_writes`].
-    fn store_replaced(
-        &self,
-        rows: Vec<Replaced>,
-        vector: &[f32],
-        storage: &mut LogPayloadStorage,
-    ) -> Result<StoredOver> {
+    /// The change a statement makes to what is derived from the payloads it
+    /// replaced, under the guard it stored them under.
+    fn index_replaced(&self, written: &StoredOver) {
+        let writes = payload_writes(&written.points);
+        self.index_payload_writes(writes.into_iter(), &written.old_payloads);
+    }
+}
+
+impl StoredOver {
+    /// Stores the new payloads of `rows`, each with `vector`, under one
+    /// barrier.
+    fn store(rows: Vec<Replaced>, vector: &[f32], storage: &mut LogPayloadStorage) -> Result<Self> {
         let (mut points, mut old_payloads) = (Vec::new(), Vec::new());
         for row in rows {
             points.push(Point::new(row.id, vector.to_vec(), Some(row.new)));
@@ -665,8 +672,7 @@ impl Collection {
             .iter()
             .filter_map(|p| Some((p.id, p.payload.as_ref()?)));
         storage.write_rows(&entries.collect::<Vec<_>>(), &[])?;
-        self.index_payload_writes(payload_writes(&points).into_iter(), &old_payloads);
-        Ok(StoredOver {
+        Ok(Self {
             points,
             old_payloads,
         })

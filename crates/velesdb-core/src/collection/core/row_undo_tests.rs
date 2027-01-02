@@ -92,7 +92,7 @@ fn rows(kind: &Kind, ids: &[u64], word: &str) -> Vec<Point> {
 /// Everything a caller can read about [`IDS`], a line for each question.
 fn answers(collection: &Collection) -> Vec<String> {
     let mut lines = vec![format!("{} rows", collection.len())];
-    for (id, row) in IDS.iter().zip(collection.get(&IDS)) {
+    for (id, row) in IDS.iter().zip(collection.get(&IDS).expect("test: read")) {
         let row = row.map(|row| (row.vector, row.payload));
         let vector = collection.storage.vector_storage.read().retrieve(*id);
         lines.push(format!("{id}: {row:?}, {:?}", vector.expect("test")));
@@ -325,7 +325,11 @@ fn a_write_that_waited_for_the_first_sparse_vector_is_undone_whole() {
     second.join().expect("test: joined").expect_err("refused");
 
     let row = |collection: &Collection| {
-        let row = collection.get(&[1]).remove(0).expect("test: row 1");
+        let row = collection
+            .get(&[1])
+            .expect("test: read")
+            .remove(0)
+            .expect("test: row 1");
         (row.vector, row.payload)
     };
     let stored = (vec![5.0, 1.0], Some(json!({ "n": 5.0 })));

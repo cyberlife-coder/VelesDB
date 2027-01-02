@@ -134,6 +134,7 @@ fn hydrate_accepted_copies_only_the_vectors_it_returns() {
         &ParityPayloads,
         |_id, payload| payload.and_then(|p| p.get("even")) == Some(&serde_json::Value::Bool(true)),
     );
+    let results = results.expect("test: read");
 
     let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
     assert_eq!(ids, vec![0, 2, 4], "the first accepted, in candidate order");
@@ -186,6 +187,7 @@ fn hydrate_accepted_admits_the_rows_of_its_universe() {
             &ParityPayloads,
             |_, _| true,
         )
+        .expect("test: read")
         .iter()
         .map(|r| (r.point.id, r.point.vector.len()))
         .collect()

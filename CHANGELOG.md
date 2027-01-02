@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: a read that needs a row it cannot read fails** (core, every
+  binding, 2027-01-02). A payload or a vector that is stored and cannot be read
+  (damaged bytes, a failed disk read) was taken for a missing one. A query
+  left the row out, or returned it for `field IS NULL`; a sum was short of it; a
+  read by id returned the point without its payload, which an upsert then
+  removed. A query, an aggregate, a `MATCH`, a join, a search, a scroll and a read
+  by id now return the I/O error. Only a read that needs the row fails: the
+  others answer as before. The error does not name the row, as the caller may
+  have no right to it; the log does. Write the row again, or delete it by its id.
+  A caller under a row scope gets the same error.
+  Queries that fail on damaged bytes do not open the circuit breaker, so one
+  such row does not close its collection.
+  **What to change:** in Rust, `get` of `VectorCollection`, `GraphCollection`,
+  `MetadataCollection`, `Collection` and `AnyCollection` returns
+  `Result<Vec<Option<Point>>>`: add `?`. In the other languages a point read can
+  raise the error a query raises, and `GET /collections/{name}/points/{id}`
+  answers 500 where it answered 200 without the payload.
+
+- **A `DELETE` by id takes the ids a `SELECT` takes** (core, 2027-01-02).
+  `WHERE id = 1.0` and `id IN (1, 2, 'a')` were refused with an error, where a
+  `SELECT` with the same `WHERE` returned rows. The `DELETE` now removes those rows. A
+  value no id equals removes nothing.
+
+- **A setting that cannot be saved is not in force** (core, every binding,
+  2027-01-02). When `config.json` could not be written, a change of the advanced
+  configuration, or the storage mode set by `TRAIN`, was answered with an error
+  and stayed in force until the next open. Of two `CREATE INDEX` of one field at
+  once, one could answer success for an index the other then took back. The file is
+  now written first, and the change made after.
+
 - **BREAKING: a point that is read has its sparse vectors** (core, REST server,
   Python, TypeScript SDK, Tauri, mobile, CLI, WASM, 2027-01-02). A read by id and
   a scroll left them out. An upsert replaces the whole point, so one that was
@@ -4719,6 +4749,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Opening a collection on a full disk fails instead of killing the process**
+  (core, 2027-01-02). The open writes the vectors it recovers from
+  the log into a mapped file, which had no disk space reserved. It reserves it first.
+
+- **On Windows, a compaction never leaves the collection without its index
+  file** (core, 2027-01-02). The old file was removed before the new one took its place.
+
 - **A sparse vector sent with a point is stored, whatever the call** (REST
   server, Python, CLI, Tauri, 2027-01-02). `POST .../stream/insert`, Python's
   `upsert_bulk`, `velesdb data import` and `data upsert`, and Tauri's `upsert`
@@ -5047,10 +5084,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an index that exists keeps what it holds, the row is as it was. A
   `CREATE INDEX` whose `config.json` cannot be written leaves no index
   either. A payload whose bytes are damaged, which no retry reads, can still
-  be written over and deleted. `Collection::try_get` and
-  `AnyCollection::try_get` are new, for a caller that writes back what it
-  read: `get`, which returns no error, still returns such a row without a
-  payload.
+  be written over and deleted.
 
 - **An `UPDATE` or a `DELETE` does not take a payload it cannot read for an
   absent one** (core, REST server, CLI, Python, Node, mobile, Tauri,

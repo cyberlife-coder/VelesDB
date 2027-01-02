@@ -341,11 +341,13 @@ fn test_sparse_wal_append_parity() {
     let ids: Vec<u64> = (1..=6u64).collect();
     let retrieved_a: Vec<u64> = coll_a
         .get(&ids)
+        .expect("test: read")
         .into_iter()
         .filter_map(|opt| opt.map(|p| p.id))
         .collect();
     let retrieved_b: Vec<u64> = coll_b
         .get(&ids)
+        .expect("test: read")
         .into_iter()
         .filter_map(|opt| opt.map(|p| p.id))
         .collect();

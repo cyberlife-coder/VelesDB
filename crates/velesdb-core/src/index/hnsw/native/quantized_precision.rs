@@ -629,13 +629,14 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
     ///
     /// The install gate (write) waits for the running insertions. The codes are
     /// write-locked before the first node is renumbered and until the new ones are
-    /// there, so no search reads the code of another node. If a row cannot be
-    /// encoded, the graph is left without codes: searches use the vectors.
+    /// there, so no search reads the code of another node.
     ///
     /// # Errors
     ///
-    /// Returns an error if the graph pass fails, or if re-encoding any
-    /// stored vector does.
+    /// Returns an error if the graph pass fails; no node has moved then. A row
+    /// that cannot be encoded is none: the nodes have moved, and the caller needs
+    /// the answer to follow them. The graph is left without codes, its searches
+    /// use the vectors, and the log says so.
     // Both guards span the whole reorder: see "Locking".
     #[expect(clippy::significant_drop_tightening)]
     pub(in crate::index::hnsw) fn reorder_for_locality(
@@ -648,7 +649,12 @@ impl<D: DistanceEngine, C: TraversalCodec> QuantizedPrecisionHnsw<D, C> {
             return Ok(None);
         };
         if let Some(quantizer) = codes.take().map(|codes| codes.quantizer) {
-            *codes = Some(self.encoded_by(quantizer)?);
+            *codes = self
+                .encoded_by(quantizer)
+                .inspect_err(|error| {
+                    tracing::error!(%error, "reorder: a row has no code; searches use the vectors");
+                })
+                .ok();
         }
         Ok(Some(old_to_new))
     }

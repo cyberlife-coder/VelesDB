@@ -107,32 +107,27 @@ impl Collection {
                 "index field `{field_name}` is reserved for VelesQL's point id"
             )));
         }
+        // One at a time: the other creation of a field would take this one's
+        // index for its own, and answer success before this one is refused.
+        let _changing = self.query.index_changes.lock();
         let is_new = self.build_secondary_indexes(&[field_name])? > 0;
-        // Record the field in the persisted authority. `BTreeSet::insert`
-        // returns `false` when the field is already tracked, so a no-op CREATE
-        // does not rewrite + fsync config.json. The write guard is released at
-        // the end of this statement, before `save_config` takes a read guard
-        // (parking_lot RwLock is non-reentrant).
-        let newly_tracked = self
+        if self
             .storage
             .config
-            .write()
+            .read()
             .indexed_fields
-            .insert(field_name.to_string());
-        if newly_tracked {
-            self.save_config().inspect_err(|_| {
-                self.storage
-                    .config
-                    .write()
-                    .indexed_fields
-                    .remove(field_name);
-                if is_new {
-                    self.query.secondary_indexes.write().remove(field_name);
-                    self.bump_index_generation();
-                }
-            })?;
+            .contains(field_name)
+        {
+            return Ok(());
         }
-        Ok(())
+        let recorded = self.change_config(|config| {
+            config.indexed_fields.insert(field_name.to_string());
+        });
+        if recorded.is_err() && is_new {
+            self.query.secondary_indexes.write().remove(field_name);
+            self.bump_index_generation();
+        }
+        recorded
     }
 
     /// Builds the secondary index of each of `fields` from the payloads, each
@@ -245,6 +240,7 @@ impl Collection {
         let Ok(_alive) = self.alive() else {
             return false;
         };
+        let _changing = self.query.index_changes.lock();
         let removed_from_map = self
             .query
             .secondary_indexes

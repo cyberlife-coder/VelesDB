@@ -619,7 +619,7 @@ fn test_repl_upsert_creates_point() {
     // THEN: success, point exists
     assert_continue(&result);
     let col = db.get_vector_collection("docs").expect("get col");
-    let points = col.get(&[1]);
+    let points = col.get(&[1]).expect("test: read");
     assert!(points[0].is_some());
     assert_eq!(points[0].as_ref().unwrap().id, 1);
 }
@@ -639,7 +639,7 @@ fn test_repl_upsert_without_payload() {
     // THEN: success
     assert_continue(&result);
     let col = db.get_vector_collection("docs").expect("get col");
-    let points = col.get(&[2]);
+    let points = col.get(&[2]).expect("test: read");
     assert!(points[0].is_some());
 }
 

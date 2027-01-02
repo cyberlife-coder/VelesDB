@@ -308,7 +308,11 @@ fn a_read_under_a_scope_is_the_read_of_a_filtered_copy() {
 /// The rows `c` holds, by id, read past the gate.
 fn stored(db: &Database) -> BTreeMap<u64, Option<Value>> {
     let c = db.get_vector_collection("c").expect("test: c");
-    let held = c.get(&[1, 2, 3, 4, 5, 6]).into_iter().flatten();
+    let held = c
+        .get(&[1, 2, 3, 4, 5, 6])
+        .expect("test: read")
+        .into_iter()
+        .flatten();
     held.map(|point| (point.id, point.payload)).collect()
 }
 

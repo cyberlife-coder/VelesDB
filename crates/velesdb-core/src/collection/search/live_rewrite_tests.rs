@@ -408,7 +408,11 @@ fn a_threshold_on_a_named_vector_reads_the_row_returned() {
         .upsert(vec![named(1, 0.0), named(2, 0.0)])
         .expect("test: named vectors");
     let query = [("side".to_owned(), ORIGIN.to_vec(), CompareOp::Gt, 1.0)];
-    let read = collection.get(&[1, 2]).into_iter().flatten();
+    let read = collection
+        .get(&[1, 2])
+        .expect("test: read")
+        .into_iter()
+        .flatten();
     let read: Vec<SearchResult> = read.map(|point| SearchResult::new(point, 1.0)).collect();
     collection
         .upsert(vec![named(1, 9.0)])

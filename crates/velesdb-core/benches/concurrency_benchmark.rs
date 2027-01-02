@@ -156,7 +156,7 @@ fn bench_lru_cache_concurrent(c: &mut Criterion) {
                                     cache_clone.insert(key, format!("v_{key}"));
                                 } else {
                                     // 75% reads
-                                    let _ = cache_clone.get(&(i as u64 % 500));
+                                    let _ = cache_clone.get(&(i as u64 % 500)).expect("test: read");
                                 }
                             }
                         }));
@@ -187,7 +187,7 @@ fn bench_lru_cache_concurrent(c: &mut Criterion) {
                         let cache_clone = Arc::clone(&cache);
                         handles.push(thread::spawn(move || {
                             for i in 0..ops_per_thread {
-                                let _ = cache_clone.get(&(i as u64 % 1000));
+                                let _ = cache_clone.get(&(i as u64 % 1000)).expect("test: read");
                             }
                         }));
                     }

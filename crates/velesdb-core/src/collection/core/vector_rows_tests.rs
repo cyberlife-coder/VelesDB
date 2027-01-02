@@ -41,7 +41,7 @@ fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
         &[id],
         || false,
         |stores| {
-            stores.payloads(|_, log| Ok(log.store(id, payload)?))?;
+            stores.payloads(|_, log| Ok(log.store(id, payload)?), |()| {})?;
             collection.apply_payload_text(&writes, &before, |adds, removes| {
                 stores.change_text_index(adds, removes);
             });
@@ -95,7 +95,7 @@ fn upsert_metadata_on_a_vector_collection_refuses_an_id_without_a_vector() {
 
     assert_eq!(refused.map_err(|e| e.code()), Err("VELES-016"));
     assert_eq!(
-        collection.get(&[1])[0]
+        collection.get(&[1]).expect("test: read")[0]
             .as_ref()
             .and_then(|p| p.payload.clone()),
         Some(json!({"v": 1})),
@@ -124,7 +124,9 @@ fn upsert_metadata_on_a_vector_collection_replaces_the_payload_of_a_row() {
         .upsert_metadata([Point::metadata_only(1, json!({"content": "fresh"}))])
         .expect("test: a row's payload");
 
-    let row = collection.get(&[1])[0].clone().expect("test: row");
+    let row = collection.get(&[1]).expect("test: read")[0]
+        .clone()
+        .expect("test: row");
     assert_eq!(row.vector, vec![1.0, 0.0], "the vector is kept");
     assert_eq!(row.payload, Some(json!({"content": "fresh"})));
     assert_eq!(
@@ -518,7 +520,9 @@ fn a_delete_racing_a_bulk_upsert_of_its_row_waits_for_both_stores() {
     collection
         .upsert_bulk(&[Point::new(1, vec![1.0, 0.0], None)])
         .expect("test: a payload-less bulk write");
-    let row = collection.get(&[1])[0].clone().expect("test: the row");
+    let row = collection.get(&[1]).expect("test: read")[0]
+        .clone()
+        .expect("test: the row");
     assert_eq!(row.payload, None, "no payload brought back");
 }
 
@@ -545,7 +549,7 @@ fn a_metadata_write_carrying_a_vector_is_refused() {
         .expect_err("test: a vector refused");
 
     assert_eq!(err.code(), "VELES-014", "{err}");
-    let rows = collection.get(&[1, 2]);
+    let rows = collection.get(&[1, 2]).expect("test: read");
     assert!(
         rows.iter().flatten().all(|row| row.payload.is_none()),
         "nothing written"

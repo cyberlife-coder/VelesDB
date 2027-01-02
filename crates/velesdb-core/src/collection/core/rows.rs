@@ -23,7 +23,7 @@
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use super::crud::{payload_writes, PayloadWrite};
-use super::graph_api_node_payload::{empty_payload, NodePayloads};
+use super::graph_api_node_payload::{empty_payload, store_node_payloads_in, NodePayloads};
 use super::size::HasVector;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -56,13 +56,17 @@ impl Collection {
 
     /// The rows a metadata `filter` keeps — every row without one — by
     /// ascending id, for a reader: the rows a JOIN side reads, the same rows
-    /// a SELECT with that filter sees. A row whose payload cannot be read is
-    /// filtered, and returned, as one without ([`Self::get`]).
+    /// a SELECT with that filter sees.
     ///
     /// Each candidate ([`Self::candidate_ids`]) is hydrated as a row and
     /// checked against the whole filter.
-    pub(crate) fn rows_where(&self, filter: Option<&Filter>) -> Vec<Point> {
-        kept_by(filter, self.get(&self.candidate_ids(filter)))
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get`].
+    pub(crate) fn rows_where(&self, filter: Option<&Filter>) -> Result<Vec<Point>> {
+        let rows = self.query_rows(&self.candidate_ids(filter))?;
+        Ok(kept_by(filter, rows))
     }
 
     /// The ids of the rows `filter` may keep: those it narrows its matches to
@@ -131,7 +135,7 @@ impl Collection {
 
     /// Writes rows without a vector, each id once, as one row write
     /// ([`Self::write_rows_whole`]): their payloads through the node-payload
-    /// write ([`Self::store_node_payloads_in`]), which leaves the vector
+    /// write ([`store_node_payloads_in`]), which leaves the vector
     /// store — and an embedding the node already has — alone, and their
     /// sparse vectors as `absent` says ([`Self::write_row_sparse`]):
     /// replaced, as an upsert replaces a point's, or added, as a write-back
@@ -155,11 +159,14 @@ impl Collection {
         let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
         let sparse = || self.changes_sparse(rows.iter(), absent);
         let written = self.write_rows_whole(&ids, sparse, |stores| {
-            let written = stores.payloads(|has_vector, storage| {
-                let written = nodes.store(self, has_vector, storage)?;
-                self.write_row_sparse(rows.iter(), absent)?;
-                Ok(written)
-            })?;
+            let written = stores.payloads(
+                |has_vector, storage| {
+                    let written = nodes.store(has_vector, storage)?;
+                    self.write_row_sparse(rows.iter(), absent)?;
+                    Ok(written)
+                },
+                |written| self.index_node_payloads(written),
+            )?;
             self.change_node_text(stores, &written);
             Ok(written)
         })?;
@@ -241,16 +248,15 @@ impl<'p> NodeRows<'p> {
         }
     }
 
-    /// Stores the rows' payloads ([`Collection::store_node_payloads_in`]);
+    /// Stores the rows' payloads ([`store_node_payloads_in`]);
     /// no row, nothing stored.
     pub(super) fn store(
         &self,
-        collection: &Collection,
         has_vector: HasVector<'_>,
         storage: &mut crate::storage::LogPayloadStorage,
     ) -> Result<NodePayloads<'_>> {
         let (entries, bare) = (&self.entries, &self.bare);
-        collection.store_node_payloads_in(has_vector, storage, entries, bare, &self.empty)
+        store_node_payloads_in(has_vector, storage, entries, bare, &self.empty)
     }
 
     /// How many rows wrote something: a payload, sparse vectors, or the row

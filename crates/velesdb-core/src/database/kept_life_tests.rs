@@ -44,7 +44,15 @@ fn a_handle_kept_over_a_reopen_writes_nothing() {
         let refused = refused.expect_err("the files are the new database's");
         assert!(matches!(refused, Error::CollectionDropped(_)), "{refused}");
     }
-    assert_eq!(kept.get(&[1, 2]).iter().flatten().count(), 2, "reads go on");
+    assert_eq!(
+        kept.get(&[1, 2])
+            .expect("test: read")
+            .iter()
+            .flatten()
+            .count(),
+        2,
+        "reads go on"
+    );
     v(&db).upsert([point(4)]).expect("test: the new handle");
     drop((kept, db));
     let db = Database::open(dir.path()).expect("test: reopen");
@@ -74,7 +82,9 @@ fn a_kept_handle_dropped_cuts_nothing_off_the_logs() {
 
         drop(db);
         let db = Database::open(dir.path()).expect("test: reopen");
-        let rows = v(&db).get(&(10..20).collect::<Vec<_>>());
+        let rows = v(&db)
+            .get(&(10..20).collect::<Vec<_>>())
+            .expect("test: read");
         let whole = rows.iter().flatten().filter(|row| row.payload.is_some());
         assert_eq!(whole.count(), 10, "{log}");
     }

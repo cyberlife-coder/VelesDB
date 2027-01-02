@@ -447,7 +447,8 @@ impl SemanticMemory {
     /// Returns an error when collection access fails.
     pub fn get(&self, id: u64) -> Result<Option<(String, Vec<f32>)>, AgentMemoryError> {
         let collection = self.store.select("get")?;
-        let point = collection.get(&[id]).into_iter().flatten().next();
+        let read = collection_result(collection.get(&[id]))?;
+        let point = read.into_iter().flatten().next();
         Ok(point.map(|point| (content_of(point.payload.as_ref()), point.vector)))
     }
 
@@ -462,7 +463,7 @@ impl SemanticMemory {
     /// Returns an error when collection access fails.
     pub fn get_metadata(&self, id: u64) -> Result<Option<Map<String, Value>>, AgentMemoryError> {
         let collection = self.store.select("get_metadata")?;
-        let row = collection.live_payloads(&[id]).pop();
+        let row = collection_result(collection.live_payloads(&[id]))?.pop();
         Ok(row.and_then(|(_, payload)| fields_of(payload)))
     }
 
@@ -482,7 +483,8 @@ impl SemanticMemory {
     ) -> Result<Vec<Option<Map<String, Value>>>, AgentMemoryError> {
         let collection = self.store.select("semantic memory get_metadata_batch")?;
         // The live ones, in the order of `ids`.
-        let mut rows = collection.live_payloads(ids).into_iter().peekable();
+        let rows = collection_result(collection.live_payloads(ids))?;
+        let mut rows = rows.into_iter().peekable();
         let of_id = |id: &u64| {
             let row = rows.next_if(|(live, _)| live == id);
             row.and_then(|(_, payload)| fields_of(payload))
@@ -497,7 +499,7 @@ impl SemanticMemory {
     /// Returns an error when collection access fails.
     pub fn list_all(&self) -> Result<Vec<(u64, String)>, AgentMemoryError> {
         let collection = self.store.select("semantic memory list_all")?;
-        let rows = collection.live_payloads(&collection.all_ids());
+        let rows = collection_result(collection.live_payloads(&collection.all_ids()))?;
         let fact = |(id, payload): (u64, Option<Value>)| (id, content_of(payload.as_ref()));
         Ok(rows.into_iter().map(fact).collect())
     }

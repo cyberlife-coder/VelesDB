@@ -53,7 +53,8 @@ use crate::guardrails::ExecutedStrategyCell;
 use crate::index::hnsw::index::IndexRowScores;
 use crate::point::SearchResult;
 use crate::scored_result::ScoredResult;
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+use crate::storage::answer_reads::payload_of;
+use crate::storage::{LogPayloadStorage, MmapStorage, VectorStorage};
 
 #[path = "live_exact.rs"]
 mod exact;
@@ -334,7 +335,7 @@ fn judge(
     vector_storage: &MmapStorage,
     payload_storage: &LogPayloadStorage,
     now_secs: u64,
-) -> Judged {
+) -> Result<Judged> {
     let mut judged = Judged {
         accepted: Vec::new(),
         counted: 0,
@@ -352,7 +353,7 @@ fn judge(
             continue;
         }
         judged.stored += usize::from(want.reach.holds(candidate.id));
-        let payload = payload_storage.retrieve(candidate.id).ok().flatten();
+        let payload = payload_of(payload_storage, candidate.id)?;
         if crate::expiry::is_expired(payload.as_ref(), now_secs) {
             continue;
         }
@@ -362,7 +363,7 @@ fn judge(
         }
     }
     judged.accepted.truncate(want.k);
-    judged
+    Ok(judged)
 }
 
 /// Projection of the same judged, live candidates. Only a row read copies vectors.
@@ -372,7 +373,7 @@ pub(super) trait LiveHit: Sized {
         kept: Vec<(u64, f32)>,
         vectors: &MmapStorage,
         payloads: &LogPayloadStorage,
-    ) -> Vec<Self>;
+    ) -> Result<Vec<Self>>;
     fn tag(_hits: &mut [Self]) {}
 }
 
@@ -385,7 +386,7 @@ impl LiveHit for SearchResult {
         kept: Vec<(u64, f32)>,
         vectors: &MmapStorage,
         payloads: &LogPayloadStorage,
-    ) -> Vec<Self> {
+    ) -> Result<Vec<Self>> {
         super::resolve::hydrate_rows(kept, vectors, payloads)
     }
 
@@ -399,8 +400,8 @@ impl LiveHit for ScoredResult {
         self.score
     }
 
-    fn finish(kept: Vec<(u64, f32)>, _: &MmapStorage, _: &LogPayloadStorage) -> Vec<Self> {
-        kept.into_iter().map(Self::from).collect()
+    fn finish(kept: Vec<(u64, f32)>, _: &MmapStorage, _: &LogPayloadStorage) -> Result<Vec<Self>> {
+        Ok(kept.into_iter().map(Self::from).collect())
     }
 }
 
@@ -409,7 +410,7 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// What `nearest` returns.
+    /// What `nearest` returns; that of a row it judges and cannot read.
     pub(super) fn nearest_live<T: LiveHit>(
         &self,
         want: &Nearest<'_>,
@@ -423,7 +424,7 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// What `nearest` returns.
+    /// What `nearest` returns; that of a row it judges and cannot read.
     pub(super) fn nearest_live_where<T: LiveHit>(
         &self,
         want: &Nearest<'_>,
@@ -440,7 +441,7 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// What `nearest` returns.
+    /// What `nearest` returns; that of a row it judges and cannot read.
     pub(super) fn nearest_live_ids(
         &self,
         want: &Nearest<'_>,
@@ -460,7 +461,7 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// What `nearest` returns.
+    /// What `nearest` returns; that of a row it judges and cannot read.
     ///
     /// LOCK ORDER: what `nearest` takes, released; then vector_storage(2) →
     /// payload_storage(3), both read, per answer judged.
@@ -469,7 +470,7 @@ impl Collection {
         want: &Nearest<'_>,
         accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
         nearest: impl Fn(usize) -> Result<Merged>,
-        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
+        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> Result<T>,
     ) -> Result<T> {
         let mut last: Option<ShortAnswer> = None;
         let mut restarts = 0..RESTARTS;
@@ -479,7 +480,8 @@ impl Collection {
             let vector_storage = self.storage.vector_storage.read();
             let payload_storage = self.storage.payload_storage.read();
             let admits = |id| want.reach.admits(id);
-            let current = self.bring_current(&mut candidates, want.query, admits, &vector_storage);
+            let current =
+                self.bring_current(&mut candidates, want.query, admits, &vector_storage)?;
             if current == Current::MayLack {
                 // The same ask again, of an index that holds what changed.
                 match restarts.next() {
@@ -498,9 +500,9 @@ impl Collection {
                 &vector_storage,
                 &payload_storage,
                 now,
-            );
+            )?;
             if judged.settles(want, vector_storage.len()) {
-                return Ok(finish(judged.accepted, &vector_storage, &payload_storage));
+                return finish(judged.accepted, &vector_storage, &payload_storage);
             }
             drop(payload_storage);
             drop(vector_storage);
@@ -511,7 +513,7 @@ impl Collection {
                 scan_cost: judged.scan_cost(want.reachable(self.vector_count())),
             });
         }
-        Ok(self.exact_nearest_live(want, &accept, finish))
+        self.exact_nearest_live(want, &accept, finish)
     }
 }
 

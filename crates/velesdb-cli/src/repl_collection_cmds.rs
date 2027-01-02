@@ -141,54 +141,53 @@ pub(crate) fn cmd_sample(db: &Database, parts: &[&str]) -> CommandResult {
     let name = parts[1];
     let count: usize = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(5);
 
-    match collection_helpers::find_collection(db, name) {
-        Ok(collection_helpers::TypedCollection::Vector(col)) => {
-            let all_ids = col.all_ids();
-            let sample_ids: Vec<u64> = all_ids.into_iter().take(count).collect();
-            let points = col.get(&sample_ids);
-
-            let mut rows = Vec::new();
-            for point in points.into_iter().flatten().take(count) {
-                let mut row = helpers::point_payload_to_row(point.id, &point.payload);
-                row.insert(
-                    "vector".to_string(),
-                    serde_json::json!(vector_preview(&point.vector)),
-                );
-                rows.push(row);
-            }
-
-            print_sample_rows(&rows, name, "");
-        }
-        Ok(collection_helpers::TypedCollection::Graph(col)) => {
-            let edges = col.get_edges(None);
-            let unique_ids = graph_display::unique_node_ids(&edges);
-            let sample_ids: Vec<u64> = unique_ids.into_iter().take(count).collect();
-
-            let mut rows = Vec::new();
-            for node_id in &sample_ids {
-                let payload = col.get_node_payload(*node_id).ok().flatten();
-                rows.push(helpers::point_payload_to_row(*node_id, &payload));
-            }
-
-            print_sample_rows(&rows, name, " (Graph)");
-        }
-        Ok(collection_helpers::TypedCollection::Metadata(col)) => {
-            let all_ids = col.all_ids();
-            let sample_ids: Vec<u64> = all_ids.into_iter().take(count).collect();
-            let points = col.get(&sample_ids);
-
-            let rows: Vec<_> = points
-                .into_iter()
-                .flatten()
-                .take(count)
-                .map(|p| helpers::point_payload_to_row(p.id, &p.payload))
-                .collect();
-
-            print_sample_rows(&rows, name, " (Metadata)");
-        }
+    let sampled = collection_helpers::find_collection(db, name)
+        .and_then(|collection| sample_rows(&collection, count));
+    match sampled {
+        Ok((rows, kind)) => print_sample_rows(&rows, name, kind),
         Err(error) => return collection_helpers::refused(&error, "Collection"),
     }
     CommandResult::Continue
+}
+
+/// Rows of a table, by column.
+type Rows = Vec<HashMap<String, serde_json::Value>>;
+
+/// `count` rows of `collection` for display, and what its kind adds to the
+/// title.
+fn sample_rows(
+    collection: &collection_helpers::TypedCollection,
+    count: usize,
+) -> velesdb_core::Result<(Rows, &'static str)> {
+    use collection_helpers::TypedCollection as Typed;
+    let first = |ids: Vec<u64>| ids.into_iter().take(count).collect::<Vec<u64>>();
+    Ok(match collection {
+        Typed::Vector(col) => {
+            let points = col.get(&first(col.all_ids()))?;
+            let rows = points.into_iter().flatten().map(|point| {
+                let mut row = helpers::point_payload_to_row(point.id, &point.payload);
+                let preview = serde_json::json!(vector_preview(&point.vector));
+                row.insert("vector".to_string(), preview);
+                row
+            });
+            (rows.collect(), "")
+        }
+        Typed::Graph(col) => {
+            let nodes = graph_display::unique_node_ids(&col.get_edges(None));
+            let row = |id| {
+                let payload = col.get_node_payload(id)?;
+                Ok(helpers::point_payload_to_row(id, &payload))
+            };
+            let rows: velesdb_core::Result<Rows> = nodes.into_iter().take(count).map(row).collect();
+            (rows?, " (Graph)")
+        }
+        Typed::Metadata(col) => {
+            let points = col.get(&first(col.all_ids()))?;
+            let rows = points.into_iter().flatten();
+            let rows = rows.map(|point| helpers::point_payload_to_row(point.id, &point.payload));
+            (rows.collect(), " (Metadata)")
+        }
+    })
 }
 
 pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
@@ -208,7 +207,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
 
     match collection_helpers::find_collection(db, name) {
         Ok(collection_helpers::TypedCollection::Vector(col)) => {
-            browse_id_based(
+            return browse_id_based(
                 col.all_ids(),
                 |ids| col.get(ids),
                 name,
@@ -236,7 +235,7 @@ pub(crate) fn cmd_browse(db: &Database, parts: &[&str]) -> CommandResult {
             print_node_page_body(&node_page.entries, name, ".browse", page);
         }
         Ok(collection_helpers::TypedCollection::Metadata(col)) => {
-            browse_id_based(
+            return browse_id_based(
                 col.all_ids(),
                 |ids| col.get(ids),
                 name,
@@ -499,17 +498,20 @@ fn print_sample_rows(rows: &[HashMap<String, serde_json::Value>], name: &str, ty
 /// Paginate and display an ID-based collection (Vector or Metadata).
 fn browse_id_based(
     all_ids: Vec<u64>,
-    get_fn: impl Fn(&[u64]) -> Vec<Option<velesdb_core::Point>>,
+    get_fn: impl Fn(&[u64]) -> velesdb_core::Result<Vec<Option<velesdb_core::Point>>>,
     name: &str,
     suffix: &str,
     page: usize,
     page_size: usize,
     offset: usize,
-) {
+) -> CommandResult {
     let total = all_ids.len();
     let total_pages = total.div_ceil(page_size);
     let page_ids: Vec<u64> = all_ids.into_iter().skip(offset).take(page_size).collect();
-    let points = get_fn(&page_ids);
+    let points = match get_fn(&page_ids) {
+        Ok(points) => points,
+        Err(error) => return collection_helpers::refused(&error, "Collection"),
+    };
     let rows: Vec<_> = points
         .into_iter()
         .flatten()
@@ -517,6 +519,7 @@ fn browse_id_based(
         .map(|p| helpers::point_payload_to_browse_row(p.id, &p.payload))
         .collect();
     print_browse_page(name, suffix, page, total_pages, total, &rows);
+    CommandResult::Continue
 }
 
 fn print_browse_page(

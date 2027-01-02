@@ -135,7 +135,7 @@ mod tests {
         // Deleted IDs (0..deleted) must be absent after recovery.
         let collection = VectorCollection::open(config.data_dir).expect("Open failed");
         for id in 0..deleted as u64 {
-            let points = collection.get(&[id]);
+            let points = collection.get(&[id]).expect("test: read");
             assert!(
                 points.first().and_then(|p| p.as_ref()).is_none(),
                 "deleted id {id} should be absent after recovery"

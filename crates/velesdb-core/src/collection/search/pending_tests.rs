@@ -362,7 +362,7 @@ fn a_row_scored_from_storage_carries_the_score_the_index_gives_it() {
             .expect("test: search");
         assert!(indexed.len() >= 250, "{metric:?}: {} rows", indexed.len());
         let ids: Vec<u64> = indexed.iter().map(|row| row.id).collect();
-        let from_storage = coll.score_current(&query, &ids);
+        let from_storage = coll.score_current(&query, &ids).expect("test: read");
         assert_eq!(bits(&from_storage), bits(&indexed), "{metric:?}");
     }
 }

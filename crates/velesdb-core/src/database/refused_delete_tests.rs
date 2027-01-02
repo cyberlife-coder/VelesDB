@@ -57,7 +57,9 @@ fn the_caches_never_answer_without_a_write_made_after_a_refused_delete() {
     vectors(&db, "v").upsert(row(1, "a")).expect("test: row 1");
     let now = crate::expiry::now_unix_secs();
     let cached = |db: &Database| {
-        let side = db.cached_join_points("v", &registered(db).inner, now);
+        let side = db
+            .cached_join_points("v", &registered(db).inner, now)
+            .expect("test: read");
         side.points().len()
     };
     assert_eq!(cached(&db), 1, "test: cached");

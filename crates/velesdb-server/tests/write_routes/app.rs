@@ -221,7 +221,11 @@ impl App {
             .db
             .get_vector_collection("docs")
             .expect("test: docs");
-        docs.get(&[id]).pop().flatten().and_then(|row| row.payload)
+        docs.get(&[id])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .and_then(|row| row.payload)
     }
 
     pub async fn send_body(

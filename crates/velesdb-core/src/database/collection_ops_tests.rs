@@ -121,7 +121,13 @@ fn test_multi_collection_data_isolation() {
 
     // coll_b must remain empty.
     let coll_b = db.get_vector_collection("coll_b").unwrap();
-    assert!(coll_b.get(&[1]).into_iter().flatten().next().is_none());
+    assert!(coll_b
+        .get(&[1])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .is_none());
 }
 
 #[test]

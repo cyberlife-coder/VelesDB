@@ -62,6 +62,7 @@ fn assert_refused<T: std::fmt::Debug>(what: &str, result: velesdb_core::Result<T
 fn tags(collection: &VectorCollection, ids: &[u64]) -> Vec<serde_json::Value> {
     collection
         .get(ids)
+        .expect("test: read")
         .into_iter()
         .map(|point| point.expect("test: row").payload.expect("test: payload")["tag"].clone())
         .collect()
@@ -99,7 +100,12 @@ fn an_insert_of_more_rows_than_the_ceiling_commits_and_succeeds() {
         let written = run(&db, &sql, &params);
         assert_eq!(written.expect("test: write succeeds").len(), 3, "{verb}");
         let ids = [first, first + 1, first + 2];
-        let stored = collection.get(&ids).into_iter().flatten().count();
+        let stored = collection
+            .get(&ids)
+            .expect("test: read")
+            .into_iter()
+            .flatten()
+            .count();
         assert_eq!(stored, 3, "{verb}: every row is written");
     }
     assert_refused(
@@ -114,7 +120,12 @@ fn a_delete_of_more_rows_than_the_ceiling_commits_and_succeeds() {
     let dir = tempfile::TempDir::new().expect("test: tempdir");
     let (db, collection) = capped(&dir);
     run(&db, "DELETE FROM docs WHERE cat = 1", &HashMap::new()).expect("test: DELETE succeeds");
-    let left = collection.get(&[1, 4, 7]).into_iter().flatten().count();
+    let left = collection
+        .get(&[1, 4, 7])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .count();
     assert_eq!(left, 0, "every matching row is deleted");
 }
 

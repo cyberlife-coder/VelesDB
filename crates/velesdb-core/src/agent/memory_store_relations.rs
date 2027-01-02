@@ -44,8 +44,8 @@ impl MemoryStore {
     ) -> Result<u64, AgentMemoryError> {
         let collection = self.collection()?;
         for id in [from_id, to_id] {
-            // `try_get` reads no row a TTL expired.
-            let read = collection_result(collection.try_get(&[id]))?;
+            // `get` reads no row a TTL expired.
+            let read = collection_result(collection.get(&[id]))?;
             if read.iter().flatten().next().is_none() {
                 return Err(self.not_found(id));
             }
@@ -240,13 +240,15 @@ fn verify_relation_endpoints(
     endpoints: (u64, u64),
 ) -> Result<(), AgentMemoryError> {
     let (from_id, to_id) = endpoints;
-    let alive = collection.get(&[from_id, to_id]);
-    if alive.iter().flatten().count() == 2 {
+    let alive = collection_result(collection.get(&[from_id, to_id]))
+        .map(|read| read.iter().flatten().count() == 2);
+    if matches!(alive, Ok(true)) {
         return Ok(());
     }
     if let Err(e) = collection.try_remove_edge(edge_id) {
         tracing::warn!("edge {edge_id} is left without one of its endpoints: {e}");
     }
+    alive?;
     Err(AgentMemoryError::NotFound(format!(
         "a relation endpoint ({from_id} or {to_id}) was deleted concurrently"
     )))

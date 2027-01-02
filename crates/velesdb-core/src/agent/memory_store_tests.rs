@@ -146,7 +146,11 @@ fn open_or_create_errors_on_dimension_mismatch() {
 /// through the collection API, the one surface that names sparse vectors.
 fn give_sparse(db: &Database, collection_name: &str, id: u64) {
     let collection = self::collection(db, collection_name).unwrap();
-    let mut point = collection.get(&[id]).remove(0).expect("test: stored");
+    let mut point = collection
+        .get(&[id])
+        .expect("test: read")
+        .remove(0)
+        .expect("test: stored");
     point.sparse_vectors = Some(std::collections::BTreeMap::from([(
         "kw".to_string(),
         SparseVector::new(vec![(7, 1.0)]),

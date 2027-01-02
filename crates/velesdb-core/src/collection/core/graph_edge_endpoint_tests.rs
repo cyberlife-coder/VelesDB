@@ -47,7 +47,7 @@ fn embed_without_payload(collection: &Collection, id: u64) {
     collection
         .upsert([Point::new(id, vec![1.0, 0.0], None)])
         .expect("test: the payloadless upsert");
-    let read = collection.get(&[id]).pop().flatten();
+    let read = collection.get(&[id]).expect("test: read").pop().flatten();
     assert!(
         read.is_some_and(|point| point.payload.is_none() && !point.vector.is_empty()),
         "node {id} is read with its embedding and no payload"
@@ -122,7 +122,12 @@ fn node_is_stored_answers_for_a_vector_a_payload_or_both() {
         .store_node_payload(4, &json!({crate::collection::EXPIRES_AT_KEY: 1}))
         .expect("test: expired");
     assert!(
-        graph.get(&[4]).pop().flatten().is_none(),
+        graph
+            .get(&[4])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .is_none(),
         "a read hides the expired node"
     );
 

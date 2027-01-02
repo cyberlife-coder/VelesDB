@@ -34,7 +34,7 @@ fn a_graph_upsert_writes_rows_by_the_graph_rule() {
         "VELES-004"
     );
     assert!(
-        any.get(&[1])[0].is_none(),
+        any.get(&[1]).expect("test: read")[0].is_none(),
         "a refused batch commits nothing"
     );
 
@@ -45,6 +45,7 @@ fn a_graph_upsert_writes_rows_by_the_graph_rule() {
     .expect("test: upsert");
     let vectors: Vec<Option<Vec<f32>>> = any
         .get(&[1, 2])
+        .expect("test: read")
         .into_iter()
         .map(|point| point.map(|p| p.vector))
         .collect();

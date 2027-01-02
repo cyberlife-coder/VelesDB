@@ -67,7 +67,12 @@ fn crossed_by_write(write: impl FnOnce() + Send + 'static) -> Armed {
 
 fn fields(db: &Database, name: &str) -> Map<String, Value> {
     let collection = get_collection(db, name).expect("test: registered");
-    let row = collection.get(&[1]).pop().flatten().expect("test: row 1");
+    let row = collection
+        .get(&[1])
+        .expect("test: read")
+        .pop()
+        .flatten()
+        .expect("test: row 1");
     match row.payload {
         Some(Value::Object(fields)) => fields,
         other => panic!("{name}: {other:?}"),
@@ -256,7 +261,9 @@ fn an_eviction_leaves_the_rows_that_are_no_procedure() {
     );
     let evicted = memory.evict_low_confidence_procedures(0.5).expect("test");
     assert_eq!(evicted, 1, "the procedure");
-    let left = procedures.get(&[1, 10, 11, 12, 13, 14]);
+    let left = procedures
+        .get(&[1, 10, 11, 12, 13, 14])
+        .expect("test: read");
     let left: Vec<bool> = left.iter().map(Option::is_some).collect();
     assert_eq!(left, [false, true, true, true, true, true]);
 }
@@ -270,7 +277,7 @@ fn a_reinforcement_replaces_no_payload_without_fields() {
     procedures.upsert([text]).expect("test: text");
     let refused = memory.procedural().reinforce(1, true);
     assert!(refused.is_err(), "{refused:?}");
-    let kept = procedures.get(&[1]).pop().flatten();
+    let kept = procedures.get(&[1]).expect("test: read").pop().flatten();
     assert_eq!(kept.and_then(|row| row.payload), Some(json!("text")));
 }
 

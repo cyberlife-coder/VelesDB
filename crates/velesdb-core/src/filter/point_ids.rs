@@ -35,6 +35,12 @@ fn float_as_point_id(f: f64) -> Option<u64> {
     ((0.0..F64_EXACT_INTEGER_LIMIT).contains(&f) && f.fract() == 0.0).then_some(f as u64)
 }
 
+/// Whether some id may equal a value [`value_as_point_id`] names none for:
+/// only a float of 2^53 or more.
+fn may_equal_an_id(value: &Value) -> bool {
+    value.as_f64().is_some_and(|f| f >= F64_EXACT_INTEGER_LIMIT)
+}
+
 /// Whether a payload index or mirror keyed on `f64` answers for `value`
 /// exactly: anything but a number of magnitude 2^53 or more, integer or
 /// float. Past 2^53 an `f64` key stands for several integers the filter
@@ -51,6 +57,22 @@ pub(crate) fn exact_as_f64(value: &Value) -> bool {
     }
 }
 
+/// The ids equal to one of `values`, sorted, each once; `None` when a value
+/// may equal one it does not name ([`may_equal_an_id`]).
+fn ids_equal_to(values: &[Value]) -> Option<Vec<u64>> {
+    let mut ids = Vec::with_capacity(values.len());
+    for value in values {
+        match value_as_point_id(value) {
+            Some(id) => ids.push(id),
+            None if may_equal_an_id(value) => return None,
+            None => {}
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids)
+}
+
 impl Condition {
     /// Whether any leaf of this condition reads `field`.
     pub(crate) fn names_field(&self, field: &str) -> bool {
@@ -63,33 +85,30 @@ impl Condition {
         }
     }
 
-    /// The points this condition can match, when it names them: `id = n`
-    /// and `id IN (...)` with values naming an exact point id
-    /// ([`value_as_point_id`]: a non-negative integer, an integer-valued
-    /// float below 2^53 included), sorted and deduplicated, or the smallest
-    /// such set among the members of an `AND`. `None` when any point may
-    /// match.
+    /// The points this condition can match, when it names them: `id = n` and
+    /// `id IN (...)`, sorted and deduplicated, or the smallest such set among
+    /// the members of an `AND`. A value no id equals (`'a'`, `1.5`, `-1`)
+    /// names none. `None` when any point may match.
     pub(crate) fn point_ids(&self) -> Option<Vec<u64>> {
-        let ids = match self {
-            Self::Eq { field, value } if field == POINT_ID_FIELD => {
-                vec![value_as_point_id(value)?]
-            }
-            Self::In { field, values } if field == POINT_ID_FIELD => values
+        match self {
+            Self::And { conditions } => conditions
                 .iter()
-                .map(value_as_point_id)
-                .collect::<Option<Vec<u64>>>()?,
-            Self::And { conditions } => {
-                return conditions
-                    .iter()
-                    .filter_map(Self::point_ids)
-                    .min_by_key(Vec::len);
+                .filter_map(Self::point_ids)
+                .min_by_key(Vec::len),
+            leaf => leaf.exact_point_ids(),
+        }
+    }
+
+    /// The points a condition on `id` alone matches, all of them and no
+    /// other ([`Self::point_ids`]): no payload is needed to tell.
+    pub(crate) fn exact_point_ids(&self) -> Option<Vec<u64>> {
+        match self {
+            Self::Eq { field, value } if field == POINT_ID_FIELD => {
+                ids_equal_to(std::slice::from_ref(value))
             }
-            _ => return None,
-        };
-        let mut ids = ids;
-        ids.sort_unstable();
-        ids.dedup();
-        Some(ids)
+            Self::In { field, values } if field == POINT_ID_FIELD => ids_equal_to(values),
+            _ => None,
+        }
     }
 
     /// The field a leaf reads; `None` for `AND`, `OR` and `NOT`.

@@ -209,7 +209,7 @@ pub(super) fn existing_ids(
 ) -> Result<HashSet<u64>> {
     let mut existing = HashSet::new();
     for chunk in ids.chunks(1000) {
-        for (id, point) in chunk.iter().zip(collection.get(chunk)) {
+        for (id, point) in chunk.iter().zip(collection.get(chunk)?) {
             if point.is_some() {
                 existing.insert(*id);
             }

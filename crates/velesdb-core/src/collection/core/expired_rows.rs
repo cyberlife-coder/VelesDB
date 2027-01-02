@@ -59,7 +59,7 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// That of a payload that cannot be read, when the index must be built.
+    /// That of a payload that cannot be read.
     pub(crate) fn expired_among(&self, ids: &[u64]) -> Result<FxHashSet<u64>> {
         let mut expired = FxHashSet::default();
         if ids.is_empty() || self.expired_ids(1)?.is_empty() {
@@ -74,7 +74,7 @@ impl Collection {
                     expired.insert(id);
                 }
             },
-        );
+        )?;
         Ok(expired)
     }
 

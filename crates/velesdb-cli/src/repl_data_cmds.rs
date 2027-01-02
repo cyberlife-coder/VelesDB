@@ -118,10 +118,9 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
             let total = all_ids.len();
             println!("Exporting {} records from {}...", total, name.green());
 
-            let records = export_points(&all_ids, |batch| col.get(batch));
-            match finish_export(&records, &filename) {
-                Ok(()) => {}
-                Err(msg) => return CommandResult::Error(msg),
+            let export = export_points(&all_ids, |batch| col.get(batch));
+            if let Err(msg) = export.and_then(|records| finish_export(&records, &filename)) {
+                return CommandResult::Error(msg);
             }
         }
         Ok(collection_helpers::TypedCollection::Metadata(col)) => {
@@ -133,10 +132,9 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
                 name.green()
             );
 
-            let records = export_points(&all_ids, |batch| col.get(batch));
-            match finish_export(&records, &filename) {
-                Ok(()) => {}
-                Err(msg) => return CommandResult::Error(msg),
+            let export = export_points(&all_ids, |batch| col.get(batch));
+            if let Err(msg) = export.and_then(|records| finish_export(&records, &filename)) {
+                return CommandResult::Error(msg);
             }
         }
         Ok(collection_helpers::TypedCollection::Graph(_)) => {
@@ -153,15 +151,19 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
 // Export helpers
 // ============================================================================
 
-/// Exports points in batches, building a JSON record for each.
-fn export_points<F>(all_ids: &[u64], get_batch: F) -> Vec<serde_json::Value>
+/// Exports points in batches, building a JSON record for each. A point that
+/// cannot be read fails the export: the file would miss it without a word.
+fn export_points<F>(all_ids: &[u64], get_batch: F) -> Result<Vec<serde_json::Value>, String>
 where
-    F: Fn(&[u64]) -> Vec<Option<velesdb_core::Point>>,
+    F: Fn(&[u64]) -> velesdb_core::Result<Vec<Option<velesdb_core::Point>>>,
 {
-    let points = all_ids.chunks(1000).flat_map(get_batch).flatten();
-    points
-        .map(|point| helpers::point_to_export_record(&point, true))
-        .collect()
+    let mut records = Vec::with_capacity(all_ids.len());
+    for batch in all_ids.chunks(1000) {
+        let points = get_batch(batch).map_err(|error| error.to_string())?;
+        let record = |point: velesdb_core::Point| helpers::point_to_export_record(&point, true);
+        records.extend(points.into_iter().flatten().map(record));
+    }
+    Ok(records)
 }
 
 /// Serializes records and writes them, printing a success message.

@@ -43,7 +43,8 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the updated config cannot be written to disk.
+    /// Returns an error if the updated config cannot be written to disk;
+    /// nothing is changed then.
     #[allow(clippy::option_option)]
     pub(crate) fn apply_advanced_config(
         &self,
@@ -54,30 +55,40 @@ impl Collection {
         async_index_builder: Option<Option<AsyncIndexBuilderConfig>>,
     ) -> Result<()> {
         let _alive = self.alive()?;
-        // The config write guard also serializes the installs below: an
-        // install is check-then-store, and no other path writes a slot once
-        // the collection is assembled.
-        let mut config = self.storage.config.write();
-        if let Some(rescore) = pq_rescore_oversampling {
-            config.pq_rescore_oversampling = rescore;
-        }
         #[cfg(feature = "persistence")]
-        if let Some(deferred) = deferred_indexing {
-            config.deferred_indexing = deferred;
+        let installs_deferred = deferred_indexing.is_some();
+        let installs_builder = async_index_builder.is_some();
+        self.change_config(move |config| {
+            if let Some(rescore) = pq_rescore_oversampling {
+                config.pq_rescore_oversampling = rescore;
+            }
+            #[cfg(feature = "persistence")]
+            if let Some(deferred) = &deferred_indexing {
+                config.deferred_indexing.clone_from(deferred);
+            }
+            if let Some(builder) = &async_index_builder {
+                config.async_index_builder.clone_from(builder);
+            }
+        })?;
+        // The config write guard serializes the installs: an install is
+        // check-then-store, and no other path writes a slot once the
+        // collection is assembled.
+        let config = self.storage.config.write();
+        #[cfg(feature = "persistence")]
+        if installs_deferred {
             install_into_empty_slot(
                 &self.streaming.deferred_indexer,
                 Self::build_deferred_indexer(&config),
             );
         }
-        if let Some(aib) = async_index_builder {
-            config.async_index_builder = aib;
+        if installs_builder {
             install_into_empty_slot(
                 &self.streaming.async_index_builder,
                 Self::build_async_index_builder(&config),
             );
         }
         drop(config);
-        self.save_config()
+        Ok(())
     }
 
     /// Lists the streaming settings whose persisted value is not the one in

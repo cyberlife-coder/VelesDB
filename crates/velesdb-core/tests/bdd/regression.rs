@@ -98,7 +98,7 @@ fn test_regression_update_returns_results_and_mutates_state() {
     assert_eq!(results[0].point.id, 1, "updated point has correct id");
 
     // Verify state mutation persisted.
-    let fetched = vc.get(&[1]);
+    let fetched = vc.get(&[1]).expect("test: read");
     let payload = fetched[0]
         .as_ref()
         .expect("point should exist")
@@ -999,21 +999,21 @@ fn test_wal_group_write_recovery_preserves_all_data() {
         .expect("test: reopened collection must exist");
 
     // Verify point count via get (spot-check first, middle, last).
-    let first = vc.get(&[0]);
+    let first = vc.get(&[0]).expect("test: read");
     assert!(
         first[0].is_some(),
         "first point (id=0) must survive WAL recovery"
     );
 
     let mid_id = point_count / 2;
-    let mid = vc.get(&[mid_id]);
+    let mid = vc.get(&[mid_id]).expect("test: read");
     assert!(
         mid[0].is_some(),
         "middle point (id={mid_id}) must survive WAL recovery"
     );
 
     let last_id = point_count - 1;
-    let last = vc.get(&[last_id]);
+    let last = vc.get(&[last_id]).expect("test: read");
     assert!(
         last[0].is_some(),
         "last point (id={last_id}) must survive WAL recovery"

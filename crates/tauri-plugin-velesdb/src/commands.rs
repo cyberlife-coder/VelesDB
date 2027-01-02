@@ -226,7 +226,7 @@ pub async fn get_points<R: Runtime>(
                 &request.collection,
                 velesdb_core::observer::QueryOperationKind::Select,
             )?;
-            let points = coll.get(&request.ids);
+            let points = coll.get(&request.ids)?;
             Ok(points
                 .into_iter()
                 .map(|opt| {

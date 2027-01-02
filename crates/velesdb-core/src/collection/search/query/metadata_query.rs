@@ -29,10 +29,12 @@ impl Collection {
         &self,
         cond: &crate::velesql::Condition,
         execution_limit: usize,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         let filter = crate::filter::Filter::new(crate::filter::Condition::from(cond.clone()));
         match filter.condition.point_ids() {
-            Some(ids) => Some(self.scan_ids_with_filter(&ids, &filter, execution_limit)),
+            Some(ids) => self
+                .scan_ids_with_filter(&ids, &filter, execution_limit)
+                .map(Some),
             None => self.execute_secondary_index_query(cond, execution_limit),
         }
     }
@@ -46,10 +48,12 @@ impl Collection {
         &self,
         cond: &crate::velesql::Condition,
         execution_limit: usize,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         // Try simple Eq lookup first (fastest path).
         if let Some((field_name, key)) = Self::extract_index_lookup_condition(cond) {
-            let ids = self.secondary_index_lookup(&field_name, &key)?;
+            let Some(ids) = self.secondary_index_lookup(&field_name, &key) else {
+                return Ok(None);
+            };
             tracing::debug!(
                 field = %field_name,
                 ids_count = ids.len(),
@@ -62,10 +66,12 @@ impl Collection {
             // path differs.
             if !self.prefer_candidate_scan(ids.len(), execution_limit, Some(cond)) {
                 tracing::debug!("indexed metadata query: too many hits, falling through to scan");
-                return None; // Fall through to scan
+                return Ok(None); // Fall through to scan
             }
             let filter = crate::filter::Filter::new(crate::filter::Condition::from(cond.clone()));
-            return Some(self.scan_ids_with_filter(&ids, &filter, execution_limit));
+            return self
+                .scan_ids_with_filter(&ids, &filter, execution_limit)
+                .map(Some);
         }
 
         // For AND conditions, find the first Eq sub-condition that has an index,
@@ -80,13 +86,15 @@ impl Collection {
                         let filter = crate::filter::Filter::new(crate::filter::Condition::from(
                             cond.clone(),
                         ));
-                        return Some(self.scan_ids_with_filter(&ids, &filter, execution_limit));
+                        return self
+                            .scan_ids_with_filter(&ids, &filter, execution_limit)
+                            .map(Some);
                     }
                 }
             }
         }
 
-        None
+        Ok(None)
     }
 
     /// Flattens a binary AND tree into a list of leaf conditions.
@@ -115,7 +123,7 @@ impl Collection {
         ids: &[u64],
         filter: &crate::filter::Filter,
         execution_limit: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         /// Hydration chunk: large enough to amortize the storage guards,
         /// small enough that an early exit at the limit leaves most of a
         /// broad candidate list (bitmap prefilters routinely hand over
@@ -128,7 +136,7 @@ impl Collection {
         // filter check, so the early exit below only ever saved filter
         // work, never the dominant hydration cost.
         'chunks: for chunk in ids.chunks(SCAN_CHUNK) {
-            for point in self.query_rows(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk)?.into_iter().flatten() {
                 // `matches_point` only borrows the payload; a missing payload
                 // is treated as `Null` (unchanged semantics).
                 if filter.matches_point(point.id, point.payload.as_ref()) {
@@ -142,7 +150,7 @@ impl Collection {
                 }
             }
         }
-        results
+        Ok(results)
     }
 
     /// Extracts an `(field_name, value)` pair from an `Eq` comparison condition.

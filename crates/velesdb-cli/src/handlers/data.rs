@@ -189,7 +189,7 @@ pub fn handle_get(path: &Path, collection: &str, id: u64, format: &str) -> Resul
     let db = crate::helpers::open_database(path)?;
     let col = db.find_vector_collection(collection)?;
 
-    let points = col.get(&[id]);
+    let points = col.get(&[id])?;
 
     if crate::output::is_machine(format) {
         print_point_json(points, format)?;

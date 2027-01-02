@@ -64,8 +64,9 @@ mod scan_score_semantics {
             ],
         );
 
-        let results =
-            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
+        let results = col
+            .scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena)
+            .expect("test: read");
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1, 3], "ascending true distance 3 < 7 < 10");
@@ -91,8 +92,9 @@ mod scan_score_semantics {
             ],
         );
 
-        let results =
-            col.scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2, IndexRowScores::Arena);
+        let results = col
+            .scan_and_score_by_vector(&cat_filter(), &[1.0, 0.0], 2, IndexRowScores::Arena)
+            .expect("test: read");
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(ids, vec![2, 1], "descending raw dot 5.0 > 2.0");
@@ -130,8 +132,9 @@ mod scan_score_semantics {
                 .expect("test: seed a stored NaN");
         }
 
-        let results =
-            col.scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena);
+        let results = col
+            .scan_and_score_by_vector(&cat_filter(), &[0.0, 0.0], 3, IndexRowScores::Arena)
+            .expect("test: read");
 
         let ids: Vec<u64> = results.iter().map(|r| r.point.id).collect();
         assert_eq!(
@@ -413,7 +416,9 @@ mod scan_score_semantics {
 
         // Scan universe: the vector-backed points only.
         let empty = Filter::new(Condition::And { conditions: vec![] });
-        let scan = col.execute_scan_query(&empty, 100, None);
+        let scan = col
+            .execute_scan_query(&empty, 100, None)
+            .expect("test: read");
         let mut scan_ids: Vec<u64> = scan.iter().map(|r| r.point.id).collect();
         scan_ids.sort_unstable();
         assert_eq!(scan_ids, vec![1, 2]);
@@ -424,7 +429,9 @@ mod scan_score_semantics {
             crate::filter::POINT_ID_FIELD,
             vec![serde_json::json!(9)],
         ));
-        let named = col.execute_scan_query(&id_filter, 100, None);
+        let named = col
+            .execute_scan_query(&id_filter, 100, None)
+            .expect("test: read");
         assert!(named.is_empty(), "id 9 has no vector: not a SELECT row");
 
         // COUNT(*) scans the same universe.
@@ -437,7 +444,7 @@ mod scan_score_semantics {
 
         // `get` — the read UPDATE's target list goes through — hydrates
         // the same two rows: UPDATE can mutate nothing SELECT cannot see.
-        let rows = col.get(&col.stored_ids());
+        let rows = col.get(&col.stored_ids()).expect("test: read");
         assert_eq!(rows.iter().flatten().count(), 2);
     }
 }

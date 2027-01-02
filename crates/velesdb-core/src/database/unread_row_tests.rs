@@ -58,6 +58,7 @@ pub(super) fn payloads(db: &Database, name: &str) -> Vec<Option<Value>> {
     db.resolve_collection(name)
         .expect("test: registered")
         .get(&[1, 2, 3])
+        .expect("test: read")
         .into_iter()
         .map(|row| row.and_then(|row| row.payload))
         .collect()
@@ -212,8 +213,8 @@ fn a_delete_whose_read_the_system_fails_once_removes_nothing() {
 }
 
 /// Only the rows a statement reads can refuse it: what names its ids goes on
-/// beside a damaged row, a plain read answers as before, and the damaged row
-/// can be stated again or deleted, which is the way out.
+/// beside a damaged row, and the damaged row can be stated again or deleted,
+/// which is the way out.
 #[test]
 fn a_damaged_row_refuses_only_what_reads_it() {
     for name in KINDS {
@@ -222,9 +223,10 @@ fn a_damaged_row_refuses_only_what_reads_it() {
         let _damaged = Damaged::row(dir.path(), name, 2);
 
         run(&db, &format!("UPDATE {name} SET x = 1 WHERE id = 1")).expect("row 1 is whole");
-        let rows = payloads(&db, name);
-        assert_eq!(rows[0], Some(json!({ "tag": "old1", "keep": 1, "x": 1 })));
-        assert_eq!(rows[1], None, "{name}: a plain read has no error to give");
+        let collection = db.resolve_collection(name).expect("test: registered");
+        let row = collection.get(&[1]).expect("test: read").remove(0);
+        let written = json!({ "tag": "old1", "keep": 1, "x": 1 });
+        assert_eq!(row.and_then(|row| row.payload), Some(written));
 
         run(&db, &format!("DELETE FROM {name} WHERE id = 2")).expect("named, not read");
         run(&db, &format!("UPDATE {name} SET x = 2")).expect("every row left reads");

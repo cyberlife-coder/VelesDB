@@ -105,7 +105,8 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the named sparse index does not exist.
+    /// Returns an error if the named sparse index does not exist, or if a row
+    /// it ranks cannot be read.
     ///
     /// LOCK ORDER: config(1), released; sparse_indexes(9) alone across the
     /// scoring, released; payload_storage(3), read → secondary_indexes(6)
@@ -121,13 +122,13 @@ impl Collection {
     ) -> Result<Vec<SearchResult>> {
         let rows = RowScope::All.universe(self.row_universe());
         let ranked = self.sparse_ranked(index_name, query, filter)?;
-        Ok(self.ranked_hits(
+        self.ranked_hits(
             ranked,
             k,
             rows,
             |id| anchors.is_none_or(|a| a.contains(&id)),
             |id, payload| filter.is_none_or(|f| f.matches_point(id, payload)),
-        ))
+        )
     }
 
     /// The best `k` hits of `query` on the sparse index `index_name` among
@@ -137,7 +138,8 @@ impl Collection {
     ///
     /// # Errors
     ///
-    /// Returns an error if the named sparse index does not exist.
+    /// Returns an error if the named sparse index does not exist, or if a row
+    /// it ranks cannot be read.
     ///
     /// LOCK ORDER: config(1), released; sparse_indexes(9) alone across the
     /// scoring, released; payload_storage(3), read → secondary_indexes(6)
@@ -153,7 +155,7 @@ impl Collection {
         let rows = RowScope::All.universe(self.row_universe());
         let ranked = self.sparse_ranked(index_name, query, filter)?;
         Ok(self
-            .ranked_rows(ranked, k, rows, |_| true, filter)
+            .ranked_rows(ranked, k, rows, |_| true, filter)?
             .into_iter()
             .map(|(doc_id, score)| crate::index::sparse::ScoredDoc { score, doc_id })
             .collect())
@@ -345,7 +347,7 @@ impl Collection {
         let fused =
             strategy.fuse_with_directions(vec![dense_results, sparse_tuples], &directions)?;
 
-        Ok(self.resolve_fused_results(&fused, limit))
+        self.resolve_fused_results(&fused, limit)
     }
 
     // ------------------------------------------------------------------
@@ -359,7 +361,7 @@ impl Collection {
         &self,
         fused: &[(u64, f32)],
         limit: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         self.first_rows(
             fused.iter().copied(),
             limit,

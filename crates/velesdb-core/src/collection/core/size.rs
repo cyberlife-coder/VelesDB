@@ -281,7 +281,9 @@ impl<'c> RowStores<'c> {
     }
 
     /// Runs `write` on the payload store alone, for a write that stores no
-    /// vector: neither a vector write nor a vector search waits for it.
+    /// vector: neither a vector write nor a vector search waits for it. Then,
+    /// under the same guard, `index` changes what is derived from the
+    /// payloads, as in [`Self::both`].
     ///
     /// # Errors
     ///
@@ -289,16 +291,16 @@ impl<'c> RowStores<'c> {
     pub(crate) fn payloads<T>(
         &self,
         write: impl FnOnce(HasVector<'_>, &mut LogPayloadStorage) -> Result<T>,
+        index: impl FnOnce(&T),
     ) -> Result<T> {
         self.collection
             .write_payloads_locked(self.rows, &self.ids, |has_vector, payloads| {
                 let start = payloads.log_place();
                 let written = write(has_vector, payloads);
                 let appended = start..payloads.log_place();
-                written.inspect_err(|_| {
-                    self.undo
-                        .take_payloads_back(self.collection, payloads, appended);
-                })
+                written
+                    .inspect(index)
+                    .inspect_err(|_| self.undo.take_payloads_back(payloads, appended))
             })
     }
 
@@ -311,12 +313,18 @@ impl<'c> RowStores<'c> {
     /// a delete or the next write of the id clears it — never a vector
     /// without the payload written with it.
     ///
+    /// Then, under the same guards, `index` changes what is derived from the
+    /// payloads: the mirror and the indexes of their fields. Every log has
+    /// accepted the write by then, so a refused one leaves them as they are,
+    /// and has nothing to read to put them back.
+    ///
     /// # Errors
     ///
     /// `write`'s, once what it stored is taken back.
     pub(crate) fn both<T>(
         &self,
         write: impl FnOnce(&mut MmapStorage, &mut LogPayloadStorage) -> Result<T>,
+        index: impl FnOnce(&T),
     ) -> Result<T> {
         let written =
             self.collection
@@ -324,14 +332,13 @@ impl<'c> RowStores<'c> {
                     let (revision, start) = (vectors.changes().revision(), vectors.log_place());
                     let payloads_start = payloads.log_place();
                     let written = write(vectors, payloads);
-                    written.inspect_err(|_| {
+                    written.inspect(index).inspect_err(|_| {
                         if vectors.changes().revision() != revision {
                             self.undo
                                 .take_vectors_back(vectors, start..vectors.log_place());
                         }
                         let appended = payloads_start..payloads.log_place();
-                        self.undo
-                            .take_payloads_back(self.collection, payloads, appended);
+                        self.undo.take_payloads_back(payloads, appended);
                     })
                 });
         #[cfg(test)]

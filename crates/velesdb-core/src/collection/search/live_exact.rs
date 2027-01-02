@@ -15,7 +15,9 @@ use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::search::ranked::{guards_released, Admission, Ranked};
 use crate::collection::search::rewritten::RESTARTS;
 use crate::collection::types::Collection;
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
+use crate::error::Result;
+use crate::storage::answer_reads::{payload_of, FirstError};
+use crate::storage::{LogPayloadStorage, MmapStorage, VectorStorage};
 use crate::velesql::FilterStrategy;
 
 /// How many rows the filter-first pass judges per hold of the storage
@@ -63,8 +65,8 @@ impl Collection {
         &self,
         want: &Nearest<'_>,
         accept: &Accept<'_>,
-        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
-    ) -> T {
+        finish: impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> Result<T>,
+    ) -> Result<T> {
         #[cfg(test)]
         super::EXACT_SCANS.with(|count| count.set(count.get() + 1));
         let reachable = match want.reach {
@@ -75,7 +77,7 @@ impl Collection {
             if let Some(probe) = want.probe.filter(|_| !want.scans) {
                 probe.record(FilterStrategy::FilterFirstExact);
             }
-            self.live_matches(&reachable, accept)
+            self.live_matches(&reachable, accept)?
         } else {
             reachable
         };
@@ -90,13 +92,25 @@ impl Collection {
                 accept,
             },
         };
-        if let Some(page) = self.rank_by_batches(&scan, &finish) {
-            return page;
+        match self.rank_by_batches(&scan, &finish)? {
+            Some(page) => Ok(page),
+            None => self.rank_until_current(&scan, &finish),
         }
+    }
+
+    /// The page of `scan` ranked under one hold
+    /// ([`Self::rank_under_one_hold`]), begun again while the change log
+    /// cannot name what was stored since the scores; after [`RESTARTS`] tries
+    /// the scores are made under that hold too.
+    fn rank_until_current<T>(
+        &self,
+        scan: &Scan<'_>,
+        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> Result<T>,
+    ) -> Result<T> {
         let mut restarts = 0;
         loop {
-            if let Some(page) = self.rank_under_one_hold(&scan, restarts >= RESTARTS, &finish) {
-                return page;
+            if let Some(page) = self.rank_under_one_hold(scan, restarts >= RESTARTS, finish)? {
+                return Ok(page);
             }
             restarts += 1;
         }
@@ -108,9 +122,9 @@ impl Collection {
     fn rank_by_batches<T>(
         &self,
         scan: &Scan<'_>,
-        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
-    ) -> Option<T> {
-        let (scored, snapshot) = self.score_scan(scan);
+        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let (scored, snapshot) = self.score_scan(scan)?;
         self.walk_admitted(
             scan.ranked(scored),
             scan.want.k,
@@ -118,7 +132,9 @@ impl Collection {
             |kept, vectors, payloads, _| {
                 let written = snapshot.seen().stored_since(vectors);
                 let is_current = !kept.iter().any(|&(id, _)| written(id));
-                is_current.then(|| finish(kept, vectors, payloads))
+                is_current
+                    .then(|| finish(kept, vectors, payloads))
+                    .transpose()
             },
         )
     }
@@ -134,67 +150,67 @@ impl Collection {
         &self,
         scan: &Scan<'_>,
         whole: bool,
-        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> T,
-    ) -> Option<T> {
-        let (mut scored, snapshot) = self.score_scan(scan);
+        finish: &impl Fn(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let (mut scored, snapshot) = self.score_scan(scan)?;
         guards_released();
         let vectors = self.storage.vector_storage.read();
         let payloads = self.storage.payload_storage.read();
         if !whole && !snapshot.seen().names_stored(&vectors) {
-            return None;
+            return Ok(None);
         }
         let written = snapshot.seen().stored_since(&vectors);
         scored.retain(|&(id, _)| !written(id));
         let again = scan.ids.iter().copied().filter(|&id| written(id));
-        scored.extend(again.filter_map(|id| {
+        for id in again {
             let score = self.stored_score(scan.want.query, id, &vectors)?;
-            Some((id, score))
-        }));
+            scored.extend(score.map(|score| (id, score)));
+        }
         let now = crate::expiry::now_unix_secs();
-        let admits = |&(id, _): &(u64, f32)| scan.admission.admits(id, &vectors, &payloads, now);
+        let unread = FirstError::default();
+        let admits = |&(id, _): &(u64, f32)| {
+            unread.keep(scan.admission.admits(id, &vectors, &payloads, now))
+        };
         let kept = scan.ranked(scored).filter(admits).take(scan.want.k);
-        let page = finish(kept.collect(), &vectors, &payloads);
+        let kept: Vec<_> = kept.collect();
+        unread.settle()?;
+        let page = finish(kept, &vectors, &payloads)?;
         drop(payloads);
         drop(vectors);
-        Some(page)
+        Ok(Some(page))
     }
 
     /// The rows of `scan` scored on what storage holds, or as the graph
     /// scores them when the read asks for that, and where the scoring starts
     /// among the writes.
-    fn score_scan(&self, scan: &Scan<'_>) -> (Vec<(u64, f32)>, PendingSnapshot) {
+    fn score_scan(&self, scan: &Scan<'_>) -> Result<(Vec<(u64, f32)>, PendingSnapshot)> {
         let snapshot = self.snapshot_pending();
         let query = scan.want.query;
-        let mut scored = self.score_current(query, scan.ids);
+        let mut scored = self.score_current(query, scan.ids)?;
         if scan.want.graph_scores {
             scored = self.scored_by_graph(query, scored, &snapshot);
         }
-        (scored.into_iter().map(Into::into).collect(), snapshot)
+        Ok((scored.into_iter().map(Into::into).collect(), snapshot))
     }
 
     /// The ids of `ids` that store a vector, hold a live payload and that
     /// `accept` passes, judged a chunk per hold of the storage read guards.
-    fn live_matches(&self, ids: &[u64], accept: &Accept<'_>) -> Vec<u64> {
+    fn live_matches(&self, ids: &[u64], accept: &Accept<'_>) -> Result<Vec<u64>> {
         let now = crate::expiry::now_unix_secs();
         let mut matches = Vec::new();
         for chunk in ids.chunks(MATCH_CHUNK) {
             let vectors = self.storage.vector_storage.read();
             let payloads = self.storage.payload_storage.read();
-            let passed: Vec<u64> = chunk
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    vectors.contains(id) && {
-                        let payload = payloads.retrieve(id).ok().flatten();
-                        !crate::expiry::is_expired(payload.as_ref(), now)
-                            && accept(id, payload.as_ref())
-                    }
-                })
-                .collect();
+            for &id in chunk.iter().filter(|&&id| vectors.contains(id)) {
+                let payload = payload_of(&*payloads, id)?;
+                if !crate::expiry::is_expired(payload.as_ref(), now) && accept(id, payload.as_ref())
+                {
+                    matches.push(id);
+                }
+            }
             drop(payloads);
             drop(vectors);
-            matches.extend(passed);
         }
-        matches
+        Ok(matches)
     }
 }

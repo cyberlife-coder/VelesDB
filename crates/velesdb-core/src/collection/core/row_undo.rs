@@ -9,9 +9,11 @@
 //! [`RowStores::payloads`]), before its error returns: no read ever finds a
 //! part of it.
 //!
-//! What is derived from the payloads takes no part in it. The BM25 index
-//! changes once every log above has accepted the write, and a refusal of its
-//! own WAL fails nothing: the index changes in memory, and an open that
+//! What is derived from the payloads takes no part in it: it changes once
+//! every log above has accepted the write, so there is nothing to undo in it.
+//! The payload mirror and the indexes of the fields change under the same
+//! storage guards, the BM25 index once they are released. A refusal of that
+//! one's own WAL fails nothing: the index changes in memory, and an open that
 //! follows a crash brings it in line with the payloads (`bm25_coverage.rs`).
 //!
 //! No record spans the logs: a crash between two of them can leave a part of
@@ -22,7 +24,6 @@
 
 use std::ops::Range;
 
-use super::row_reads::payload_to_index;
 use super::rows::{carries_sparse, AbsentFields};
 use super::size::RowStores;
 use crate::collection::types::Collection;
@@ -67,55 +68,16 @@ impl RowsUndo {
     }
 
     /// Puts back the payloads the store held, once a write `appended` others
-    /// to its log: the store, then the secondary, label and range indexes,
-    /// under its guard, as a write of payloads updates them. The store is put
-    /// back even where a payload cannot be read: the payload mirror, which
-    /// would take the row for one without a payload, is then dropped, and the
-    /// indexes miss the row until the next open, which builds them again. The
-    /// log says so.
+    /// to its log. None is read, so one that cannot be is put back as well.
     pub(super) fn take_payloads_back(
         &self,
-        collection: &Collection,
         store: &mut LogPayloadStorage,
         appended: Range<LogPlace>,
     ) {
-        if appended.start == appended.end {
-            return;
-        }
-        let ids: Vec<u64> = self.payloads.iter().map(|&(id, _)| id).collect();
-        let (written, _) = payloads_to_index(store, &ids);
-        log_unfinished(store.put_back(&self.payloads, &appended));
-        let (held, all_read) = payloads_to_index(store, &ids);
-        let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
-        collection.index_payload_writes(writes, &written);
-        if !all_read {
-            collection.storage.payload_mirror.invalidate();
+        if appended.start != appended.end {
+            log_unfinished(store.put_back(&self.payloads, &appended));
         }
     }
-}
-
-/// The payload of each of `ids`, `None` for one that cannot be read, which
-/// the log then names, and whether all were read.
-fn payloads_to_index(
-    store: &LogPayloadStorage,
-    ids: &[u64],
-) -> (Vec<Option<serde_json::Value>>, bool) {
-    let mut all_read = true;
-    let payload = |&id: &u64| {
-        payload_to_index(store, id).unwrap_or_else(|error| {
-            all_read = false;
-            tracing::error!(
-                id,
-                %error,
-                "a payload cannot be read to index it again once a write of it \
-                 was refused: until the next open, an index may miss its row, or \
-                 answer for the refused one"
-            );
-            None
-        })
-    };
-    let payloads = ids.iter().map(payload).collect();
-    (payloads, all_read)
 }
 
 /// Says in the log that a store could not undo a write on disk.

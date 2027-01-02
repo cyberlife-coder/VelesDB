@@ -178,7 +178,7 @@ impl Collection {
                 search_opts
                     .record_executed_strategy(crate::velesql::FilterStrategy::FilterFirstExact);
                 let scores = self.native_row_scores(search_opts);
-                Ok(self.scan_and_score_by_vector(filter, vector, execution_limit, scores))
+                self.scan_and_score_by_vector(filter, vector, execution_limit, scores)
             }
             _ => self.search_projected_with_filter(
                 vector,
@@ -204,12 +204,12 @@ impl Collection {
         let empty_filter =
             || crate::filter::Filter::new(crate::filter::Condition::And { conditions: vec![] });
         if skip_metadata_prefilter_for_graph_or {
-            return Ok(self.execute_scan_query(&empty_filter(), execution_limit, None));
+            return self.execute_scan_query(&empty_filter(), execution_limit, None);
         }
         let Some(metadata_cond) = Self::extract_metadata_filter(cond) else {
-            return Ok(self.execute_scan_query(&empty_filter(), execution_limit, None));
+            return self.execute_scan_query(&empty_filter(), execution_limit, None);
         };
-        Ok(self.dispatch_metadata_filter(&metadata_cond, execution_limit))
+        self.dispatch_metadata_filter(&metadata_cond, execution_limit)
     }
 
     /// The text `MATCH` conjunct of `cond` ranks the rows by BM25, and the
@@ -243,30 +243,32 @@ impl Collection {
         &self,
         metadata_cond: &crate::velesql::Condition,
         execution_limit: usize,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         // Fast path: use bitmap from secondary indexes (same mechanism as
         // search_with_filter). This handles AND conditions, Eq lookups, and
         // range queries via the bitmap infrastructure.
         let filter =
             crate::filter::Filter::new(crate::filter::Condition::from(metadata_cond.clone()));
         if let Some(bitmap_results) =
-            self.try_bitmap_prefilter(&filter, metadata_cond, execution_limit)
+            self.try_bitmap_prefilter(&filter, metadata_cond, execution_limit)?
         {
-            return bitmap_results;
+            return Ok(bitmap_results);
         }
 
         tracing::debug!("dispatch_metadata_only: trying indexed path");
-        if let Some(indexed) = self.execute_indexed_metadata_query(metadata_cond, execution_limit) {
+        if let Some(indexed) =
+            self.execute_indexed_metadata_query(metadata_cond, execution_limit)?
+        {
             tracing::debug!("dispatch_metadata_only: indexed path succeeded");
-            return indexed;
+            return Ok(indexed);
         }
         tracing::debug!("dispatch_metadata_only: indexed path returned None, trying mirror");
 
         // ColumnStore payload mirror: typed columnar bitmap scan when no
         // secondary index covers the condition. Built adaptively once enough
         // full-scan debt accumulates (see collection/payload_mirror).
-        if let Some(mirror_results) = self.try_mirror_filter(&filter, execution_limit) {
-            return mirror_results;
+        if let Some(mirror_results) = self.try_mirror_filter(&filter, execution_limit)? {
+            return Ok(mirror_results);
         }
 
         self.execute_scan_query(&filter, execution_limit, Some(metadata_cond))
@@ -376,20 +378,23 @@ impl Collection {
         filter: &crate::filter::Filter,
         cond: &crate::velesql::Condition,
         execution_limit: usize,
-    ) -> Option<Vec<SearchResult>> {
-        let bitmap = self.build_prefilter_bitmap(filter)?;
+    ) -> Result<Option<Vec<SearchResult>>> {
+        let Some(bitmap) = self.build_prefilter_bitmap(filter) else {
+            return Ok(None);
+        };
         if bitmap.is_empty() {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         // Route on bitmap.len() (O(1)) — the id vector is only materialized
         // once the candidate scan is actually chosen.
         let candidate_count = usize::try_from(bitmap.len()).unwrap_or(usize::MAX);
         if self.prefer_candidate_scan(candidate_count, execution_limit, Some(cond)) {
             let candidate_ids: Vec<u64> = bitmap.iter().map(u64::from).collect();
-            return Some(self.scan_ids_with_filter(&candidate_ids, filter, execution_limit));
+            let rows = self.scan_ids_with_filter(&candidate_ids, filter, execution_limit)?;
+            return Ok(Some(rows));
         }
         // Too many bitmap hits — fall through to scan with early exit
-        None
+        Ok(None)
     }
 
     /// Attempts a `ColumnStore` payload-mirror scan for the filter.
@@ -407,9 +412,12 @@ impl Collection {
         &self,
         filter: &crate::filter::Filter,
         execution_limit: usize,
-    ) -> Option<Vec<SearchResult>> {
+    ) -> Result<Option<Vec<SearchResult>>> {
         const HYDRATION_CHUNK: usize = 1024;
-        let mut candidates = AscendingIds::new(self.mirror_candidate_ids(&filter.condition)?);
+        let Some(candidates) = self.mirror_candidate_ids(&filter.condition) else {
+            return Ok(None);
+        };
+        let mut candidates = AscendingIds::new(candidates);
         let mut results = Vec::new();
         while results.len() < execution_limit {
             let chunk: Vec<u64> = candidates.by_ref().take(HYDRATION_CHUNK).collect();
@@ -417,9 +425,9 @@ impl Collection {
                 break;
             }
             let remaining = execution_limit - results.len();
-            results.extend(self.scan_ids_with_filter(&chunk, filter, remaining));
+            results.extend(self.scan_ids_with_filter(&chunk, filter, remaining)?);
         }
-        Some(results)
+        Ok(Some(results))
     }
 
     #[allow(clippy::too_many_arguments)] // All arguments come from query extraction in the caller.
@@ -490,11 +498,11 @@ impl Collection {
             // SELECT * (no WHERE, no vector).
             // Strategy IGNORED (deliberate): no predicate and no vector query —
             // a full sequential scan is the only possible plan.
-            (None, None, None) => Ok(self.execute_scan_query(
+            (None, None, None) => self.execute_scan_query(
                 &crate::filter::Filter::new(crate::filter::Condition::And { conditions: vec![] }),
                 execution_limit,
                 None,
-            )),
+            ),
         }
     }
 

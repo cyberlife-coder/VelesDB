@@ -67,12 +67,12 @@ fn test_vector_search_excludes_expired_point() {
 fn test_get_filters_expired_but_get_raw_returns_it() {
     let (_dir, col) = setup_ttl_collection();
 
-    let got = col.get(&[1, 2, 3]);
+    let got = col.get(&[1, 2, 3]).expect("test: read");
     assert!(got[0].is_some(), "live point visible via get");
     assert!(got[1].is_none(), "expired point hidden via get");
     assert!(got[2].is_some(), "future-TTL point visible via get");
 
-    let raw = col.get_raw(&[2]);
+    let raw = col.get_raw(&[2]).expect("test: read");
     let point = raw[0].as_ref().expect("get_raw must return expired point");
     assert_eq!(
         point
@@ -97,7 +97,7 @@ fn test_get_boundary_expiry_equal_to_now_is_expired() {
 
     // `exp <= now`: a TTL of 0 seconds expires immediately.
     assert!(
-        col.get(&[7])[0].is_none(),
+        col.get(&[7]).expect("test: read")[0].is_none(),
         "exp == now must already be expired"
     );
 }

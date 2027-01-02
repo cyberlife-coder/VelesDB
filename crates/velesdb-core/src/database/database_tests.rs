@@ -380,7 +380,13 @@ fn test_database_execute_query_update_metadata_only_where_id() {
         .unwrap();
     assert_eq!(results.len(), 1);
 
-    let updated = products.get(&[1]).into_iter().flatten().next().unwrap();
+    let updated = products
+        .get(&[1])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
     let payload = updated.payload.unwrap();
     assert_eq!(payload["price"], serde_json::json!(19.99));
 }
@@ -404,7 +410,13 @@ fn test_database_execute_query_insert_with_params() {
     db.execute_query(&query, &params).unwrap();
 
     let profiles = db.get_metadata_collection("profiles").unwrap();
-    let point = profiles.get(&[7]).into_iter().flatten().next().unwrap();
+    let point = profiles
+        .get(&[7])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
     let payload = point.payload.unwrap();
     assert_eq!(payload["name"], serde_json::json!("Alice"));
     assert_eq!(payload["age"], serde_json::json!(30));
@@ -1726,8 +1738,8 @@ fn test_every_payload_path_refuses_a_payload_too_deep_to_read_back() {
     for err in &errors {
         assert!(matches!(err, Error::SchemaValidation(_)), "got {err:?}");
     }
-    assert!(vectors.get(&[1])[0].is_none());
-    assert!(metadata.get(&[1])[0].is_none());
+    assert!(vectors.get(&[1]).expect("test: read")[0].is_none());
+    assert!(metadata.get(&[1]).expect("test: read")[0].is_none());
     assert_eq!(graph.get_node_payload(1).unwrap(), None);
 }
 
@@ -1748,7 +1760,11 @@ fn test_the_deepest_accepted_payload_survives_a_reopen() {
     }
 
     let db = Database::open(dir.path()).unwrap();
-    let point = db.get_metadata_collection("m").unwrap().get(&[1]);
+    let point = db
+        .get_metadata_collection("m")
+        .unwrap()
+        .get(&[1])
+        .expect("test: read");
 
     assert_eq!(
         point[0].as_ref().and_then(|p| p.payload.clone()),
@@ -1774,7 +1790,11 @@ fn test_payload_floats_survive_a_reopen_exactly() {
     }
 
     let db = Database::open(dir.path()).unwrap();
-    let point = db.get_metadata_collection("m").unwrap().get(&[1]);
+    let point = db
+        .get_metadata_collection("m")
+        .unwrap()
+        .get(&[1])
+        .expect("test: read");
     let stored = point[0].as_ref().and_then(|p| p.payload.as_ref()).unwrap()["x"]
         .as_f64()
         .unwrap();

@@ -138,6 +138,42 @@ fn feedback_on_unknown_id_errors() {
     assert!(svc.feedback(999, true).is_err(), "unknown id must error");
 }
 
+/// Makes the first byte of `text` in the payload log of a store one that no
+/// JSON text holds: the fact is there, and cannot be read.
+fn damage(store: &std::path::Path, text: &str) {
+    for collection in std::fs::read_dir(store).expect("test: store") {
+        let log = collection.expect("test: entry").path().join("payloads.log");
+        let Ok(mut bytes) = std::fs::read(&log) else {
+            continue;
+        };
+        let found = bytes
+            .windows(text.len())
+            .position(|window| window == text.as_bytes());
+        if let Some(at) = found {
+            bytes[at] = 1;
+            std::fs::write(&log, bytes).expect("test: damage");
+            return;
+        }
+    }
+    panic!("no payload log holds {text:?}");
+}
+
+/// "No such memory" would tell the caller to forget an id that is stored.
+#[test]
+fn feedback_on_a_fact_that_cannot_be_read_does_not_call_it_unknown() {
+    use crate::error::MemoryError;
+
+    let (dir, svc) = service();
+    let id = svc
+        .remember("zirconium melts late", &[], None)
+        .expect("fact");
+    damage(dir.path(), "zirconium");
+
+    let error = svc.feedback(id, true).expect_err("the fact is unreadable");
+    assert!(!matches!(error, MemoryError::UnknownMemory(_)), "{error:?}");
+    assert!(error.to_string().contains("cannot be read"), "{error}");
+}
+
 /// A scaffolding id is discoverable (`list` with `include_internal`) yet
 /// never returned by recall: reinforcing one can never be a real outcome,
 /// and its writers hold no stripe — so `feedback` refuses it with a typed

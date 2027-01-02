@@ -15,6 +15,7 @@
 //!   existing WAL framing for replication consumers (no on-disk format change)
 #![allow(clippy::doc_markdown)] // Storage docs include API and platform identifiers.
 
+pub(crate) mod answer_reads;
 mod append_log;
 pub mod async_ops;
 pub(crate) mod atomic_write;

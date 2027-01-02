@@ -351,8 +351,12 @@ impl GraphCollection {
     /// its embedding as `vector` — empty for a node without one (a
     /// payload-only node, or any node of a graph without embeddings) — the
     /// rows `Collection::get` reads on a graph.
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
+    ///
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read: `None` says that there
+    /// is none.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Option<Point>>> {
         self.inner.get(ids)
     }
 

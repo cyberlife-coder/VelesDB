@@ -349,7 +349,13 @@ fn test_execute_query_update_modifies_payload() {
         .unwrap();
     assert_eq!(results.len(), 1);
 
-    let updated = coll.get(&[1]).into_iter().flatten().next().unwrap();
+    let updated = coll
+        .get(&[1])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
     let payload = updated.payload.unwrap();
     assert_eq!(payload["status"], serde_json::json!("published"));
     // Unmodified fields are preserved.

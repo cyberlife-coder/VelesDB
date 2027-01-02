@@ -889,6 +889,10 @@ class Collection:
             List of point dicts (or None for missing IDs), same order as
             input. A point that stores sparse vectors has them under
             'sparse_vectors', by index name.
+
+        Raises:
+            VelesDBError: If a stored point cannot be read: it is not given
+                as missing.
         """
         ...
 

@@ -175,17 +175,21 @@ impl MobileGraphStore {
     /// not an absent node.
     fn read_node(&self, id: u64) -> Result<Option<MobileGraphNode>, VelesError> {
         Ok(match self.inner.get_node_payload(id)? {
-            Some(payload) => Some(self.assemble_node(id, payload)),
-            None => self.read_node_without_payload(id),
+            Some(payload) => Some(self.assemble_node(id, payload)?),
+            None => self.read_node_without_payload(id)?,
         })
     }
 
     /// Builds node `id` from its payload, with its embedding when the
     /// collection stores them.
-    fn assemble_node(&self, id: u64, payload: serde_json::Value) -> MobileGraphNode {
+    fn assemble_node(
+        &self,
+        id: u64,
+        payload: serde_json::Value,
+    ) -> Result<MobileGraphNode, VelesError> {
         let vector = if self.inner.has_embeddings() {
             self.inner
-                .get(&[id])
+                .get(&[id])?
                 .into_iter()
                 .flatten()
                 .next()
@@ -195,7 +199,7 @@ impl MobileGraphStore {
         } else {
             None
         };
-        node_from_payload(id, payload, vector)
+        Ok(node_from_payload(id, payload, vector))
     }
 
     /// Node `id` when it carries `label`, as `MATCH (n:label)` decides it:
@@ -206,27 +210,22 @@ impl MobileGraphStore {
         id: u64,
         label: &str,
     ) -> Result<Option<MobileGraphNode>, VelesError> {
-        Ok(match self.inner.get_node_payload(id)? {
+        match self.inner.get_node_payload(id)? {
             Some(payload) if node_has_label(&payload, label) => {
-                Some(self.assemble_node(id, payload))
+                self.assemble_node(id, payload).map(Some)
             }
-            Some(_) => None,
             None if label.is_empty() => self.read_node_without_payload(id),
-            None => None,
-        })
+            _ => Ok(None),
+        }
     }
 
     /// Node `id` once [`get_node_payload`](GraphCollection::get_node_payload)
     /// has answered `None` for it: an embedding-only node, read as the
     /// stored node it is, or `None` for an id storing nothing or a node
     /// whose TTL has passed.
-    fn read_node_without_payload(&self, id: u64) -> Option<MobileGraphNode> {
-        self.inner
-            .get(&[id])
-            .into_iter()
-            .flatten()
-            .next()
-            .map(node_from_point)
+    fn read_node_without_payload(&self, id: u64) -> Result<Option<MobileGraphNode>, VelesError> {
+        let read = self.inner.get(&[id])?;
+        Ok(read.into_iter().flatten().next().map(node_from_point))
     }
 }
 
@@ -429,7 +428,7 @@ impl MobileGraphStore {
     pub fn has_node(&self, id: u64) -> Result<bool, VelesError> {
         self.authorize("has_node")?;
         Ok(self.inner.get_node_payload(id)?.is_some()
-            || self.read_node_without_payload(id).is_some())
+            || self.read_node_without_payload(id)?.is_some())
     }
 
     /// Checks if an edge exists.

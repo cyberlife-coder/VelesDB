@@ -27,7 +27,7 @@ impl NativeStore {
     pub(crate) fn migration_contains(&self, id: u64) -> Result<bool, MemoryError> {
         Ok(self
             .migration_collection()?
-            .get(&[id])
+            .get(&[id])?
             .into_iter()
             .next()
             .flatten()

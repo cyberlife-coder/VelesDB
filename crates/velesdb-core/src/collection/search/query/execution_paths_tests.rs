@@ -65,7 +65,9 @@ fn test_graph_first_strategy_matches_exhaustive_scan_reference() {
         )
         .expect("test: graph-first dispatch");
 
-    let expected = col.scan_and_score_by_vector(&filter, &query, limit, IndexRowScores::Arena);
+    let expected = col
+        .scan_and_score_by_vector(&filter, &query, limit, IndexRowScores::Arena)
+        .expect("test: read");
 
     assert_eq!(
         ids_of(&graph_first),
@@ -361,7 +363,9 @@ fn test_metadata_scan_matches_bruteforce_across_paths() {
 
         let filter = crate::filter::Filter::new(crate::filter::Condition::eq("cat", target));
         let cond = eq_string_cond("cat", target);
-        let got = col.execute_scan_query(&filter, 10_000, Some(&cond));
+        let got = col
+            .execute_scan_query(&filter, 10_000, Some(&cond))
+            .expect("test: read");
         let got_ids: std::collections::BTreeSet<u64> = got.iter().map(|r| r.point.id).collect();
 
         assert_eq!(
@@ -396,7 +400,9 @@ fn test_metadata_scan_small_limit_is_correct() {
     let filter = crate::filter::Filter::new(crate::filter::Condition::eq("cat", "hot"));
     let cond = eq_string_cond("cat", "hot");
     let limit = 300;
-    let got = col.execute_scan_query(&filter, limit, Some(&cond));
+    let got = col
+        .execute_scan_query(&filter, limit, Some(&cond))
+        .expect("test: read");
 
     assert_eq!(
         got.len(),

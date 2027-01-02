@@ -58,8 +58,10 @@ fn test_scan_cap_truncation_emits_single_structured_warn() {
     let filter = tech_filter();
     let query = [1.0, 0.0, 0.0, 0.0];
 
-    let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena));
+    let (results, warns) = capture_warns(|| {
+        col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena)
+            .expect("test: read")
+    });
 
     assert_eq!(results.len(), 5, "limit must still be respected");
     let cap_warns: Vec<&String> = warns.iter().filter(|w| w.contains("scan_cap=8")).collect();
@@ -93,12 +95,16 @@ fn test_scan_cap_truncated_results_stay_correct_and_ordered() {
     let query = [1.0f32, 0.0, 0.0, 0.0];
     let (limit, cap) = (5usize, 8usize);
 
-    let (results, _warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, limit, cap, Arena));
+    let (results, _warns) = capture_warns(|| {
+        col.scan_and_score_by_vector_capped(&filter, &query, limit, cap, Arena)
+            .expect("test: read")
+    });
 
     // Ground truth: the exact same first-`cap` matches the scan visits,
     // rescored by exact cosine and sorted best-first.
-    let visited = col.execute_scan_query(&filter, cap, None);
+    let visited = col
+        .execute_scan_query(&filter, cap, None)
+        .expect("test: read");
     assert_eq!(visited.len(), cap, "fixture must saturate the cap");
     let mut expected: Vec<(u64, f32)> = visited
         .iter()
@@ -141,8 +147,10 @@ fn test_scan_cap_not_hit_emits_no_warn() {
     let query = [1.0f32, 0.0, 0.0, 0.0];
 
     // Cap (32) far above the 20 available matches: nothing is truncated.
-    let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 32, Arena));
+    let (results, warns) = capture_warns(|| {
+        col.scan_and_score_by_vector_capped(&filter, &query, 5, 32, Arena)
+            .expect("test: read")
+    });
 
     assert_eq!(results.len(), 5);
     // Global best matches: ids 20, 19, 18, 17, 16 (similarity increases with id).
@@ -169,8 +177,10 @@ fn test_scan_cap_no_matches_emits_no_warn() {
     });
     let query = [1.0f32, 0.0, 0.0, 0.0];
 
-    let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena));
+    let (results, warns) = capture_warns(|| {
+        col.scan_and_score_by_vector_capped(&filter, &query, 5, 8, Arena)
+            .expect("test: read")
+    });
 
     assert!(results.is_empty());
     assert!(
@@ -187,8 +197,10 @@ fn test_public_wrapper_unchanged_no_warn_on_small_collection() {
     let filter = tech_filter();
     let query = [1.0f32, 0.0, 0.0, 0.0];
 
-    let (results, warns) =
-        capture_warns(|| col.scan_and_score_by_vector(&filter, &query, 3, Arena));
+    let (results, warns) = capture_warns(|| {
+        col.scan_and_score_by_vector(&filter, &query, 3, Arena)
+            .expect("test: read")
+    });
 
     assert_eq!(
         results.iter().map(|r| r.point.id).collect::<Vec<_>>(),
@@ -210,7 +222,9 @@ fn test_execute_scan_query_tracked_reports_unscanned_ids() {
     let filter = tech_filter();
 
     // Stops after 8 matches: ids 9..=20 (12 points) were never visited.
-    let truncated = col.execute_scan_query_tracked(&filter, 8, None);
+    let truncated = col
+        .execute_scan_query_tracked(&filter, 8, None)
+        .expect("test: read");
     assert_eq!(truncated.results.len(), 8);
     assert_eq!(
         truncated.unscanned_ids, 12,
@@ -218,7 +232,9 @@ fn test_execute_scan_query_tracked_reports_unscanned_ids() {
     );
 
     // Limit above the match count: the scan exhausts every id.
-    let exhaustive = col.execute_scan_query_tracked(&filter, 64, None);
+    let exhaustive = col
+        .execute_scan_query_tracked(&filter, 64, None)
+        .expect("test: read");
     assert_eq!(exhaustive.results.len(), 20);
     assert_eq!(
         exhaustive.unscanned_ids, 0,

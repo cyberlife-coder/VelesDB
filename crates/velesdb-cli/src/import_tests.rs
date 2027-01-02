@@ -181,7 +181,7 @@ fn test_import_jsonl_with_payload() {
     assert_eq!(stats.imported, 2);
 
     let col = db.get_vector_collection("test").unwrap();
-    let points = col.get(&[1, 2]);
+    let points = col.get(&[1, 2]).expect("test: read");
     assert!(points[0].as_ref().unwrap().payload.is_some());
 }
 
@@ -298,7 +298,7 @@ fn test_import_csv_with_extra_columns() {
 
     // Extra columns should be stored as payload
     let col = db.get_vector_collection("test").unwrap();
-    let points = col.get(&[1]);
+    let points = col.get(&[1]).expect("test: read");
     let payload = points[0].as_ref().unwrap().payload.as_ref().unwrap();
     assert_eq!(payload["title"], "Document 1");
     assert_eq!(payload["category"], "tech");
@@ -479,7 +479,7 @@ fn test_scenario_product_catalog_import() {
 
     // Verify metadata is preserved
     let col = db.get_vector_collection("products").unwrap();
-    let points = col.get(&[0]);
+    let points = col.get(&[0]).expect("test: read");
     let payload = points[0].as_ref().unwrap().payload.as_ref().unwrap();
     assert_eq!(payload["name"], "Product 0");
     assert_eq!(payload["category"], "Category 0");
@@ -529,7 +529,7 @@ fn test_scenario_incremental_import() {
     assert_eq!(col.len(), 100);
 
     // Verify random access works across both batches
-    let points = col.get(&[0, 50, 99]);
+    let points = col.get(&[0, 50, 99]).expect("test: read");
     assert!(points.iter().all(|p| p.is_some()));
 }
 
@@ -660,7 +660,13 @@ fn test_on_conflict_skip_leaves_existing_points_untouched() {
     // id 2 exists; second id-3 record is an in-file duplicate -> skipped too.
     assert_eq!((stats.imported, stats.skipped, stats.errors), (2, 2, 0));
 
-    let kept = col.get(&[2]).into_iter().flatten().next().unwrap();
+    let kept = col
+        .get(&[2])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .unwrap();
     assert_eq!(kept.vector, vec![0.0, 1.0, 0.0], "skip must not overwrite");
 }
 
@@ -695,7 +701,13 @@ fn test_on_conflict_fail_refuses_before_any_write() {
         .to_string();
     assert!(err.contains("already exist"), "got: {err}");
     // Refusal happened before any insert: id 1 is absent.
-    assert!(col.get(&[1]).into_iter().flatten().next().is_none());
+    assert!(col
+        .get(&[1])
+        .expect("test: read")
+        .into_iter()
+        .flatten()
+        .next()
+        .is_none());
 }
 
 #[test]

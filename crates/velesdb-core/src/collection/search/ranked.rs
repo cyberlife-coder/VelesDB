@@ -82,9 +82,11 @@ use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::search::resolve;
 use crate::collection::types::Collection;
 use crate::distance::hit_rank_key as rank_key;
+use crate::error::Result;
 use crate::expiry::{is_expired, now_unix_secs};
 use crate::point::SearchResult;
-use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage};
+use crate::storage::answer_reads::{payload_of, FirstError};
+use crate::storage::{LogPayloadStorage, MmapStorage};
 
 /// One scored candidate, ordered by its rank key — the crate's one hit
 /// order ([`crate::distance::hit_rank_key`]), so the heap compares two
@@ -383,18 +385,22 @@ where
 {
     /// Whether `id` passes, read under the caller's storage guards. Whether
     /// it is a row is an index lookup, made before its payload is read.
+    ///
+    /// # Errors
+    ///
+    /// That of a row it needs and cannot read (`storage::answer_reads`).
     pub(super) fn admits(
         &self,
         id: u64,
         vector_storage: &MmapStorage,
         payload_storage: &LogPayloadStorage,
         now_secs: u64,
-    ) -> bool {
+    ) -> Result<bool> {
         if !(self.within)(id) || !self.rows.contains(vector_storage, payload_storage, id) {
-            return false;
+            return Ok(false);
         }
-        let payload = payload_storage.retrieve(id).ok().flatten();
-        !is_expired(payload.as_ref(), now_secs) && (self.accept)(id, payload.as_ref())
+        let payload = payload_of(payload_storage, id)?;
+        Ok(!is_expired(payload.as_ref(), now_secs) && (self.accept)(id, payload.as_ref()))
     }
 }
 
@@ -600,6 +606,10 @@ impl Collection {
     /// end it offers candidates no hold offered before — finitely many — or
     /// sets it back, a bounded number of times.
     ///
+    /// # Errors
+    ///
+    /// That of a row it needs and cannot read (`storage::answer_reads`).
+    ///
     /// LOCK ORDER: vector_storage(2) → payload_storage(3), both read, per
     /// batch.
     pub(super) fn walk_admitted<T>(
@@ -610,10 +620,11 @@ impl Collection {
             impl Fn(u64) -> bool,
             impl Fn(u64, Option<&serde_json::Value>) -> bool,
         >,
-        finish: impl FnOnce(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage, u64) -> T,
-    ) -> T {
+        finish: impl FnOnce(Vec<(u64, f32)>, &MmapStorage, &LogPayloadStorage, u64) -> Result<T>,
+    ) -> Result<T> {
         let mut pass = Pass::since(ranked.judged_at);
         let mut walk = Walk::new(ranked, k);
+        let unread = FirstError::default();
         loop {
             let vector_storage = self.storage.vector_storage.read();
             let payload_storage = self.storage.payload_storage.read();
@@ -626,7 +637,8 @@ impl Collection {
                 continue;
             };
             let now = now_unix_secs();
-            let admits = |id| admission.admits(id, &vector_storage, &payload_storage, now);
+            let admits =
+                |id| unread.keep(admission.admits(id, &vector_storage, &payload_storage, now));
             walk.hold += 1;
             // A candidate a write put back, and the kept one it may
             // displace, cost the hold no fresh candidate of its batch.
@@ -634,7 +646,9 @@ impl Collection {
             let budget = pass.batch().saturating_add(back.saturating_mul(2));
             // Judged again even when the candidates ran out: what `finish`
             // gets passed under the guards it holds.
-            match walk.advance(budget, admits) {
+            let step = walk.advance(budget, admits);
+            unread.settle()?;
+            match step {
                 Step::Finished => {
                     return finish(walk.into_rows(), &vector_storage, &payload_storage, now);
                 }
@@ -653,6 +667,10 @@ impl Collection {
     /// reads them ([`resolve::hydrate_rows`], which judges none of them
     /// again): the exact top `k` of the rows passing all three, a
     /// TTL-expired row skipped ([`Self::walk_admitted`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::walk_admitted`].
     pub(crate) fn ranked_hits(
         &self,
         ranked: Ranked,
@@ -660,7 +678,7 @@ impl Collection {
         rows: RowUniverse,
         within: impl Fn(u64) -> bool,
         accept: impl Fn(u64, Option<&serde_json::Value>) -> bool,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let admission = Admission {
             rows,
             within,
@@ -676,6 +694,10 @@ impl Collection {
     /// whose payload it matches (a point without one is judged with a `null`
     /// payload, as on every path), as `(id, score)` in rank order: the exact
     /// top `k` of the rows passing all of them ([`Self::walk_admitted`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::walk_admitted`].
     pub(crate) fn ranked_rows(
         &self,
         ranked: Ranked,
@@ -683,7 +705,7 @@ impl Collection {
         rows: RowUniverse,
         within: impl Fn(u64) -> bool,
         filter: Option<&crate::filter::Filter>,
-    ) -> Vec<(u64, f32)> {
+    ) -> Result<Vec<(u64, f32)>> {
         let admission = Admission {
             rows,
             within,
@@ -691,7 +713,7 @@ impl Collection {
                 filter.is_none_or(|filter| filter.matches_point(id, payload))
             },
         };
-        self.walk_admitted(ranked, k, &admission, |kept, _, _, _| kept)
+        self.walk_admitted(ranked, k, &admission, |kept, _, _, _| Ok(kept))
     }
 
     /// The candidates `scored` an index handed over, arranged to walk

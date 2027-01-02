@@ -377,6 +377,23 @@ fn circuit_record_error_counts_engine_failures() {
     assert_eq!(cb.state(), CircuitState::Open);
 }
 
+/// One damaged row fails every query that reads it. Were it counted, five of
+/// them would refuse the rows beside it to everyone.
+#[test]
+fn circuit_record_error_ignores_stored_bytes_that_do_not_decode() {
+    use std::io::ErrorKind;
+
+    let cb = CircuitBreaker::new(2, 60);
+    for kind in [ErrorKind::InvalidData, ErrorKind::UnexpectedEof] {
+        for _ in 0..5 {
+            cb.record_error(&Error::Io(std::io::Error::new(kind, "one row")));
+        }
+    }
+    assert_eq!(cb.failure_count(), 0);
+    cb.record_error(&Error::Io(std::io::Error::from_raw_os_error(5)));
+    assert_eq!(cb.failure_count(), 1, "the system's failure counts");
+}
+
 fn guard_rail(kind: GuardRailKind) -> Error {
     Error::GuardRail {
         kind,

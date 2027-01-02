@@ -99,6 +99,7 @@ fn a_row_keeps_an_expiry_that_is_no_number_while_its_fields_change() {
     let payload = || {
         collection
             .get(&[0])
+            .expect("test: read")
             .pop()
             .flatten()
             .and_then(|row| row.payload)

@@ -93,7 +93,7 @@ fn test_collection_get_points() {
     collection.upsert(points).unwrap();
 
     // Get existing points
-    let retrieved = collection.get(&[1, 2, 999]);
+    let retrieved = collection.get(&[1, 2, 999]).expect("test: read");
 
     assert!(retrieved[0].is_some());
     assert_eq!(retrieved[0].as_ref().unwrap().id, 1);
@@ -121,7 +121,7 @@ fn test_collection_delete_points() {
     assert_eq!(collection.len(), 2);
 
     // Verify it's gone
-    let retrieved = collection.get(&[2]);
+    let retrieved = collection.get(&[2]).expect("test: read");
     assert!(retrieved[0].is_none());
 }
 
@@ -153,7 +153,7 @@ fn test_collection_with_payload() {
     )];
     collection.upsert(points).unwrap();
 
-    let retrieved = collection.get(&[1]);
+    let retrieved = collection.get(&[1]).expect("test: read");
     assert!(retrieved[0].is_some());
 
     let point = retrieved[0].as_ref().unwrap();
@@ -219,7 +219,7 @@ fn test_collection_upsert_replaces_payload() {
         .upsert(vec![Point::without_payload(1, vec![1.0, 0.0, 0.0])])
         .unwrap();
 
-    let retrieved = collection.get(&[1]);
+    let retrieved = collection.get(&[1]).expect("test: read");
     let point = retrieved[0].as_ref().unwrap();
     assert!(point.payload.is_none());
 }
@@ -595,7 +595,7 @@ fn test_upsert_bulk_with_payload() {
     ];
 
     collection.upsert_bulk(&points).unwrap();
-    let retrieved = collection.get(&[1, 2]);
+    let retrieved = collection.get(&[1, 2]).expect("test: read");
     assert_eq!(retrieved.len(), 2);
     assert!(retrieved[0].as_ref().unwrap().payload.is_some());
 }

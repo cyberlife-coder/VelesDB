@@ -391,7 +391,10 @@ fn test_delete_removes_node_payload() {
     assert_eq!(col.all_node_ids().len(), 2);
 
     col.delete(&[10]).unwrap();
-    assert!(col.get(&[10])[0].is_none(), "deleted node is gone");
+    assert!(
+        col.get(&[10]).expect("test: read")[0].is_none(),
+        "deleted node is gone"
+    );
     assert!(
         !col.all_node_ids().contains(&10),
         "deleted node leaves the id set"
@@ -1209,7 +1212,7 @@ fn test_len_is_empty_and_get_see_the_nodes_of_a_graph_without_embeddings() {
     assert!(!col.is_empty());
     assert_eq!(col.len(), col.all_node_ids().len());
 
-    let got = col.get(&[10, 30, 20]);
+    let got = col.get(&[10, 30, 20]).expect("test: read");
     let alice = got[0].as_ref().expect("a payload-only node is read");
     assert_eq!(alice.id, 10);
     assert!(alice.vector.is_empty(), "no embedding: an empty vector");
@@ -1219,7 +1222,7 @@ fn test_len_is_empty_and_get_see_the_nodes_of_a_graph_without_embeddings() {
 
     col.delete(&[10]).unwrap();
     assert_eq!(col.len(), 1);
-    assert!(col.get(&[10])[0].is_none());
+    assert!(col.get(&[10]).expect("test: read")[0].is_none());
     col.delete(&[20]).unwrap();
     assert!(col.is_empty());
 }
@@ -1244,7 +1247,7 @@ fn test_len_counts_each_node_of_a_mixed_graph_once() {
     assert!(!col.is_empty());
     assert_eq!(col.len(), col.all_node_ids().len());
 
-    let got = col.get(&[1, 2, 3, 4]);
+    let got = col.get(&[1, 2, 3, 4]).expect("test: read");
     let both = got[0].as_ref().expect("node 1");
     assert_eq!(both.vector, vec![1.0, 0.0]);
     assert_eq!(both.payload, Some(serde_json::json!({"k": 1})));
@@ -1273,7 +1276,12 @@ fn test_any_collection_counts_the_nodes_of_a_graph() {
     let any = crate::collection::AnyCollection::Graph(col.clone());
     assert_eq!(any.point_count(), 1);
     assert!(!any.is_empty());
-    assert_eq!(any.get(&[10])[0].as_ref().map(|p| p.id), Some(10));
+    assert_eq!(
+        any.get(&[10]).expect("test: read")[0]
+            .as_ref()
+            .map(|p| p.id),
+        Some(10)
+    );
 }
 
 /// Every size a graph reports is its node count: `AnyCollection::config`'s
@@ -1350,8 +1358,8 @@ fn test_len_counts_an_expired_unswept_node_that_get_hides() {
         .unwrap();
 
     assert_eq!(graph.len(), 2);
-    assert!(graph.get(&[1])[0].is_none());
-    assert!(graph.get(&[2])[0].is_some());
+    assert!(graph.get(&[1]).expect("test: read")[0].is_none());
+    assert!(graph.get(&[2]).expect("test: read")[0].is_some());
 
     let vectors = tempdir().unwrap();
     let collection =
@@ -1364,7 +1372,7 @@ fn test_len_counts_an_expired_unswept_node_that_get_hides() {
         )])
         .unwrap();
     assert_eq!(collection.len(), 1);
-    assert!(collection.get(&[1])[0].is_none());
+    assert!(collection.get(&[1]).expect("test: read")[0].is_none());
 }
 
 /// A graph without embeddings refuses a search as every other entry point
@@ -1425,7 +1433,10 @@ fn test_search_by_embedding_excludes_ttl_expired_node() {
     )
     .unwrap();
 
-    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    assert!(
+        col.get(&[10]).expect("test: read")[0].is_none(),
+        "get hides the expired node"
+    );
     let ids: Vec<u64> = col
         .search_by_embedding(&[1.0, 0.0, 0.0, 0.0], 10)
         .unwrap()
@@ -1453,7 +1464,10 @@ fn test_get_node_payload_hides_ttl_expired_node() {
     col.upsert_node_payload(20, &serde_json::json!({"name": "live"}))
         .unwrap();
 
-    assert!(col.get(&[10])[0].is_none(), "get hides the expired node");
+    assert!(
+        col.get(&[10]).expect("test: read")[0].is_none(),
+        "get hides the expired node"
+    );
     assert!(col.get_node_payload(10).unwrap().is_none());
     let live = col.get_node_payload(20).unwrap().expect("a live node");
     assert_eq!(live["name"], "live");

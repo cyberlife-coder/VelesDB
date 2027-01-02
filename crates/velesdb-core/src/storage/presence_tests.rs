@@ -78,7 +78,11 @@ fn an_open_that_cannot_look_at_a_file_fails_and_loses_nothing() {
             .get_vector_collection("docs")
             .expect("test: readable again");
         let ids: Vec<u64> = (0..ROWS).collect();
-        assert_eq!(docs.get(&ids).iter().flatten().count(), ids.len(), "{file}");
+        assert_eq!(
+            docs.get(&ids).expect("test: read").iter().flatten().count(),
+            ids.len(),
+            "{file}"
+        );
         let near = docs.search(&[7.0, 0.0], 1).expect("test: search");
         assert_eq!(near[0].point.id, 7, "{file}");
         assert_eq!(docs.get_outgoing_edges(0).len(), 1, "{file}");

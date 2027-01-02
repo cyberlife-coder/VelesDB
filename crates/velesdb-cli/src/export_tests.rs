@@ -206,12 +206,12 @@ fn a_payload_key_named_as_a_structural_column_survives_a_csv_export() {
         let stats = crate::import::import_csv(&db, &file, &config).unwrap();
         assert_eq!((stats.imported, stats.errors), (4, 0));
         let again = db.get_vector_collection("again").unwrap();
-        let read = again.get(&[9]).remove(0).unwrap();
+        let read = again.get(&[9]).unwrap().remove(0).unwrap();
         let read_payload = read.payload.unwrap();
         for key in ["id", "vector", "sparse_vectors"] {
             assert_eq!(read_payload[key], payload[key], "{key}");
         }
-        let stored = col.get(&[9]).remove(0).unwrap();
+        let stored = col.get(&[9]).unwrap().remove(0).unwrap();
         assert_eq!(read.sparse_vectors, stored.sparse_vectors);
     }
 }

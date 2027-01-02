@@ -48,7 +48,7 @@ fn crossed_by_statement(db: &Arc<Database>, sql: String) -> Armed {
 
 fn row(db: &Database, name: &str, id: u64) -> Option<Point> {
     let collection = db.resolve_collection(name).expect("test: registered");
-    collection.get(&[id]).pop().flatten()
+    collection.get(&[id]).expect("test: read").pop().flatten()
 }
 
 fn payload(db: &Database, name: &str, id: u64) -> Option<Value> {
@@ -126,6 +126,37 @@ fn a_delete_that_names_its_row_removes_it_whatever_it_became() {
         run(&db, &format!("DELETE FROM {name} WHERE id = 2")).expect("test");
         drop(crossing);
         assert!(row(&db, name, 2).is_none(), "{name}");
+    }
+}
+
+/// A `DELETE` removes the rows a `SELECT` with its `WHERE` returns, whatever
+/// form the ids take.
+#[test]
+fn a_delete_by_id_removes_what_a_select_returns() {
+    for ids in [
+        "= 1.0",
+        "IN (1, 3, 'a')",
+        "IN (2.0, 99)",
+        "= 'a'",
+        "= -1",
+        "= 1.5",
+        "IN (1, NULL)",
+    ] {
+        for name in KINDS {
+            let dir = tempfile::tempdir().expect("test: tempdir");
+            let db = database(dir.path());
+            let selected = run(&db, &format!("SELECT * FROM {name} WHERE id {ids}"));
+            let selected = selected.expect("test: selected");
+            let selected: Vec<u64> = selected.iter().map(|row| row.point.id).collect();
+
+            run(&db, &format!("DELETE FROM {name} WHERE id {ids}"))
+                .unwrap_or_else(|error| panic!("{name}, {ids}: {error}"));
+
+            for id in 1..=3 {
+                let kept = row(&db, name, id).is_some();
+                assert_eq!(kept, !selected.contains(&id), "{name}, {ids}: row {id}");
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use super::{like_match, CompiledLikePattern};
 use crate::filter::Condition;
 use crate::geo_distance::{great_circle_distance_m, DISTANCE_EQUALITY_RESOLUTION_M};
 use crate::velesql::CompareOp;
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn payload(json: serde_json::Value) -> serde_json::Value {
     json
@@ -539,14 +539,41 @@ fn test_point_ids_accepts_an_integer_valued_float() {
     let in_list = Condition::is_in(crate::filter::POINT_ID_FIELD, vec![json!(5.0), json!(7)]);
     assert_eq!(in_list.point_ids(), Some(vec![5, 7]));
 
-    // A fraction, or a magnitude at 2^53 whose f64 stands for several
-    // integers, names no exact id — the filter itself must decide.
-    for value in [json!(5.5), json!(9_007_199_254_740_992.0_f64)] {
-        let cond = Condition::Eq {
+    // A float of 2^53 or more: the filter itself must decide.
+    let large = json!(9_007_199_254_740_992.0_f64);
+    assert_eq!(ids_named(vec![large.clone()]), None);
+    assert_eq!(ids_named(vec![json!(1), large]), None);
+}
+
+fn ids_named(values: Vec<Value>) -> Option<Vec<u64>> {
+    Condition::is_in(crate::filter::POINT_ID_FIELD, values).point_ids()
+}
+
+/// What no id equals names no point, and leaves the others named.
+#[test]
+fn point_ids_leaves_out_what_no_id_equals() {
+    for value in [
+        json!("1"),
+        json!(5.5),
+        json!(-1),
+        json!(-0.5),
+        json!(null),
+        json!(true),
+    ] {
+        let condition = Condition::Eq {
             field: crate::filter::POINT_ID_FIELD.to_string(),
-            value,
+            value: value.clone(),
         };
-        assert_eq!(cond.point_ids(), None);
+        assert_eq!(condition.point_ids(), Some(Vec::new()), "{value}");
+        assert!(
+            !(0..3).any(|id| condition.matches_point(id, None)),
+            "{value}"
+        );
+        assert_eq!(
+            ids_named(vec![json!(2), value.clone(), json!(1)]),
+            Some(vec![1, 2]),
+            "{value}"
+        );
     }
 }
 

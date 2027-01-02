@@ -202,7 +202,10 @@ fn a_delete_does_not_remove_the_sparse_vectors_of_a_point_stored_again() {
     collection.delete(&[1]).expect("test: delete");
     drop(stored_again);
 
-    assert!(collection.get(&[1])[0].is_some(), "point 1 is stored again");
+    assert!(
+        collection.get(&[1]).expect("test: read")[0].is_some(),
+        "point 1 is stored again"
+    );
     assert_eq!(
         sparse_docs(&collection),
         1,
@@ -232,7 +235,10 @@ fn a_delete_that_fails_after_its_rows_are_removed_runs_to_its_end() {
         .expect_err("the sparse WAL refused the removal");
     drop(fsync);
 
-    assert!(collection.get(&[1])[0].is_none(), "the row is removed");
+    assert!(
+        collection.get(&[1]).expect("test: read")[0].is_none(),
+        "the row is removed"
+    );
     assert_eq!(edge_ids(&collection), Vec::<u64>::new(), "with its edges");
     assert!(
         collection.write_generation() > before,

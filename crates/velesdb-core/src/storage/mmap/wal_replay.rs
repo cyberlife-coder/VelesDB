@@ -161,9 +161,32 @@ impl Replayed {
 struct ReplayTarget<'a> {
     mmap: &'a mut MmapMut,
     data_file: &'a File,
+    /// The end of the bytes whose blocks the disk has given.
+    on_disk: usize,
 }
 
 impl ReplayTarget<'_> {
+    /// How far ahead of the rows blocks are asked for, in one call for them
+    /// all.
+    const BLOCKS_AHEAD: usize = 4 * 1024 * 1024;
+
+    /// Makes the file hold the bytes up to `end`, on blocks the disk gave it
+    /// ([`reserve_blocks`](crate::storage::compaction::reserve_blocks)): a
+    /// replay on a full disk is an open that fails, not a process killed.
+    fn make_room(&mut self, end: usize) -> io::Result<()> {
+        self.ensure_capacity(end)?;
+        if end > self.on_disk {
+            let to = end.saturating_add(Self::BLOCKS_AHEAD).min(self.mmap.len());
+            crate::storage::compaction::reserve_blocks(
+                self.data_file,
+                self.on_disk as u64,
+                (to - self.on_disk) as u64,
+            )?;
+            self.on_disk = to;
+        }
+        Ok(())
+    }
+
     /// Ensures the mapping covers at least `required_len` bytes, growing the
     /// backing file and remapping if necessary.
     fn ensure_capacity(&mut self, required_len: usize) -> io::Result<()> {
@@ -218,7 +241,11 @@ pub(crate) fn replay_wal_to_index(
     };
 
     let vector_size = dimension * std::mem::size_of::<f32>();
-    let mut target = ReplayTarget { mmap, data_file };
+    let mut target = ReplayTarget {
+        mmap,
+        data_file,
+        on_disk: *next_offset,
+    };
     drain_wal_entries(
         &mut log,
         index,
@@ -562,7 +589,7 @@ fn apply_store_to_mmap(
     let end = offset
         .checked_add(vector_size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "WAL replay offset overflow"))?;
-    target.ensure_capacity(end)?;
+    target.make_room(end)?;
 
     target.mmap[offset..end].copy_from_slice(data);
     index.insert(id, offset);

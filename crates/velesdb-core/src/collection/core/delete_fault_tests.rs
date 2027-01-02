@@ -72,7 +72,12 @@ fn assert_deletes_the_row(collection: &Collection, delete: impl FnOnce()) {
     delete();
 
     assert!(
-        collection.get(&[1]).pop().flatten().is_none(),
+        collection
+            .get(&[1])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .is_none(),
         "the row is deleted"
     );
     assert_eq!(sparse_docs(collection), 0, "its sparse vectors with it");
@@ -138,7 +143,15 @@ fn a_delete_whose_sparse_wal_refuses_removes_the_row_from_every_other_index() {
     collection.delete(&[1]).expect_err("the sparse WAL refused");
     drop(fsync);
 
-    assert!(collection.get(&[1]).pop().flatten().is_none(), "deleted");
+    assert!(
+        collection
+            .get(&[1])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .is_none(),
+        "deleted"
+    );
     assert!(!in_vector_index(&collection, 1), "not in the vector index");
     assert!(!text_hit(&collection, 1), "nor in BM25");
     assert!(
@@ -171,7 +184,15 @@ fn a_metadata_delete_whose_payload_store_fails_changes_nothing() {
         .expect_err("the payload store failed");
     drop(flush);
 
-    assert!(collection.get(&[1]).pop().flatten().is_some(), "kept");
+    assert!(
+        collection
+            .get(&[1])
+            .expect("test: read")
+            .pop()
+            .flatten()
+            .is_some(),
+        "kept"
+    );
     assert!(text_hit(&collection, 1), "with its BM25 document");
     assert_eq!(sparse_docs(&collection), 1, "and its sparse vectors");
 }

@@ -318,7 +318,8 @@ impl EpisodicMemory {
         id: u64,
     ) -> Result<Option<(String, i64, Vec<f32>)>, AgentMemoryError> {
         let collection = self.store.select("episodic memory get_with_embedding")?;
-        let point = collection.get(&[id]).into_iter().flatten().next();
+        let read = collection_result(collection.get(&[id]))?;
+        let point = read.into_iter().flatten().next();
         Ok(point.and_then(|point| {
             let payload = point.payload.as_ref()?;
             let text = payload.get("description").and_then(Value::as_str);
@@ -409,7 +410,7 @@ fn events(collection: &Collection, range: &EventRange) -> Result<Vec<Event>, Age
     while wanted > 0 {
         let ids = collection.ids_in_order(TIMESTAMP, range.keys(), range.latest_first, wanted);
         let ids = collection_result(ids)?;
-        let rows = collection.live_payloads(&ids).into_iter();
+        let rows = collection_result(collection.live_payloads(&ids))?.into_iter();
         let mut events: Vec<Event> = rows
             .filter_map(|(id, payload)| {
                 let (description, timestamp) = event_fields(payload.as_ref())?;

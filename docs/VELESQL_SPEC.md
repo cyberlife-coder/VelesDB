@@ -3711,23 +3711,23 @@ with `VELES-010`, checked before any `$name` is bound — so such a `WHERE` is
 metadata `WHERE` is `VELES-038`.
 
 In core, a row whose payload is stored and cannot be read — the system fails
-the read, or its bytes are damaged — is not a row without a payload. An
-`UPDATE`, or a `DELETE` whose `WHERE` does not name ids, that has to read it
-fails with the error of the read (`VELES-011`). Every row is read before one is
+the read, or its bytes are damaged — is not a row without a payload. A
+`SELECT` or a `MATCH` that has to read it fails with the error of the read
+(`VELES-011`), which does not name the row: the log does. An `UPDATE`, or a `DELETE` whose `WHERE` does not name ids, that has to read it
+fails with the same error. Every row is read before one is
 written, so a statement over several rows of which one cannot be read changes
 none of them. The rows it has to read are those `WHERE id = …` names, those a secondary index
 narrows the `WHERE` to, or else every row of the collection; a warning in the log
 names the one that failed. A row whose bytes are damaged can still be removed by
 `DELETE … WHERE id = …` or stated again by an `UPSERT`, which decide nothing on
-its payload. A `SELECT` still answers such a row, without its payload.
+its payload.
 
 Where a scope's filter narrows what the caller reads, no `UPDATE` or `DELETE` of
 theirs takes such a row, not even under a scope that is decided on the id alone:
 whether its `WHERE` names the row's id or not, the statement leaves the row as
 it is, does not count it, and answers as for an id no row has. Only the log says
-that a row was left out. A `SELECT` decides the scope on the row without its
-payload: `tenant IS NULL` and `id < 4` can hold for it, `tenant = 'a'` and
-`NOT (tenant = 'a')` cannot.
+that a row was left out. A `SELECT` or a `MATCH` of theirs fails as any other:
+the row that cannot be read may be one of their own.
 
 Two things a statement cannot promise. Damage that is there when a collection is
 opened can go unseen: the open skips a payload whose checksum is wrong, with a

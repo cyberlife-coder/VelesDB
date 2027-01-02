@@ -250,8 +250,12 @@ impl AnyCollection {
     // -------------------------------------------------------------------------
 
     /// Retrieves points by IDs, returning `None` for missing entries.
-    #[must_use]
-    pub fn get(&self, ids: &[u64]) -> Vec<Option<crate::point::Point>> {
+    ///
+    /// # Errors
+    ///
+    /// That of a row that is there and cannot be read: `None` says that there
+    /// is none.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Option<crate::point::Point>>> {
         match self {
             Self::Vector(c) => c.get(ids),
             Self::Graph(c) => c.get(ids),
@@ -276,7 +280,7 @@ impl AnyCollection {
         }
     }
 
-    /// Writes back rows read from this collection ([`Self::try_get`]) and
+    /// Writes back rows read from this collection ([`Self::get`]) and
     /// changed since (`Collection::write_back`): [`Self::upsert`], except
     /// that the sparse vectors a row does not carry — a search hit has none —
     /// are left as they are. What another write stored in them since they were

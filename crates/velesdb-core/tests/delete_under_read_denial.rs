@@ -76,6 +76,9 @@ fn a_velesql_delete_is_refused_alike_whether_or_not_its_target_exists() {
         assert_eq!(refusal(sql), denied, "{sql}");
     }
     let docs = db.get_vector_collection("docs").expect("test: docs");
-    assert!(docs.get(&[2])[0].is_some(), "the point stays");
+    assert!(
+        docs.get(&[2]).expect("test: read")[0].is_some(),
+        "the point stays"
+    );
     assert!(docs.edge_exists(100), "the edge stays");
 }

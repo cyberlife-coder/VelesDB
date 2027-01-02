@@ -22,7 +22,12 @@ fn collection() -> (tempfile::TempDir, Arc<Collection>) {
 }
 
 fn payload(collection: &Collection, id: u64) -> Option<Value> {
-    collection.get(&[id]).pop().flatten()?.payload
+    collection
+        .get(&[id])
+        .expect("test: read")
+        .pop()
+        .flatten()?
+        .payload
 }
 
 /// Runs `other` on a thread of its own, to its end.

@@ -168,7 +168,10 @@ fn test_upsert_rejects_a_sparse_vector_with_unpaired_indices() {
         "expected InvalidVector, got {err:?}"
     );
     assert!(
-        coll.get(&[7]).iter().all(Option::is_none),
+        coll.get(&[7])
+            .expect("test: read")
+            .iter()
+            .all(Option::is_none),
         "a rejected batch must not store the point"
     );
 }
@@ -200,7 +203,10 @@ fn test_upsert_rejects_invalid_sparse_index_name() {
     // Refused before any write: no index entry, no stored point, no stray file.
     assert!(!coll.sparse_indexes().read().contains_key("a/../../escape"));
     assert!(
-        coll.get(&[7]).iter().all(Option::is_none),
+        coll.get(&[7])
+            .expect("test: read")
+            .iter()
+            .all(Option::is_none),
         "a rejected batch must not store the point"
     );
     assert!(
@@ -472,7 +478,7 @@ fn test_upsert_intra_batch_duplicate_ids_last_writer_wins() {
 
     coll.upsert(batch).unwrap();
 
-    let results = coll.get(&[1, 10, 20, 30]);
+    let results = coll.get(&[1, 10, 20, 30]).expect("test: read");
     assert_eq!(results.len(), 4);
 
     // Scenario 1: last payload wins (B), last vector wins ([0,1,0,0])
@@ -536,7 +542,7 @@ fn test_upsert_intra_batch_wal_replay_consistency() {
 
     // Reopen from WAL
     let coll2 = Collection::open(path).unwrap();
-    let results = coll2.get(&[1, 2]);
+    let results = coll2.get(&[1, 2]).expect("test: read");
 
     let p1 = results[0].as_ref().expect("id=1 should exist after reload");
     assert_eq!(p1.payload, Some(serde_json::json!({"b": 2})));
@@ -616,7 +622,7 @@ fn test_batch_store_all_parallel_io_correctness() {
     assert_eq!(coll.len(), 500, "all 500 points should be stored");
 
     let ids: Vec<u64> = (0..500).collect();
-    let results = coll.get(&ids);
+    let results = coll.get(&ids).expect("test: read");
     for (i, result) in results.iter().enumerate() {
         let p = result
             .as_ref()
@@ -671,7 +677,7 @@ fn test_batch_store_all_parallel_io_survives_reopen() {
     assert_eq!(coll2.len(), 100, "all points should survive reopen");
 
     // Spot-check a few points
-    let results = coll2.get(&[0, 50, 99]);
+    let results = coll2.get(&[0, 50, 99]).expect("test: read");
     for (i, &id) in [0u64, 50, 99].iter().enumerate() {
         let p = results[i]
             .as_ref()
@@ -706,7 +712,7 @@ fn test_batch_store_all_parallel_io_no_payloads() {
     assert_eq!(coll.len(), 200, "all points should be stored");
 
     // Verify vectors are correct despite parallel path
-    let results = coll.get(&[0]);
+    let results = coll.get(&[0]).expect("test: read");
     let p0 = results[0].as_ref().expect("point 0 should exist");
     assert_eq!(p0.vector.len(), 16);
     assert!(p0.payload.is_none(), "no payload should be stored");
@@ -751,7 +757,7 @@ fn test_batch_store_all_parallel_io_with_duplicates() {
     coll.upsert(batch)
         .expect("batch with duplicates should succeed via parallel I/O");
 
-    let results = coll.get(&[1, 2]);
+    let results = coll.get(&[1, 2]).expect("test: read");
     let p1 = results[0].as_ref().expect("id=1 should exist");
     assert_eq!(
         p1.payload,
@@ -796,7 +802,7 @@ fn test_upsert_bulk_from_raw_basic() {
     assert_eq!(inserted, 3);
     assert_eq!(coll.len(), 3);
 
-    let results = coll.get(&[10, 20, 30]);
+    let results = coll.get(&[10, 20, 30]).expect("test: read");
     let p10 = results[0].as_ref().expect("id=10 should exist");
     assert_eq!(p10.vector, vec![1.0, 0.0, 0.0, 0.0]);
     assert_eq!(p10.payload, Some(serde_json::json!({"tag": "a"})));
@@ -825,7 +831,7 @@ fn test_upsert_bulk_from_raw_no_payloads() {
     assert_eq!(inserted, 2);
     assert_eq!(coll.len(), 2);
 
-    let results = coll.get(&[1, 2]);
+    let results = coll.get(&[1, 2]).expect("test: read");
     let p1 = results[0].as_ref().expect("id=1 should exist");
     assert_eq!(p1.vector, vec![0.1, 0.2, 0.3, 0.4]);
     assert!(p1.payload.is_none());
@@ -984,7 +990,7 @@ fn test_upsert_bulk_from_raw_persistence_roundtrip() {
     let coll2 = Collection::open(path).unwrap();
     assert_eq!(coll2.len(), 2);
 
-    let results = coll2.get(&[100, 200]);
+    let results = coll2.get(&[100, 200]).expect("test: read");
     let p100 = results[0].as_ref().expect("id=100 should survive reopen");
     assert_eq!(p100.vector, vec![1.0, 0.0, 0.0, 0.0]);
     assert_eq!(p100.payload, Some(serde_json::json!({"key": "first"})));
@@ -1037,8 +1043,8 @@ fn test_upsert_bulk_from_raw_parity_with_upsert_bulk() {
     // Compare stored data
     assert_eq!(coll_a.len(), coll_b.len());
     let all_ids: Vec<u64> = (0..n).collect();
-    let results_a = coll_a.get(&all_ids);
-    let results_b = coll_b.get(&all_ids);
+    let results_a = coll_a.get(&all_ids).expect("test: read");
+    let results_b = coll_b.get(&all_ids).expect("test: read");
 
     for i in 0..usize::try_from(n).expect("n fits in usize") {
         let pa = results_a[i]
@@ -1128,7 +1134,7 @@ fn test_phase2_fast_path_correctness_no_secondaries() {
     let expected =
         |id: u64| -> Vec<f32> { (0..4).map(|d| (id as f32 + d as f32) * 0.01).collect() };
     for id in [0u64, 50, 99] {
-        let got = coll.get(&[id]);
+        let got = coll.get(&[id]).expect("test: read");
         let p = got[0].as_ref().expect("stored point must be retrievable");
         assert_eq!(
             p.vector,
@@ -1229,7 +1235,7 @@ fn test_dedup_map_consolidation_correctness() {
 
     coll.upsert(batch).unwrap();
 
-    let results = coll.get(&[1, 2]);
+    let results = coll.get(&[1, 2]).expect("test: read");
     let p1 = results[0].as_ref().expect("id=1 should exist");
     assert_eq!(
         p1.payload,

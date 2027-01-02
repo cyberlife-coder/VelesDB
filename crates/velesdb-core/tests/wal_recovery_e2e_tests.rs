@@ -97,7 +97,9 @@ fn test_wal_recovery_unflushed_points_survive_reopen() {
     );
 
     // Verify specific point IDs and payloads via get()
-    let retrieved = coll2.get(&(0..50).collect::<Vec<u64>>());
+    let retrieved = coll2
+        .get(&(0..50).collect::<Vec<u64>>())
+        .expect("test: read");
     let mut found_ids = HashSet::new();
     for (id, maybe_point) in (0u64..50).zip(&retrieved) {
         let p = maybe_point
@@ -180,16 +182,16 @@ fn test_wal_recovery_partial_flush() {
     );
 
     // Spot-check first batch (flushed)
-    let p25 = &coll2.get(&[25])[0];
+    let p25 = &coll2.get(&[25]).expect("test: read")[0];
     assert!(p25.is_some(), "point 25 (flushed batch) should exist");
 
     // Spot-check second batch (WAL-only)
-    let p75 = &coll2.get(&[75])[0];
+    let p75 = &coll2.get(&[75]).expect("test: read")[0];
     assert!(p75.is_some(), "point 75 (WAL-only batch) should exist");
 
     // Verify payload integrity across both batches
     for id in [0u64, 49, 50, 99] {
-        let results = coll2.get(&[id]);
+        let results = coll2.get(&[id]).expect("test: read");
         let p = results[0]
             .as_ref()
             .unwrap_or_else(|| panic!("test: point {id} should exist"));
@@ -362,7 +364,7 @@ fn test_wal_recovery_with_deletes() {
 
     // Deleted point IDs should not be retrievable
     for &id in &deleted_ids {
-        let result = &coll2.get(&[id])[0];
+        let result = &coll2.get(&[id]).expect("test: read")[0];
         assert!(
             result.is_none(),
             "deleted point {id} should NOT be present after WAL recovery"
@@ -371,7 +373,7 @@ fn test_wal_recovery_with_deletes() {
 
     // Surviving points should be present with correct payloads
     for &id in &surviving_ids {
-        let result = &coll2.get(&[id])[0];
+        let result = &coll2.get(&[id]).expect("test: read")[0];
         let p = result
             .as_ref()
             .unwrap_or_else(|| panic!("test: surviving point {id} should exist"));

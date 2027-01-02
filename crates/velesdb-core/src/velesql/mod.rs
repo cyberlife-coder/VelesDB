@@ -143,8 +143,6 @@ mod statement_names;
 pub(crate) mod text_match;
 mod vector_predicates;
 pub use compound_projection::{compound_rank_inputs, project_query_rows};
-#[cfg(feature = "persistence")]
-pub(crate) use edge_query::literal_id;
 pub use edge_query::EdgeQuery;
 pub use hash_join::{hash_join, JoinKeys, JoinSide};
 pub use join_row::{merge_side, scope_base, side_alias};

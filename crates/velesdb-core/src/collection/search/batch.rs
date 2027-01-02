@@ -213,7 +213,7 @@ impl Collection {
         let directions = vec![metric.score_direction(); filtered.len()];
         let fused = fusion.fuse_with_directions(filtered, &directions)?;
 
-        Ok(self.first_rows(fused, top_k, RowUniverse::Vectors))
+        self.first_rows(fused, top_k, RowUniverse::Vectors)
     }
 
     /// Validates inputs for `multi_query_search` and returns the distance metric.
@@ -283,13 +283,13 @@ impl Collection {
         )
         .into_iter()
         .collect::<Result<_>>()?;
-        Ok(refetched
+        refetched
             .into_iter()
             .zip(queries)
             .map(|(answer, query)| {
                 self.merge_pending(answer, &pending, query, metric, PendingRestriction::NONE)
             })
-            .collect())
+            .collect()
     }
 
     /// Performs multi-query search returning only IDs and fused scores.

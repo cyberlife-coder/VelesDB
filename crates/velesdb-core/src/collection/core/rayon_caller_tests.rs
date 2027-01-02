@@ -97,7 +97,7 @@ fn merge_from_an_application_job(merged: u64) -> Result<(), mpsc::RecvTimeoutErr
                         {
                             std::thread::yield_now();
                         }
-                        let read = coll.get(&[1]);
+                        let read = coll.get(&[1]).expect("test: read");
                         writer.join().expect("test: writer thread");
                         read
                     },

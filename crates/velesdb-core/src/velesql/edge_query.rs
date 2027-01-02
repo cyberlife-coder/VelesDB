@@ -158,7 +158,7 @@ impl EdgeQuery {
 /// # Errors
 ///
 /// [`Error::Query`] for a negative integer or a non-integer value.
-pub(crate) fn literal_id(value: &Value) -> Result<u64> {
+fn literal_id(value: &Value) -> Result<u64> {
     match value {
         Value::Integer(v) => {
             u64::try_from(*v).map_err(|_| Error::Query(format!("ID must be non-negative, got {v}")))

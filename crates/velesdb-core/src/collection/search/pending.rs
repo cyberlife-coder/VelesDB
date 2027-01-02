@@ -236,7 +236,7 @@ impl Collection {
         let pending = self.snapshot_pending();
         let first = index_search(k)?;
         let answer = Self::index_results_past_pending(&pending, k, first, index_search)?;
-        Ok(self.merge_pending(answer, &pending, query, metric, restriction))
+        self.merge_pending(answer, &pending, query, metric, restriction)
     }
 
     /// `rows`, an index search for `k`, or — while the unindexed ids among
@@ -298,18 +298,18 @@ impl Collection {
         query: &[f32],
         metric: DistanceMetric,
         restriction: PendingRestriction<'_>,
-    ) -> Merged {
+    ) -> Result<Merged> {
         let seen = Some(pending.seen.clone());
         let rewritten = FxHashSet::default();
         if pending.ids.is_empty() {
             // Only a row written meanwhile can fail to count.
             let counting = Counting::of(&answer, pending, metric, || false);
-            return Merged {
+            return Ok(Merged {
                 rows: answer.rows,
                 counting,
                 seen,
                 rewritten,
-            };
+            });
         }
         let counting = Counting::of(&answer, pending, metric, || {
             let given: FxHashSet<u64> = answer.rows.iter().map(|row| row.id).collect();
@@ -324,28 +324,28 @@ impl Collection {
             .copied()
             .filter(|&id| restriction.admits(id))
             .collect();
-        rows.extend(self.score_current(query, &admitted));
-        Merged {
+        rows.extend(self.score_current(query, &admitted)?);
+        Ok(Merged {
             rows,
             counting,
             seen,
             rewritten,
-        }
+        })
     }
 
     /// Scores each id on the vector storage holds for it now
     /// ([`Self::stored_score`]). An id storage no longer holds is skipped.
-    pub(super) fn score_current(&self, query: &[f32], ids: &[u64]) -> Vec<ScoredResult> {
+    pub(super) fn score_current(&self, query: &[f32], ids: &[u64]) -> Result<Vec<ScoredResult>> {
         let mut scored = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(SCORE_CHUNK) {
             let storage = self.storage.vector_storage.read();
-            scored.extend(chunk.iter().filter_map(|&id| {
+            for &id in chunk {
                 let score = self.stored_score(query, id, &storage)?;
-                Some(ScoredResult::new(id, score))
-            }));
+                scored.extend(score.map(|score| ScoredResult::new(id, score)));
+            }
             drop(storage);
         }
-        scored
+        Ok(scored)
     }
 
     /// Indexes what storage holds now for `ids` and returns the ids it

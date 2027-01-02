@@ -473,7 +473,8 @@ taken with no other collection lock held).
 |----------|------|-------|
 | before 0 | `StreamQueue::collection` (`collection/streaming/ingester.rs`) | Held for a whole write of a stream's batch, taken in no life and under no other lock. See "The end of a stream" |
 | 0 | `life` (the directory gate, `index/dir_life.rs`) | Entered by every write before every other lock of the collection, and held for the whole write; reentrant on the thread that is in. See "A handle kept across a delete" |
-| 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, and over the write (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
+| 0aa | `index_changes` | One `CREATE INDEX` or `DROP INDEX` of a payload field at a time, from the build of the index, which takes 3 and 6, to its record in `config.json`, which takes 0a. A plain mutex |
+| 0a | `config_file` | One save of `config.json` at a time: held over the read of the state it writes, which takes 1 and 2 one after the other, over the write, and over the change of 1 that the write has made durable (`collection/core/config_file.rs`). A plain mutex: `lock_audit` does not count it, or 1 could not be taken under it |
 | 0b | the index's `maintenance` lock (`HnswIndex`) | One vacuum or reorder at a time, for the whole of it. A reorder saves under it (`Collection::reorder_for_locality`), so takes 0c, 2 and 11 while holding it; a thread that holds one of those never starts either. A plain mutex |
 | 0c | the index saves (`IndexRecheck::saves`) | One change of the HNSW index's files at a time, from the request that the next open compares every row to its answer. Held while the ids that still wait to be indexed are read, which takes 11 and 2, while a reorder renumbers the vectors, and while the index is written (`Collection::save_changed_hnsw`). A reorder takes 0b first, so no flush waits for a vacuum. A plain mutex |
 | 1 | `config` | Taken with no other collection lock held (`lock_audit::ConfigLock`) |
@@ -735,8 +736,9 @@ them — the secondary indexes first, each released before the next is taken
 (`Collection::index_payload_writes`) — while still holding the
 `payload_storage` (3) write guard it read the old payloads and wrote the new
 ones under: `upsert`, `upsert_metadata`, both bulk paths, the node-payload
-write and `delete`, a failed write included (the indexes then follow what
-storage holds). So two writers to the same id cannot interleave and leave
+write and `delete`. A row write does so once every log has accepted it
+(`RowStores::both`, `RowStores::payloads`), so a refused one leaves the indexes
+as they were (`a_refused_write_reads_no_payload_to_undo_itself`). So two writers to the same id cannot interleave and leave
 the indexes describing a payload storage no longer holds, and a reader that
 read the payload store's revision under its read guard finds every write
 that revision counts in the secondary indexes — what a ranked walk's

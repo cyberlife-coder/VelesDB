@@ -158,7 +158,7 @@ fn find_similar_products(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Get the liked product's embedding
     let liked = products
-        .get(&[liked_product_id])
+        .get(&[liked_product_id])?
         .into_iter()
         .next()
         .flatten()
@@ -317,14 +317,16 @@ Analyze your recommendation data:
 ```rust
 use std::collections::HashMap;
 
-fn analyze_catalog(products: &velesdb_core::VectorCollection) {
+fn analyze_catalog(
+    products: &velesdb_core::VectorCollection,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("\nCatalog Analytics:");
 
     let mut category_counts: HashMap<String, usize> = HashMap::new();
     let mut category_totals: HashMap<String, f64> = HashMap::new();
 
     for id in 101u64..=108 {
-        if let Some(point) = products.get(&[id]).into_iter().next().flatten() {
+        if let Some(point) = products.get(&[id])?.into_iter().next().flatten() {
             if let Some(payload) = &point.payload {
                 let cat = payload["category"]
                     .as_str()
@@ -349,6 +351,8 @@ fn analyze_catalog(products: &velesdb_core::VectorCollection) {
         let avg = category_totals.get(cat).unwrap_or(&0.0) / *count as f64;
         println!("  {cat:11} | {count:5} | ${avg:.2}");
     }
+
+    Ok(())
 }
 ```
 

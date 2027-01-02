@@ -265,7 +265,7 @@ impl Collection {
         }
         self.validate_query_and_read_metric(vector)?;
         let source = self.index_read(opts)?.scan_row_scores(&self.storage.index);
-        Ok(self.score_anchors_exact(vector, anchor_ids, filter, limit, source))
+        self.score_anchors_exact(vector, anchor_ids, filter, limit, source)
     }
 
     /// The index search restricted to the anchors, or judged by them when a
@@ -409,14 +409,14 @@ impl Collection {
         filter: AnchorFilter<'_>,
         limit: usize,
         source: IndexRowScores,
-    ) -> Vec<SearchResult> {
+    ) -> Result<Vec<SearchResult>> {
         let mut ids: Vec<u64> = anchor_ids.iter().copied().collect();
         ids.sort_unstable();
 
         let snapshot = self.snapshot_pending();
         let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
-            for point in self.query_rows(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk)?.into_iter().flatten() {
                 if !filter.admits(point.id, point.payload.as_ref()) {
                     continue;
                 }
@@ -441,7 +441,7 @@ impl Collection {
         });
         rows.truncate(limit);
         crate::collection::search::tag_vector_component_scores(&mut rows);
-        rows
+        Ok(rows)
     }
 
     /// Anchored unranked fetch: hydrates the anchor set in deterministic
@@ -461,7 +461,7 @@ impl Collection {
 
         let mut results = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
-            for point in self.query_rows(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk)?.into_iter().flatten() {
                 if results.len() >= limit {
                     return Ok(results);
                 }

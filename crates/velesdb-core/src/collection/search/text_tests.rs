@@ -281,7 +281,9 @@ fn resolving_fused_hits_skips_an_expired_one_without_losing_a_place() {
     ])
     .expect("test: upsert");
 
-    let resolved = coll.resolve_fused_results(&[(1, 0.9), (2, 0.8), (3, 0.7)], 2);
+    let resolved = coll
+        .resolve_fused_results(&[(1, 0.9), (2, 0.8), (3, 0.7)], 2)
+        .expect("test: read");
 
     let ids: Vec<u64> = resolved.iter().map(|r| r.point.id).collect();
     assert_eq!(ids, vec![2, 3], "expired 1 skipped, 3 takes its place");

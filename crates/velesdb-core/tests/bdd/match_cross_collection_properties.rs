@@ -317,7 +317,13 @@ fn an_expired_annotated_point_adds_nothing() {
         )])
         .expect("test: expire point 2");
     assert!(
-        pricing.get(&[2]).into_iter().flatten().next().is_none(),
+        pricing
+            .get(&[2])
+            .expect("test: read")
+            .into_iter()
+            .flatten()
+            .next()
+            .is_none(),
         "test: pricing reads point 2 as absent"
     );
     let filtered = run(

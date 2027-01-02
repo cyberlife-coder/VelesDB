@@ -149,7 +149,8 @@ impl Collection {
         let mut graph_cache = GraphMatchEvalCache::default();
         let now_secs = crate::expiry::now_unix_secs();
 
-        for (id, payload) in super::live_rows(&ids, &*payload_storage, now_secs) {
+        for row in super::live_rows(&ids, &*payload_storage, now_secs) {
+            let (id, payload) = row?;
             let passes = if use_runtime {
                 let mut rt_ctx = super::RuntimeWhereCtx {
                     vector_storage: &*vector_storage,
@@ -160,10 +161,9 @@ impl Collection {
                     match_guards: &match_guards,
                 };
                 self.runtime_where_passes(id, payload.as_ref(), &mut rt_ctx)?
-            } else if let Some(ref f) = filter {
-                f.matches_point(id, payload.as_ref())
             } else {
-                true
+                let filter = filter.as_ref();
+                filter.is_none_or(|filter| filter.matches_point(id, payload.as_ref()))
             };
             if !passes {
                 continue;
@@ -171,7 +171,7 @@ impl Collection {
             grouper.push(GroupInput::new(id, 0.0, payload.as_ref()))?;
         }
 
-        Ok(())
+        match_guards.settle()
     }
 
     /// Checks whether runtime WHERE evaluation is needed for the given clause.

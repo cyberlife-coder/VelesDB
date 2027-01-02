@@ -29,7 +29,7 @@ impl Database {
     pub(super) fn filtered_join_points(
         collection: &crate::collection::Collection,
         filters: &[crate::velesql::Condition],
-    ) -> Vec<crate::Point> {
+    ) -> crate::Result<Vec<crate::Point>> {
         let combined =
             collection.bind_row_text_matches(&Self::combine_filter_conditions(filters), None);
         let stripped = Self::strip_table_prefix_from_condition(combined);
@@ -140,7 +140,7 @@ impl Database {
     /// points excluded.
     pub(super) fn fetch_join_points(
         collection: &crate::collection::Collection,
-    ) -> Vec<crate::Point> {
+    ) -> crate::Result<Vec<crate::Point>> {
         collection.rows_where(None)
     }
 }
