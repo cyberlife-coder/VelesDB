@@ -10,7 +10,7 @@ use super::error::AgentMemoryError;
 use super::memory_store::{
     attach_expiry, collection_result, expiry_after, MemoryStore, OnMissing, Page,
 };
-use crate::collection::{Collection, RowSelection, UnreadRow};
+use crate::collection::{Collection, Untold};
 use crate::expiry::EXPIRES_AT_KEY;
 use crate::observer::QueryOperationKind;
 use crate::{Database, Point, SearchQuality, SearchResult};
@@ -184,40 +184,17 @@ impl SemanticMemory {
         content: &str,
         embedding: &[f32],
     ) -> Result<u64, AgentMemoryError> {
+        self.store.check_dimension(embedding)?;
+        let collection = self.store.collection()?;
         let fact = NewFact {
             content,
             embedding,
             expires_at: None,
         };
-        let stored = self.store_free(preferred_id, &fact, &mut FreeIds::default())?;
+        let stored = store_free(&collection, preferred_id, &fact, &mut FreeIds::default());
+        let (untold, stored) = collection_result(stored)?;
+        untold.tell();
         Ok(stored.id)
-    }
-
-    /// Stores `fact` under `preferred_id` if nothing is, else under the next
-    /// of `free` that is.
-    pub(super) fn store_free(
-        &self,
-        preferred_id: u64,
-        fact: &NewFact<'_>,
-        free: &mut FreeIds,
-    ) -> Result<StoredFact, AgentMemoryError> {
-        self.store.check_dimension(fact.embedding)?;
-        let collection = self.store.collection()?;
-        let mut payload = build_payload(fact.content, None);
-        attach_expiry(&mut payload, fact.expires_at);
-        let mut id = preferred_id;
-        while !collection_result(collection.insert_row(id, fact.embedding, payload.clone()))? {
-            id = free.next(&collection);
-        }
-        Ok(StoredFact { id, payload })
-    }
-
-    /// Deletes `fact` if it is as it was stored: another write may have given
-    /// its id to another one since.
-    pub(super) fn take_back(&self, fact: &StoredFact) -> Result<(), AgentMemoryError> {
-        let is_it = |_, payload: Option<&Value>| payload == Some(&fact.payload);
-        let row = RowSelection::among(vec![fact.id], is_it, UnreadRow::IsAbsent);
-        collection_result(self.store.collection()?.delete_selected(&row)).map(drop)
     }
 
     /// Stores a semantic memory point and assigns a TTL.
@@ -596,14 +573,18 @@ impl SemanticMemory {
     }
 
     /// Replaces the facts and their relations with those [`Self::serialize`]
-    /// wrote. A refused write leaves the memory as it was.
+    /// wrote.
+    ///
+    /// Data that cannot be read, or an entry the collection refuses, changes
+    /// nothing. A disk that fails while the entries are written may leave some
+    /// of them beside the earlier ones: restoring again finishes.
     ///
     /// # Errors
     ///
     /// Returns an error when JSON decoding fails, collection access fails,
     /// or persistence operations fail.
     pub fn deserialize(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
-        self.store.restore(data, &rustc_hash::FxHashMap::default())
+        self.store.restore(data)
     }
 }
 
@@ -642,6 +623,40 @@ impl FreeIds {
         self.next = id.checked_add(1);
         id
     }
+}
+
+/// Stores `fact` under `preferred_id` if nothing is, else under the next of
+/// `free` that is. The observer is left for the caller to tell.
+pub(super) fn store_free(
+    facts: &Collection,
+    preferred_id: u64,
+    fact: &NewFact<'_>,
+    free: &mut FreeIds,
+) -> crate::Result<(Untold, StoredFact)> {
+    let mut payload = build_payload(fact.content, None);
+    attach_expiry(&mut payload, fact.expires_at);
+    let mut id = preferred_id;
+    loop {
+        let (untold, stored) = facts.insert_row(id, fact.embedding, payload.clone())?;
+        if stored {
+            return Ok((untold, StoredFact { id, payload }));
+        }
+        id = free.next(facts);
+    }
+}
+
+/// Deletes `fact` if it is as it was stored: another write may have changed
+/// it, or given its id to another one. The observer is left for the caller to
+/// tell.
+pub(super) fn take_back(facts: &Collection, fact: &StoredFact) -> crate::Result<Option<Untold>> {
+    let Some(row) = facts.see_row(fact.id)? else {
+        return Ok(None);
+    };
+    if row.payload() != Some(&fact.payload) {
+        return Ok(None);
+    }
+    let (untold, deleted) = facts.delete_seen(row)?;
+    deleted.map(|_| Some(untold))
 }
 
 /// Builds the payload `Value` from `content` and optional extra metadata.

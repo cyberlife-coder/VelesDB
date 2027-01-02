@@ -40,7 +40,7 @@ use super::rows::AbsentFields;
 use super::size::RowStores;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
-use crate::collection::write_telemetry::Report;
+use crate::collection::write_telemetry::{Report, Untold};
 use crate::error::{Error, Result};
 use crate::expiry::{is_expired, now_unix_secs, EXPIRES_AT_KEY};
 use crate::filter::Filter;
@@ -291,7 +291,7 @@ impl Changing<'_> {
     /// The payload the change gives `row`.
     fn payload_of(&self, row: &SeenRow) -> Result<Value> {
         let payload = (self.change.payload)(row.id, row.payload())?;
-        self.rules.check(row.id, &payload)?;
+        self.rules.check_change(row.id, row.payload(), &payload)?;
         Ok(payload)
     }
 
@@ -436,7 +436,8 @@ impl Collection {
     ///
     /// The refusal of a payload an upsert refuses, or of the log.
     pub(crate) fn replace_seen(&self, seen: SeenRow, payload: Value) -> Result<bool> {
-        self.payload_rules().check(seen.id, &payload)?;
+        self.payload_rules()
+            .check_change(seen.id, seen.payload(), &payload)?;
         let (id, rows) = (seen.id, RowSelection::one(seen.id));
         let selecting = Selecting::of(self, &rows);
         let replaced = self.run_write(|| {
@@ -483,15 +484,21 @@ impl Collection {
     /// Stores row `id` with `vector` and `payload` if nothing is stored under
     /// that id, an expired row no sweep removed included, and says whether it
     /// did. Asked and written under the same locks: of two calls made at once
-    /// for one id, one stores its row.
+    /// for one id, one stores its row. The observer is left for the caller to
+    /// tell.
     ///
     /// # Errors
     ///
     /// As [`Self::upsert`].
-    pub(crate) fn insert_row(&self, id: u64, vector: &[f32], payload: Value) -> Result<bool> {
+    pub(crate) fn insert_row(
+        &self,
+        id: u64,
+        vector: &[f32],
+        payload: Value,
+    ) -> Result<(Untold, bool)> {
         self.check_row_vector(Some(vector), 1)?;
         self.payload_rules().check(id, &payload)?;
-        let inserted = self.run_write(|| {
+        let (untold, inserted) = self.run_untold(|| {
             self.write_over(&[id], Some(vector), AbsentFields::Replace, |payloads| {
                 let taken = payloads.holds(id) || self.storage.held_vector_ids.contains(id);
                 let row = Replaced {
@@ -502,7 +509,7 @@ impl Collection {
                 Ok((!taken).then_some(row).into_iter().collect())
             })
         })?;
-        Ok(!inserted.is_empty())
+        Ok((untold, !inserted.is_empty()))
     }
 
     /// Deletes the selected rows, as [`Self::delete`] deletes the ids it is
@@ -526,21 +533,23 @@ impl Collection {
     }
 
     /// Deletes the row `seen` if it still is what was read, and says whether
-    /// it did: [`Self::replace_seen`], for a row that goes.
+    /// it did: [`Self::replace_seen`], for a row that goes. The error beside
+    /// the observer's news is that of a store or an index that did not follow
+    /// a row that is gone. The observer is left for the caller to tell.
     ///
     /// # Errors
     ///
-    /// Those of [`Self::delete`].
-    pub(crate) fn delete_seen(&self, seen: SeenRow) -> Result<bool> {
+    /// The refusal of the first store: the row stays.
+    pub(crate) fn delete_seen(&self, seen: SeenRow) -> Result<(Untold, Result<bool>)> {
         let (id, rows) = (seen.id, RowSelection::one(seen.id));
         let selecting = Selecting::of(self, &rows);
-        let deleted = self.run_write(|| {
+        let (untold, deleted) = self.run_untold(|| {
             self.delete_decided(&[id], |payloads| {
                 let as_seen = selecting.is_as_seen(payloads, &seen);
                 Ok(removal_of(as_seen.then_some(seen)))
             })
         })?;
-        deleted.map(|removed| !removed.ids.is_empty())
+        Ok((untold, deleted.map(|removed| !removed.ids.is_empty())))
     }
 
     /// What a vector given to `rows` rows passes, as an upsert of it does:

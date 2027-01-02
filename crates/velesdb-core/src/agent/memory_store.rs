@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use std::sync::Arc;
 
 use super::error::AgentMemoryError;
+use super::moves::EventMoves;
 use crate::collection::{Collection, RowSelection};
 use crate::expiry::{now_unix_secs, EXPIRES_AT_KEY};
 use crate::observer::QueryOperationKind;
@@ -21,6 +22,7 @@ mod relations;
 mod snapshot;
 
 pub(super) use relations::Side;
+pub(super) use snapshot::{rows_of, Section};
 
 /// What opening a memory collection does when the collection is absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,11 @@ impl MemoryStore {
 
     pub const fn dimension(&self) -> usize {
         self.dimension
+    }
+
+    /// What an event that becomes a fact is moved under.
+    pub fn moves(&self) -> &EventMoves {
+        &self.db.event_moves
     }
 
     pub fn collection(&self) -> Result<Collection, AgentMemoryError> {

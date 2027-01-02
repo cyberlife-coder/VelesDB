@@ -65,10 +65,22 @@ fn a_filtered_search_reads_on_until_it_has_its_rows() {
         ids.collect::<Vec<u64>>()
     };
     let all = Page { k: 5, offset: 0 };
-    for holding in [true, false] {
-        // The field's name has a dot in the second: no index names it so.
-        assert_eq!(among("kind", all, holding), [900, 901], "{holding}");
-        assert_eq!(among("a.b", all, holding), [900, 901], "{holding}");
+    let (collection, mut indexed) = (store.collection().unwrap(), false);
+    loop {
+        for holding in [true, false] {
+            // An index "a.b" is of the field b in a, and this one has a dot in
+            // its name.
+            for field in ["kind", "a.b"] {
+                let found = among(field, all, holding);
+                assert_eq!(found, [900, 901], "{field} {holding} {indexed}");
+            }
+        }
+        if indexed {
+            break;
+        }
+        collection.create_index("kind").unwrap();
+        collection.create_index("a.b").unwrap();
+        indexed = true;
     }
     let second = Page { k: 5, offset: 1 };
     assert_eq!(among("kind", second, true), [901]);

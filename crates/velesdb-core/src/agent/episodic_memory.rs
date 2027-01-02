@@ -347,14 +347,18 @@ impl EpisodicMemory {
     }
 
     /// Replaces the events and their relations with those
-    /// [`Self::serialize`] wrote. A refused write leaves the memory as it was.
+    /// [`Self::serialize`] wrote.
+    ///
+    /// Data that cannot be read, or an entry the collection refuses, changes
+    /// nothing. A disk that fails while the entries are written may leave some
+    /// of them beside the earlier ones: restoring again finishes.
     ///
     /// # Errors
     ///
     /// Returns an error when JSON decoding fails, collection access fails, or
     /// persistence operations fail.
     pub fn deserialize(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
-        self.store.restore(data, &rustc_hash::FxHashMap::default())
+        self.store.restore(data)
     }
 }
 

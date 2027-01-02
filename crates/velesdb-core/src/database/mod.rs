@@ -228,6 +228,8 @@ pub struct Database {
     /// The collection directories that are open, each under the name that
     /// claimed it, and the ones whose open failed (`open_dirs`).
     open_dirs: open_dirs::OpenDirs,
+    /// What the events of the agent memory move under, for every view of it.
+    pub(crate) event_moves: crate::agent::moves::EventMoves,
     /// Stands for this database beside the collections it has open: no other
     /// database of the process takes one over while this is there.
     open: std::sync::Arc<()>,
@@ -395,6 +397,7 @@ impl Database {
             names: name_locks::NameLocks::default(),
             creating: parking_lot::Mutex::new(0),
             open_dirs: open_dirs::OpenDirs::default(),
+            event_moves: crate::agent::moves::EventMoves::default(),
             open: std::sync::Arc::default(),
         }
     }

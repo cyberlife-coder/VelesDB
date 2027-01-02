@@ -251,3 +251,31 @@ fn a_memory_read_asks_the_gate_once() {
         }
     }
 }
+
+/// GIVEN a database whose observer denies every read
+/// WHEN the procedures of low confidence are evicted
+/// THEN it is refused, and none is removed: what is evicted is what a read of
+/// their confidence says.
+#[test]
+fn a_denied_eviction_removes_nothing() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let (memory, observer) = counted_memory(&dir, true);
+    let steps = ["one".to_string()];
+    let learned = memory.procedural().learn(1, "weak", &steps, None, 0.1);
+    learned.expect("test: a procedure");
+    let before = observer.asked.load(Ordering::Relaxed);
+    let evicted = memory.evict_low_confidence_procedures(0.5);
+    assert!(
+        matches!(
+            evicted,
+            Err(AgentMemoryError::DatabaseError(Error::AccessDenied(_)))
+        ),
+        "{evicted:?}"
+    );
+    assert_eq!(observer.asked.load(Ordering::Relaxed) - before, 1);
+    drop((memory, observer));
+
+    let (memory, _observer) = counted_memory(&dir, false);
+    let evicted = memory.evict_low_confidence_procedures(0.5);
+    assert_eq!(evicted.expect("test: allowed"), 1);
+}

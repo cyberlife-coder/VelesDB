@@ -191,8 +191,17 @@ impl Collection {
         payload: &serde_json::Value,
         cap: usize,
     ) -> crate::error::Result<()> {
-        crate::validation::validate_payload_depth(id, payload)?;
         crate::expiry::check_expiry(id, payload)?;
+        Self::enforce_payload_shape(id, payload, cap)
+    }
+
+    /// [`Self::enforce_payload_limits`], whatever the payload's expiry.
+    pub(crate) fn enforce_payload_shape(
+        id: u64,
+        payload: &serde_json::Value,
+        cap: usize,
+    ) -> crate::error::Result<()> {
+        crate::validation::validate_payload_depth(id, payload)?;
         let mut counter = crate::collection::payload_size::BoundedCounter::new(cap);
         if serde_json::to_writer(&mut counter, payload).is_err() && !counter.exceeded() {
             // A real I/O error from the counter only ever signals "over cap"

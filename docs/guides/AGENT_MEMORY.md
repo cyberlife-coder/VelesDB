@@ -653,10 +653,8 @@ They are durable on two paths: the edge WAL in the collection directory
 memories and restore them with the points.
 
 Expiry note: `relations()` hides edges whose endpoint has expired. A memory
-whose durable TTL has expired is no node of a VelesQL `MATCH`: no path starts
-from it, ends on it or passes through it. One whose in-memory TTL has expired
-is left out of the *result* rows only; deeper in a pattern it stops matching
-once `auto_expire` sweeps it.
+whose TTL has expired is no node of a VelesQL `MATCH`: no path starts from it,
+ends on it or passes through it.
 
 The six relation methods — `relate`, `relations`, `incoming_relations`,
 `relations_bounded`, `incoming_relations_bounded` and `unrelate` — exist on
@@ -718,8 +716,8 @@ stats = memory.auto_expire()
 ### Behavior
 
 - Expired entries are **filtered from results** on every read surface: the native queries (query, recent, recall) and the `AgentMemory` VelesQL bridges (`query_semantic` / `query_episodic` / `query_procedural`)
-- `_veles_expires_at` is a **reserved system key**: `store_with_metadata` and `update_metadata` strip it from user metadata. A statement or a point write over the collection may set it to any number, `1700000000.5` included; a write that gives it another type is refused. A plain `expires_at` metadata field is ordinary business data — it is stored, filterable, and never interpreted as a TTL
-- `auto_expire()` **physically deletes** expired entries and returns per-subsystem counts
+- `_veles_expires_at` is a **reserved system key**: `store_with_metadata` and `update_metadata` strip it from user metadata. A statement or a point write over the collection may set it to any number, `1700000000.5` included; a write that gives it another type is refused. A row where an earlier version stored one keeps it, and never expires, while its other fields change. A plain `expires_at` metadata field is ordinary business data — it is stored, filterable, and never interpreted as a TTL
+- `auto_expire()` **physically deletes** expired entries and returns per-subsystem counts. With an access policy, it asks it before the events are consolidated and before procedures are evicted, not for the expired entries, which no read returns: a refusal comes after they were deleted
 - Old episodic events can be **consolidated** into semantic memory (configurable via `EvictionConfig`); the migrated fact keeps the expiry of the event, and is stored under a **fresh** semantic id on collision, so consolidation never overwrites an existing semantic fact (see [Snapshots & Restore](#snapshots--restore))
 
 ---
@@ -729,7 +727,10 @@ stats = memory.auto_expire()
 Versioned snapshots with CRC32 integrity verification. Available in **both** the
 Rust and Python embedded bindings (not over REST / TypeScript). A snapshot
 serializes all three subsystems, each entry with its expiry. Restoring one
-replaces what the memory holds; one that cannot be read changes nothing.
+replaces what the memory holds. The three subsystems are read and checked before
+anything is written, so a snapshot that is damaged, or of another dimension,
+changes nothing. A disk that fails while the entries are written may leave some
+of them beside the earlier ones: load the snapshot again to finish.
 
 ### Create & Restore (Rust API)
 
@@ -908,8 +909,10 @@ edges), not measured:
   again when the procedure changed while it ran, with no lock held and no limit
   to the number of calls; one that writes the procedure it is asked about never
   ends
-- `store_unique` and `snapshot` are **not atomic**: they read several memories,
-  and another thread can write between the read and the end of the call
+- `store_unique` never gives two facts one id, whatever another thread stores
+- What another thread stores during a `snapshot` may be in it or not. An event
+  that `auto_expire` is making a fact of is in it once, as one or the other; no
+  event becomes a fact while a snapshot is restored
 - No deadlock risk (deterministic lock ordering)
 
 ```python
@@ -1048,7 +1051,7 @@ per deployment — `VELESDB_MEMORY_SEARCH_QUALITY` for the
 > - **WASM** — a fully standalone, DB-less `SemanticMemory::new(dim)` exists
 >   (no auto-snapshot, no auto-load, payloads are not serialized).
 > - **Python** has no standalone `SemanticMemory` constructor — it is reachable
->   only through `AgentMemory.semantic` .
+>   only through `AgentMemory.semantic`.
 > - **TypeScript** is REST-backed with no in-process engine, so none of this
 >   applies.
 

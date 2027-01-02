@@ -28,6 +28,7 @@ use crate::collection::graph::GraphSchema;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::Result;
+use crate::expiry::{check_expiry, keeps_expiry};
 
 use super::graph_property_index_wiring::extract_labels;
 
@@ -247,7 +248,32 @@ impl PayloadRules {
     /// As [`Collection::enforce_payload_limits`], and
     /// `Error::SchemaValidation` for a label.
     pub(super) fn check(&self, id: u64, payload: &Value) -> Result<()> {
-        Collection::enforce_payload_limits(id, payload, self.max_size)?;
+        check_expiry(id, payload)?;
+        self.check_kept(id, payload)
+    }
+
+    /// [`Self::check`], for the payload a change makes of the one `stored`
+    /// in the row: an expiry it leaves as it is passes, whatever it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check`].
+    pub(super) fn check_change(
+        &self,
+        id: u64,
+        stored: Option<&Value>,
+        payload: &Value,
+    ) -> Result<()> {
+        if keeps_expiry(stored, payload) {
+            self.check_kept(id, payload)
+        } else {
+            self.check(id, payload)
+        }
+    }
+
+    /// [`Self::check`], whatever the expiry.
+    fn check_kept(&self, id: u64, payload: &Value) -> Result<()> {
+        Collection::enforce_payload_shape(id, payload, self.max_size)?;
         let Some(schema) = &self.schema else {
             return Ok(());
         };

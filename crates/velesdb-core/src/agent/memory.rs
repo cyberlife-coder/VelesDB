@@ -12,11 +12,9 @@
 //! - **Time queries**: events read in the order of their time, by an index
 //! - **Adaptive Reinforcement**: Extensible confidence update strategies
 
-use super::memory_store::{collection_result, OnMissing};
-use super::semantic_memory::{FreeIds, NewFact, StoredFact};
+use super::memory_store::{rows_of, OnMissing, Section};
 use super::snapshot::{read_expiries, SectionExpiries};
-use crate::collection::{Collection, SeenRow};
-use crate::expiry::{expiry_of, now_unix_secs};
+use crate::expiry::now_unix_secs;
 use crate::{Database, Error};
 use std::sync::Arc;
 
@@ -50,7 +48,7 @@ pub struct AgentMemory {
     semantic: SemanticMemory,
     episodic: EpisodicMemory,
     procedural: ProceduralMemory,
-    eviction_config: EvictionConfig,
+    pub(super) eviction_config: EvictionConfig,
     snapshot_manager: Option<SnapshotManager>,
 }
 
@@ -219,7 +217,8 @@ impl AgentMemory {
     /// Removes the entries that have exceeded their TTL.
     ///
     /// No read returns an expired entry, swept or not. This method should be
-    /// called periodically to reclaim their storage.
+    /// called periodically to reclaim their storage. An entry whose expiry was
+    /// reached is removed without asking the read gate: no read returns it.
     /// It also handles consolidation of old episodic memories to semantic memory
     /// based on the configured eviction policy.
     ///
@@ -229,7 +228,10 @@ impl AgentMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when a removal or a consolidation fails.
+    /// Returns an error when a removal or a consolidation fails, or when the
+    /// read gate refuses the events to consolidate or the procedures to evict.
+    /// What was removed or consolidated before it stays so; the next call goes
+    /// on from there.
     pub fn auto_expire(&self) -> Result<ExpireResult, AgentMemoryError> {
         let mut result = ExpireResult {
             semantic_expired: self.semantic.store.sweep()?,
@@ -284,7 +286,10 @@ impl AgentMemory {
         })
     }
 
-    /// Creates a snapshot of the current memory state.
+    /// Creates a snapshot of the current memory state. An event that a
+    /// consolidation is making a fact of, in this view or another, is in it
+    /// once, as the one or as the other; the consolidation waits for the facts
+    /// and the events to be read.
     ///
     /// # Returns
     ///
@@ -296,10 +301,17 @@ impl AgentMemory {
     pub fn snapshot(&self) -> Result<u64, AgentMemoryError> {
         let manager = self.require_snapshot_manager()?;
 
+        let procedural = self.procedural.serialize()?;
+        let facts = self.semantic.store.to_serialize()?;
+        let events = self.episodic.store.to_serialize()?;
+        let (semantic, episodic) = {
+            let _still = self.episodic.store.moves().still();
+            (rows_of(&facts)?, rows_of(&events)?)
+        };
         let state = MemoryState {
-            semantic: self.semantic.serialize()?,
-            episodic: self.episodic.serialize()?,
-            procedural: self.procedural.serialize()?,
+            semantic,
+            episodic,
+            procedural,
             ttl: Vec::new(),
         };
 
@@ -311,6 +323,11 @@ impl AgentMemory {
     /// # Returns
     ///
     /// The version number of the loaded snapshot.
+    ///
+    /// A snapshot that cannot be read, or holds an entry its collection
+    /// refuses, changes nothing. A disk that fails while the entries are
+    /// written may leave some of them beside the earlier ones: loading the
+    /// snapshot again finishes.
     ///
     /// # Errors
     ///
@@ -325,6 +342,11 @@ impl AgentMemory {
     }
 
     /// Loads a specific snapshot version.
+    ///
+    /// A snapshot that cannot be read, or holds an entry its collection
+    /// refuses, changes nothing. A disk that fails while the entries are
+    /// written may leave some of them beside the earlier ones: loading the
+    /// snapshot again finishes.
     ///
     /// # Errors
     ///
@@ -403,88 +425,17 @@ impl AgentMemory {
     }
 
     fn restore_state(&self, state: &MemoryState) -> Result<(), AgentMemoryError> {
-        // Read before anything is written: a section that is no such one
-        // leaves the memory as it was.
+        // Each section is read and checked before anything is written: one
+        // that cannot be restored leaves the three memories as they were.
         let [facts, events, procedures]: SectionExpiries = read_expiries(&state.ttl)?;
-        self.semantic.store.restore(&state.semantic, &facts)?;
-        self.episodic.store.restore(&state.episodic, &events)?;
-        self.procedural
-            .store
-            .restore(&state.procedural, &procedures)
+        let sections = [
+            self.semantic.store.section(&state.semantic, &facts)?,
+            self.episodic.store.section(&state.episodic, &events)?,
+            self.procedural
+                .store
+                .section(&state.procedural, &procedures)?,
+        ];
+        let _restoring = self.episodic.store.moves().restoring();
+        sections.into_iter().flatten().try_for_each(Section::write)
     }
-
-    /// Migrates episodic events older than `cutoff_timestamp` into semantic
-    /// memory, capped at `eviction_config.max_entries_per_cycle` per call.
-    ///
-    /// The episodic id is *not* reused verbatim as the semantic id: the fact
-    /// goes to a free id when that one is taken, so consolidation never
-    /// clobbers an existing fact even when the two subsystems share a numeric
-    /// id.
-    fn consolidate_old_episodes(
-        &self,
-        cutoff_timestamp: i64,
-    ) -> Result<ConsolidationOutcome, AgentMemoryError> {
-        let cap = self.eviction_config.max_entries_per_cycle;
-        // Fetch one past the cap so we can tell whether more old events remain
-        // than this cycle will process (the "truncated" signal).
-        let old_events = self
-            .episodic
-            .older_than_unchecked(cutoff_timestamp, cap.saturating_add(1))?;
-        let truncated = old_events.len() > cap;
-        let (mut consolidated, mut free) = (0, FreeIds::default());
-        for (id, _, _) in old_events.into_iter().take(cap) {
-            consolidated += usize::from(self.consolidate(id, &mut free)?);
-        }
-        Ok(ConsolidationOutcome {
-            consolidated,
-            truncated,
-        })
-    }
-
-    /// Makes a fact of event `id`, with the event's expiry if it has one, and
-    /// says whether it did. An event another write changed or removed
-    /// meanwhile is left to the next cycle, and its fact taken back.
-    fn consolidate(&self, id: u64, free: &mut FreeIds) -> Result<bool, AgentMemoryError> {
-        let events = self.episodic.store.collection()?;
-        let Some((seen, fact)) = self.fact_of(&events, id, free)? else {
-            return Ok(false);
-        };
-        if collection_result(events.delete_seen(seen))? {
-            return Ok(true);
-        }
-        self.semantic.take_back(&fact)?;
-        Ok(false)
-    }
-
-    /// Stores the fact that event `id` becomes, and returns it with the row it
-    /// is made of. That row is read before the description and the embedding:
-    /// when it is still the same at the end, so were they.
-    fn fact_of(
-        &self,
-        events: &Collection,
-        id: u64,
-        free: &mut FreeIds,
-    ) -> Result<Option<(SeenRow, StoredFact)>, AgentMemoryError> {
-        let Some(seen) = collection_result(events.see_row(id))? else {
-            return Ok(None);
-        };
-        let Some((description, _, embedding)) = self.episodic.get_with_embedding(id)? else {
-            return Ok(None);
-        };
-        let fact = NewFact {
-            content: &description,
-            embedding: &embedding,
-            expires_at: expiry_of(seen.payload()),
-        };
-        let stored = self.semantic.store_free(id, &fact, free)?;
-        Ok(Some((seen, stored)))
-    }
-}
-
-/// Outcome of one consolidation pass.
-struct ConsolidationOutcome {
-    /// Number of episodes migrated to semantic memory this cycle.
-    consolidated: usize,
-    /// `true` when more old episodes remained than the per-cycle cap allowed.
-    truncated: bool,
 }

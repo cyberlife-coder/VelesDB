@@ -31,6 +31,7 @@
 //! memory.procedural().learn(3, "answer_geography", &steps, Some(&embedding), 0.9)?;
 //! ```
 
+mod consolidation;
 mod episodic_memory;
 #[cfg(test)]
 mod episodic_memory_tests;
@@ -41,6 +42,7 @@ mod memory_open_tests;
 mod memory_store;
 #[cfg(test)]
 mod memory_tests;
+pub(crate) mod moves;
 mod procedural_memory;
 #[cfg(test)]
 mod procedural_memory_tests;
@@ -60,6 +62,8 @@ mod snapshot_tests;
 pub mod ttl;
 #[cfg(test)]
 mod velesql_bridge_tests;
+#[cfg(test)]
+mod whole_memory_tests;
 
 pub use memory::{
     AgentMemory, AgentMemoryError, EpisodicMemory, ProceduralMemory, ProcedureMatch,

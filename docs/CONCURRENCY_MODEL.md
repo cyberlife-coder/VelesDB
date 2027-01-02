@@ -910,6 +910,17 @@ refused write is taken back meanwhile, the payloads not read yet are read as
 they are now. What needs `config` (1), the payload limits and a graph's schema, is
 read before the locks.
 
+**An event that becomes a fact** is two writes, in two collections: the fact,
+then the removal of the event. `Database::event_moves` (`agent/moves.rs`) keeps
+a snapshot or a restore from seeing one without the other, for every
+`AgentMemory` over the database. A consolidation holds it for read around the
+two writes of one event. A snapshot holds it for write while it reads the facts
+and the events, so consolidations wait for that read, and nothing else does. A
+restore takes it for write to be counted and lets it go: an event does not move
+while one is counted. It is taken with no other lock held, before every lock of
+a write, and no code of a caller runs under it: the read gate is asked before,
+and the observer told after.
+
 A reinforcement strategy is the caller's code, which must not run under a
 lock: it runs with none held, and when the row changed meanwhile nothing is
 written and it is called again on the row as it is. There is no limit: each

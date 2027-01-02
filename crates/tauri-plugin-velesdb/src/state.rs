@@ -577,7 +577,7 @@ mod tests {
         // Wait past the TTL boundary (whole-second granularity).
         std::thread::sleep(std::time::Duration::from_millis(1_100));
 
-        // Command #2: a separate call expires it .
+        // Command #2: a separate call expires it.
         let result = state
             .with_memory(|mem| Ok(mem.auto_expire()?))
             .expect("auto_expire");

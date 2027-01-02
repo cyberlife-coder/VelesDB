@@ -63,12 +63,35 @@ pub(crate) fn is_reached(expiry: Option<u64>, now_secs: u64) -> bool {
 /// [`Error::SchemaValidation`], naming the row `id`.
 #[cfg(feature = "persistence")]
 pub(crate) fn check_expiry(id: u64, payload: &Value) -> Result<()> {
-    match payload.get(EXPIRES_AT_KEY) {
-        None | Some(Value::Null | Value::Number(_)) => Ok(()),
-        Some(_) => Err(Error::SchemaValidation(format!(
-            "the field `{EXPIRES_AT_KEY}` of point {id} must be a number of epoch seconds"
-        ))),
+    if payload.get(EXPIRES_AT_KEY).is_none_or(is_expiry) {
+        return Ok(());
     }
+    Err(Error::SchemaValidation(format!(
+        "the field `{EXPIRES_AT_KEY}` of point {id} must be a number of epoch seconds"
+    )))
+}
+
+/// Whether a write that gives `payload` to the row that holds `stored` leaves
+/// its expiry as it is. An earlier version stored one that is no number, and a
+/// row keeps it while its other fields change.
+#[cfg(feature = "persistence")]
+pub(crate) fn keeps_expiry(stored: Option<&Value>, payload: &Value) -> bool {
+    stored.and_then(|stored| stored.get(EXPIRES_AT_KEY)) == payload.get(EXPIRES_AT_KEY)
+}
+
+/// Removes from `payload` an expiry that is no number, which an earlier
+/// version stored: a row without one never expires either.
+#[cfg(feature = "persistence")]
+pub(crate) fn drop_what_is_no_expiry(payload: &mut Value) {
+    if let Some(fields) = payload.as_object_mut() {
+        fields.retain(|field, value| field != EXPIRES_AT_KEY || is_expiry(value));
+    }
+}
+
+/// Whether the field of an expiry may hold `value`.
+#[cfg(feature = "persistence")]
+fn is_expiry(value: &Value) -> bool {
+    value.is_number() || value.is_null()
 }
 
 /// The first whole second at or after `instant`; 0 for one before the epoch.

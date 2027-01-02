@@ -142,3 +142,5 @@ pub use types::CollectionType;
 pub(crate) use types::RuntimeLimits;
 #[cfg(feature = "persistence")]
 pub use vector_collection::VectorCollection;
+#[cfg(feature = "persistence")]
+pub(crate) use write_telemetry::Untold;

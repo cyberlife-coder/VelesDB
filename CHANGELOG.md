@@ -27,11 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots of earlier versions are read, with their TTLs.
 
 - **BREAKING: `_veles_expires_at` is a number in every collection** (core,
-  server, and every binding but the browser's, 2027-01-02). A write that gives it a string, a boolean, an array or an
-  object is refused (`VELES-017`); it was stored, and the row never expired. A
-  float, or a number below zero, is an expiry now: it was ignored.
+  server, and every binding but the browser's, 2027-01-02). A write that gives
+  it a string, a boolean, an array or an object is refused (`VELES-017`); it was
+  stored, and the row never expired. A float, or a number below zero, is an
+  expiry now: it was ignored.
   **What to change:** write epoch seconds as a number. A row that holds a float
-  reached already stops being returned.
+  reached already stops being returned. A row that holds another type keeps it,
+  and never expires, as long as an `UPDATE` or a metadata update leaves the field
+  alone; an upsert of the whole row, as an import makes, is refused until the
+  field is a number, `null` or gone. An agent memory snapshot that holds one is
+  restored without it.
 
 - **BREAKING for a server with an observer (core, REST server): every REST
   write asks the access policy** (2027-01-02). A policy that refused
@@ -4667,16 +4672,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   doubles an entry** (core, 2027-01-02). `store_unique` never overwrites a fact
   stored meanwhile. A sweep leaves an entry that was stored again. Consolidation
   leaves an event changed meanwhile to the next cycle, and the fact it makes of
-  an event keeps that event's expiry, which it dropped. A snapshot restore writes
-  the restored entries before it removes the others, so a refused one leaves the
-  memory as it was: it was emptied first.
+  an event keeps that event's expiry, which it dropped. An event that cannot be
+  removed once its fact is stored stays an event, and the fact goes: the next
+  cycle stored it a second time. A snapshot taken during a consolidation holds
+  the event once, as an event or as a fact: it could hold both, or neither.
 
-- **Agent memory: a filtered or excluding search finds every match** (core,
-  2027-01-02). `query_filtered` looked among a bounded number of neighbours and
-  returned fewer than `k` facts when the matching ones were further.
+- **Agent memory: a snapshot that cannot be restored changes nothing** (core,
+  Python, 2027-01-02). The three subsystems are read and checked before the
+  first is written, and the restored entries written before the others are
+  removed: each subsystem was emptied first. A disk that fails midway may leave
+  both; loading the snapshot again finishes.
 
-- **Agent memory: `recent` and `older_than` order events of one timestamp by id,
-  and tell apart timestamps past 2^53** (core, 2027-01-02), such as nanoseconds.
+- **Agent memory: a filtered search finds every match** (core, 2027-01-02).
+  `query_filtered` looked among a bounded number of neighbours and returned
+  fewer than `k` facts when the matching ones were further.
+
+- **Agent memory: `recent` and `older_than` order events of one timestamp by
+  id** (core, 2027-01-02), in every view and after a restart: they came in the
+  order they were recorded in.
 
 - **An `sq8` collection ranks its rows by their distance** (core, every surface
   over it, 2026-12-31). The distance added the steps of the codes as if they were

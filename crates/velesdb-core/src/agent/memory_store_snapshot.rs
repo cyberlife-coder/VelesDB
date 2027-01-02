@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::agent::error::AgentMemoryError;
 use crate::collection::graph::GraphEdge;
 use crate::collection::Collection;
+use crate::expiry::drop_what_is_no_expiry;
 use crate::Point;
 
 use super::{attach_expiry, collection_result, MemoryStore};
@@ -30,6 +31,40 @@ impl MemorySnapshot {
             })
             .map_err(|e| AgentMemoryError::IoError(e.to_string()))
     }
+
+    /// Leaves out the relations of a row that is not in the snapshot.
+    fn drop_dangling_edges(&mut self) {
+        let ids: FxHashSet<u64> = self.points.iter().map(|point| point.id).collect();
+        self.edges
+            .retain(|edge| ids.contains(&edge.source()) && ids.contains(&edge.target()));
+    }
+
+    /// Refuses what `collection` would refuse when it is written.
+    fn check(&self, collection: &Collection) -> crate::Result<()> {
+        collection.validate_points_for_upsert(&self.points)?;
+        self.edges
+            .iter()
+            .try_for_each(GraphEdge::ensure_persistable)
+    }
+}
+
+/// A section of a snapshot its collection takes, to be written.
+pub(in crate::agent) struct Section {
+    collection: Collection,
+    snapshot: MemorySnapshot,
+}
+
+impl Section {
+    /// Makes the memory what the section holds, and nothing else. Its entries
+    /// are written first, in one write, and the others removed then.
+    ///
+    /// # Errors
+    ///
+    /// `CollectionError` when the disk fails. Writing the section again
+    /// finishes what it left.
+    pub(in crate::agent) fn write(self) -> Result<(), AgentMemoryError> {
+        collection_result(replace_all(&self.collection, self.snapshot))
+    }
 }
 
 impl MemoryStore {
@@ -37,46 +72,69 @@ impl MemoryStore {
     ///
     /// # Errors
     ///
-    /// The refusal of the read gate, and `CollectionError` for a payload that
-    /// cannot be read: the snapshot would hold its memory without it.
+    /// Those of [`Self::to_serialize`] and [`rows_of`].
     pub(in crate::agent) fn serialize(&self) -> Result<Vec<u8>, AgentMemoryError> {
-        let collection = self.select("memory serialization")?;
-        let points = collection_result(collection.try_get_raw(&collection.all_ids()))?;
-        let points: Vec<Point> = points.into_iter().flatten().collect();
-        let ids: FxHashSet<u64> = points.iter().map(|point| point.id).collect();
-        let mut edges = collection.get_all_edges();
-        edges.retain(|edge| ids.contains(&edge.source()) && ids.contains(&edge.target()));
-        serde_json::to_vec(&MemorySnapshot { points, edges })
-            .map_err(|e| AgentMemoryError::IoError(e.to_string()))
+        rows_of(&self.to_serialize()?)
     }
 
-    /// Makes the memory what `data` holds, and nothing else; no data changes
-    /// nothing. A memory of `expiries` gets the expiry given there.
-    ///
-    /// The memories of the snapshot are written first, in one write, and the
-    /// others removed then: refused, it leaves the memory as it was.
+    /// The collection, for a snapshot of it the gate allows.
+    pub(in crate::agent) fn to_serialize(&self) -> Result<Collection, AgentMemoryError> {
+        self.select("memory serialization")
+    }
+
+    /// Makes the memory what `data` holds ([`Self::section`],
+    /// [`Section::write`]).
+    pub(in crate::agent) fn restore(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
+        let section = self.section(data, &FxHashMap::default())?;
+        section.map_or(Ok(()), Section::write)
+    }
+
+    /// What `data` holds, to be written; `None` for no data. A memory of
+    /// `expiries` gets the expiry given there.
     ///
     /// # Errors
     ///
-    /// `IoError` for bytes that are no snapshot, `CollectionError` for a
-    /// write the collection refuses.
-    pub(in crate::agent) fn restore(
+    /// `IoError` for bytes that are no snapshot, `CollectionError` for an
+    /// entry the collection refuses.
+    pub(in crate::agent) fn section(
         &self,
         data: &[u8],
         expiries: &FxHashMap<u64, u64>,
-    ) -> Result<(), AgentMemoryError> {
+    ) -> Result<Option<Section>, AgentMemoryError> {
         if data.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut snapshot = MemorySnapshot::parse(data)?;
         for point in &mut snapshot.points {
             if let Some(payload) = point.payload.as_mut() {
+                drop_what_is_no_expiry(payload);
                 attach_expiry(payload, expiries.get(&point.id).copied());
             }
         }
+        snapshot.drop_dangling_edges();
         let collection = self.collection()?;
-        collection_result(replace_all(&collection, snapshot))
+        collection_result(snapshot.check(&collection))?;
+        Ok(Some(Section {
+            collection,
+            snapshot,
+        }))
     }
+}
+
+/// The bytes of a section: the rows of `collection` and the relations between
+/// them.
+///
+/// # Errors
+///
+/// `CollectionError` for a payload that cannot be read: the snapshot would
+/// hold its memory without it.
+pub(in crate::agent) fn rows_of(collection: &Collection) -> Result<Vec<u8>, AgentMemoryError> {
+    let points = collection_result(collection.try_get_raw(&collection.all_ids()))?;
+    let points = points.into_iter().flatten().collect();
+    let edges = collection.get_all_edges();
+    let mut snapshot = MemorySnapshot { points, edges };
+    snapshot.drop_dangling_edges();
+    serde_json::to_vec(&snapshot).map_err(|e| AgentMemoryError::IoError(e.to_string()))
 }
 
 /// Makes the rows and the edges of `collection` those of `snapshot`.
