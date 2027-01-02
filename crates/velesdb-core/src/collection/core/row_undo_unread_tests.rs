@@ -1,6 +1,7 @@
 //! An upsert one of its logs refuses is nowhere, at the next open too, when
 //! the payload log can neither be cut nor read every payload it replaced.
 
+use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use serde_json::{json, Value};
 use crate::collection::types::Collection;
 use crate::index::wal_framing::fault;
 use crate::point::Point;
+use crate::storage::presence::fault::at_a_look_after;
 use crate::storage::VECTOR_LOG;
 use crate::DistanceMetric;
 
@@ -86,4 +88,29 @@ fn a_refused_upsert_over_an_unreadable_payload_does_not_come_back() {
     drop(collection);
     let opened = Collection::open(path).expect("test: reopen");
     assert_eq!(payloads(&opened), expected, "reopened");
+}
+
+/// A payload that cannot be read once a refused write is taken back is not one
+/// the row lacks: a filter no index answers finds the row by it.
+#[test]
+fn a_filter_finds_a_row_whose_payload_was_not_read_back() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let collection = Collection::create(dir.path().to_path_buf(), 2, DistanceMetric::Cosine)
+        .expect("test: create");
+    collection.upsert((1..=3).map(row)).expect("test: rows");
+    collection.build_payload_mirror();
+    let refused = Point::new(2, vec![0.5, 1.0], Some(json!({ "tag": "refused" })));
+    let log = fault::fail_next_fsync(VECTOR_LOG);
+    // The write reads the payload it replaces, and its undo the one it stored,
+    // then the one it put back.
+    let put_back = at_a_look_after("a payload", 2);
+    collection.upsert([refused]).expect_err("test: refused");
+    drop((log, put_back));
+    let sql = "SELECT * FROM docs WHERE tag = 'old2' LIMIT 9";
+    let query = crate::velesql::Parser::parse(sql).expect("test: parse");
+    let found = collection
+        .execute_query(&query, &HashMap::new())
+        .expect("test: found");
+    let ids: Vec<u64> = found.iter().map(|row| row.point.id).collect();
+    assert_eq!(ids, [2]);
 }

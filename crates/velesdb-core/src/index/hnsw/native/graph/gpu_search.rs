@@ -247,7 +247,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     /// for large indices with high ef_search (where recall matters most).
     #[inline]
     fn gpu_adaptive_probes(count: usize, ef_search: usize, k: usize) -> usize {
-        if count < 10_000 || ef_search <= (k * 4).max(64) {
+        if count < 10_000 || ef_search <= k.saturating_mul(4).max(64) {
             return 1;
         }
         if ef_search >= 1024 {

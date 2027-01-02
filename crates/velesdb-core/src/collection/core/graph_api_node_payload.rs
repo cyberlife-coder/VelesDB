@@ -116,15 +116,15 @@ impl Collection {
     /// (a row carrying no payload, which keeps the one stored: where no node
     /// is stored, an upsert of it creates one; it is decided under the
     /// storage guards, so a node a concurrent write creates is never
-    /// overwritten). The secondary, label and range indexes follow what
-    /// storage then holds under the storage guard, as every write maintains
-    /// them ([`Self::index_payload_writes`]). `has_vector` says whether an id
-    /// holds a vector, which makes it a node as a payload does. BM25 follows ([`Self::change_node_text`]) once every log of the
-    /// row write has accepted it.
+    /// overwritten). The payload mirror, then the secondary, label and range
+    /// indexes, follow what storage then holds under the storage guard, as
+    /// every write maintains them ([`Self::index_payload_writes`]).
+    /// `has_vector` says whether an id holds a vector, which makes it a node
+    /// as a payload does. BM25 follows ([`Self::change_node_text`]) once every
+    /// log of the row write has accepted it.
     ///
     /// The histograms are left to [`Self::finish_node_payloads`], once the
-    /// row write released its locks; the caller brings the payload mirror and
-    /// the write generation in line.
+    /// row write released its locks, and the write generation to the caller.
     ///
     /// # Errors
     ///

@@ -141,16 +141,16 @@ impl SearchQuality {
     #[must_use]
     pub fn ef_search(&self, k: usize) -> usize {
         match self {
-            Self::Fast => 96.max(k * 3),
+            Self::Fast => 96.max(k.saturating_mul(3)),
             // AutoTune: resolved at search time via auto_ef_range(); fallback
             // to Balanced for contexts that call ef_search() without collection info.
-            Self::Balanced | Self::AutoTune => 160.max(k * 5),
+            Self::Balanced | Self::AutoTune => 160.max(k.saturating_mul(5)),
             // Increased from 256 to 512 for better recall at 100K+ scale
-            Self::Accurate => 512.max(k * 16),
+            Self::Accurate => 512.max(k.saturating_mul(16)),
             // The traversal ef for Perfect-class recall, for a caller that walks the
             // graph; `HnswIndex` scans exhaustively instead (#2238) unless its
             // exact-distance features are off.
-            Self::Perfect => 4096.max(k * 100),
+            Self::Perfect => 4096.max(k.saturating_mul(100)),
             Self::Custom(ef) => (*ef).max(k),
             // Adaptive: start with min_ef (first phase)
             Self::Adaptive { min_ef, .. } => (*min_ef).max(k),

@@ -115,8 +115,8 @@ impl SeenRow {
     }
 }
 
-/// How many rows a selection reads in one hold of the payload store: a write
-/// waits for that many, whatever the size of the collection.
+/// How many payloads a selection reads in one hold of the payload store: what a
+/// write waits for, once the rows are listed.
 const READ_AT_ONCE: usize = 256;
 
 /// A selection read against one collection.

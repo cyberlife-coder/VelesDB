@@ -2,6 +2,9 @@
 
 use super::should_escalate;
 use crate::distance::DistanceMetric;
+use crate::index::hnsw::index::HnswIndex;
+use crate::index::VectorIndex;
+use crate::SearchQuality;
 
 /// A cosine tail that merely lands near zero is not a hard query.
 ///
@@ -371,4 +374,36 @@ fn a_wider_adaptive_search_of_rabitq_codes_finds_more() {
     };
     let (narrow, wide) = (found(32), found(1_024));
     assert!(narrow < 270 && wide >= 290, "{narrow} then {wide} of 300");
+}
+
+/// A page asked for without a bound is every row: no width is computed past
+/// what a `usize` holds.
+#[test]
+fn a_page_without_a_bound_is_every_row() {
+    let index = HnswIndex::new(4, DistanceMetric::Euclidean).expect("test: index");
+    let rows = 1_500u16;
+    for id in 0..rows {
+        index.insert(u64::from(id), &[f32::from(id), 1.0, 0.0, 0.0]);
+    }
+    assert!(
+        !index.scans_every_row(SearchQuality::Balanced),
+        "premise: the graph is walked"
+    );
+    for quality in [
+        SearchQuality::Fast,
+        SearchQuality::Balanced,
+        SearchQuality::AutoTune,
+        SearchQuality::Accurate,
+        SearchQuality::Perfect,
+        SearchQuality::Custom(64),
+        SearchQuality::Adaptive {
+            min_ef: 32,
+            max_ef: 64,
+        },
+    ] {
+        let page = index
+            .search_with_quality(&[0.0, 1.0, 0.0, 0.0], usize::MAX, quality)
+            .expect("test: search");
+        assert_eq!(page.len(), usize::from(rows), "{quality:?}");
+    }
 }

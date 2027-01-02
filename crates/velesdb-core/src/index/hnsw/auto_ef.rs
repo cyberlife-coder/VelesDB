@@ -45,10 +45,10 @@ pub(crate) fn auto_ef_range(count: usize, dimension: usize, k: usize) -> (usize,
 #[inline]
 const fn collection_size_base_ef(count: usize, k: usize) -> usize {
     match count {
-        0..=1_000 => k * 2,
-        1_001..=10_000 => k * 4,
-        10_001..=100_000 => k * 8,
-        _ => k * 12,
+        0..=1_000 => k.saturating_mul(2),
+        1_001..=10_000 => k.saturating_mul(4),
+        10_001..=100_000 => k.saturating_mul(8),
+        _ => k.saturating_mul(12),
     }
 }
 

@@ -487,7 +487,7 @@ taken with no other collection lock held).
 | 6 | `secondary_indexes` | |
 | 7 | `property_index` / `range_index` | Any order among themselves |
 | 7 | `label_index` / `graph_range_indexes` | Never both held |
-| 7a | `payload_mirror` | Taken by a write under the write guard of 3 before 6 and released at once, by its lazy build under the read guards of 2 and 3, and alone by a query. Nothing is taken under it |
+| 7a | `payload_mirror` | Taken by a write under the write guard of 3 before 6 and released at once, by its lazy build under the read guards of 2 and 3, and alone by a query, for as long as it walks the values: a write waits for that walk with 3 held, and a read of a payload waits behind it. Nothing is taken under it |
 | 8 | (reserved) | The edge store uses its own sharded locks |
 | 9 | `sparse_indexes` | |
 | 9a | `sparse_wal` | The sparse WALs' append lock; only under 9 held exclusively |
@@ -902,8 +902,9 @@ starts to match after the selection began is not written: the statement ran
 before that change. The selection lists its rows, each with its version, in one
 hold of the payload store's read guard, then reads their payloads 256 per hold,
 at the place the version names: the log still has them whatever was written
-since. They are decoded and judged with no lock. So a write waits for 256 payloads to be read, not for the whole
-collection, and the rows are all seen as they were when the statement began
+since. They are decoded and judged with no lock. So a write waits for the list
+of the rows, which is as long as the collection but reads no payload, or for 256
+payloads to be read, and the rows are all seen as they were when the statement began
 (`a_selection_reads_its_rows_as_they_were_when_it_began`). One exception: when a
 refused write is taken back meanwhile, the payloads not read yet are read as
 they are now. What needs `config` (1), the payload limits and a graph's schema, is

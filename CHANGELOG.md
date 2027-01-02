@@ -9649,8 +9649,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   little less. Where all rows are near-duplicates, it takes as long as `full` or up to
   half as long again, the most for a page as long as the search is wide. When a
   minority of them are and every search is for those, it takes up to three times as
-  long. So does a collection of near-duplicates most of which were deleted, up to
-  twice, until `rebuild_index`.
+  long. In a collection of near-duplicates most of which were deleted, it takes up to
+  twice as long, until `rebuild_index`.
   Under Cosine, with 300 copies of each row, `full` and `rabitq` take about a fifth
   longer than before: the copies at the cut are all scored.
 

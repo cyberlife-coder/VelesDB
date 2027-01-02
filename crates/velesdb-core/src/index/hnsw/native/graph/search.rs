@@ -93,7 +93,7 @@ impl<D: DistanceEngine> NativeHnsw<D> {
     #[inline]
     #[allow(clippy::unused_self)] // Reason: method receiver accesses graph config in future adaptive tuning
     fn adaptive_num_probes(&self, count: usize, ef_search: usize, k: usize) -> usize {
-        if count <= 10_000 || ef_search <= (k * 4).max(64) {
+        if count <= 10_000 || ef_search <= k.saturating_mul(4).max(64) {
             return 1;
         }
 

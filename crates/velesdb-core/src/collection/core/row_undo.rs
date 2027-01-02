@@ -103,38 +103,48 @@ impl RowsUndo {
     /// The payload half of [`Self::take_back`]: the store, then the
     /// secondary, label and range indexes, under its guard, as a write of
     /// payloads updates them. The store is put back even where a payload
-    /// cannot be read: that id's entries stay as the write made them until
-    /// the next open, which builds these indexes again, and the log says so.
+    /// cannot be read: the payload mirror, which would take the row for one
+    /// without a payload, is then dropped, and the indexes miss the row until
+    /// the next open, which builds them again. The log says so.
     fn take_payloads_back(&mut self, collection: &Collection, store: &mut LogPayloadStorage) {
         let appended = std::mem::take(&mut self.payloads_appended);
         if appended.is_empty() {
             return;
         }
         let ids: Vec<u64> = self.payloads.iter().map(|&(id, _)| id).collect();
-        let written = payloads_to_index(store, &ids);
+        let (written, _) = payloads_to_index(store, &ids);
         log_unfinished(store.put_back(&self.payloads, &appended));
-        let held = payloads_to_index(store, &ids);
+        let (held, all_read) = payloads_to_index(store, &ids);
         let writes = ids.iter().copied().zip(held.iter().map(Option::as_ref));
         collection.index_payload_writes(writes, &written);
+        if !all_read {
+            collection.storage.payload_mirror.invalidate();
+        }
     }
 }
 
 /// The payload of each of `ids`, `None` for one that cannot be read, which
-/// the log then names.
-fn payloads_to_index(store: &LogPayloadStorage, ids: &[u64]) -> Vec<Option<serde_json::Value>> {
+/// the log then names, and whether all were read.
+fn payloads_to_index(
+    store: &LogPayloadStorage,
+    ids: &[u64],
+) -> (Vec<Option<serde_json::Value>>, bool) {
+    let mut all_read = true;
     let payload = |&id: &u64| {
         payload_to_index(store, id).unwrap_or_else(|error| {
+            all_read = false;
             tracing::error!(
                 id,
                 %error,
                 "a payload cannot be read to index it again once a write of it \
-                 was refused: until the next open, an index may answer for the \
-                 refused one"
+                 was refused: until the next open, an index may miss its row, or \
+                 answer for the refused one"
             );
             None
         })
     };
-    ids.iter().map(payload).collect()
+    let payloads = ids.iter().map(payload).collect();
+    (payloads, all_read)
 }
 
 /// Says in the log that a store could not undo a write on disk.
