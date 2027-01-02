@@ -176,7 +176,8 @@ class TestPendingDataFrameUpsert:
     raises the documented ``ValueError`` and creates nothing."""
 
     def test_skips_leading_null_vectors(self, temp_db):
-        pd = pytest.importorskip("pandas")
+        import pandas as pd
+
         col = temp_db.create_collection("pending_df_nulls")
         df = pd.DataFrame({"id": [1, 2], "vector": [None, [0.1, 0.2, 0.3]]})
         with pytest.raises(ValueError):
@@ -186,7 +187,8 @@ class TestPendingDataFrameUpsert:
         assert col.dimension == 3
 
     def test_writes_a_frame_whose_first_vector_is_set(self, temp_db):
-        pd = pytest.importorskip("pandas")
+        import pandas as pd
+
         col = temp_db.create_collection("pending_df_ok")
         df = pd.DataFrame({"id": [1, 2], "vector": [[1.0, 0.0], [0.0, 1.0]], "tag": ["a", "b"]})
         assert col.upsert_from_dataframe(df) == 2
@@ -202,14 +204,16 @@ class TestPendingDataFrameUpsert:
         ids=["no_vector_column", "only_null_vectors", "empty_frame"],
     )
     def test_without_a_vector_raises_value_error(self, temp_db, frame):
-        pd = pytest.importorskip("pandas")
+        import pandas as pd
+
         col = temp_db.create_collection("pending_df_none")
         with pytest.raises(ValueError, match="dimension"):
             col.upsert_from_dataframe(pd.DataFrame(frame))
         assert "pending_df_none" not in temp_db.list_collections()
 
     def test_refuses_the_vector_column_keyword_the_binding_does_not_take(self, temp_db):
-        pd = pytest.importorskip("pandas")
+        import pandas as pd
+
         col = temp_db.create_collection("pending_df_kw")
         df = pd.DataFrame({"id": [1], "emb": [[1.0, 0.0]]})
         with pytest.raises(TypeError):

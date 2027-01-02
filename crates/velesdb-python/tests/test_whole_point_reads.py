@@ -95,7 +95,6 @@ def test_a_malformed_value_is_refused(db, value):
 
 @pytest.mark.parametrize("backend", ["pandas", "polars"])
 def test_a_dataframe_read_and_upserted_again_keeps_the_sparse_vectors(db, backend):
-    pytest.importorskip(backend)
     docs = db.create_collection("docs", dimension=2)
     docs.upsert(
         [
@@ -116,7 +115,6 @@ def test_a_dataframe_read_and_upserted_again_keeps_the_sparse_vectors(db, backen
 @pytest.mark.parametrize("backend", ["pandas", "polars"])
 @pytest.mark.parametrize("field", ["sparse_vector", "sparse_vectors"])
 def test_a_payload_field_is_not_taken_for_a_sparse_vector(db, backend, field):
-    pytest.importorskip(backend)
     docs = db.create_collection("docs", dimension=2)
     docs.upsert([{"id": 1, "vector": DENSE, "payload": {field: "note"}}])
     (frame,) = docs.scroll(as_dataframe=True, backend=backend)
@@ -129,7 +127,6 @@ def test_a_payload_field_is_not_taken_for_a_sparse_vector(db, backend, field):
 
 
 def test_a_batch_without_sparse_vectors_has_no_column_for_them(db):
-    pytest.importorskip("pandas")
     docs = db.create_collection("docs", dimension=2)
     docs.upsert([{"id": 1, "vector": DENSE}])
     (frame,) = docs.scroll(as_dataframe=True)

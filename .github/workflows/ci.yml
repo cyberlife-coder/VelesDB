@@ -2261,10 +2261,12 @@ jobs:
 
       # PEP 517 source build (debug profile), identical to python-integrations.
       # numpy is a hard runtime dependency of the binding's NumPy fast paths.
+      # pandas, polars and scipy are what the suite's DataFrame and sparse
+      # matrix tests need: they fail without them.
       - name: Build & install velesdb-python from source
         if: needs.code-changed.outputs.relevant == 'true'
         run: |
-          pip install --upgrade pip maturin numpy pytest
+          pip install --upgrade pip maturin numpy pytest pandas polars scipy
           pip install ./crates/velesdb-python --force-reinstall
 
       - name: Run velesdb-python functional tests

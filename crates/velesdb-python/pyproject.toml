@@ -47,6 +47,9 @@ dev = [
     "pytest>=7.0",
     "numpy>=1.20",
     "maturin>=1.4",
+    "pandas>=1.5",
+    "polars>=0.19",
+    "scipy>=1.9",
 ]
 
 [project.urls]

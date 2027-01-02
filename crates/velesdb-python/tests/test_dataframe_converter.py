@@ -68,7 +68,9 @@ class TestToDataframeKeyCollision:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_payload_id_does_not_overwrite_result_id(self, pd):
         """A payload key named 'id' must not replace the search result id."""
@@ -146,7 +148,9 @@ class TestToScrollDataframeKeyCollision:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_payload_id_does_not_overwrite_point_id(self, pd):
         """A payload key named 'id' must not replace the scroll point id."""
@@ -230,7 +234,9 @@ class TestQueryToDataframe:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_basic_rows(self, pd):
         rows = [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
@@ -257,7 +263,9 @@ class TestScrollDataframeMixedBatch:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_all_dict_payloads_flattened(self, pd):
         """All dict payloads are flattened into top-level columns."""
@@ -341,7 +349,9 @@ class TestNaNVectorGuard:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_row_to_point_with_nan_vector_omits_vector(self):
         """_row_to_point must omit 'vector' key when value is float NaN."""
@@ -381,7 +391,9 @@ class TestToDataframeVectorColumn:
 
     @pytest.fixture
     def pd(self):
-        return pytest.importorskip("pandas")
+        import pandas
+
+        return pandas
 
     def test_vector_kept_as_column(self, pd):
         results = [

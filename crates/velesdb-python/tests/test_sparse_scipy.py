@@ -9,10 +9,8 @@ import shutil
 import tempfile
 
 import pytest
-
-scipy_sparse = pytest.importorskip("scipy.sparse")
-
-from conftest import _SKIP_NO_BINDINGS  # noqa: E402
+import scipy.sparse as scipy_sparse
+from conftest import _SKIP_NO_BINDINGS
 
 pytestmark = _SKIP_NO_BINDINGS
 
