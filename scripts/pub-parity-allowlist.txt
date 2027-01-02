@@ -199,3 +199,6 @@ crates/velesdb-core/src/api_types/requests.rs struct StreamInsertRequest
 # Folded into PointInput, which has the sparse vectors: a Rust type of the
 # plugin that only its own commands read.
 crates/tauri-plugin-velesdb/src/types.rs struct SparsePointInput
+# Its check is core's (`SparseVector::try_from_parallel`), which refuses the
+# point where this one left its vector out.
+crates/velesdb-migrate/src/connectors/common.rs fn is_valid_sparse_vector
