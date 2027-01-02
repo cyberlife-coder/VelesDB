@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+use crate::api_types::{PointRequest, SparseVectorInput};
 use crate::sparse_index::{SparseVector, DEFAULT_SPARSE_INDEX_NAME};
 
 /// A point in the vector database.
@@ -37,47 +38,17 @@ pub struct Point {
     pub sparse_vectors: Option<BTreeMap<String, SparseVector>>,
 }
 
-/// Custom deserializer that accepts both:
-/// - `"sparse_vectors": {"name": {...}}` (new named map format)
-/// - `"sparse_vector": {...}` (old single format, wraps in map under `""` key)
+/// A point is read as the one of a write request is ([`PointRequest`]): its
+/// id as a number or a string, its sparse vectors under `sparse_vector`,
+/// `sparse_vectors` or both, each as two arrays or as weights by term.
 impl<'de> Deserialize<'de> for Point {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        struct PointHelper {
-            id: u64,
-            vector: Vec<f32>,
-            #[serde(default)]
-            payload: Option<JsonValue>,
-            #[serde(default)]
-            sparse_vectors: Option<BTreeMap<String, SparseVector>>,
-            /// Old single-vector field for backward compat.
-            #[serde(default)]
-            sparse_vector: Option<SparseVector>,
-        }
-
-        let helper = PointHelper::deserialize(deserializer)?;
-
-        // Prefer new `sparse_vectors` field; fall back to old `sparse_vector`.
-        let sparse_vectors = if helper.sparse_vectors.is_some() {
-            helper.sparse_vectors
-        } else {
-            helper.sparse_vector.map(|sv| {
-                let mut map = BTreeMap::new();
-                // Use the canonical constant to avoid magic empty-string literals.
-                map.insert(DEFAULT_SPARSE_INDEX_NAME.to_string(), sv);
-                map
-            })
-        };
-
-        Ok(Point {
-            id: helper.id,
-            vector: helper.vector,
-            payload: helper.payload,
-            sparse_vectors,
-        })
+        PointRequest::deserialize(deserializer)?
+            .into_point(SparseVectorInput::into_sparse_vector_of_any_size)
+            .map_err(serde::de::Error::custom)
     }
 }
 

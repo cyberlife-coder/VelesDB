@@ -13,7 +13,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { streamUpsertPoints } from '../src/backends/streaming-backend';
 import { parsePointId } from '../src/backends/point-id';
-import { BackpressureError, ConnectionError, ValidationError, VelesDBError } from '../src/types';
+import { BackpressureError, ConnectionError, VelesDBError } from '../src/types';
 import { buildTransport } from './helpers/build-streaming-transport';
 
 const mockFetch = vi.fn();
@@ -69,19 +69,19 @@ describe('streamUpsertPoints', () => {
     expect(JSON.parse(lines[1]!)).toEqual({ id: 2, vector: [0.0, 1.0, 0.0], payload: { title: 'B' } });
   });
 
-  it('rejects string ids beyond 2^53 client-side (NDJSON Point ids are plain u64 numbers)', async () => {
-    // The /points/stream endpoint deserialises each line into core `Point`,
-    // whose id is a plain JSON-number u64 (no string-or-number deserialiser).
-    // A precision-critical string id must therefore fail fast here instead of
-    // being forwarded and silently counted as `malformed` by the server.
+  it('sends an id above 2^53 as its digits, which the server reads exactly', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ message: 'ok', inserted: 1, malformed: 0, failed_upserts: 0, network_errors: 0 }),
+    });
     const transport = buildTransport({ parseRestPointId: (id) => parsePointId(id) });
+    const id = '18446744073709551615';
 
-    await expect(
-      streamUpsertPoints(transport, 'test-col', [
-        { id: '18446744073709551615', vector: [1.0, 0.0, 0.0] },
-      ])
-    ).rejects.toThrow(ValidationError);
-    expect(mockFetch).not.toHaveBeenCalled();
+    await streamUpsertPoints(transport, 'test-col', [{ id, vector: [1.0, 0.0, 0.0] }]);
+
+    const [, opts] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(opts.body as string)).toMatchObject({ id });
   });
 
   it('should omit Authorization header when no apiKey', async () => {

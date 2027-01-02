@@ -15,6 +15,8 @@ use crate::redact::redact_url;
 pub struct QdrantConnector {
     config: QdrantConfig,
     client: reqwest::Client,
+    /// The dense vector migrated, asked of the collection once.
+    embedding: tokio::sync::OnceCell<Embedding>,
 }
 
 impl QdrantConnector {
@@ -27,6 +29,7 @@ impl QdrantConnector {
         Ok(Self {
             config,
             client: create_http_client()?,
+            embedding: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -44,32 +47,18 @@ impl QdrantConnector {
         normalise_metric(raw, &[("euclid", "euclidean")])
     }
 
-    /// Pick the "primary" named vector from a multi-vector Qdrant
-    /// collection. Returns its `(dimension, raw_metric)`.
-    ///
-    /// Qdrant 1.7+ supports multiple named vectors per collection
-    /// (e.g. `default`, `secondary`, `text_embedding`). For
-    /// migration purposes we need to pick exactly one — the rest
-    /// of the pipeline assumes a single primary vector per source.
-    /// Selection policy, in order of preference:
-    /// 1. The entry named `"default"` if present — Qdrant's
-    ///    implicit name when a single unnamed vector is upgraded.
-    /// 2. Otherwise the lexicographically first entry, so the
-    ///    result is deterministic across runs (HashMap iteration
-    ///    order is not).
-    ///
-    /// Returns `(0, None)` only for an empty map, which should
-    /// never happen on a well-formed Qdrant response but is
-    /// handled defensively.
-    fn pick_named_vector(map: &HashMap<String, QdrantNamedVector>) -> (usize, Option<String>) {
-        if let Some(default) = map.get("default") {
-            return (default.size, default.distance.clone());
-        }
-        let mut keys: Vec<&String> = map.keys().collect();
-        keys.sort();
-        keys.first()
-            .and_then(|k| map.get(*k))
-            .map_or((0, None), |v| (v.size, v.distance.clone()))
+    /// What Qdrant says of the collection.
+    async fn info(&self) -> Result<QdrantCollectionResult> {
+        let resp = self.request(reqwest::Method::GET, "").send().await?;
+        let checked = check_response(resp, "Qdrant", "get_schema").await?;
+        let info: QdrantCollectionInfo = checked.json().await?;
+        Ok(info.result)
+    }
+
+    /// The dense vector migrated: the same for the schema and every point.
+    async fn embedding(&self) -> Result<&Embedding> {
+        let asked = || async { Ok(self.info().await?.config.params.vectors.embedding()) };
+        self.embedding.get_or_try_init(asked).await
     }
 
     /// Build request with optional auth.
@@ -127,6 +116,39 @@ enum QdrantVectorConfig {
 struct QdrantNamedVector {
     size: usize,
     #[serde(default)]
+    distance: Option<String>,
+}
+
+impl QdrantVectorConfig {
+    /// The one dense vector of a point that is migrated: the unnamed one, or
+    /// of the named ones `default`, else the first by name.
+    fn embedding(self) -> Embedding {
+        let (name, size, distance) = match self {
+            Self::Single { size, distance } => (String::new(), size, distance),
+            Self::Named(mut named) => {
+                let first = named.keys().min().cloned();
+                let name = Some("default".to_string()).filter(|name| named.contains_key(name));
+                let name = name.or(first).unwrap_or_default();
+                let vector = named.remove(&name);
+                let (size, distance) = vector.map_or((0, None), |it| (it.size, it.distance));
+                (name, size, distance)
+            }
+        };
+        Embedding {
+            name,
+            size,
+            distance,
+        }
+    }
+}
+
+/// The dense vector of a collection that is migrated.
+#[derive(Debug)]
+struct Embedding {
+    /// Empty for the unnamed vector: the name Qdrant gives it beside the
+    /// named sparse vectors of its point.
+    name: String,
+    size: usize,
     distance: Option<String>,
 }
 
@@ -189,20 +211,21 @@ enum QdrantVector {
 }
 
 impl QdrantVector {
-    /// The dense embedding and the sparse vectors, by name. Of several named
-    /// dense vectors the first by name is the embedding, the same for every
-    /// point; empty when there is none.
-    fn split(self) -> (Vec<f32>, BTreeMap<String, SourceSparseVector>) {
+    /// The dense vector named `embedding` and the sparse vectors, by name;
+    /// empty when the point has no such dense vector.
+    fn split(self, embedding: &str) -> (Vec<f32>, BTreeMap<String, SourceSparseVector>) {
         let named = match self {
             Self::Single(vector) => return (vector, BTreeMap::new()),
             Self::Named(named) => named,
         };
-        let mut dense = None;
+        let mut dense = Vec::new();
         let mut sparse = BTreeMap::new();
         for (name, value) in named {
             match value {
                 QdrantNamedVectorValue::Dense(vector) => {
-                    dense.get_or_insert(vector);
+                    if name == embedding {
+                        dense = vector;
+                    }
                 }
                 QdrantNamedVectorValue::Sparse(vector) if vector.is_empty() => {}
                 QdrantNamedVectorValue::Sparse(vector) => {
@@ -210,7 +233,29 @@ impl QdrantVector {
                 }
             }
         }
-        (dense.unwrap_or_default(), sparse)
+        (dense, sparse)
+    }
+}
+
+impl QdrantPoint {
+    /// The point, `embedding` being its dense vector; `None`, and a warning,
+    /// when it has none of that name.
+    fn extract(self, embedding: &str) -> Option<ExtractedPoint> {
+        let (vector, sparse_vectors) = self.vector.split(embedding);
+        if vector.is_empty() {
+            warn!(
+                point_id = %self.id,
+                embedding,
+                "Skipping point without the dense vector that is migrated"
+            );
+            return None;
+        }
+        Some(ExtractedPoint {
+            id: self.id.to_string(),
+            vector,
+            payload: self.payload.unwrap_or_default(),
+            sparse_vectors,
+        })
     }
 }
 
@@ -233,18 +278,13 @@ impl SourceConnector for QdrantConnector {
     }
 
     async fn get_schema(&self) -> Result<SourceSchema> {
-        let resp = self.request(reqwest::Method::GET, "").send().await?;
-        let checked = check_response(resp, "Qdrant", "get_schema").await?;
-
-        let info: QdrantCollectionInfo = checked.json().await?;
-
-        let (dimension, raw_metric) = match info.result.config.params.vectors {
-            QdrantVectorConfig::Single { size, ref distance } => (size, distance.clone()),
-            QdrantVectorConfig::Named(ref map) => Self::pick_named_vector(map),
-        };
-        let metric = raw_metric.as_deref().map(Self::normalise_qdrant_metric);
-
-        let total_count = info.result.points_count.or(info.result.vectors_count);
+        let info = self.info().await?;
+        let total_count = info.points_count.or(info.vectors_count);
+        let asked = || async { info.config.params.vectors.embedding() };
+        let embedding = self.embedding.get_or_init(asked).await;
+        let dimension = embedding.size;
+        let metric = embedding.distance.as_deref();
+        let metric = metric.map(Self::normalise_qdrant_metric);
 
         info!(
             "Qdrant schema: {}D vectors, metric={:?}, {:?} total points",
@@ -286,28 +326,9 @@ impl SourceConnector for QdrantConnector {
 
         let scroll_resp: ScrollResponse = checked.json().await?;
 
-        let points: Vec<ExtractedPoint> = scroll_resp
-            .result
-            .points
-            .into_iter()
-            .filter_map(|p| {
-                let (dense, sparse_vectors) = p.vector.split();
-                if dense.is_empty() {
-                    warn!(
-                        point_id = %p.id,
-                        "Skipping point with no dense vector \
-                         (sparse-only points are not supported)"
-                    );
-                    return None;
-                }
-                Some(ExtractedPoint {
-                    id: p.id.to_string(),
-                    vector: dense,
-                    payload: p.payload.unwrap_or_default(),
-                    sparse_vectors,
-                })
-            })
-            .collect();
+        let embedding = &self.embedding().await?.name;
+        let points = scroll_resp.result.points.into_iter();
+        let points: Vec<ExtractedPoint> = points.filter_map(|p| p.extract(embedding)).collect();
 
         let has_more = scroll_resp.result.next_page_offset.is_some();
 

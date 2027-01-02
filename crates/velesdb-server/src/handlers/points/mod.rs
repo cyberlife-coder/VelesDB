@@ -23,8 +23,7 @@ use axum::{
 use std::sync::Arc;
 
 use crate::types::{
-    ErrorResponse, PointRequest, ScrollPoint, ScrollRequest, ScrollResponse, SparseVectorInput,
-    UpsertPointsRequest,
+    ErrorResponse, ScrollPoint, ScrollRequest, ScrollResponse, UpsertPointsRequest,
 };
 use crate::AppState;
 use velesdb_core::api_types::serde_id;
@@ -36,63 +35,6 @@ use crate::handlers::helpers::{
     grant_to_delete_points, run_blocking, vector_collection_to_write, worker_failure,
 };
 
-use velesdb_core::index::sparse::SparseVector;
-
-/// Converts sparse vector input fields from a request into a `BTreeMap<String, SparseVector>`.
-///
-/// Merges `sparse_vector` (single, stored under `""`) and `sparse_vectors` (named map).
-/// Named map takes precedence if both provide the same key.
-fn convert_sparse_inputs(
-    sparse_vector: Option<SparseVectorInput>,
-    sparse_vectors: Option<std::collections::BTreeMap<String, SparseVectorInput>>,
-) -> Result<Option<std::collections::BTreeMap<String, SparseVector>>, String> {
-    let has_single = sparse_vector.is_some();
-    let has_named = sparse_vectors.as_ref().is_some_and(|m| !m.is_empty());
-
-    if !has_single && !has_named {
-        return Ok(None);
-    }
-
-    let mut result = std::collections::BTreeMap::new();
-
-    // Single sparse vector goes under default name ""
-    if let Some(sv_input) = sparse_vector {
-        let sv = sv_input.into_sparse_vector()?;
-        result.insert(String::new(), sv);
-    }
-
-    // Named sparse vectors (overwrite default if same key).
-    if let Some(named) = sparse_vectors {
-        merge_named_sparse_vectors(named, &mut result)?;
-    }
-
-    Ok(Some(result))
-}
-
-/// Merge a named-sparse-vector map into `result`, converting each input.
-///
-/// If both `sparse_vector` and `sparse_vectors[""]` are supplied, the named map
-/// wins; a debug trace is emitted so operators can spot this (usually
-/// unintentional) pattern.
-fn merge_named_sparse_vectors(
-    named: std::collections::BTreeMap<String, SparseVectorInput>,
-    result: &mut std::collections::BTreeMap<String, SparseVector>,
-) -> Result<(), String> {
-    for (name, sv_input) in named {
-        let sv = sv_input
-            .into_sparse_vector()
-            .map_err(|e| format!("sparse_vectors['{name}']: {e}"))?;
-        if name.is_empty() && result.contains_key("") {
-            tracing::debug!(
-                "sparse_vector (default \"\") is being overwritten by \
-                 sparse_vectors[\"\"] — supply only one to avoid ambiguity"
-            );
-        }
-        result.insert(name, sv);
-    }
-    Ok(())
-}
-
 /// Maximum number of points in a single JSON upsert request.
 ///
 /// Consistent with `MAX_BULK_DELETE_SIZE`.
@@ -102,6 +44,9 @@ fn merge_named_sparse_vectors(
 const MAX_UPSERT_BATCH_SIZE: usize = 100_000;
 
 /// Upsert points to a collection.
+///
+/// A point replaces the one its id stores: its payload and its sparse vectors
+/// are removed when it carries none.
 #[utoipa::path(
     post,
     path = "/collections/{name}/points",
@@ -139,8 +84,9 @@ pub async fn upsert_points(
         );
     }
 
-    let points = match build_points_from_request(req) {
-        Ok(p) => p,
+    let points: Result<Vec<Point>, _> = req.points.into_iter().map(Point::try_from).collect();
+    let points = match points {
+        Ok(points) => points,
         Err(e) => {
             return error_response(StatusCode::BAD_REQUEST, e);
         }
@@ -171,19 +117,6 @@ pub(super) fn upsert_result_to_response(
         Ok(Err(e)) => auto_core_error_response(&e),
         Err(e) => auto_core_error_response(&worker_failure("blocking", &e)),
     }
-}
-
-/// Convert an `UpsertPointsRequest` into a `Vec<Point>`, merging sparse inputs.
-fn build_points_from_request(req: UpsertPointsRequest) -> Result<Vec<Point>, String> {
-    req.points.into_iter().map(point_from_request).collect()
-}
-
-/// The point a request writes, its sparse inputs merged.
-fn point_from_request(req: PointRequest) -> Result<Point, String> {
-    let sparse = convert_sparse_inputs(req.sparse_vector, req.sparse_vectors)?;
-    let mut point = Point::new(req.id, req.vector, req.payload);
-    point.sparse_vectors = sparse;
-    Ok(point)
 }
 
 /// Get a point by ID.

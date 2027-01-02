@@ -22,6 +22,7 @@
 //! metadata collection's rows are written by the payload half of the same
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
+use super::crud::{payload_writes, PayloadWrite};
 use super::graph_api_node_payload::{empty_payload, NodePayloads};
 use super::size::HasVector;
 use crate::collection::search::query::row_universe::RowUniverse;
@@ -110,17 +111,20 @@ impl Collection {
     /// [`Self::upsert_bulk`] on a graph, taking its rows by value: the
     /// graph's checks, then its rows written by what each stores — the rows
     /// with a vector through the bulk vector write, the rest beside them, in
-    /// one row write — under the bulk contract that a row without a payload
-    /// or without sparse vectors leaves the stored ones. Returns how many
-    /// rows it wrote, the count the observer hears: a row that leaves a
-    /// stored node as it was is not one.
-    pub(super) fn upsert_bulk_graph_rows(&self, points: Vec<Point>) -> Result<(Report, usize)> {
+    /// one row write — what a row does not carry treated as `absent` says.
+    /// Returns how many rows it wrote, the count the observer hears: a row
+    /// that leaves a stored node as it was is not one.
+    pub(super) fn upsert_bulk_graph_rows(
+        &self,
+        points: Vec<Point>,
+        absent: AbsentFields,
+    ) -> Result<(Report, usize)> {
         self.validate_graph_rows(&points)?;
-        let (embedded, payload_only) = split_graph_rows(points, AbsentFields::Keep);
+        let (embedded, payload_only) = split_graph_rows(points, absent);
         let count = if embedded.is_empty() {
-            self.write_payload_rows(&payload_only, AbsentFields::Keep)?
+            self.write_payload_rows(&payload_only, absent)?
         } else {
-            self.write_bulk_vector_rows(&embedded, &payload_only)?
+            self.write_bulk_vector_rows(&embedded, &payload_only, absent)?
         };
         Ok((Report::Upserted(count), count))
     }
@@ -130,8 +134,8 @@ impl Collection {
     /// write ([`Self::store_node_payloads_in`]), which leaves the vector
     /// store — and an embedding the node already has — alone, and their
     /// sparse vectors as `absent` says ([`Self::write_row_sparse`]):
-    /// replaced, as an upsert replaces a point's, or added, as a bulk write
-    /// and a write-back add them. Both under the row write's node locks, so
+    /// replaced, as an upsert replaces a point's, or added, as a write-back
+    /// adds them. Both under the row write's node locks, so
     /// a delete or another write of one of the ids lands wholly before or
     /// after them. A graph's payload-only rows and every row of a metadata
     /// collection are written by this rule, so the two kinds store a row the
@@ -259,6 +263,11 @@ impl<'p> NodeRows<'p> {
         self.rows.iter().filter(wrote).count()
     }
 
+    /// The rows.
+    pub(super) fn rows(&self) -> &'p [Point] {
+        self.rows
+    }
+
     /// The rows' ids.
     pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.rows.iter().map(|row| row.id)
@@ -286,12 +295,14 @@ pub(super) enum AbsentFields {
     /// row without a vector then stores an empty one, the node it writes —
     /// and no sparse vectors drop the stored ones.
     Replace,
-    /// A bulk write leaves what the row does not carry as it is.
+    /// A raw buffer of vectors says nothing of the rest of the row
+    /// ([`Collection::upsert_bulk_from_raw`]): all of it is left as it is.
     Keep,
     /// A row read from the collection and written back
     /// ([`Collection::write_back`]) is replaced as an upsert replaces it,
     /// except for its sparse vectors: a search hit has none, so the ones the
-    /// row does not carry are left as they are.
+    /// row does not carry are left as they are. So is a row of a raw buffer
+    /// given with its payloads.
     KeepSparse,
 }
 
@@ -326,6 +337,16 @@ impl AbsentFields {
                 (kept, written) => written.or(kept),
             };
         }
+    }
+
+    /// The payload writes of `rows` under this rule: one without a payload
+    /// deletes the stored one, or makes none where this rule keeps it.
+    pub(super) fn payload_writes(self, rows: &[Point]) -> Vec<PayloadWrite<'_>> {
+        let mut writes = payload_writes(rows);
+        if self.keeps_payload() {
+            writes.retain(|(_, payload)| payload.is_some());
+        }
+        writes
     }
 
     /// Whether a row without a payload keeps the stored one.

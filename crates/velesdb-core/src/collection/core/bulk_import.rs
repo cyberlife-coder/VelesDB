@@ -4,14 +4,13 @@
 //! These methods accept flat contiguous slices (zero-copy from numpy / FFI)
 //! instead of `Point` structs, avoiding per-row `Vec<f32>` allocation.
 
-use super::rows::NodeRows;
+use super::crud::PayloadWrite;
+use super::rows::{AbsentFields, NodeRows};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
 use crate::validation::{validate_dimension_match, validate_vector_is_finite};
-
-use std::collections::BTreeMap;
 
 impl Collection {
     /// Bulk insert from contiguous flat slices (zero-copy from numpy / FFI).
@@ -35,6 +34,11 @@ impl Collection {
     ///   collection that stores vectors.
     /// - Returns [`crate::error::Error::VectorNotAllowed`] if the buffer holds vectors for a
     ///   collection that stores none (a metadata collection, a graph without embeddings).
+    ///
+    /// The buffer says nothing of a row's sparse vectors, nor of its payload
+    /// where `payloads` is `None`: those of a row its id already stores are
+    /// kept. With `payloads`, each row has the payload given, and a `None`
+    /// among them deletes the one it stores.
     ///
     /// A graph and a metadata collection write the rows by their own rule,
     /// as [`Self::upsert_bulk`] does — which takes points, so their rows are
@@ -75,19 +79,19 @@ impl Collection {
         // zero-copy path (the dominant Python/REST bulk upsert surface).
         self.validate_raw_inputs(vectors, ids, dimension, payloads)?;
         let vector_refs = raw_vector_refs(vectors, ids, dimension);
-        let payload_entries = raw_payload_entries(ids, payloads);
-        // The raw buffer carries no sparse vectors.
+        let writes = raw_payload_writes(ids, payloads);
         // Named until the index holds them, or a queue every search reads.
         let storing = self.storage.storing.begin(ids.iter().copied());
         self.store_vectors_and_payloads(
             &vector_refs,
-            &payload_entries,
-            &BTreeMap::new(),
+            &writes,
+            &[],
             &NodeRows::of(&[]),
+            raw_rule(payloads),
         )?;
 
         let inserted = self.bulk_index_or_defer(&vector_refs, storing);
-        self.invalidate_caches_and_bump_generation();
+        self.note_written_rows(payloads.is_some());
         Ok((Report::Upserted(inserted), inserted))
     }
 
@@ -101,13 +105,11 @@ impl Collection {
         dimension: usize,
         payloads: Option<&[Option<serde_json::Value>]>,
     ) -> Option<Result<(Report, usize)>> {
+        let rows = || raw_points(vectors, ids, dimension, payloads);
+        let absent = raw_rule(payloads);
         match self.row_universe() {
-            RowUniverse::StoredNodes => {
-                Some(self.upsert_bulk_graph_rows(raw_points(vectors, ids, dimension, payloads)))
-            }
-            RowUniverse::Payloads => {
-                Some(self.upsert_bulk_payload_rows(raw_points(vectors, ids, dimension, payloads)))
-            }
+            RowUniverse::StoredNodes => Some(self.upsert_bulk_graph_rows(rows(), absent)),
+            RowUniverse::Payloads => Some(self.upsert_bulk_payload_rows(rows(), absent)),
             RowUniverse::Vectors => None,
         }
     }
@@ -228,19 +230,23 @@ fn raw_vector_refs<'a>(vectors: &'a [f32], ids: &[u64], dimension: usize) -> Vec
         .collect()
 }
 
-/// The payload entries of the batch's WAL write: only ids that have a
-/// payload. A `None` entry stores nothing, so the id keeps its payload and
-/// every index derived from it: the payload indexes see only these.
-fn raw_payload_entries<'a>(
+/// What a raw buffer leaves of a row its id stores: its sparse vectors, and
+/// its payload when no payloads are given.
+fn raw_rule(payloads: Option<&[Option<serde_json::Value>]>) -> AbsentFields {
+    match payloads {
+        Some(_) => AbsentFields::KeepSparse,
+        None => AbsentFields::Keep,
+    }
+}
+
+/// The payload write of each id: none at all without payloads.
+fn raw_payload_writes<'a>(
     ids: &[u64],
     payloads: Option<&'a [Option<serde_json::Value>]>,
-) -> Vec<(u64, &'a serde_json::Value)> {
-    payloads
-        .into_iter()
-        .flat_map(|ps| {
-            ps.iter()
-                .enumerate()
-                .filter_map(|(i, opt)| opt.as_ref().map(|val| (ids[i], val)))
-        })
+) -> Vec<PayloadWrite<'a>> {
+    let payloads = payloads.unwrap_or_default().iter();
+    ids.iter()
+        .copied()
+        .zip(payloads.map(Option::as_ref))
         .collect()
 }

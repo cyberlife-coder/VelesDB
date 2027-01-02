@@ -417,7 +417,8 @@ async fn test_pipeline_qdrant_sparse_vectors_e2e() {
                 {
                     "id": 1,
                     "vector": {
-                        "dense": [0.1, 0.2, 0.3],
+                        // The unnamed vector, as Qdrant sends it beside others.
+                        "": [0.1, 0.2, 0.3],
                         "sparse": {"indices": [10, 45, 16], "values": [0.5, 0.5, 0.2]}
                     },
                     "payload": {"title": "Doc with sparse"}

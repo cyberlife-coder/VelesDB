@@ -56,10 +56,11 @@ fn test_scroll_request_serialization() {
     assert!(!json.contains("offset")); // Skip serializing None
 }
 
-/// A point's vectors, as Qdrant sends them, and what they split into.
+/// A point's vectors, as Qdrant sends them, and what they split into, the one
+/// named `text` being the embedding.
 fn split(json: serde_json::Value) -> (Vec<f32>, BTreeMap<String, SourceSparseVector>) {
     let vector: QdrantVector = serde_json::from_value(json).expect("test: a vector");
-    vector.split()
+    vector.split("text")
 }
 
 #[test]
@@ -94,16 +95,35 @@ fn an_unpaired_sparse_vector_is_not_dropped() {
     assert_eq!(sparse["bad"].values.len(), 1);
 }
 
-/// The first by name, whatever the order of the answer: two points must not
-/// take their embeddings from two different vectors.
+/// A point that lacks the embedding has none: it does not take another of
+/// its dense vectors for it.
 #[test]
-fn of_several_dense_vectors_the_first_by_name_is_the_embedding() {
-    for _ in 0..8 {
-        let (dense, _) = split(serde_json::json!({"b": [2.0], "a": [1.0], "c": [3.0]}));
-        assert_eq!(dense, vec![1.0]);
-    }
+fn a_point_without_the_embedding_has_none() {
+    let (dense, _) = split(serde_json::json!({"a": [1.0], "text": [2.0]}));
+    assert_eq!(dense, vec![2.0]);
+    assert!(split(serde_json::json!({"a": [1.0]})).0.is_empty());
     let sparse_only = serde_json::json!({"s": {"indices": [1], "values": [0.5]}});
     assert!(split(sparse_only).0.is_empty());
+}
+
+/// `default`, else the first by name, whatever the order of the answer.
+#[test]
+fn the_embedding_is_the_vector_the_schema_describes() {
+    let embedding = |vectors: serde_json::Value| {
+        let config: QdrantVectorConfig = serde_json::from_value(vectors).expect("test: vectors");
+        let Embedding { name, size, .. } = config.embedding();
+        (name, size)
+    };
+    for _ in 0..8 {
+        let vectors = serde_json::json!({"b": {"size": 2}, "a": {"size": 3}, "c": {"size": 4}});
+        assert_eq!(embedding(vectors), ("a".to_string(), 3));
+    }
+    let vectors = serde_json::json!({"a": {"size": 3}, "default": {"size": 2}});
+    assert_eq!(embedding(vectors), ("default".to_string(), 2));
+    assert_eq!(
+        embedding(serde_json::json!({"size": 5})),
+        (String::new(), 5)
+    );
 }
 
 #[test]

@@ -5,6 +5,7 @@ upserted again lost them; and ``upsert_bulk``, ``upsert_metadata`` and the
 ``sparse_vectors`` key dropped the ones they were given without a word.
 """
 
+import numpy as np
 import pytest
 from conftest import _SKIP_NO_BINDINGS
 
@@ -44,6 +45,29 @@ def test_a_point_read_and_written_again_keeps_its_sparse_vectors(db, write):
     assert _whole(docs.get([1])[0]) == sent
     hits = docs.search(sparse_vector={3: 1.0}, sparse_index_name="title", top_k=5)
     assert [hit["id"] for hit in hits] == [1]
+
+
+@pytest.mark.parametrize("write", ["upsert", "upsert_bulk"])
+def test_an_upsert_removes_what_the_point_does_not_carry(db, write):
+    docs = db.create_collection("docs", dimension=2)
+    docs.upsert([{"id": 1, "vector": DENSE, "payload": {"t": "a"}, "sparse_vectors": NAMED}])
+    getattr(docs, write)([{"id": 1, "vector": DENSE}])
+    assert _whole(docs.get([1])[0]) == {"id": 1, "vector": DENSE, "payload": None}
+
+
+def test_vectors_written_alone_keep_the_rest_of_the_point(db):
+    docs = db.create_collection("docs", dimension=2, metric="dot")
+    docs.upsert([{"id": 1, "vector": DENSE, "payload": {"t": "a"}, "sparse_vectors": NAMED}])
+    vectors = np.array([[1.0, 0.0]], dtype=np.float32)
+
+    docs.upsert_bulk_numpy(vectors, [1])
+    (point,) = docs.get([1])
+    assert list(point["vector"]) == [1.0, 0.0]
+    assert (point["payload"], point["sparse_vectors"]) == ({"t": "a"}, NAMED)
+
+    docs.upsert_bulk_numpy(vectors, [1], [None])
+    (point,) = docs.get([1])
+    assert (point["payload"], point["sparse_vectors"]) == (None, NAMED)
 
 
 @pytest.mark.parametrize("key", ["sparse_vector", "sparse_vectors"])

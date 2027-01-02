@@ -510,6 +510,10 @@ collection.upsert_bulk(points)  # Batch-optimized: parallel HNSW + single flush
 `upsert_bulk_numpy()` skips the per-element Python-float conversion entirely —
 see [PYTHON_PERFORMANCE.md](PYTHON_PERFORMANCE.md).
 
+Each of them replaces a point already stored, as `upsert()` does, except for what
+the numpy methods have no place for: they keep its sparse vectors, and
+`upsert_bulk_numpy()` keeps its payload when it is given no `payloads`.
+
 ---
 
 Last updated: 2026-08-08 · Applies to: velesdb-core 8.2.0

@@ -1028,11 +1028,12 @@ fn age_histogram_count(dir: &std::path::Path) -> u64 {
         .sum()
 }
 
-/// Asserts that nodes 1 and 2, both older than 10 and both carrying
-/// "zebra", are in the label index, the range index, BM25 and the histogram.
-fn assert_both_nodes_indexed(collection: &Collection, dir: &std::path::Path) {
-    assert_eq!(matched_where(collection, None), vec![1, 2], "label index");
-    assert_older_than(collection, 10, &[1, 2]);
+/// Asserts that of nodes 1 and 2, both older than 10 and both carrying
+/// "zebra" when whole, `ids` are in the label index, the range index, BM25
+/// and the histogram.
+fn assert_indexed(collection: &Collection, dir: &std::path::Path, ids: &[u64]) {
+    assert_eq!(matched_where(collection, None), ids, "label index");
+    assert_older_than(collection, 10, ids);
     let mut text: Vec<u64> = collection
         .text_search("zebra", 10)
         .unwrap()
@@ -1040,8 +1041,8 @@ fn assert_both_nodes_indexed(collection: &Collection, dir: &std::path::Path) {
         .map(|result| result.point.id)
         .collect();
     text.sort_unstable();
-    assert_eq!(text, vec![1, 2], "BM25");
-    assert_eq!(age_histogram_count(dir), 2, "age histogram");
+    assert_eq!(text, ids, "BM25");
+    assert_eq!(age_histogram_count(dir), ids.len() as u64, "age histogram");
 }
 
 fn two_embedded_bio_nodes() -> (TempDir, GraphCollection) {
@@ -1054,32 +1055,48 @@ fn two_embedded_bio_nodes() -> (TempDir, GraphCollection) {
     (dir, col)
 }
 
+/// An upsert replaces the row: without a payload, the node keeps none, and
+/// leaves every index of its payload.
 #[test]
-fn re_embedding_a_node_through_upsert_bulk_keeps_its_payload_indexed() {
+fn a_node_upserted_in_bulk_without_its_payload_leaves_the_indexes() {
     let (dir, col) = two_embedded_bio_nodes();
 
     col.inner
         .upsert_bulk(&[Point::new(1, vec![0.0, 0.0, 1.0, 0.0], None)])
         .unwrap();
 
+    assert_eq!(col.get_node_payload(1).unwrap(), None);
+    assert_indexed(&col.inner, dir.path(), &[2]);
+}
+
+/// Vectors alone say nothing of the payloads: this is how a node is given
+/// another embedding.
+#[test]
+fn re_embedding_a_node_through_upsert_bulk_from_raw_keeps_its_payload_indexed() {
+    let (dir, col) = two_embedded_bio_nodes();
+
+    col.inner
+        .upsert_bulk_from_raw(&[0.0, 0.0, 1.0, 0.0], &[1], 4, None)
+        .unwrap();
+
     assert_eq!(col.get_node_payload(1).unwrap(), Some(bio_node(30)));
-    assert_both_nodes_indexed(&col.inner, dir.path());
+    assert_indexed(&col.inner, dir.path(), &[1, 2]);
 }
 
 #[test]
-fn re_embedding_a_node_through_upsert_bulk_from_raw_keeps_its_payload_indexed() {
+fn a_none_payload_in_upsert_bulk_from_raw_leaves_the_indexes() {
     let (dir, col) = two_embedded_bio_nodes();
 
     col.inner
         .upsert_bulk_from_raw(&[0.0, 0.0, 1.0, 0.0], &[1], 4, Some(&[None]))
         .unwrap();
 
-    assert_eq!(col.get_node_payload(1).unwrap(), Some(bio_node(30)));
-    assert_both_nodes_indexed(&col.inner, dir.path());
+    assert_eq!(col.get_node_payload(1).unwrap(), None);
+    assert_indexed(&col.inner, dir.path(), &[2]);
 }
 
 #[test]
-fn a_payload_then_none_for_one_id_in_upsert_bulk_indexes_the_payload() {
+fn a_payload_then_none_for_one_id_in_upsert_bulk_ends_without_one() {
     let (dir, col) = two_embedded_bio_nodes();
 
     col.inner
@@ -1089,9 +1106,8 @@ fn a_payload_then_none_for_one_id_in_upsert_bulk_indexes_the_payload() {
         ])
         .unwrap();
 
-    assert_eq!(col.get_node_payload(1).unwrap(), Some(bio_node(35)));
-    assert_both_nodes_indexed(&col.inner, dir.path());
-    assert_older_than(&col.inner, 32, &[1, 2]);
+    assert_eq!(col.get_node_payload(1).unwrap(), None);
+    assert_indexed(&col.inner, dir.path(), &[2]);
 }
 
 #[test]
@@ -1109,7 +1125,7 @@ fn none_then_a_payload_for_one_id_in_upsert_bulk_from_raw_replaces_the_old_one()
         .unwrap();
 
     assert_eq!(col.get_node_payload(1).unwrap(), Some(bio_node(35)));
-    assert_both_nodes_indexed(&col.inner, dir.path());
+    assert_indexed(&col.inner, dir.path(), &[1, 2]);
     assert_older_than(&col.inner, 32, &[1, 2]);
     assert_eq!(
         col.inner

@@ -213,7 +213,8 @@ println!("Inserted {inserted} vectors");
 collection.flush()?;
 ```
 
-`upsert_bulk` is not just a loop over `upsert`: it runs turbo/fast batch modes,
+`upsert_bulk` leaves the rows `upsert` leaves: a point replaces the one its id
+stores, its payload and its sparse vectors included. It is not a loop over it: it runs turbo/fast batch modes,
 parallel HNSW indexing, graduated `ef_construction` (VAMANA 3-phase), and
 lock-free entry-point reads (a small lock serializes its rare promotions).
 

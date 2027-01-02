@@ -27,7 +27,8 @@ use crate::AppState;
 /// `u64` ids and `f32` vectors); any other `Content-Type` is refused with
 /// `415`. The vectors are forwarded to
 /// `Collection::upsert_bulk_from_raw` (zero per-point `Point` allocation).
-/// Payloads are not supported on this path.
+/// Payloads are not supported on this path: an id already stored gets the new
+/// vector, and keeps its payload and its sparse vectors.
 #[utoipa::path(
     post,
     path = "/collections/{name}/points/raw",

@@ -145,11 +145,10 @@ fn test_mirror_stays_in_sync_after_upsert_and_delete() {
     assert!(old.is_empty());
 }
 
-/// A bulk point without a payload keeps the payload stored for its id: the
-/// mirror must keep answering that payload, which an incremental mirror
-/// upsert — it reads the missing payload as an empty row — would erase.
+/// A bulk point without a payload deletes the one stored for its id, as an
+/// upsert does: the mirror must no longer answer it.
 #[test]
-fn test_mirror_keeps_the_payload_a_payload_less_bulk_point_leaves() {
+fn the_mirror_drops_the_payload_a_bulk_point_deletes() {
     let (_dir, col) = setup_collection();
     col.build_payload_mirror();
     let query = "SELECT * FROM c WHERE category = 'cat1' AND price = 4 LIMIT 10";
@@ -161,11 +160,8 @@ fn test_mirror_keeps_the_payload_a_payload_less_bulk_point_leaves() {
         .expect("bulk upsert");
 
     let stored = col.get(&[4]).into_iter().flatten().next().expect("point 4");
-    assert_eq!(
-        stored.payload.as_ref().map(|p| p["price"].clone()),
-        Some(serde_json::json!(4))
-    );
-    assert_eq!(query_ids(&col, query), vec![4]);
+    assert_eq!(stored.payload, None);
+    assert_eq!(query_ids(&col, query), Vec::<u64>::new());
 }
 
 /// Returns `(row_count, deleted_row_count)` of the mirror's `ColumnStore`.

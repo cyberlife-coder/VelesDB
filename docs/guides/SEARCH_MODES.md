@@ -335,8 +335,11 @@ as `<default>`. A key named `"default"` in `sparse_vectors` is an index called
 
 A point that is read back, by id or by a scroll, has the sparse vectors it
 stores in `sparse_vectors`, the default index under `""`. Upserting a point
-replaces all of it, so the sparse vectors it does not carry are removed: one
-that was read can be changed and upserted as it is. A search hit carries none.
+replaces all of it, one at a time or in bulk, so the sparse vectors it does not
+carry are removed: one that was read can be changed and upserted as it is. A
+search hit carries none. A flat buffer of vectors (`POST /points/raw`,
+`upsert_bulk_numpy`, a `.bin` import) has no place for them, and keeps those
+the point stores.
 
 ### Scoring
 

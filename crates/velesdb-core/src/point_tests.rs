@@ -168,3 +168,55 @@ fn test_search_result_component_score_reads_a_tagged_component_only() {
         None
     );
 }
+
+/// Every form a write request takes, whatever reads the JSON: an export, an
+/// import, a stream.
+#[test]
+fn a_point_is_read_in_every_form_a_request_takes() {
+    let arrays = json!({"indices": [3, 7], "values": [0.5, 1.5]});
+    let weights = json!({"3": 0.5, "7": 1.5});
+    let read = |point: serde_json::Value| serde_json::from_value::<Point>(point);
+    let stored = |point| read(point).unwrap().sparse_vectors;
+
+    let one = SparseVector::new(vec![(3, 0.5), (7, 1.5)]);
+    let named = |name: &str| (name.to_string(), one.clone());
+    for form in [&arrays, &weights] {
+        let point = json!({"id": "9", "vector": [0.1], "sparse_vector": form});
+        assert_eq!(stored(point), Some(BTreeMap::from([named("")])));
+        let point = json!({"id": 9, "vector": [0.1], "sparse_vectors": {"title": form}});
+        assert_eq!(stored(point), Some(BTreeMap::from([named("title")])));
+    }
+
+    // Both fields at once: neither is lost, and the map wins on the default.
+    let point = json!({"id": 9, "vector": [0.1],
+        "sparse_vector": {"1": 1.0}, "sparse_vectors": {"title": arrays}});
+    let both = stored(point).unwrap();
+    assert_eq!(both.keys().collect::<Vec<_>>(), ["", "title"]);
+    let point = json!({"id": 9, "vector": [0.1],
+        "sparse_vector": {"1": 1.0}, "sparse_vectors": {"": weights}});
+    assert_eq!(stored(point), Some(BTreeMap::from([named("")])));
+
+    let refused = read(json!({"id": 9, "vector": [0.1], "sparse_vectors": {"title": {"x": 1.0}}}));
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("title") && refused.contains("'x'"),
+        "{refused}"
+    );
+}
+
+/// A point is stored whatever its size: a file it was exported to is read
+/// back, where a request would be refused.
+#[test]
+fn a_sparse_vector_larger_than_a_request_takes_is_read_back() {
+    let terms = u32::try_from(crate::api_types::MAX_SPARSE_NNZ).unwrap() + 1;
+    let wide = SparseVector::new((0..terms).map(|term| (term, 1.0)).collect());
+    let named = Some(BTreeMap::from([(String::new(), wide)]));
+    let point = Point::with_sparse(1, vec![0.1], None, named);
+    let text = serde_json::to_string(&point).unwrap();
+    let read: Point = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.sparse_vectors, point.sparse_vectors);
+
+    let request: crate::api_types::PointRequest = serde_json::from_str(&text).unwrap();
+    let refused = Point::try_from(request).unwrap_err();
+    assert!(refused.contains("too large"), "{refused}");
+}

@@ -506,7 +506,10 @@ class Collection:
         ...
 
     def upsert_bulk(self, points: List[Dict[str, Any]]) -> int:
-        """Bulk insert optimized for high-throughput import.
+        """Bulk upsert optimized for high-throughput import.
+
+        A point replaces the one its id stores, as with :py:meth:`upsert`:
+        its payload and its sparse vectors are removed when it carries none.
 
         Args:
             points: List of point dicts (same format as upsert)
@@ -558,7 +561,10 @@ class Collection:
             vectors: numpy.ndarray of shape (n, dimension), dtype float32
                 (C-contiguous) or float64
             ids: list of int or numpy uint64 array (length n)
-            payloads: Optional list of payload dicts (length n)
+            payloads: Optional list of payload dicts (length n). Without it,
+                a point already stored keeps its payload; with it, a None
+                removes the payload of its point. The sparse vectors of a
+                point already stored are kept.
 
         Returns:
             Number of inserted points
@@ -588,7 +594,8 @@ class Collection:
                 C-contiguous.
             ids: List of integer point IDs (length n).
             json_payloads: List of JSON strings — one per point, or None
-                for points with no payload (length n).
+                for points with no payload (length n): a point already
+                stored loses its own, and keeps its sparse vectors.
 
         Returns:
             Number of inserted points.

@@ -113,9 +113,10 @@ options:
 
 Supported: numeric and UUID point IDs, single and named vectors, all payload
 types, scroll pagination. A sparse vector keeps its name: it is stored in the
-index of that name. Of several named dense vectors, the first by name is the
-embedding, and the others are not migrated. A point that carries **only** a sparse vector is rejected — the
-pipeline requires a dense vector per point.
+index of that name. Of several named dense vectors, one is migrated for every
+point: `default`, else the first by name. Its size and its distance are the ones
+`get_schema()` reports. A point without it, one with only a sparse vector
+included, is skipped with a warning.
 
 `payload_fields` parses but the Qdrant connector never reads it: the scroll
 request is always issued with `with_payload: true`, so the full payload is

@@ -12,6 +12,8 @@ use super::{
     default_hit_weight, default_index_type, default_max_weight, default_metric, default_rrf_k,
     default_sparse_weight, default_storage_mode, default_top_k, default_vector_weight, serde_id,
 };
+use crate::point::Point;
+use crate::sparse_index::SparseVector;
 
 /// `OpenAPI` schema for the free-form metadata `filter` fields: a generic JSON
 /// object with a canonical example. Defined as a helper because utoipa drops
@@ -150,51 +152,84 @@ impl SparseVectorInput {
     ///
     /// Returns a descriptive error string on mismatched lengths, non-finite values,
     /// NNZ exceeding [`MAX_SPARSE_NNZ`], or dict keys that cannot be parsed as `u32`.
-    pub fn into_sparse_vector(self) -> Result<crate::sparse_index::SparseVector, String> {
+    pub fn into_sparse_vector(self) -> Result<SparseVector, String> {
+        let entries = match &self {
+            Self::Parallel { indices, .. } => indices.len(),
+            Self::Dict(map) => map.len(),
+        };
+        if entries > MAX_SPARSE_NNZ {
+            return Err(format!(
+                "Sparse vector too large: {entries} non-zero entries (max {MAX_SPARSE_NNZ})"
+            ));
+        }
+        self.into_sparse_vector_of_any_size()
+    }
+
+    /// [`Self::into_sparse_vector`] without its size limit, for a point that
+    /// no request carries: an export may hold more than one may send.
+    pub(crate) fn into_sparse_vector_of_any_size(self) -> Result<SparseVector, String> {
         match self {
-            Self::Parallel { indices, values } => Self::convert_parallel(&indices, &values),
-            Self::Dict(map) => Self::convert_dict(map),
+            Self::Parallel { indices, values } => {
+                SparseVector::try_from_parallel(&indices, &values).map_err(|e| e.to_string())
+            }
+            Self::Dict(map) => map
+                .into_iter()
+                .map(|(key, value)| dict_entry(&key, value))
+                .collect::<Result<Vec<_>, _>>()
+                .map(SparseVector::new),
         }
     }
+}
 
-    fn convert_parallel(
-        indices: &[u32],
-        values: &[f32],
-    ) -> Result<crate::sparse_index::SparseVector, String> {
-        if indices.len() > MAX_SPARSE_NNZ {
-            return Err(format!(
-                "Sparse vector too large: {} non-zero entries (max {MAX_SPARSE_NNZ})",
-                indices.len()
-            ));
-        }
-        crate::sparse_index::SparseVector::try_from_parallel(indices, values)
-            .map_err(|e| e.to_string())
+/// One entry of [`SparseVectorInput::Dict`].
+fn dict_entry(key: &str, value: f32) -> Result<(u32, f32), String> {
+    if !value.is_finite() {
+        return Err(format!(
+            "Sparse vector value for key '{key}' is not finite: {value}"
+        ));
+    }
+    let index = key
+        .parse()
+        .map_err(|_| format!("Sparse vector key '{key}' is not a valid u32 term ID"))?;
+    Ok((index, value))
+}
+
+/// The two ways a point to write gives its sparse vectors. Every reader of a
+/// JSON point takes both.
+#[derive(Debug, Default)]
+pub struct SparseVectorsInput {
+    /// The one of the default index.
+    pub sparse_vector: Option<SparseVectorInput>,
+    /// Several, by index name (`""` for the default one, which wins over
+    /// `sparse_vector`): the form a read returns.
+    pub sparse_vectors: Option<BTreeMap<String, SparseVectorInput>>,
+}
+
+impl SparseVectorsInput {
+    /// The vectors by index name; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of one of them ([`SparseVectorInput::into_sparse_vector`]),
+    /// after the name of its index.
+    pub fn into_named(self) -> Result<Option<BTreeMap<String, SparseVector>>, String> {
+        self.named(SparseVectorInput::into_sparse_vector)
     }
 
-    fn convert_dict(
-        map: BTreeMap<String, f32>,
-    ) -> Result<crate::sparse_index::SparseVector, String> {
-        if map.len() > MAX_SPARSE_NNZ {
-            return Err(format!(
-                "Sparse vector too large: {} non-zero entries (max {MAX_SPARSE_NNZ})",
-                map.len()
-            ));
+    /// [`Self::into_named`], each vector made by `convert`.
+    pub(crate) fn named(
+        self,
+        convert: fn(SparseVectorInput) -> Result<SparseVector, String>,
+    ) -> Result<Option<BTreeMap<String, SparseVector>>, String> {
+        let mut named = BTreeMap::new();
+        if let Some(vector) = self.sparse_vector {
+            named.insert(String::new(), convert(vector)?);
         }
-        let pairs = map
-            .into_iter()
-            .map(|(key, value)| {
-                if !value.is_finite() {
-                    return Err(format!(
-                        "Sparse vector value for key '{key}' is not finite: {value}"
-                    ));
-                }
-                let idx: u32 = key
-                    .parse()
-                    .map_err(|_| format!("Sparse vector key '{key}' is not a valid u32 term ID"))?;
-                Ok((idx, value))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        Ok(crate::sparse_index::SparseVector::new(pairs))
+        for (name, vector) in self.sparse_vectors.into_iter().flatten() {
+            let vector = convert(vector).map_err(|e| format!("sparse_vectors['{name}']: {e}"))?;
+            named.insert(name, vector);
+        }
+        Ok((!named.is_empty()).then_some(named))
     }
 }
 
@@ -269,6 +304,36 @@ pub struct PointRequest {
     /// Named sparse vectors map.
     #[serde(default)]
     pub sparse_vectors: Option<BTreeMap<String, SparseVectorInput>>,
+}
+
+impl PointRequest {
+    /// The point, each of its sparse vectors made by `convert`.
+    pub(crate) fn into_point(
+        self,
+        convert: fn(SparseVectorInput) -> Result<SparseVector, String>,
+    ) -> Result<Point, String> {
+        let sparse = SparseVectorsInput {
+            sparse_vector: self.sparse_vector,
+            sparse_vectors: self.sparse_vectors,
+        };
+        let sparse = sparse.named(convert)?;
+        Ok(Point::with_sparse(
+            self.id,
+            self.vector,
+            self.payload,
+            sparse,
+        ))
+    }
+}
+
+impl TryFrom<PointRequest> for Point {
+    type Error = String;
+
+    /// The point a request writes, or why one of its sparse vectors is
+    /// refused.
+    fn try_from(request: PointRequest) -> Result<Self, String> {
+        request.into_point(SparseVectorInput::into_sparse_vector)
+    }
 }
 
 /// Request body for the enable-streaming endpoint.

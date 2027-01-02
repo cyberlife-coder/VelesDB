@@ -20,8 +20,6 @@ use crate::quantization::StorageMode;
 use crate::storage::LogPayloadStorage;
 use crate::velesql::QueryVectorTarget;
 
-use std::collections::HashMap;
-
 impl Collection {
     /// Inserts or updates points in the collection.
     ///
@@ -307,9 +305,10 @@ impl Collection {
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
         let (old_payloads, written) = self.write_rows_whole(&ids, sparse, |stores| {
-            let (old_payloads, written) = self.batch_store_all(stores, points, &nodes, || {
-                self.write_row_sparse(rows(), absent)
-            })?;
+            let (old_payloads, written) =
+                self.batch_store_all(stores, points, &writes, &nodes, || {
+                    self.write_row_sparse(rows(), absent)
+                })?;
             self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                 stores.change_text_index(adds, removes);
             });
@@ -342,10 +341,10 @@ impl Collection {
     }
 
     /// Phase 1: stores the batch's payloads — the rows without a vector with
-    /// the others' — then its vectors, in one hold of both stores
-    /// ([`RowStores::both`]), each paying one barrier, and `sparse` under it.
-    /// Of a repeated id only the last occurrence is written. Returns the old
-    /// payloads for phase 2, and what `nodes` wrote.
+    /// the others', `writes` being `points`' — then its vectors, in one hold
+    /// of both stores ([`RowStores::both`]), each paying one barrier, and
+    /// `sparse` under it. Of a repeated id only the last occurrence is
+    /// written. Returns the old payloads for phase 2, and what `nodes` wrote.
     ///
     /// The two are written one after the other, on this thread: as the halves
     /// of a `rayon::join` they deadlocked the process under concurrent
@@ -355,12 +354,13 @@ impl Collection {
         &self,
         stores: &RowStores<'_>,
         points: &[Point],
+        writes: &[PayloadWrite<'_>],
         nodes: &'n NodeRows<'_>,
         sparse: impl FnOnce() -> Result<()>,
     ) -> Result<(Vec<Option<serde_json::Value>>, NodePayloads<'n>)> {
-        let last = Self::build_dedup_map(points);
+        let last = last_writes(points.iter().map(|p| p.id));
         stores.both(|vectors, payloads| {
-            let old_payloads = self.store_row_payloads(points, &last, payloads)?;
+            let old_payloads = self.store_payload_writes(writes, &last, payloads)?;
             let written = nodes.store(self, &|id| vectors.contains(id), payloads)?;
             #[cfg(test)]
             super::write_hooks::between_row_stores();
@@ -370,51 +370,12 @@ impl Collection {
         })
     }
 
-    /// Builds a last-writer-wins dedup map: `point_id -> index_of_last_occurrence`.
-    ///
-    /// Issue #425: computed once per batch, for its payloads and its vectors.
-    pub(super) fn build_dedup_map(points: &[Point]) -> DedupMap {
-        let mut map = HashMap::with_capacity(points.len());
-        for (i, p) in points.iter().enumerate() {
-            map.insert(p.id, i);
-        }
-        map
-    }
-
-    /// Writes only the last payload per ID to the WAL, then deletes IDs whose
-    /// final occurrence has `payload=None`.
-    ///
-    /// Issue #425: Accepts a pre-computed `dedup_map` instead of building
-    /// its own, consolidating the two redundant maps into one.
-    fn write_deduped_payloads(
-        points: &[Point],
-        storage: &mut LogPayloadStorage,
-        dedup_map: &DedupMap,
-    ) -> Result<()> {
-        // Only write the final payload per ID (skip intermediate duplicates)
-        let deduped: Vec<(u64, &serde_json::Value)> = points
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_some())
-            .filter_map(|(_, p)| p.payload.as_ref().map(|pl| (p.id, pl)))
-            .collect();
-        // Delete IDs whose final occurrence has payload=None.
-        let final_deletes: Vec<u64> = points
-            .iter()
-            .enumerate()
-            .filter(|&(i, p)| dedup_map.get(&p.id) == Some(&i) && p.payload.is_none())
-            .map(|(_, p)| p.id)
-            .collect();
-        // One append under one barrier: refused, none of it is stored.
-        Ok(storage.write_rows(&deduped, &final_deletes)?)
-    }
-
     /// Phase 2: the per-point work that needs no storage write lock — the PQ
     /// code of each point, in product-quantization mode only, the one mode
     /// with per-upsert quantization work. Its quantizer carries shared
     /// lazy-training state, so points run sequentially under one cache
     /// guard. The secondary, label and range indexes are not phase-2 work:
-    /// `store_row_payloads` updates them under the payload lock; nor
+    /// `store_payload_writes` updates them under the payload lock; nor
     /// is BM25, changed under the row write's locks, or the histograms
     /// ([`Self::apply_payload_histograms`]).
     fn per_point_updates(&self, points: &[Point], storage_mode: StorageMode) {
@@ -532,9 +493,9 @@ impl Collection {
                 if !ids.iter().all(stores_vector) {
                     return Err(crate::Error::VectorRequired(name));
                 }
-                let last = Self::build_dedup_map(points);
+                let last = last_writes(ids.iter().copied());
                 let old_payloads = stores
-                    .payloads(|_, storage| self.store_row_payloads(points, &last, storage))?;
+                    .payloads(|_, storage| self.store_payload_writes(&writes, &last, storage))?;
                 self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                     stores.change_text_index(adds, removes);
                 });
@@ -546,33 +507,52 @@ impl Collection {
         Ok((Report::Upserted(points.len()), ()))
     }
 
-    /// Stores the payloads of `points` in `storage`, the last of each id
-    /// (`last`), and brings the secondary, label and range indexes in line
-    /// with them, under the caller's guard, so they end up describing what
-    /// storage holds; returns each point's pre-batch payload
-    /// ([`old_payloads`]). A point without a payload deletes the stored one. A
-    /// refused write leaves the indexes as they are.
+    /// Makes `writes` in `storage`, the last one of each id (`last`,
+    /// [`last_writes`]), and brings the secondary, label and range indexes in
+    /// line with them, under the caller's guard, so they end up describing
+    /// what storage holds; returns each one's pre-batch payload
+    /// ([`old_payloads`]). A refused write leaves the indexes as they are.
     ///
     /// LOCK ORDER: payload_storage(3, held by the caller) → as
     /// [`Self::index_payload_writes`].
-    fn store_row_payloads(
+    pub(super) fn store_payload_writes(
         &self,
-        points: &[Point],
+        writes: &[PayloadWrite<'_>],
         last: &DedupMap,
         storage: &mut LogPayloadStorage,
     ) -> Result<Vec<Option<serde_json::Value>>> {
+        if writes.is_empty() {
+            return Ok(Vec::new());
+        }
         // Bug #46: only the first occurrence of an id reads its pre-batch
         // payload; a repeat gets `None`, so the histograms decrement it
         // once and the indexes resolve it to the batch's own previous
         // occurrence (`payload_changes`).
-        let old_payloads = old_payloads(points.iter().map(|p| p.id), storage)?;
-        Self::write_deduped_payloads(points, storage, last)?;
-        self.index_payload_writes(
-            points.iter().map(|p| (p.id, p.payload.as_ref())),
-            &old_payloads,
-        );
+        let old_payloads = old_payloads(writes.iter().map(|&(id, _)| id), storage)?;
+        let mut stored = Vec::with_capacity(writes.len());
+        let mut deleted = Vec::new();
+        for (i, &(id, payload)) in writes.iter().enumerate() {
+            match payload {
+                _ if last.get(&id) != Some(&i) => {}
+                Some(payload) => stored.push((id, payload)),
+                None => deleted.push(id),
+            }
+        }
+        // One append under one barrier: refused, none of it is stored.
+        storage.write_rows(&stored, &deleted)?;
+        self.index_payload_writes(writes.iter().copied(), &old_payloads);
         Ok(old_payloads)
     }
+}
+
+/// A row's payload write: `None` deletes the payload the row stores.
+pub(super) type PayloadWrite<'p> = (u64, Option<&'p serde_json::Value>);
+
+/// Where the last of the writes of each of `ids` is in the batch.
+///
+/// Issue #425: computed once per batch, for its payloads and its vectors.
+pub(super) fn last_writes(ids: impl Iterator<Item = u64>) -> DedupMap {
+    ids.enumerate().map(|(i, id)| (id, i)).collect()
 }
 
 /// The vector of the last occurrence (`last`) of each id of `points`.
@@ -584,6 +564,6 @@ fn last_vectors<'p>(points: &'p [Point], last: &DedupMap) -> Vec<(u64, &'p [f32]
 
 /// Each point's `(id, payload)` write, in batch order: `None` where the
 /// point carries no payload, which deletes the stored one.
-pub(super) fn payload_writes(points: &[Point]) -> Vec<(u64, Option<&serde_json::Value>)> {
+pub(super) fn payload_writes(points: &[Point]) -> Vec<PayloadWrite<'_>> {
     points.iter().map(|p| (p.id, p.payload.as_ref())).collect()
 }

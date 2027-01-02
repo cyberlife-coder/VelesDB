@@ -254,6 +254,51 @@ async fn qdrant_schema_picks_default_named_vector_and_normalises_euclid() {
     );
 }
 
+/// GIVEN points that carry the named vectors in another order of preference,
+/// or lack the one the schema describes,
+/// WHEN a batch is extracted,
+/// THEN every point has the vector the schema describes, and no other.
+#[tokio::test]
+async fn qdrant_points_carry_the_vector_the_schema_describes() {
+    let mock = start_mock_server().await;
+    let info = serde_json::json!({"result": {"config": {"params": {"vectors": {
+        "abstract": {"size": 2, "distance": "Cosine"},
+        "default": {"size": 2, "distance": "Euclid"},
+    }}}}});
+    let scroll = serde_json::json!({"result": {"next_page_offset": null, "points": [
+        {"id": 1, "vector": {"abstract": [1.0, 0.0], "default": [0.5, 0.5]}},
+        {"id": 2, "vector": {"abstract": [0.0, 1.0]}},
+    ]}});
+    for (verb, at, answer) in [
+        ("GET", "/collections/named", &info),
+        ("POST", "/collections/named/points/scroll", &scroll),
+    ] {
+        Mock::given(method(verb))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&mock)
+            .await;
+    }
+    let config = SourceConfig::Qdrant(QdrantConfig {
+        url: mock.uri(),
+        collection: "named".to_string(),
+        api_key: None,
+        payload_fields: vec![],
+    });
+
+    // With the schema asked for first, as the pipeline does, and without.
+    for asks_schema in [true, false] {
+        let mut connector = create_connector(&config).expect("create Qdrant connector");
+        connector.connect().await.expect("Qdrant connect");
+        if asks_schema {
+            connector.get_schema().await.expect("Qdrant get_schema");
+        }
+        let batch = connector.extract_batch(None, 10).await.expect("a batch");
+        let points: Vec<_> = batch.points.iter().map(|p| (&*p.id, &*p.vector)).collect();
+        assert_eq!(points, [("1", &[0.5_f32, 0.5][..])]);
+    }
+}
+
 /// GIVEN a Qdrant collection with the `Manhattan` distance (1.8+),
 /// WHEN extraction runs,
 /// THEN the metric must be preserved verbatim as `"manhattan"`

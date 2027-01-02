@@ -495,11 +495,8 @@ fn a_bulk_write_follows_the_graph_rule() {
             Point::new(10, vec![0.0, 1.0], None),
         ])
         .expect("test: rows without a payload");
-    assert_eq!(stored(&embedded, 9), Some((vec![], Some(json!({"n": 9})))));
-    assert_eq!(
-        stored(&embedded, 10),
-        Some((vec![0.0, 1.0], Some(json!({"n": 10}))))
-    );
+    assert_eq!(stored(&embedded, 9), Some((vec![], Some(json!({})))));
+    assert_eq!(stored(&embedded, 10), Some((vec![0.0, 1.0], None)));
 }
 
 /// `upsert_metadata` on a graph writes payload rows as the node-payload
@@ -524,14 +521,11 @@ fn upsert_metadata_on_a_graph_keeps_the_embedding() {
     assert_eq!(graph.len(), 2, "every stored node");
 }
 
-/// A bulk row carrying nothing — no vector, no payload, no sparse vector —
-/// follows `upsert` where the id is new: it creates the node, with an empty
-/// payload, and counts as written. Where the id is stored, the bulk contract
-/// keeps what the row does not carry, so the row writes nothing and is not
-/// counted. It used to be counted and reported either way, and wrote nothing
-/// for a new id: `get` read `None` for the row it reported.
+/// A row carrying nothing — no vector, no payload, no sparse vector — is a
+/// node with an empty payload, whether its id is new or stored: what
+/// `upsert` makes of it, and counted as written.
 #[test]
-fn a_bulk_row_carrying_nothing_creates_a_new_node_and_leaves_a_stored_one() {
+fn a_bulk_row_carrying_nothing_is_an_empty_node() {
     for dimension in [None, Some(2)] {
         let (_dir, graph) = graph(dimension);
         graph
@@ -542,26 +536,98 @@ fn a_bulk_row_carrying_nothing_creates_a_new_node_and_leaves_a_stored_one() {
             .upsert_bulk(&[Point::new(1, vec![], None), Point::new(2, vec![], None)])
             .expect("test: bulk");
 
-        assert_eq!(written, 1, "only the new node is written: {dimension:?}");
-        assert_eq!(
-            stored(&graph, 1),
-            Some((vec![], Some(json!({})))),
-            "{dimension:?}"
-        );
-        assert_eq!(
-            stored(&graph, 2),
-            Some((vec![], Some(json!({"n": 2})))),
-            "{dimension:?}"
-        );
-        let (_dir, upserted) = self::graph(dimension);
-        upserted
-            .upsert([Point::new(1, vec![], None)])
-            .expect("test: upsert");
-        assert_eq!(
-            stored(&upserted, 1),
-            stored(&graph, 1),
-            "as upsert writes it"
-        );
+        assert_eq!(written, 2, "{dimension:?}");
+        for id in [1, 2] {
+            let empty = Some((vec![], Some(json!({}))));
+            assert_eq!(stored(&graph, id), empty, "{dimension:?} {id}");
+        }
+    }
+}
+
+/// Every kind of collection, each storing rows 1 to 4 whole.
+fn kinds_of_rows() -> Vec<(&'static str, TempDir, Collection)> {
+    let vectors = || {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let path = PathBuf::from(dir.path());
+        let docs = Collection::create(path, 2, DistanceMetric::Cosine);
+        (dir, docs.expect("test: vector collection"))
+    };
+    let kinds = [
+        ("vector", vectors()),
+        ("graph with embeddings", graph(Some(2))),
+        ("graph", graph(None)),
+        ("metadata", metadata_rows()),
+    ];
+    let with_rows = kinds.map(|(kind, (dir, rows))| {
+        let whole = (1..=4).map(|id| sent(&rows, id, true, true));
+        rows.upsert(whole).expect("test: whole rows");
+        (kind, dir, rows)
+    });
+    with_rows.into()
+}
+
+/// Row `id` as `rows` takes one, with a payload and a sparse vector or not.
+fn sent(rows: &Collection, id: u64, payload: bool, sparse: bool) -> Point {
+    let vector = vec![0.6; rows.config().dimension];
+    let weights = SparseVector::new(vec![(7, 1.5)]);
+    Point::with_sparse(
+        id,
+        vector,
+        payload.then(|| json!({ "n": id })),
+        sparse.then(|| std::collections::BTreeMap::from([(String::new(), weights)])),
+    )
+}
+
+/// What `rows` stores of rows 1 to 4.
+fn all_four(rows: &Collection) -> serde_json::Value {
+    serde_json::to_value(rows.get(&[1, 2, 3, 4])).expect("test: rows")
+}
+
+/// A REST upsert, an import and a stream write through `upsert_bulk`, and
+/// the other surfaces through `upsert`: a row is not one thing through the
+/// first and another through the second.
+#[test]
+fn upsert_bulk_leaves_the_rows_upsert_leaves() {
+    let carried = [(true, true), (true, false), (false, true), (false, false)];
+    for ((kind, _a, one), (_, _b, bulk)) in kinds_of_rows().into_iter().zip(kinds_of_rows()) {
+        let batch: Vec<Point> = (1..)
+            .zip(carried)
+            .map(|(id, (payload, sparse))| sent(&one, id, payload, sparse))
+            .collect();
+        one.upsert(batch.clone()).expect("test: upsert");
+        bulk.upsert_bulk(&batch).expect("test: bulk");
+
+        let left = all_four(&one);
+        assert_eq!(all_four(&bulk), left, "{kind}");
+        assert!(left[0]["sparse_vectors"].is_object(), "{kind}: {left}");
+        assert!(left[1].get("sparse_vectors").is_none(), "{kind}: {left}");
+        assert_ne!(left[2]["payload"], json!({"n": 3}), "{kind}: {left}");
+    }
+}
+
+/// A flat buffer carries no sparse vector, and a payload only where the
+/// caller gives them: what it cannot say is left as it is.
+#[test]
+fn a_flat_bulk_write_keeps_what_its_buffer_does_not_say() {
+    for (kind, _dir, rows) in kinds_of_rows() {
+        let dimension = rows.config().dimension;
+        let before = all_four(&rows);
+        let vectors = vec![0.6; dimension * 2];
+        rows.upsert_bulk_from_raw(&vectors, &[1, 2], dimension, None)
+            .expect("test: vectors alone");
+        assert_eq!(all_four(&rows), before, "{kind}: without payloads");
+
+        let payloads = [Some(json!({"n": 9})), None];
+        rows.upsert_bulk_from_raw(&vectors, &[1, 2], dimension, Some(&payloads))
+            .expect("test: with payloads");
+        let after = all_four(&rows);
+        assert_eq!(after[0]["payload"], json!({"n": 9}), "{kind}");
+        assert_ne!(after[1]["payload"], json!({"n": 2}), "{kind}");
+        for row in 0..2 {
+            let sparse = &after[row]["sparse_vectors"];
+            assert_eq!(sparse, &before[row]["sparse_vectors"], "{kind}");
+            assert!(sparse.is_object(), "{kind}: {after}");
+        }
     }
 }
 
@@ -595,19 +661,13 @@ fn upsert_bulk_writes_the_rows_of_a_metadata_collection() {
     assert_eq!(stored(&reopened, 5), Some((vec![], Some(json!({"a": 5})))));
 }
 
-/// On a metadata collection the bulk contract holds as on every other kind:
-/// a point without a payload leaves the stored one and writes nothing. A
-/// vector is refused as `upsert` refuses it, before anything is written.
+/// A vector is refused on a metadata collection as `upsert` refuses it,
+/// before anything is written.
 #[test]
-fn upsert_bulk_on_a_metadata_collection_keeps_the_bulk_contract() {
+fn upsert_bulk_refuses_a_vector_on_a_metadata_collection() {
     let (_dir, rows) = metadata_rows();
     rows.upsert_bulk(&[Point::new(4, vec![], Some(json!({"a": 4})))])
         .expect("test: bulk");
-    let written = rows
-        .upsert_bulk(&[Point::new(4, vec![], None)])
-        .expect("test: a row without a payload");
-    assert_eq!(written, 0, "it writes nothing");
-    assert_eq!(stored(&rows, 4), Some((vec![], Some(json!({"a": 4})))));
 
     let refused = rows.upsert_bulk(&[
         Point::new(6, vec![], Some(json!({"a": 6}))),

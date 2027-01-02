@@ -6,7 +6,8 @@ use crate::point::Point;
 use super::VectorCollection;
 
 impl VectorCollection {
-    /// Bulk insert optimized for high-throughput import.
+    /// Bulk upsert optimized for high-throughput import. It leaves the rows
+    /// [`Self::upsert`] leaves: a point replaces the one its id stores.
     ///
     /// # Errors
     ///
@@ -20,6 +21,10 @@ impl VectorCollection {
     /// Accepts a flat `f32` slice of shape `(n, dimension)` in row-major order
     /// plus a matching `u64` ID slice of length `n`. Avoids per-row `Vec<f32>`
     /// allocation, saving ~293 MB for 100K vectors at 768D.
+    ///
+    /// A row already stored keeps its sparse vectors, which the buffer has no
+    /// place for, and its payload when `payloads` is `None`; a `None` among
+    /// `payloads` deletes it.
     ///
     /// # Errors
     ///

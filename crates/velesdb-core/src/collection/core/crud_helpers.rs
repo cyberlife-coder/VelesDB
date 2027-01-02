@@ -14,8 +14,7 @@ const PQ_TRAINING_SAMPLES: usize = 128;
 
 /// Pre-computed last-writer-wins dedup map: `point_id -> index_of_last_occurrence`.
 ///
-/// Built once in `batch_store_all` and shared by both `write_deduped_payloads`
-/// and `write_deduped_vectors` to avoid redundant map construction (Issue #425).
+/// Built by `last_writes`, once per batch (Issue #425).
 pub(super) type DedupMap = HashMap<u64, usize>;
 
 /// Write-lock guard over the PQ cache, acquired once per batch.

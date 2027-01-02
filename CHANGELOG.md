@@ -17,11 +17,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the default index (`sparseVector` and `sparseVectors` in the TypeScript SDK).
   A point that stores none is returned as before. A search hit and a row of a
   query still carry none.
-  **What to change:** nothing to read a point. Where you upsert a point that was
-  read in order to remove its sparse vectors, remove the field first. In Rust,
+  **What to change:** nothing to read a point. To remove the sparse vectors of a
+  point that was read, upsert it without the field. In Rust,
   `ScrollPoint` and mobile's `VelesPoint` have one more field (it defaults to
   none in Swift and Kotlin), and `StreamInsertRequest` is replaced by
   `PointRequest`.
+
+- **BREAKING (core, REST server, TypeScript SDK, CLI, migrate, Python): a bulk
+  upsert replaces the point** (2027-01-02). `upsert` replaced the whole point,
+  while `upsert_bulk` kept the payload and the sparse vectors a point did not
+  carry. REST's `POST /collections/{name}/points` and `/points/stream`, the
+  TypeScript SDK on top of them, `data import`, `data stream-insert` and
+  `velesdb-migrate` write through the second: the same point sent twice, the
+  second time without its payload, was not the same row by REST and by Python's
+  `upsert`. Both now leave the same row. `upsert_bulk_from_raw`, and
+  `POST /points/raw`, `.bin` imports and Python's `upsert_bulk_numpy` on top of
+  it, take a buffer that has no place for a sparse vector: those of the row are
+  kept, and its payload too when no payloads are given. When they are, a `None`
+  among them deletes the payload of its row.
+  **What to change:** a bulk write meant to change the vector alone sends the
+  payload and the sparse vectors again, or sends the vectors through
+  `upsert_bulk_from_raw` without payloads, or uses
+  `UPDATE ... SET vector = $v`.
+
+- **A point is read the same way everywhere** (core, REST server, TypeScript SDK,
+  CLI, Tauri, 2027-01-02). `POST /collections/{name}/points` took a sparse vector
+  in two forms, two arrays or weights by term, and took `sparse_vector` and
+  `sparse_vectors` together. `/points/stream`, `data import` and
+  `data stream-insert` took the arrays alone, counted the other form as a
+  malformed line, and dropped `sparse_vector` when both fields were there. One
+  reader in core serves them all, and `serde_json` reading a `Point`. An id
+  written as a string of digits is read there too, so the TypeScript SDK's
+  `streamUpsertPoints` sends ids above 2^53 where it refused them.
 
 - **BREAKING (core, every binding): `upsert_metadata` on a vector collection
   refuses a sparse vector** (2027-01-02). It writes payloads only, and dropped
@@ -31,8 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING (migrate): a Qdrant sparse vector keeps its name** (2027-01-02). Of
   several, one was taken at random and stored in the default index, and the
   others were lost. Each is now stored in the index of its name. Of several named
-  dense vectors, the embedding is the first by name: two points could take
-  theirs from two different vectors. A sparse vector whose terms and weights do
+  dense vectors, one is migrated, the one the dimension and the metric are read
+  from: `default`, else the first by name. Each point took one of its own at
+  random, so two points could take theirs from two different vectors. A point
+  without that vector is skipped with a warning. A sparse vector whose terms and weights do
   not pair refuses its point, which was loaded without it. In Rust,
   `ExtractedPoint::sparse_vector` is now `sparse_vectors`.
   **What to change:** search the index by its name in Qdrant, where you searched
@@ -3126,9 +3155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rule a graph writes its rows without a vector
   (`Collection::write_payload_rows`): `upsert` replaces a row — its payload,
   an empty one when the point carries none, and its sparse vectors, dropped
-  when it carries none — and `upsert_bulk` keeps what a point does not
-  carry, creating a row with an empty payload where the id stores none, so a
-  row carrying only sparse vectors is a row. Both check sparse index names
+  when it carries none — and so does `upsert_bulk`, so a row carrying only
+  sparse vectors is a row. Both check sparse index names
   and weights before writing anything (`upsert` did not, since it stored
   none) — and `Collection::upsert_metadata` refuses a vector with
   `VELES-014`, as `upsert` does, where it dropped it — fold a repeated id
@@ -3326,8 +3354,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection API a point with an empty vector writes no vector: each kind of
   collection writes its points by one rule, shared by `upsert` and
   `upsert_bulk` (`RowUniverse::of`), so a metadata collection takes such a
-  point as a payload row in bulk as one at a time, the bulk path keeping its
-  contract that a point without a payload leaves the stored one; its
+  point as a payload row in bulk as one at a time; its
   `upsert_bulk` returns the rows it wrote, a payload or sparse vectors (it
   returned 0). The
   `VELES-014` message no longer calls every such collection metadata-only:
@@ -3401,13 +3428,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `None`. After: `AnyCollection::upsert` writes a graph through
   `Collection::upsert`; `upsert_bulk`, `upsert_bulk_from_raw` (which copies a
   graph's rows out of its flat buffer to build them) and `upsert_metadata` go
-  through the same checks and writes, the bulk paths keeping their contract
-  that a row without a payload (or without sparse vectors) leaves the stored
-  one — a bulk row carrying no payload for an id that stores no node creates
-  it with an empty payload, as `upsert` does, while one for a stored node
-  writes nothing and is neither counted in the returned count nor reported
-  to the observer (such a row was counted and reported, and wrote nothing for
-  a new id); every row's payload passes the node-payload checks (payload limits,
+  through the same checks and writes, a bulk row
+  carrying nothing being a node with an empty payload, as `upsert` makes it
+  (such a row was counted and reported, and wrote nothing for a new id), while
+  an id given to `upsert_bulk_from_raw` with neither a vector nor payloads
+  leaves a stored node as it is, neither counted in the returned count nor
+  reported to the observer; every row's payload passes the node-payload checks (payload limits,
   labels against a strict schema), with a vector or not; a row's sparse
   vectors are stored and searchable whatever its dense vector, their names
   checked (`VELES-017`); a batch is folded per id into the row the same

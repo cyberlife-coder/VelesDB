@@ -14,7 +14,7 @@ import type {
 } from '../types';
 import { pointToWire } from './point-wire';
 import { answerOf } from './response-fields';
-import { BackpressureError, ConnectionError, ValidationError, VelesDBError } from '../types';
+import { BackpressureError, ConnectionError, VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
 import {
   throwOnError,
@@ -183,24 +183,6 @@ export async function enableStreaming(
   throwOnError(response);
 }
 
-/**
- * Reject precision-critical string ids on the NDJSON bulk path.
- *
- * The `/points/stream` endpoint deserialises each line into core `Point`,
- * whose id is a plain JSON-number u64 (no string-or-number deserialiser), so
- * a string id (> 2^53-1, kept verbatim by `parseRestPointId`) must fail fast
- * here instead of being forwarded and counted as `malformed` by the server.
- */
-function requireSafeRangeId(restId: RestPointId): number {
-  if (typeof restId === 'string') {
-    throw new ValidationError(
-      `streamUpsertPoints requires ids in the JS safe integer range (0..${Number.MAX_SAFE_INTEGER}); ` +
-        `use upsert/upsertBatch for string ids above it. Received: ${restId}`
-    );
-  }
-  return restId;
-}
-
 /** What `/stream/upsert` answers: the counts of what it did with each line. */
 interface StreamUpsertWire {
   message: string;
@@ -226,8 +208,7 @@ const STREAM_UPSERT_FIELDS = {
  * by line and never buffers it whole, so the route has no body limit: what
  * `[server] max_body_size` (100 MiB by default) bounds there is one line. A
  * longer line is dropped and counted in `malformed`; the batch goes on.
- * Each document is serialised as one JSON line (NDJSON format) matching the
- * server-side `Point` schema: `{ "id": <u64>, "vector": [...], "payload": {...} }`.
+ * Each document is one JSON line, the same object `upsert` sends.
  *
  * Unlike `streamInsert` (which sends one point per HTTP request via the
  * bounded ingestion channel), this function sends the entire batch in a
@@ -271,9 +252,9 @@ export async function streamUpsertPoints(
   }
 }
 
-/** One NDJSON line of `/points/stream`: the point as the server's `Point` reads it. */
+/** One NDJSON line of `/points/stream`: the point as `/points` takes one. */
 function toStreamUpsertLine(transport: StreamingTransport, doc: VectorDocument): string {
-  return JSON.stringify(pointToWire(requireSafeRangeId(transport.parseRestPointId(doc.id)), doc));
+  return JSON.stringify(pointToWire(transport.parseRestPointId(doc.id), doc));
 }
 
 /** The typed error for a refused stream upsert, or its counts read from the answer. */

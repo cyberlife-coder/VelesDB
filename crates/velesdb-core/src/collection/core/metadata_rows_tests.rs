@@ -66,23 +66,24 @@ fn upsert_stores_the_sparse_vectors_upsert_bulk_stores() {
 }
 
 #[test]
-fn upsert_replaces_sparse_vectors_and_bulk_adds_them() {
+fn either_upsert_replaces_the_payload_and_the_sparse_vectors() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let rows = metadata(dir.path());
-    rows.upsert([row(1, Some(json!({"a": 1})), Some(1.0))])
-        .expect("test: upsert");
+    let whole = || [row(1, Some(json!({"a": 1})), Some(1.0))];
+    rows.upsert(whole()).expect("test: upsert");
     rows.upsert([row(1, Some(json!({"a": 2})), None)])
         .expect("test: upsert without sparse vectors");
-    assert!(sparse_hits(&rows, 10).is_empty(), "an upsert replaces them");
+    assert!(sparse_hits(&rows, 10).is_empty(), "upsert");
+
+    rows.upsert(whole()).expect("test: upsert");
+    rows.upsert_bulk(&[row(1, Some(json!({"a": 2})), None)])
+        .expect("test: bulk without sparse vectors");
+    assert!(sparse_hits(&rows, 10).is_empty(), "upsert_bulk");
 
     rows.upsert_bulk(&[row(1, None, Some(1.0))])
-        .expect("test: bulk");
-    assert_eq!(sparse_hits(&rows, 10), [1], "a bulk write adds them");
-    assert_eq!(
-        payload(&rows, 1),
-        Some(json!({"a": 2})),
-        "and keeps the payload"
-    );
+        .expect("test: bulk without a payload");
+    assert_eq!(sparse_hits(&rows, 10), [1]);
+    assert_eq!(payload(&rows, 1), Some(json!({})), "an empty payload");
 }
 
 #[test]

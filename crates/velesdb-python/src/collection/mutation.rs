@@ -68,7 +68,10 @@ impl Collection {
         Ok(count)
     }
 
-    /// Bulk insert optimized for high-throughput import.
+    /// Bulk upsert optimized for high-throughput import.
+    ///
+    /// A point replaces the one its id stores, as with `upsert`: its payload
+    /// and its sparse vectors are removed when it carries none.
     #[pyo3(signature = (points))]
     fn upsert_bulk(
         &self,
@@ -105,7 +108,7 @@ impl Collection {
     ///       to fix): a non-contiguous one raises ValueError.
     ///     - Chunk batches into 5 000-row sub-batches when n > 50 000 to
     ///       keep peak RSS bounded.
-    ///     - For payload-heavy data, prefer `upsert_bulk_from_json` (pre-
+    ///     - For payload-heavy data, prefer `upsert_bulk_numpy_json` (pre-
     ///       serialized payloads) over `upsert_bulk_numpy` with payload dicts.
     ///
     /// See `docs/guides/PYTHON_PERFORMANCE.md` (Section 1, "Choose the right
@@ -115,7 +118,10 @@ impl Collection {
     ///     vectors: numpy.ndarray of shape (n, dimension), dtype float32
     ///         (C-contiguous) or float64
     ///     ids: numpy.ndarray of shape (n,), dtype uint64 (or list of int)
-    ///     payloads: Optional list of payload dicts (same length as ids)
+    ///     payloads: Optional list of payload dicts (same length as ids).
+    ///         Without it, a point already stored keeps its payload; with it,
+    ///         a None removes the payload of its point. The sparse vectors of
+    ///         a point already stored are kept.
     ///
     /// Returns:
     ///     Number of inserted points

@@ -272,7 +272,8 @@ velesdb data delete ./data my_vectors 1 2 3
 optional (an empty vector is used when omitted), but the collection rejects
 vectors whose dimension does not match the configured dimension — that produces
 `[VELES-004] Vector dimension mismatch: expected N, got M`. The `--id` flag is
-required.
+required. The point replaces the one the id stores, and no flag gives a sparse
+vector: use `data stream-insert` for a point that has one.
 
 ### Cursor pagination — `data scroll`
 
@@ -381,7 +382,9 @@ Each line must be a valid JSON object:
 | `sparse_vector` | sparse vector | no | For the default index: `{"42": 0.5}` or `{"indices": [42], "values": [0.5]}` |
 | `sparse_vectors` | JSON object | no | Sparse vectors by index name, `""` for the default index |
 
-`data upsert` and `data stream-insert` read a point the same way. Lines with mismatched vector dimensions are counted as errors and skipped.
+`data stream-insert` reads a point the same way. A point replaces the one its id stores, payload and sparse vectors included: what the line leaves out is removed.
+
+In a `.csv`, the sparse vectors are in the column `sparse_vectors`, a JSON object by index name, which `data export` writes. A second column of that name is a payload key. Lines with mismatched vector dimensions are counted as errors and skipped.
 
 ### VRB1 binary format for `data import` (`.bin` / `.vrb1`, since 2026-06-14)
 
@@ -389,7 +392,8 @@ A `.bin` / `.vrb1` file uses the VRB1 little-endian wire format: a 16-byte
 header (`b"VRB1"` magic, `u32` count, `u32` dimension, `u8` id width = 8,
 3 reserved zero bytes) followed by tightly-packed `u64` ids and row-major `f32`
 vectors. It feeds the zero-copy bulk path and carries **no payloads** — use
-`.jsonl` / `.csv` when payloads are needed. The declared dimension sizes a
+`.jsonl` / `.csv` when payloads are needed. An id that is already stored gets the
+new vector and keeps its payload and its sparse vectors. The declared dimension sizes a
 freshly created collection, so `--dimension` is not required for `.bin` imports.
 
 Any other extension is rejected with

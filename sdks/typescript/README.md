@@ -142,8 +142,7 @@ const results = await db.search('products', queryVector, { k: 10 });
 > On the WASM backend `relate`, `unrelate`, `getRelations`, `traverseGraph`,
 > `traverseParallel`, `setTtlDurable` and the four node-keyed methods are not
 > available: the client still refuses a bad id first, and a call with a valid
-> one answers `NOT_SUPPORTED`. Exception to the range: the NDJSON bulk
-> endpoint (`streamUpsertPoints`) only accepts safe-range numeric ids.
+> one answers `NOT_SUPPORTED`.
 
 > **Versioned routes:** The REST backend uses `/v1/` as the canonical route prefix
 > (e.g. `POST /v1/collections/{name}/search`). Legacy routes without the prefix

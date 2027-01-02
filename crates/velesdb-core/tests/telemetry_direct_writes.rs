@@ -155,10 +155,10 @@ fn graph_node_with_embedding_reports_once() {
     assert_single_upsert(&spy, "kg", 1);
 }
 
-/// A graph's bulk row carrying nothing is reported only where it writes:
-/// a new id, which it creates; a stored one keeps what it has.
+/// A graph's vectors given alone are reported where they write a row, and a
+/// row carrying nothing is one: the node, with an empty payload.
 #[test]
-fn a_graph_bulk_row_carrying_nothing_is_reported_only_where_it_writes() {
+fn a_graph_bulk_row_carrying_nothing_is_reported() {
     let (_dir, db, spy) = open_db();
     db.create_graph_collection("kg", GraphSchema::schemaless())
         .expect("test: create kg");
@@ -166,10 +166,17 @@ fn a_graph_bulk_row_carrying_nothing_is_reported_only_where_it_writes() {
         .expect("test: kg")
         .upsert_node_payload(2, &json!({"name": "b"}))
         .expect("test: stored node");
-    spy.reset();
     let view = db.get_collection_view("kg").expect("test: view");
+    spy.reset();
     view.upsert_bulk(&[Point::new(1, vec![], None), Point::new(2, vec![], None)])
         .expect("test: upsert_bulk");
+    assert_single_upsert(&spy, "kg", 2);
+
+    // No vector and no payloads: nothing is said of node 2, so nothing of it
+    // is written.
+    spy.reset();
+    view.upsert_bulk_from_raw(&[], &[2, 3], 0, None)
+        .expect("test: upsert_bulk_from_raw");
     assert_single_upsert(&spy, "kg", 1);
 }
 

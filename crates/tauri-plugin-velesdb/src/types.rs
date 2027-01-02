@@ -188,16 +188,12 @@ pub struct SparseVectorsInput {
 impl SparseVectorsInput {
     /// The vectors by index name; `None` when there is none.
     fn into_named(self) -> crate::error::Result<Option<BTreeMap<String, SparseVector>>> {
-        let default = self.sparse_vector.map(|vector| (String::new(), vector));
-        let given = default
-            .into_iter()
-            .chain(self.sparse_vectors.into_iter().flatten());
-        let mut named = BTreeMap::new();
-        for (name, vector) in given {
-            let vector = vector.into_sparse_vector();
-            named.insert(name, vector.map_err(crate::error::Error::InvalidConfig)?);
+        velesdb_core::api_types::SparseVectorsInput {
+            sparse_vector: self.sparse_vector,
+            sparse_vectors: self.sparse_vectors,
         }
-        Ok((!named.is_empty()).then_some(named))
+        .into_named()
+        .map_err(crate::error::Error::InvalidConfig)
     }
 }
 

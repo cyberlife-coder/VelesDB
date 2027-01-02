@@ -16,7 +16,6 @@ use crate::AppState;
 use velesdb_core::{BackpressureError, Point, VectorCollection, WriteOperation};
 
 use super::ndjson_lines::{LineSplitter, NdjsonLineLimit};
-use super::point_from_request;
 use crate::handlers::content_type::{Ndjson, RequireContentType};
 use crate::handlers::helpers::{
     auto_core_error_response, error_response, vector_collection_to_write,
@@ -49,7 +48,10 @@ fn parse_ndjson_line(
         return;
     }
 
-    match serde_json::from_str::<Point>(line) {
+    let point = serde_json::from_str::<PointRequest>(line)
+        .map_err(|error| error.to_string())
+        .and_then(Point::try_from);
+    match point {
         Ok(point) => batch.push(point),
         Err(error) => {
             stats.malformed += 1;
@@ -107,10 +109,9 @@ async fn flush_point_batch(
 /// Stream upsert points using NDJSON.
 ///
 /// Accepts an `application/x-ndjson` body, and refuses any other
-/// `Content-Type` with `415`. Each line is one JSON-encoded point,
-/// whose `id` is an unsigned 64-bit integer: a line that is not blank and does
-/// not parse as one, a string `id` included, is counted in the response's
-/// `malformed` field.
+/// `Content-Type` with `415`. Each line is one point, in the form
+/// `POST /collections/{name}/points` takes one in its `points`: a line that is
+/// not blank and is not one is counted in the response's `malformed` field.
 /// Points are accumulated into micro-batches and flushed via `upsert_bulk`.
 /// The access policy is asked once, before the body is read.
 ///
@@ -276,7 +277,7 @@ pub async fn stream_insert(
         Err(resp) => return resp,
     };
 
-    let point = match point_from_request(req) {
+    let point = match Point::try_from(req) {
         Ok(point) => point,
         Err(refusal) => return error_response(StatusCode::BAD_REQUEST, refusal),
     };

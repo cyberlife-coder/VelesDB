@@ -179,6 +179,43 @@ fn an_export_imported_again_has_the_same_rows() {
     }
 }
 
+/// A payload key that has the name of a structural column is still a key.
+#[test]
+fn a_payload_key_named_as_a_structural_column_survives_a_csv_export() {
+    let dir = tempdir().unwrap();
+    let (_db, col) = docs_collection(&dir);
+    let payload = serde_json::json!({"id": "a", "vector": "b", "sparse_vectors": "c"});
+    let weights = velesdb_core::sparse_index::SparseVector::new(vec![(7, 0.25)]);
+    let sparse = std::collections::BTreeMap::from([(String::new(), weights)]);
+    let point = Point::with_sparse(9, vec![0.6, 0.8, 0.0], Some(payload.clone()), None);
+    for sparse_vectors in [None, Some(sparse)] {
+        col.upsert(vec![Point {
+            sparse_vectors,
+            ..point.clone()
+        }])
+        .unwrap();
+        let file = dir.path().join("out.csv");
+        export_collection(&col, &file, ExportFormatArg::Csv, true, None, PAGE_SIZE).unwrap();
+        let again = tempdir().unwrap();
+        let db = Database::open(again.path()).unwrap();
+        let config = crate::import::ImportConfig {
+            collection: "again".to_string(),
+            show_progress: false,
+            ..Default::default()
+        };
+        let stats = crate::import::import_csv(&db, &file, &config).unwrap();
+        assert_eq!((stats.imported, stats.errors), (4, 0));
+        let again = db.get_vector_collection("again").unwrap();
+        let read = again.get(&[9]).remove(0).unwrap();
+        let read_payload = read.payload.unwrap();
+        for key in ["id", "vector", "sparse_vectors"] {
+            assert_eq!(read_payload[key], payload[key], "{key}");
+        }
+        let stored = col.get(&[9]).remove(0).unwrap();
+        assert_eq!(read.sparse_vectors, stored.sparse_vectors);
+    }
+}
+
 #[test]
 fn test_export_where_filters_rows() {
     let dir = tempdir().unwrap();

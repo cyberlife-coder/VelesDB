@@ -129,7 +129,9 @@ fn write_jsonl<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> 
 /// The columns of a CSV export.
 struct CsvColumns {
     vector: bool,
-    /// Whether a point of the export stores a sparse vector.
+    /// Whether a point of the export stores a sparse vector, or its payload
+    /// has a key of that name: an import takes the first column for the
+    /// sparse vectors, and the second for the key.
     sparse: bool,
     /// The union of the payloads' top-level keys.
     payload: Vec<String>,
@@ -161,7 +163,7 @@ fn csv_columns(scan: &Scan<'_>, include_vectors: bool) -> Result<CsvColumns> {
     })?;
     Ok(CsvColumns {
         vector: include_vectors,
-        sparse: include_vectors && sparse,
+        sparse: include_vectors && (sparse || keys.contains(helpers::SPARSE_COLUMN)),
         payload: keys.into_iter().collect(),
     })
 }
@@ -194,9 +196,9 @@ fn csv_row(point: &Point, columns: &CsvColumns) -> Result<Vec<String>> {
 }
 
 /// Streams records as CSV: `id`, `vector` (JSON array) when included,
-/// `sparse_vectors` (JSON object by index name) when a point stores one, then
-/// one column per payload key. `data import` reads this layout back, the
-/// remaining columns as the payload.
+/// `sparse_vectors` (JSON object by index name) when a point stores one or has
+/// a payload key of that name, then one column per payload key. `data import`
+/// reads this layout back, the remaining columns as the payload.
 fn write_csv<W: Write>(out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let columns = csv_columns(scan, include_vectors)?;
     let mut writer = csv::Writer::from_writer(out);
