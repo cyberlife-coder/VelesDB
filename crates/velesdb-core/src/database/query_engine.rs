@@ -3,7 +3,9 @@
 //! A statement's operation kind is derived in `operation_kind`, its plan-cache
 //! key built in `plan_key`.
 
-use crate::observer::{AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind};
+use crate::observer::{
+    AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind, WriteOperation,
+};
 use crate::velesql::{
     ActualStats, AdminStatement, DdlStatement, DmlStatement, ExplainOutput, IntrospectionStatement,
     Query, TrainStatement,
@@ -684,10 +686,10 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         match dml {
             crate::velesql::DmlStatement::Insert(stmt) => {
-                self.execute_insert(stmt, params, "INSERT", decisions)
+                self.execute_insert(stmt, params, WriteOperation::Insert, decisions)
             }
             crate::velesql::DmlStatement::Upsert(stmt) => {
-                self.execute_insert(stmt, params, "UPSERT", decisions)
+                self.execute_insert(stmt, params, WriteOperation::Upsert, decisions)
             }
             crate::velesql::DmlStatement::Update(stmt) => {
                 self.execute_update(stmt, params, decisions)

@@ -358,6 +358,11 @@ impl LogPayloadStorage {
         }
     }
 
+    /// Whether `id` holds a payload, one that cannot be read included.
+    pub(crate) fn holds(&self, id: u64) -> bool {
+        self.version_of(id).is_stored()
+    }
+
     /// The payload `id` held when `version` was asked of it, whatever was
     /// written since: the log still has it. When a write was taken back
     /// meanwhile, its place may hold another payload, and the answer is what

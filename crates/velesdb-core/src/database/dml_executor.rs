@@ -6,6 +6,7 @@
 //! `ddl_executor.rs`.
 
 use crate::collection::{AnyCollection, Collection, UnreadRow};
+use crate::observer::WriteOperation;
 use crate::{Error, Result, SearchResult};
 
 use super::read_authorization::GateDecisions;
@@ -26,7 +27,7 @@ impl Database {
         &self,
         stmt: &crate::velesql::InsertEdgeStatement,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation("INSERT_EDGE", &stmt.collection)?;
+        self.authorize_write(WriteOperation::InsertEdge, &stmt.collection)?;
         let collection = self.resolve_edge_collection(&stmt.collection)?;
         let edge = build_graph_edge(stmt)?;
         collection.add_edge(edge)?;
@@ -59,7 +60,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation("DELETE", &stmt.table)?;
+        self.authorize_write(WriteOperation::Delete, &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
         // The shape was decided first (`velesql::ensure_runnable`), then the
         // parameters are bound, once: `id = $id` names a point once `$id` is
@@ -104,7 +105,7 @@ impl Database {
         &self,
         stmt: &crate::velesql::DeleteEdgeStatement,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation("DELETE_EDGE", &stmt.collection)?;
+        self.authorize_write(WriteOperation::DeleteEdge, &stmt.collection)?;
         let collection = self.resolve_edge_collection(&stmt.collection)?;
         let removed = collection.try_remove_edge(stmt.edge_id)?;
         let payload = serde_json::json!({
@@ -150,21 +151,10 @@ impl Database {
         &self,
         stmt: &crate::velesql::InsertNodeStatement,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation("INSERT_NODE", &stmt.collection)?;
+        self.authorize_write(WriteOperation::InsertNode, &stmt.collection)?;
         let graph = self.resolve_graph_collection(&stmt.collection)?;
         graph.upsert_node_payload(stmt.node_id, &stmt.payload)?;
         Ok(Vec::new())
-    }
-
-    /// Checks the RBAC observer for DML mutation permission.
-    ///
-    /// Returns `Ok(())` if no observer is configured or if the observer
-    /// allows the operation. Propagates the observer's error otherwise.
-    pub(super) fn check_dml_mutation(&self, operation: &str, collection: &str) -> Result<()> {
-        if let Some(ref observer) = self.observer {
-            observer.on_dml_mutation_request(operation, collection)?;
-        }
-        Ok(())
     }
 
     /// Resolves the collection an edge statement reads or writes.

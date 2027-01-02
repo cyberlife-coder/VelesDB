@@ -122,8 +122,11 @@ use velesdb_core::{
     QueryOperationKind,    // VectorSearch, TextSearch, HybridSearch, GraphTraversal, Select
     GatedRead,             // Dense | Text | Hybrid, for Database::gated_search
     ReadGrant,             // a read the gate admitted, from Database::admit_read
+    WriteOperation,        // what a write is asked as, for Database::authorize_write
+    DeleteGrant,           // a delete the gate admitted, from Database::admit_delete
 };
-// Database::open_with_observer, gated_search, authorize_read, admit_read
+// Database::open_with_observer, gated_search, authorize_read, admit_read,
+// authorize_write, admit_delete, delete_points, set_point_ttl
 ```
 
 Usage: [Core: operations API](./CORE_OPERATIONS_API.md#control-plane-observer).

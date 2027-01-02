@@ -12,8 +12,11 @@ use axum::{
 };
 use velesdb_core::collection::graph::TraversalConfig;
 use velesdb_core::observer::QueryOperationKind;
+use velesdb_core::WriteOperation;
 
-use crate::handlers::helpers::{core_error_body, edge_removal_answer, run_blocking_typed};
+use crate::handlers::helpers::{
+    admit_edge_removal, admit_write, core_error_body, edge_removal_answer, run_blocking_typed,
+};
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -34,6 +37,8 @@ use super::types::{
     ),
     responses(
         (status = 204, description = "Edge removed successfully"),
+        (status = 400, description = "The access policy shows the caller only some rows, a scope an edge removal cannot apply (`VELES-009`)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Edge or collection not found", body = ErrorResponse),
         (status = 409, response = crate::types::NotAGraphCollection),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -44,7 +49,8 @@ pub async fn remove_edge(
     Path((name, edge_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(&state, &name).await?;
+    let admission = admit_edge_removal(&state, &name);
+    let coll = graph_preamble(&state, &name, admission).await?;
     // Edge removal takes write locks and persists — run it on the blocking pool.
     let removed = run_blocking_typed(move || coll.try_remove_edge(edge_id)).await?;
     edge_removal_answer(removed, edge_id, &name)
@@ -212,6 +218,7 @@ pub async fn get_node_edges(
     request_body = UpsertNodePayloadRequest,
     responses(
         (status = 204, description = "Payload stored successfully"),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, response = crate::types::NotAGraphCollection),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -224,7 +231,8 @@ pub async fn upsert_node_payload(
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpsertNodePayloadRequest>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
-    let coll = graph_preamble(&state, &name).await?;
+    let admission = admit_write(&state, &name, WriteOperation::InsertNode);
+    let coll = graph_preamble(&state, &name, admission).await?;
     // Payload upsert takes write locks and persists — run it on the blocking pool.
     run_blocking_typed(move || coll.upsert_node_payload(node_id, &request.payload))
         .await?

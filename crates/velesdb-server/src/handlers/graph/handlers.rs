@@ -5,6 +5,7 @@
 //!
 //! Extended handlers (parity endpoints) live in [`super::handlers_extended`].
 
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::{
@@ -15,10 +16,11 @@ use axum::{
 };
 use velesdb_core::collection::graph::{GraphEdge, TraversalConfig};
 use velesdb_core::observer::QueryOperationKind;
+use velesdb_core::WriteOperation;
 
 use crate::handlers::helpers::{
-    authorize_unscoped_read, auto_core_error_response, core_error_body, find_off_the_runtime,
-    run_blocking, run_blocking_typed,
+    admit_write, authorize_unscoped_read, auto_core_error_response, core_error_body,
+    find_off_the_runtime, run_blocking, run_blocking_typed,
 };
 use crate::types::ErrorResponse;
 use crate::AppState;
@@ -28,13 +30,18 @@ use super::types::{
     EdgeResponse, EdgesResponse, TraversalStats, TraverseRequest, TraverseResponse,
 };
 
-/// Counts the graph request, then resolves its collection. A read asks the
-/// gate first, through [`graph_read_preamble`].
+/// Counts the graph request, waits for its `admission` by the access policy,
+/// then resolves its collection: a caller that is refused is told nothing of
+/// it.
 pub(super) async fn graph_preamble(
     state: &Arc<AppState>,
     name: &str,
+    admission: impl Future<Output = velesdb_core::Result<()>>,
 ) -> Result<velesdb_core::GraphCollection, (StatusCode, Json<ErrorResponse>)> {
     state.onboarding_metrics.record_graph_request();
+    admission
+        .await
+        .map_err(|refusal| core_error_body(&refusal))?;
     get_graph_collection_or_404(state, name).await
 }
 
@@ -96,11 +103,8 @@ pub(super) async fn graph_read_preamble(
     operation: QueryOperationKind,
     what: &str,
 ) -> Result<velesdb_core::GraphCollection, (StatusCode, Json<ErrorResponse>)> {
-    state.onboarding_metrics.record_graph_request();
-    authorize_unscoped_read(state, name, operation, what)
-        .await
-        .map_err(|refusal| core_error_body(&refusal))?;
-    get_graph_collection_or_404(state, name).await
+    let admission = authorize_unscoped_read(state, name, operation, what);
+    graph_preamble(state, name, admission).await
 }
 
 /// Get edges from a collection's graph filtered by label.
@@ -182,6 +186,7 @@ fn created_or_core_error<T>(
     responses(
         (status = 201, description = "Edge added successfully"),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
         (status = 409, response = crate::types::GraphEdgeConflict),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -194,13 +199,14 @@ pub async fn add_edge(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AddEdgeRequest>,
 ) -> axum::response::Response {
-    let edge = match build_edge(request) {
-        Ok(e) => e,
+    let admission = admit_write(&state, &name, WriteOperation::InsertEdge);
+    let coll = match graph_preamble(&state, &name, admission).await {
+        Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
 
-    let coll = match graph_preamble(&state, &name).await {
-        Ok(c) => c,
+    let edge = match build_edge(request) {
+        Ok(e) => e,
         Err(resp) => return resp.into_response(),
     };
 
@@ -246,6 +252,7 @@ fn build_edge(request: AddEdgeRequest) -> Result<GraphEdge, (StatusCode, Json<Er
     responses(
         (status = 201, description = "Edges added successfully", body = AddEdgesBatchResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected", body = ErrorResponse),
         (status = 409, response = crate::types::GraphEdgeConflict),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -258,6 +265,12 @@ pub async fn add_edges_batch(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AddEdgesBatchRequest>,
 ) -> axum::response::Response {
+    let admission = admit_write(&state, &name, WriteOperation::InsertEdge);
+    let coll = match graph_preamble(&state, &name, admission).await {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+
     let edges = match request
         .edges
         .into_iter()
@@ -265,11 +278,6 @@ pub async fn add_edges_batch(
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(edges) => edges,
-        Err(resp) => return resp.into_response(),
-    };
-
-    let coll = match graph_preamble(&state, &name).await {
-        Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
 

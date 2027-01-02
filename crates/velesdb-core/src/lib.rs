@@ -315,11 +315,14 @@ pub mod observer;
 
 #[cfg(feature = "persistence")]
 pub use database::{
-    CollectionNames, Database, GatedRead, HandleRead, MatchScoring, ReadGrant, VectorSettings,
+    CollectionNames, Database, DeleteGrant, GatedRead, HandleRead, MatchScoring, ReadGrant,
+    VectorSettings,
 };
 #[cfg(feature = "persistence")]
 pub use observer::DatabaseObserver;
 #[cfg(feature = "persistence")]
-pub use observer::{AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind};
+pub use observer::{
+    AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind, WriteOperation,
+};
 #[cfg(feature = "persistence")]
 pub use storage::DurabilityMode;

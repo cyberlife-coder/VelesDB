@@ -12,6 +12,7 @@
 //! - Overhead when `observer` is `None` is a single pointer check.
 
 pub mod context;
+mod write_operation;
 
 #[cfg(test)]
 mod backward_compat_tests;
@@ -20,6 +21,7 @@ mod backward_compat_tests;
 mod context_tests;
 
 pub use context::{AccessDecision, AccessScope, QueryAccessContext, QueryOperationKind};
+pub use write_operation::WriteOperation;
 
 use crate::collection::CollectionType;
 
@@ -92,7 +94,12 @@ pub trait DatabaseObserver: Send + Sync {
     /// a search (point lookups, scrolls, graph reads).
     fn on_query(&self, _collection: &str, _duration_us: u64) {}
 
-    /// Called before a DDL statement is executed.
+    /// Called before a DDL statement is executed, and when a caller that
+    /// makes the same change without one asks with
+    /// [`Database::authorize_write`](crate::Database::authorize_write), as
+    /// every REST route that creates, drops, indexes or maintains a
+    /// collection does. `operation` is a [`WriteOperation`] by its
+    /// [`name`](WriteOperation::name).
     ///
     /// Premium extensions can implement this to enforce RBAC policies
     /// (e.g., only admin users can CREATE/DROP collections).
@@ -108,9 +115,18 @@ pub trait DatabaseObserver: Send + Sync {
         Ok(())
     }
 
-    /// Called before a mutating DML statement is executed, and before
+    /// Called before a mutating DML statement is executed, before
     /// [`Database::set_point_ttl`](crate::Database::set_point_ttl), which is
-    /// an `UPDATE`.
+    /// an `UPDATE`, and
+    /// [`Database::delete_points`](crate::Database::delete_points), which is
+    /// a `DELETE`, and when a caller that makes the same change without a
+    /// statement asks with
+    /// [`Database::authorize_write`](crate::Database::authorize_write), as
+    /// every REST route that writes points, edges or node payloads does.
+    /// `operation` is a [`WriteOperation`] by its
+    /// [`name`](WriteOperation::name).
+    ///
+    /// A method of a collection handle asks nothing.
     ///
     /// Premium extensions can implement this to enforce RBAC policies
     /// (e.g., restrict INSERT EDGE, DELETE, or DELETE EDGE to authorized users).
@@ -131,6 +147,10 @@ pub trait DatabaseObserver: Send + Sync {
     /// graph traversal, `VelesQL` SELECT, aggregate and `SELECT EDGES`), and
     /// before a `VelesQL` statement selects the rows or the edge it writes
     /// (`UPDATE`, `DELETE`, `DELETE EDGE`): a refused one writes nothing.
+    /// The same change made without a statement asks the same:
+    /// [`Database::set_point_ttl`](crate::Database::set_point_ttl),
+    /// [`Database::delete_points`](crate::Database::delete_points), and the
+    /// REST routes that delete points or an edge.
     ///
     /// A `VelesQL` statement asks once per collection it reads: its target,
     /// each set-operation operand, each JOIN's secondary collection, each

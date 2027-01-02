@@ -9,6 +9,7 @@
 
 use crate::collection::graph::{EdgeType, GraphSchema, NodeType, ValueType};
 use crate::collection::Collection;
+use crate::observer::WriteOperation;
 use crate::velesql::{
     AlterCollectionStatement, AnalyzeStatement, CreateCollectionKind, CreateIndexStatement,
     DdlStatement, DropIndexStatement, GraphSchemaMode, SchemaDefinition, TruncateStatement,
@@ -30,7 +31,8 @@ impl Database {
         ddl: &DdlStatement,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        self.authorize_ddl(ddl)?;
+        let (operation, collection) = ddl_write(ddl);
+        self.authorize_write(operation, collection)?;
         match ddl {
             DdlStatement::CreateCollection(stmt) => self.execute_create_collection(stmt),
             DdlStatement::DropCollection(stmt) => self.execute_drop_collection(stmt),
@@ -40,19 +42,6 @@ impl Database {
             DdlStatement::Truncate(stmt) => self.execute_truncate(stmt, decisions),
             DdlStatement::AlterCollection(stmt) => self.execute_alter_collection(stmt),
         }
-    }
-
-    /// Asks the observer, when there is one, whether `ddl` may run.
-    ///
-    /// # Errors
-    ///
-    /// The observer's refusal.
-    fn authorize_ddl(&self, ddl: &DdlStatement) -> Result<()> {
-        let Some(observer) = &self.observer else {
-            return Ok(());
-        };
-        let (operation, name) = ddl_operation_info(ddl);
-        observer.on_ddl_request(operation, &name)
     }
 
     /// Executes a CREATE COLLECTION statement.
@@ -330,18 +319,16 @@ fn truncate_result(row: Option<serde_json::Value>) -> Vec<SearchResult> {
         .collect()
 }
 
-/// Extracts the operation name and collection name from a DDL statement.
-///
-/// Used by the RBAC hook to identify the operation being requested.
-fn ddl_operation_info(ddl: &DdlStatement) -> (&str, String) {
+/// The write a DDL statement is, and the collection it is made to.
+fn ddl_write(ddl: &DdlStatement) -> (WriteOperation, &str) {
     match ddl {
-        DdlStatement::CreateCollection(stmt) => ("CREATE", stmt.name.clone()),
-        DdlStatement::DropCollection(stmt) => ("DROP", stmt.name.clone()),
-        DdlStatement::CreateIndex(stmt) => ("CREATE_INDEX", stmt.collection.clone()),
-        DdlStatement::DropIndex(stmt) => ("DROP_INDEX", stmt.collection.clone()),
-        DdlStatement::Analyze(stmt) => ("ANALYZE", stmt.collection.clone()),
-        DdlStatement::Truncate(stmt) => ("TRUNCATE", stmt.collection.clone()),
-        DdlStatement::AlterCollection(stmt) => ("ALTER", stmt.collection.clone()),
+        DdlStatement::CreateCollection(stmt) => (WriteOperation::Create, &stmt.name),
+        DdlStatement::DropCollection(stmt) => (WriteOperation::Drop, &stmt.name),
+        DdlStatement::CreateIndex(stmt) => (WriteOperation::CreateIndex, &stmt.collection),
+        DdlStatement::DropIndex(stmt) => (WriteOperation::DropIndex, &stmt.collection),
+        DdlStatement::Analyze(stmt) => (WriteOperation::Analyze, &stmt.collection),
+        DdlStatement::Truncate(stmt) => (WriteOperation::Truncate, &stmt.collection),
+        DdlStatement::AlterCollection(stmt) => (WriteOperation::Alter, &stmt.collection),
     }
 }
 

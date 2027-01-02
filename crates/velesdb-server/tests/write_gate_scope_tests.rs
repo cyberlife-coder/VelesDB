@@ -1,0 +1,99 @@
+//! A write route under a row scope: what it removes is chosen among the rows
+//! of the scope, as a `DELETE` is, and what it states is not bounded by it, as
+//! an `UPSERT` is not.
+
+mod common;
+mod write_routes;
+
+use std::sync::atomic::Ordering;
+
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use write_routes::{App, Sent};
+
+/// The app of a caller who sees the rows of `alice` alone.
+async fn scoped() -> App {
+    let app = App::new().await;
+    app.policy.scopes.store(true, Ordering::SeqCst);
+    app
+}
+
+const DELETE_MANY: &str = "/collections/docs/points/delete";
+
+#[tokio::test]
+async fn a_row_of_another_is_answered_as_an_absent_one_and_stays() {
+    let app = scoped().await;
+    let mut answers = Vec::new();
+    for id in ["2", "99"] {
+        let uri = format!("/collections/docs/points/{id}");
+        let (status, answer) = app.send("DELETE", &uri, Sent::Nothing).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}: {answer}");
+        answers.push(answer.replace(id, "N"));
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_eq!(app.row(2), Some(json!({"owner": "bob"})));
+    let uri = "/collections/docs/points/1";
+    let (status, answer) = app.send("DELETE", uri, Sent::Nothing).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.row(1), None);
+}
+
+#[tokio::test]
+async fn a_batch_counts_the_rows_it_removed() {
+    let app = scoped().await;
+    let ids = Sent::Json(json!({"ids": [2, 1, 99, 1]}));
+    let (status, answer) = app.send("POST", DELETE_MANY, ids).await;
+    let answer: Value = serde_json::from_str(&answer).expect("test: json");
+    assert_eq!(
+        (status, &answer["deleted_count"]),
+        (StatusCode::OK, &json!(1))
+    );
+    assert_eq!(app.row(1), None);
+    assert_eq!(app.row(2), Some(json!({"owner": "bob"})));
+}
+
+/// An edge holds no row a scope could keep: its removal is refused within
+/// one, by either route as by the statement.
+#[tokio::test]
+async fn an_edge_is_not_removed_within_a_scope() {
+    let app = scoped().await;
+    for collection in ["links", "gone"] {
+        for path in ["relations/7", "graph/edges/7"] {
+            let uri = format!("/collections/{collection}/{path}");
+            let (status, answer) = app.send("DELETE", &uri, Sent::Nothing).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+            assert!(answer.contains("VELES-009"), "{uri}: {answer}");
+        }
+    }
+    let (status, _) = app.query("DELETE EDGE 7 FROM links").await;
+    assert!(status.is_client_error(), "{status}");
+    let links = app
+        .state
+        .db
+        .get_any_collection("links")
+        .expect("test: links");
+    assert!(links.edge_exists(7));
+}
+
+/// An upsert states its rows: it chooses none, so the scope narrows neither
+/// the statement nor the routes, and each replaces the row of another.
+#[tokio::test]
+async fn an_upsert_is_bounded_by_no_scope_on_either_way() {
+    let point = json!({"id": 2, "vector": [1.0, 0.0], "payload": {"owner": "mallory"}});
+    let app = scoped().await;
+    let upsert = "UPSERT INTO docs (id, vector, owner) VALUES (2, $v, 'mallory')";
+    let (status, answer) = app.query(upsert).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let by_statement = app.row(2);
+    assert_eq!(by_statement, Some(json!({"owner": "mallory"})));
+
+    let rows = Sent::Json(json!({ "points": [point] }));
+    let lines = Sent::Raw("application/x-ndjson", format!("{point}\n").into_bytes());
+    for (path, body) in [("points", rows), ("points/stream", lines)] {
+        let app = scoped().await;
+        let uri = format!("/collections/docs/{path}");
+        let (status, answer) = app.send("POST", &uri, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        assert_eq!(app.row(2), by_statement, "{path}");
+    }
+}

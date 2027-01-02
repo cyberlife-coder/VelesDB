@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use velesdb_core::observer::QueryOperationKind;
-use velesdb_core::ReadGrant;
+use velesdb_core::{Database, DeleteGrant, ReadGrant, VectorCollection, WriteOperation};
 
 use crate::types::ErrorResponse;
 use crate::AppState;
@@ -62,13 +62,27 @@ where
         .map_err(|e| core_error_body(&worker_failure("blocking", &e)))
 }
 
+/// Runs `ask`, a question to the gate about the collection `name`, on the
+/// blocking pool: an observer may take locks or write its audit log. Without
+/// an observer there is nothing to wait for.
+async fn ask_the_gate<T: Send + 'static>(
+    state: &Arc<AppState>,
+    name: &str,
+    ask: impl FnOnce(&Database, &str) -> velesdb_core::Result<T> + Send + 'static,
+) -> velesdb_core::Result<T> {
+    if !state.db.has_observer() {
+        return ask(&state.db, name);
+    }
+    let (state, name) = (Arc::clone(state), name.to_string());
+    tokio::task::spawn_blocking(move || ask(&state.db, &name))
+        .await
+        .unwrap_or_else(|e| Err(worker_failure("gate", &e)))
+}
+
 /// Asks the read gate for a read of the collection `name`: the first thing a
 /// read route does once its body is read. What it answers of the collection —
 /// that it exists, its dimension, its rate limit — it answers to a caller the
 /// gate admitted, so a denied one is told the same thing whatever it names.
-///
-/// The gate runs on the blocking pool: an observer may take locks or write
-/// its audit log. Without an observer there is nothing to wait for.
 ///
 /// # Errors
 ///
@@ -78,13 +92,73 @@ pub(crate) async fn admit_read(
     name: &str,
     operation: QueryOperationKind,
 ) -> velesdb_core::Result<ReadGrant> {
-    if !state.db.has_observer() {
-        return state.db.admit_read(name, operation, None, None);
-    }
-    let (state, name) = (Arc::clone(state), name.to_string());
-    tokio::task::spawn_blocking(move || state.db.admit_read(&name, operation, None, None))
+    ask_the_gate(state, name, move |db, name| {
+        db.admit_read(name, operation, None, None)
+    })
+    .await
+}
+
+/// Asks the observer for the write `operation` of the collection `name`: the
+/// first thing a write route does once its body is read, for the reason
+/// [`admit_read`] is. A route whose work is one call on the blocking pool
+/// asks there, before the work.
+///
+/// # Errors
+///
+/// The observer's refusal.
+pub(crate) async fn admit_write(
+    state: &Arc<AppState>,
+    name: &str,
+    operation: WriteOperation,
+) -> velesdb_core::Result<()> {
+    ask_the_gate(state, name, move |db, name| {
+        db.authorize_write(operation, name)
+    })
+    .await
+}
+
+/// Asks what a `DELETE EDGE` asks: the write, then a read of the graph. An
+/// edge holds no row a scope could keep, so a scope refuses the removal.
+///
+/// # Errors
+///
+/// The observer's refusal, or [`velesdb_core::Error::Config`] for a scope.
+pub(crate) async fn admit_edge_removal(
+    state: &Arc<AppState>,
+    name: &str,
+) -> velesdb_core::Result<()> {
+    ask_the_gate(state, name, |db, name| {
+        db.authorize_write(WriteOperation::DeleteEdge, name)?;
+        let grant = db.admit_read(name, QueryOperationKind::GraphTraversal, None, None)?;
+        grant.unscoped("DELETE EDGE").map(drop)
+    })
+    .await
+}
+
+/// The vector collection `name`, for the write `operation` once the observer
+/// has allowed it.
+pub(crate) async fn vector_collection_to_write(
+    state: &Arc<AppState>,
+    name: &str,
+    operation: WriteOperation,
+) -> Result<VectorCollection, axum::response::Response> {
+    admit_write(state, name, operation)
         .await
-        .unwrap_or_else(|e| Err(worker_failure("read gate", &e)))
+        .map_err(|refusal| auto_core_error_response(&refusal))?;
+    get_vector_collection_or_404(state, name).await
+}
+
+/// The vector collection `name`, with the right to delete its points the
+/// observer gives.
+pub(crate) async fn vector_collection_to_delete_from(
+    state: &Arc<AppState>,
+    name: &str,
+) -> Result<(DeleteGrant, VectorCollection), axum::response::Response> {
+    let grant = ask_the_gate(state, name, Database::admit_delete)
+        .await
+        .map_err(|refusal| auto_core_error_response(&refusal))?;
+    let collection = get_vector_collection_or_404(state, name).await?;
+    Ok((grant, collection))
 }
 
 /// [`admit_read`] for a route that cannot narrow what it reads (the graph
@@ -241,7 +315,7 @@ pub(crate) fn auto_core_error_response(error: &velesdb_core::Error) -> axum::res
 pub(crate) async fn find_off_the_runtime<C: Send + 'static>(
     state: &Arc<AppState>,
     name: &str,
-    find: fn(&velesdb_core::Database, &str) -> velesdb_core::Result<C>,
+    find: fn(&Database, &str) -> velesdb_core::Result<C>,
 ) -> velesdb_core::Result<C> {
     if state.db.is_collection_open(name) {
         return find(&state.db, name);
@@ -258,7 +332,7 @@ pub(crate) async fn get_collection_or_404(
     state: &Arc<AppState>,
     name: &str,
 ) -> Result<velesdb_core::AnyCollection, axum::response::Response> {
-    find_off_the_runtime(state, name, velesdb_core::Database::find_collection)
+    find_off_the_runtime(state, name, Database::find_collection)
         .await
         .map_err(|error| auto_core_error_response(&error))
 }
@@ -268,8 +342,8 @@ pub(crate) async fn get_collection_or_404(
 pub(crate) async fn get_vector_collection_or_404(
     state: &Arc<AppState>,
     name: &str,
-) -> Result<velesdb_core::collection::VectorCollection, axum::response::Response> {
-    find_off_the_runtime(state, name, velesdb_core::Database::find_vector_collection)
+) -> Result<VectorCollection, axum::response::Response> {
+    find_off_the_runtime(state, name, Database::find_vector_collection)
         .await
         .map_err(|error| auto_core_error_response(&error))
 }

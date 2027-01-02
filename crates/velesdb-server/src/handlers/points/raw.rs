@@ -12,10 +12,11 @@
 use axum::{body::Bytes, extract::Path, extract::State, http::StatusCode, response::IntoResponse};
 use std::sync::Arc;
 use velesdb_core::wire::vrb1;
+use velesdb_core::WriteOperation;
 
 use super::{upsert_result_to_response, MAX_UPSERT_BATCH_SIZE};
 use crate::handlers::content_type::{OctetStream, RequireContentType};
-use crate::handlers::helpers::{error_response, get_vector_collection_or_404};
+use crate::handlers::helpers::{error_response, vector_collection_to_write};
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -38,6 +39,7 @@ use crate::AppState;
     responses(
         (status = 200, description = "Points upserted", body = Object),
         (status = 400, description = "Malformed body or dimension mismatch", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 415, description = "Content-Type is not application/octet-stream", body = ErrorResponse)
@@ -49,7 +51,7 @@ pub async fn upsert_points_raw(
     _content_type: RequireContentType<OctetStream>,
     body: Bytes,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Upsert).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

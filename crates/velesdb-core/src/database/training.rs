@@ -1,6 +1,7 @@
 //! `TRAIN QUANTIZER` statement execution (PQ, OPQ, `RaBitQ`, SQ8).
 
 use crate::index::hnsw::native::TraversalCodec;
+use crate::observer::WriteOperation;
 use crate::{Error, Result, SearchResult, StorageMode};
 
 use super::Database;
@@ -10,6 +11,8 @@ impl Database {
     ///
     /// Trains a PQ/OPQ/RaBitQ codebook on the collection's vectors, stores the
     /// resulting quantizer, updates storage mode, and persists the codebook to disk.
+    /// It changes how the collection stores its vectors: the observer is asked
+    /// for an `ALTER`, first.
     ///
     /// # Lock Ordering
     ///
@@ -18,6 +21,7 @@ impl Database {
     ///
     /// # Errors
     ///
+    /// - The observer's refusal.
     /// - `Error::CollectionNotFound` if the target collection does not exist.
     /// - `Error::InvalidQuantizerConfig` for invalid params (unknown `WITH` key,
     ///   m=0, dim%m!=0, already trained).
@@ -27,6 +31,7 @@ impl Database {
         &self,
         stmt: &crate::velesql::TrainStatement,
     ) -> Result<Vec<SearchResult>> {
+        self.authorize_write(WriteOperation::Alter, &stmt.collection)?;
         let collection = self.resolve_train_collection(stmt)?;
         // The codebook, the quantizer and the config are written by path:
         // held for the whole training, the collection's directory is its own.

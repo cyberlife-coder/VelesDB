@@ -59,7 +59,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::collection::UnreadRow;
-use crate::observer::{AccessScope, QueryOperationKind};
+use crate::observer::{AccessScope, QueryOperationKind, WriteOperation};
 use crate::velesql::{CompoundQuery, Condition, DmlStatement, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
 
@@ -370,16 +370,21 @@ impl Database {
     }
 
     /// The rows of `table` the caller may choose to write, `None` for every
-    /// one: what narrows an `UPDATE` that names its row without `VelesQL`.
+    /// one: what narrows an `UPDATE` or a `DELETE` (`operation`) that names
+    /// its rows without `VelesQL`.
     ///
     /// # Errors
     ///
     /// The observer's refusal.
-    pub(super) fn written_rows_scope(&self, table: &str) -> Result<Option<crate::Filter>> {
-        let operation = site_operation_kind(&ReadSite::WrittenRows(table));
-        let scope = self.scope_filter(table, operation, &GateDecisions::default())?;
+    pub(super) fn written_rows_scope(
+        &self,
+        operation: WriteOperation,
+        table: &str,
+    ) -> Result<Option<crate::Filter>> {
+        let read = site_operation_kind(&ReadSite::WrittenRows(table));
+        let scope = self.scope_filter(table, read, &GateDecisions::default())?;
         let own = scope.map(|scope| crate::velesql::resolve_base_qualifiers(&scope, table));
-        own.map(|own| Self::build_dml_filter("UPDATE", &own))
+        own.map(|own| Self::build_dml_filter(operation.name(), &own))
             .transpose()
     }
 

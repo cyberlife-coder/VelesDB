@@ -14,10 +14,11 @@ use crate::types::{
     IndexStatsResponse,
 };
 use crate::AppState;
+use velesdb_core::WriteOperation;
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
-    get_vector_collection_or_404, run_blocking, worker_failure,
+    run_blocking, vector_collection_to_write, worker_failure,
 };
 
 /// Get detailed collection configuration (HNSW params, storage mode, schema, etc.).
@@ -111,6 +112,7 @@ pub async fn get_collection_config(
     ),
     responses(
         (status = 200, description = "Index rebuilt", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Rebuild failed", body = ErrorResponse)
@@ -120,7 +122,7 @@ pub async fn rebuild_index(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -158,6 +160,7 @@ pub async fn rebuild_index(
     ),
     responses(
         (status = 200, description = "Index vacuumed", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Vacuum failed", body = ErrorResponse)
@@ -167,7 +170,7 @@ pub async fn vacuum_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -202,6 +205,7 @@ pub async fn vacuum_collection(
     ),
     responses(
         (status = 200, description = "Storage compacted", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Compaction failed", body = ErrorResponse)
@@ -211,7 +215,7 @@ pub async fn compact_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -248,6 +252,7 @@ pub async fn compact_collection(
     ),
     responses(
         (status = 200, description = "Locality reordered", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Reorder failed", body = ErrorResponse)
@@ -257,7 +262,7 @@ pub async fn reorder_for_locality(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -288,6 +293,7 @@ pub async fn reorder_for_locality(
     responses(
         (status = 200, description = "Collection analyzed", body = CollectionStatsResponse),
         (status = 400, description = "A read the access gate denied with a client error, or a scope narrowing this read cannot apply (VELES-009)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Analysis failed, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse)
@@ -299,8 +305,13 @@ pub async fn analyze_collection(
 ) -> impl IntoResponse {
     let coll_name = name.clone();
     let state_clone = state.clone();
-    let result =
-        tokio::task::spawn_blocking(move || state_clone.db.analyze_collection(&coll_name)).await;
+    // Core asks the read an analysis makes; the write is asked here, first.
+    let result = tokio::task::spawn_blocking(move || {
+        let db = &state_clone.db;
+        db.authorize_write(WriteOperation::Analyze, &coll_name)?;
+        db.analyze_collection(&coll_name)
+    })
+    .await;
     match result {
         Ok(Ok(stats)) => {
             let response = map_stats_to_response(&stats);

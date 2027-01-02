@@ -129,6 +129,7 @@ mod whole_create_tests;
 mod whole_delete_tests;
 
 pub use gated_search::{GatedRead, ReadGrant};
+pub use gated_writes::DeleteGrant;
 pub use handle_read::HandleRead;
 pub use lookup::CollectionNames;
 pub use match_query::MatchScoring;

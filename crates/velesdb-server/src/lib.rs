@@ -287,7 +287,8 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
         responses(
             crate::types::MalformedBody,
             crate::types::NotAGraphCollection,
-            crate::types::GraphEdgeConflict
+            crate::types::GraphEdgeConflict,
+            crate::types::WriteRefused
         )
     )
 )]
