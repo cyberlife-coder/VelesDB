@@ -1210,7 +1210,7 @@ paths:
       tags:
       - collections
       summary: "Rebuilds the HNSW index of a vector collection, reclaiming memory\noccupied by tombstoned entries and producing a fresh graph from\nthe current vector storage."
-      description: "This is a blocking operation: for large collections it may take\nseveral seconds. The response includes the number of entries that\nwere compacted during the rebuild."
+      description: "This is a blocking operation: for large collections it may take\nseveral seconds. `compacted_entries` is how many vectors the new index\nholds, `null` when the access policy does not let the caller read every\nrow."
       operationId: rebuild_index
       parameters:
       - name: name
@@ -1580,7 +1580,7 @@ paths:
               schema:
                 type: object
         "400":
-          description: Batch too large
+          description: Batch too large. The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
           content:
             application/json:
               schema:
@@ -1852,6 +1852,12 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          description: The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "403":
           $ref: "#/components/responses/WriteRefused"
         "404":
@@ -1954,7 +1960,7 @@ paths:
         "204":
           description: TTL set successfully
         "400":
-          description: The point's payload is not a JSON object (`VELES-017`)
+          description: The point's payload is not a JSON object (`VELES-017`), or the access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
           content:
             application/json:
               schema:
@@ -2723,7 +2729,7 @@ paths:
       tags:
       - collections
       summary: "Vacuums the HNSW index of a vector collection, removing tombstoned\nentries and rebuilding the graph from current vectors."
-      description: "Semantically equivalent to `POST /collections/{name}/index/rebuild`\nbut exposed under a more intuitive maintenance-oriented name.\n\nThis is a blocking operation: for large collections it may take\nseveral seconds."
+      description: "Semantically equivalent to `POST /collections/{name}/index/rebuild`\nbut exposed under a more intuitive maintenance-oriented name.\n\nThis is a blocking operation: for large collections it may take\nseveral seconds. The answer is that of the rebuild."
       operationId: vacuum_collection
       parameters:
       - name: name

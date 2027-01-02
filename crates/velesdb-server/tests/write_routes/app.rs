@@ -20,8 +20,10 @@ use super::{Sent, Write};
 pub struct Policy {
     pub denies_writes: AtomicBool,
     pub denies_reads: AtomicBool,
-    /// Shows the rows of `alice` alone.
+    /// Shows the rows of `alice` alone, or those `shows` says.
     pub scopes: AtomicBool,
+    /// A `WHERE`, when it is set.
+    pub shows: Mutex<Option<&'static str>>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -67,7 +69,9 @@ impl DatabaseObserver for Policy {
         }
         #[allow(clippy::field_reassign_with_default)] // `AccessScope` is non_exhaustive
         let mut scope = AccessScope::default();
-        scope.filter = Parser::parse("SELECT * FROM docs WHERE owner = 'alice'")
+        let shows = self.shows.lock().expect("test: lock");
+        let shows = shows.unwrap_or("owner = 'alice'");
+        scope.filter = Parser::parse(&format!("SELECT * FROM docs WHERE {shows}"))
             .expect("test: parse scope")
             .select
             .where_clause;

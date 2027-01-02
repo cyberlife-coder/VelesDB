@@ -115,8 +115,7 @@ async fn a_write_that_reads_is_refused_with_its_read() {
     let app = App::new().await;
     app.policy.denies_reads.store(true, Ordering::SeqCst);
     let files = app.files();
-    let reads = |write: &&write_routes::Write| write.asks.len() > 1;
-    for write in WRITES.iter().filter(reads) {
+    for write in WRITES.iter().filter(|write| write.needs_read()) {
         let mut answers = BTreeSet::new();
         for collection in ["docs", "links", "gone"] {
             let (status, answer) = app.run(write, collection).await;

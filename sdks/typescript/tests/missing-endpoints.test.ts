@@ -64,14 +64,14 @@ describe('rebuildIndex', () => {
     backend = await initBackend();
   });
 
-  it('POSTs to /collections/{name}/index/rebuild and maps response', async () => {
+  it.each([42, null])('POSTs to /collections/{name}/index/rebuild and maps %s', async (held) => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: () =>
         Promise.resolve({
           message: 'Index rebuilt',
           collection: 'docs',
-          compacted_entries: 42,
+          compacted_entries: held,
         }),
     });
 
@@ -82,7 +82,7 @@ describe('rebuildIndex', () => {
     expect(result).toEqual({
       message: 'Index rebuilt',
       collection: 'docs',
-      compactedEntries: 42,
+      compactedEntries: held,
     });
   });
 });

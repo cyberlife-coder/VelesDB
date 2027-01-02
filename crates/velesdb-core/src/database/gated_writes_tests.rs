@@ -179,64 +179,64 @@ fn a_ttl_leaves_a_row_outside_the_scope_of_its_caller() {
 /// is one. The first word of a DDL operation is its hook.
 const OPERATIONS: &[(WriteOperation, &str, &str)] = &[
     (
-        WriteOperation::Insert,
+        WriteOperation::INSERT,
         "INSERT",
         "INSERT INTO docs (id, n) VALUES (1, 2)",
     ),
     (
-        WriteOperation::Upsert,
+        WriteOperation::UPSERT,
         "UPSERT",
         "UPSERT INTO docs (id, n) VALUES (1, 2)",
     ),
     (
-        WriteOperation::Update,
+        WriteOperation::UPDATE,
         "UPDATE",
         "UPDATE docs SET n = 2 WHERE id = 1",
     ),
     (
-        WriteOperation::Delete,
+        WriteOperation::DELETE,
         "DELETE",
         "DELETE FROM docs WHERE id = 1",
     ),
     (
-        WriteOperation::InsertEdge,
+        WriteOperation::INSERT_EDGE,
         "INSERT_EDGE",
         "INSERT EDGE INTO docs (source = 1, target = 2, label = 'L')",
     ),
     (
-        WriteOperation::DeleteEdge,
+        WriteOperation::DELETE_EDGE,
         "DELETE_EDGE",
         "DELETE EDGE 7 FROM docs",
     ),
     (
-        WriteOperation::InsertNode,
+        WriteOperation::INSERT_NODE,
         "INSERT_NODE",
         "INSERT NODE INTO docs (id = 1, n = 2)",
     ),
     (
-        WriteOperation::Create,
+        WriteOperation::CREATE,
         "ddl CREATE",
         "CREATE COLLECTION docs (dimension = 2, metric = 'cosine')",
     ),
-    (WriteOperation::Drop, "ddl DROP", "DROP COLLECTION docs"),
+    (WriteOperation::DROP, "ddl DROP", "DROP COLLECTION docs"),
     (
-        WriteOperation::CreateIndex,
+        WriteOperation::CREATE_INDEX,
         "ddl CREATE_INDEX",
         "CREATE INDEX ON docs (n)",
     ),
     (
-        WriteOperation::DropIndex,
+        WriteOperation::DROP_INDEX,
         "ddl DROP_INDEX",
         "DROP INDEX ON docs (n)",
     ),
-    (WriteOperation::Analyze, "ddl ANALYZE", "ANALYZE docs"),
+    (WriteOperation::ANALYZE, "ddl ANALYZE", "ANALYZE docs"),
     (
-        WriteOperation::Truncate,
+        WriteOperation::TRUNCATE,
         "ddl TRUNCATE",
         "TRUNCATE COLLECTION docs",
     ),
     (
-        WriteOperation::Alter,
+        WriteOperation::ALTER,
         "ddl ALTER",
         "ALTER COLLECTION docs SET (auto_reindex = true)",
     ),
@@ -272,7 +272,7 @@ fn a_write_is_asked_about_as_its_statement_is() {
         );
     }
     *policy.refuses.lock() = false;
-    db.authorize_write(WriteOperation::Drop, "docs")
+    db.authorize_write(WriteOperation::DROP, "docs")
         .expect("test: allowed");
 }
 
@@ -378,4 +378,56 @@ fn training_a_quantizer_is_asked_about_as_an_alter() {
     );
     let asked = std::mem::take(&mut *policy.asked.lock());
     assert_eq!(asked, [("ddl ALTER".to_owned(), "absent".to_owned())]);
+}
+
+/// A grant serves the collection it was asked for, told by its directory: one
+/// moved by hand keeps the name it had.
+#[test]
+fn a_delete_grant_serves_no_other_collection() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let db = database(dir.path());
+    let docs = db.find_vector_collection("docs").expect("test: docs");
+    db.create_collection("mine", 2, crate::DistanceMetric::Cosine)
+        .expect("test: mine");
+    let elsewhere = tempfile::tempdir().expect("test: tempdir");
+    let foreign = database(elsewhere.path());
+    for (granting, name) in [(&db, "mine"), (&foreign, "docs")] {
+        let granted = granting.admit_delete(name).expect("test: granted");
+        let refused = granted.delete_from(&docs, &[1]);
+        assert!(
+            matches!(refused, Err(Error::AccessDenied(_))),
+            "{name}: {refused:?}"
+        );
+    }
+    assert!(stored(&db, "docs", 1).is_some());
+
+    drop((docs, db));
+    std::fs::rename(dir.path().join("docs"), dir.path().join("moved")).expect("test: moved");
+    let db = Database::open(dir.path()).expect("test: reopen");
+    let moved = db.find_vector_collection("moved").expect("test: moved");
+    assert_eq!(moved.name(), "docs", "test: it keeps the name it had");
+    let granted = db.admit_delete("moved").expect("test: granted");
+    assert_eq!(granted.delete_from(&moved, &[1]).expect("test: deleted"), 1);
+}
+
+/// How many rows a collection holds is a read of it: a training tells it to
+/// who may read them all.
+#[test]
+fn a_training_counts_rows_for_who_may_read_them() {
+    for scoped in [true, false] {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let db = if scoped {
+            Database::open_with_observer(dir.path(), Arc::new(OfAlice))
+        } else {
+            Database::open(dir.path())
+        };
+        let db = db.expect("test: open");
+        fill(&db, |_| json!({ "owner": "alice" }));
+        assert_eq!(db.reads_every_row("docs").expect("test: told"), !scoped);
+        let trained = run(&db, "TRAIN QUANTIZER ON docs WITH (m = 1, k = 2)");
+        let trained = trained.expect("test: trained");
+        let answer = trained[0].point.payload.as_ref().expect("test: an answer");
+        assert_eq!(answer["status"], "trained");
+        assert_eq!(answer.get("training_vectors").is_some(), !scoped);
+    }
 }

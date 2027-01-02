@@ -55,12 +55,15 @@ const DELETES: &[&str] = &["dml DELETE", "read Select"];
 const INSERTS_EDGE: &[&str] = &["dml INSERT_EDGE"];
 const DELETES_EDGE: &[&str] = &["dml DELETE_EDGE", "read GraphTraversal"];
 const ALTERS: &[&str] = &["ddl ALTER"];
+/// The read decides what the answer tells, and refuses nothing.
+const REBUILDS: &[&str] = &["ddl ALTER", "read Select"];
 
 const UPSERT: &str = "UPSERT INTO docs (id, vector, n) VALUES (1, $v, 1)";
 const DELETE: &str = "DELETE FROM docs WHERE id = 1";
 const INSERT_EDGE: &str = "INSERT EDGE INTO links (id = 8, source = 2, target = 1, label = 'L')";
 const DELETE_EDGE: &str = "DELETE EDGE 7 FROM links";
 const ALTER: &str = "ALTER COLLECTION docs SET (auto_reindex = true)";
+const TRAIN: &str = "TRAIN QUANTIZER ON docs WITH (m = 1, k = 2)";
 
 /// Every route that writes to a collection, creates one or drops one.
 pub const WRITES: &[Write] = &[
@@ -188,10 +191,10 @@ pub const WRITES: &[Write] = &[
         "POST",
         "/collections/{name}/index/rebuild",
         DOCS,
-        ALTERS,
-        ALTER,
+        REBUILDS,
+        TRAIN,
     ),
-    write("POST", "/collections/{name}/vacuum", DOCS, ALTERS, ALTER),
+    write("POST", "/collections/{name}/vacuum", DOCS, REBUILDS, TRAIN),
     write("POST", "/collections/{name}/compact", DOCS, ALTERS, ALTER),
     write(
         "POST",
@@ -237,6 +240,11 @@ pub const NO_WRITES: &[(&str, &str)] = &[
 impl Write {
     pub fn name(&self) -> String {
         format!("{} {}", self.method, self.route)
+    }
+
+    /// Whether it is refused to a caller who may not read.
+    pub fn needs_read(&self) -> bool {
+        self.asks.len() > 1 && self.asks != REBUILDS
     }
 
     /// The questions it asks of `collection`, in order.

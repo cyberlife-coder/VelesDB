@@ -55,7 +55,7 @@ import { EdgeNotFoundError } from '../errors';
 interface RebuildIndexWire {
   message: string;
   collection: string;
-  compacted_entries: number;
+  compacted_entries: number | null;
 }
 
 /**
@@ -74,7 +74,7 @@ export async function rebuildIndex(
   const data = answerOf<RebuildIndexWire>(response.data, `the index rebuild of collection '${collection}'`, {
     message: 'text',
     collection: 'text',
-    compacted_entries: 'count',
+    compacted_entries: 'count or null',
   });
   return {
     message: data.message,

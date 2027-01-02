@@ -585,8 +585,8 @@ impl Collection {
 
     /// Vacuums the HNSW index of this collection, rebuilding the
     /// graph from the current vector storage and reclaiming memory
-    /// occupied by tombstoned entries. Returns the number of entries
-    /// compacted.
+    /// occupied by tombstoned entries. Returns how many vectors the new
+    /// graph holds.
     ///
     /// This is the collection-level wrapper around
     /// [`HnswIndex::vacuum`](crate::index::HnswIndex::vacuum) used by the server admin endpoint

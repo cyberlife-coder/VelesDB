@@ -326,6 +326,20 @@ impl Database {
         }))
     }
 
+    /// Whether the observer lets the caller read every row of `collection`:
+    /// asked before a write whose answer would tell more of the rows than the
+    /// write states, as how many an index was rebuilt over. A read that is
+    /// denied, or narrowed to some rows, answers `false`.
+    ///
+    /// With no observer registered this is `true`, and asks nothing.
+    ///
+    /// # Errors
+    ///
+    /// The observer's own failure.
+    pub fn reads_every_row(&self, collection: &str) -> Result<bool> {
+        self.readable_unscoped(collection, &GateDecisions::default())
+    }
+
     /// Whether the caller may read `collection` with no scope: what a write
     /// returns of its target beyond what the statement itself states — the
     /// rows an `INSERT` left stored, how many rows a `TRUNCATE` removed — is

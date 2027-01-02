@@ -816,7 +816,7 @@ Every read endpoint asks the access gate before it looks the collection up. A ca
 
 #### What a write asks
 
-Every write endpoint asks the access policy for the operation its VelesQL statement asks for, once per request. A refused caller gets `403` `VELES-037`, the same whether the collection exists or not, and nothing is written. The order is: a body that does not read (`422`, or `415` for the wrong `Content-Type`), the policy, the collection (`404`, `409`), then what the body asks for (`400`).
+Every write endpoint asks the access policy for the operation its VelesQL statement asks for, once per request. A refused caller gets `403` `VELES-037`, the same whether the collection exists or not, and nothing is written. The order is: a request that does not read, the policy, the collection (`404`, `409`), then what the body asks for (`400`). A request does not read when its body is no JSON (`400`), is not of the shape the endpoint takes (`422`), is of the wrong `Content-Type` (`415`) or is too large (`413`), or when an ID of its path is no number (`400`).
 
 | Endpoint | Operation |
 |----------|-----------|
@@ -831,9 +831,10 @@ Every write endpoint asks the access policy for the operation its VelesQL statem
 | `POST .../indexes` | `CREATE_INDEX` |
 | `DELETE .../indexes/:label/:property` | `DROP_INDEX` |
 | `POST .../analyze` | `ANALYZE`, then a read of the rows |
-| `POST .../index/rebuild`, `.../vacuum`, `.../compact`, `.../locality/reorder`, `.../stream/enable` | `ALTER` |
+| `POST .../index/rebuild`, `.../vacuum` | `ALTER`, then whether the caller may read every row |
+| `POST .../compact`, `.../locality/reorder`, `.../stream/enable` | `ALTER` |
 
-`POST .../points/stream` asks before it reads its body. Where the policy shows a caller only some rows, a delete or a TTL treats the others as absent: they stay, and are not counted. The removal of an edge, and an analysis, cannot apply such a scope and answer `400` `VELES-009`. A write that states its rows (`UPSERT`) is not bounded by it, as in VelesQL.
+`POST .../points/stream` asks before it reads its body. Where the policy shows a caller only some rows, a delete or a TTL treats the others as absent: they stay, and are not counted. They answer `400` `VELES-009` to a scope that a filter of rows cannot express, such as a text `MATCH`. The removal of an edge, and an analysis, cannot apply such a scope and answer `400` `VELES-009`. A write that states its rows (`UPSERT`) is not bounded by it, as in VelesQL.
 
 `POST .../flush` and `PUT /guardrails` ask nothing: a flush changes no stored row, like `FLUSH`, and the guard-rails belong to no collection.
 
@@ -1437,8 +1438,9 @@ collection does not exist, or the collection is not a vector collection.
 
 Rebuild the HNSW index of a vector collection: reclaims memory held by
 tombstoned entries and produces a fresh graph from the current vector storage.
-Blocking — may take several seconds on large collections. The response includes
-the number of compacted entries.
+Blocking — may take several seconds on large collections. `compacted_entries` is
+how many vectors the new index holds, `null` when the access policy does not let
+the caller read every row.
 
 ### POST /collections/:name/vacuum
 

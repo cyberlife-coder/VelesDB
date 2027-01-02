@@ -140,7 +140,7 @@ pub async fn relate_points(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RelateRequest>,
 ) -> axum::response::Response {
-    if let Err(refusal) = admit_write(&state, &name, WriteOperation::InsertEdge).await {
+    if let Err(refusal) = admit_write(&state, &name, WriteOperation::INSERT_EDGE).await {
         return auto_core_error_response(&refusal);
     }
     let coll = match get_collection_or_404(&state, &name).await {
@@ -328,7 +328,7 @@ pub async fn get_point_relations(
     request_body = SetTtlRequest,
     responses(
         (status = 204, description = "TTL set successfully"),
-        (status = 400, description = "The point's payload is not a JSON object (`VELES-017`)", body = ErrorResponse),
+        (status = 400, description = "The point's payload is not a JSON object (`VELES-017`), or the access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
         (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection or point not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),

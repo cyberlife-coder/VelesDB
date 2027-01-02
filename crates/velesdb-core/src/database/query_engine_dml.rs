@@ -81,7 +81,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        self.authorize_write(WriteOperation::Update, &stmt.table)?;
+        self.authorize_write(WriteOperation::UPDATE, &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
 
         debug_assert!(

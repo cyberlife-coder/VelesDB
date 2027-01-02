@@ -76,7 +76,7 @@ fn create_collection_sync(
     req: &CreateCollectionRequest,
 ) -> Result<(), axum::response::Response> {
     let core_error = |error| auto_core_error_response(&error);
-    let asked = state.db.authorize_write(WriteOperation::Create, &req.name);
+    let asked = state.db.authorize_write(WriteOperation::CREATE, &req.name);
     asked.map_err(core_error)?;
     let metric = parse_distance_metric(&req.metric)?;
     let storage_mode = parse_storage_mode(&req.storage_mode)?;
@@ -371,7 +371,7 @@ pub async fn delete_collection(
     // first.
     let coll_name = name.clone();
     let deleted = run_blocking(move || {
-        state.db.authorize_write(WriteOperation::Drop, &coll_name)?;
+        state.db.authorize_write(WriteOperation::DROP, &coll_name)?;
         state.db.delete_collection(&coll_name)
     });
     match deleted.await {

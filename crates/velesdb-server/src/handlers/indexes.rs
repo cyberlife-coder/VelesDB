@@ -45,7 +45,7 @@ pub async fn create_index(
     Json(req): Json<CreateIndexRequest>,
 ) -> impl IntoResponse {
     let collection =
-        match vector_collection_to_write(&state, &name, WriteOperation::CreateIndex).await {
+        match vector_collection_to_write(&state, &name, WriteOperation::CREATE_INDEX).await {
             Ok(c) => c,
             Err(resp) => return resp,
         };
@@ -188,7 +188,7 @@ pub async fn delete_index(
     Path((name, label, property)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
     let collection =
-        match vector_collection_to_write(&state, &name, WriteOperation::DropIndex).await {
+        match vector_collection_to_write(&state, &name, WriteOperation::DROP_INDEX).await {
             Ok(c) => c,
             Err(resp) => return resp,
         };

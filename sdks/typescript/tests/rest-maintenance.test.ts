@@ -69,16 +69,16 @@ describe('RestBackend maintenance routes', () => {
     await expect(backend.addEdgesBatch('kg', [])).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
-  it('vacuumCollection maps compacted_entries', async () => {
+  it.each([42, null])('vacuumCollection maps compacted_entries %s', async (held) => {
     await initBackend(backend);
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: () =>
-        Promise.resolve({ message: 'Index vacuumed', collection: 'docs', compacted_entries: 42 }),
+        Promise.resolve({ message: 'Index vacuumed', collection: 'docs', compacted_entries: held }),
     });
 
     const res = await backend.vacuumCollection('docs');
-    expect(res).toEqual({ message: 'Index vacuumed', collection: 'docs', compactedEntries: 42 });
+    expect(res).toEqual({ message: 'Index vacuumed', collection: 'docs', compactedEntries: held });
     expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/collections/docs/vacuum',
       expect.objectContaining({ method: 'POST' })

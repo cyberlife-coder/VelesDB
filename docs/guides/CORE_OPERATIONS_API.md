@@ -36,11 +36,13 @@ a single `Option` check per hook.
 | `on_query(collection, duration_us)` | after every completed read core runs or gates: `execute_query`, `execute_aggregate`, `match_query`, `gated_search`, `run_gated_read`, `ReadGrant::run` | no (telemetry) |
 
 The two mutation gates cover statements that go through VelesQL
-(`Database::execute_query`) and four methods of `Database`:
+(`Database::execute_query`) and four methods of `Database`, beside
+`reads_every_row(collection)`, which refuses nothing: it answers whether the
+caller may read every row, for a write whose answer would tell how many there are:
 
 - `authorize_write(operation, collection)` asks for one `WriteOperation`, and
-  writes nothing. The enum is the list of the operations the two hooks hear,
-  each with its name and its hook; a statement goes through it too, so a direct
+  writes nothing. Its constants are the operations the two hooks hear, each
+  with its name and its hook; a statement goes through it too, so a direct
   write asks in the same words. Ask before looking the collection up: a refused
   caller then learns nothing of it.
 - `delete_points(collection, ids)` asks `DELETE`, then which rows the caller
@@ -49,7 +51,7 @@ The two mutation gates cover statements that go through VelesQL
   removed whatever it holds.
 - `admit_delete(collection)` asks the same and returns a `DeleteGrant`, for a
   caller that checks something between the question and the delete
-  (`DeleteGrant::delete_from`).
+  (`DeleteGrant::delete_from`). It serves that collection alone.
 - `set_point_ttl(collection, id, ttl_seconds)` asks `UPDATE`, then the scope.
 
 A write that states its rows is not bounded by a scope: an `UPSERT`, by
@@ -161,8 +163,8 @@ let policy = TenantPolicy { default_tenant: "acme".to_string() };
 let db = Database::open_with_observer("./data", Arc::new(policy))?;
 ```
 
-The types are `#[non_exhaustive]`: match `QueryOperationKind`,
-`WriteOperation` and `AccessDecision` with a wildcard arm, and build an `AccessScope` from
+The types are `#[non_exhaustive]`: match `QueryOperationKind` and
+`AccessDecision` with a wildcard arm, and build an `AccessScope` from
 `AccessScope::default()` as above. Implementations must be `Send + Sync` and
 must not panic. Core ships only the port and the allow-all default; it holds
 no policy of its own.

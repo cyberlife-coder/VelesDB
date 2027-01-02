@@ -124,7 +124,7 @@ pub async fn upsert_points(
     Path(name): Path<String>,
     Json(req): Json<UpsertPointsRequest>,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Upsert).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -255,6 +255,7 @@ pub async fn get_point(
     ),
     responses(
         (status = 200, description = "Point deleted", body = Object),
+        (status = 400, description = "The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
         (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Point (VELES-003) or collection (VELES-002) not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse)
@@ -440,7 +441,7 @@ pub struct BulkDeleteRequest {
     request_body = BulkDeleteRequest,
     responses(
         (status = 200, description = "Points deleted", body = Object),
-        (status = 400, description = "Batch too large", body = ErrorResponse),
+        (status = 400, description = "Batch too large. The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
         (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),

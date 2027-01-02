@@ -51,7 +51,7 @@ pub async fn upsert_points_raw(
     _content_type: RequireContentType<OctetStream>,
     body: Bytes,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Upsert).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

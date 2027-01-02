@@ -684,7 +684,7 @@ typed `NOT_SUPPORTED` error.
 
 ```typescript
 // Reclaim space from deleted points
-await db.vacuumCollection('docs');        // => VacuumResult
+await db.vacuumCollection('docs');        // => VacuumResult (compactedEntries: null when you may not read every row)
 
 // Compact the storage segments
 await db.compactCollection('docs');         // => CompactResult

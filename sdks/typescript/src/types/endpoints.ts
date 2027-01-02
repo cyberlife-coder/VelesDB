@@ -18,8 +18,11 @@ export interface RebuildIndexResponse {
   message: string;
   /** Collection name. */
   collection: string;
-  /** Number of tombstoned entries compacted during rebuild. */
-  compactedEntries: number;
+  /**
+   * How many vectors the new index holds. `null` when the access policy of
+   * the server does not let the caller read every row.
+   */
+  compactedEntries: number | null;
 }
 
 /** Guard-rails config sent to `PUT /guardrails` (partial update). */
@@ -215,8 +218,11 @@ export interface VacuumResult {
   message: string;
   /** Collection name. */
   collection: string;
-  /** Number of tombstoned index entries compacted. */
-  compactedEntries: number;
+  /**
+   * How many vectors the new index holds. `null` when the access policy of
+   * the server does not let the caller read every row.
+   */
+  compactedEntries: number | null;
 }
 
 /** Result of `POST /collections/{name}/compact`. */

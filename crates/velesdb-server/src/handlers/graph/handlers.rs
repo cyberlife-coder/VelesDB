@@ -199,7 +199,7 @@ pub async fn add_edge(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AddEdgeRequest>,
 ) -> axum::response::Response {
-    let admission = admit_write(&state, &name, WriteOperation::InsertEdge);
+    let admission = admit_write(&state, &name, WriteOperation::INSERT_EDGE);
     let coll = match graph_preamble(&state, &name, admission).await {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
@@ -265,7 +265,7 @@ pub async fn add_edges_batch(
     State(state): State<Arc<AppState>>,
     Json(request): Json<AddEdgesBatchRequest>,
 ) -> axum::response::Response {
-    let admission = admit_write(&state, &name, WriteOperation::InsertEdge);
+    let admission = admit_write(&state, &name, WriteOperation::INSERT_EDGE);
     let coll = match graph_preamble(&state, &name, admission).await {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),

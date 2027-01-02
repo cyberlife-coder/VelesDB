@@ -231,7 +231,7 @@ pub async fn upsert_node_payload(
     State(state): State<Arc<AppState>>,
     Json(request): Json<UpsertNodePayloadRequest>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
-    let admission = admit_write(&state, &name, WriteOperation::InsertNode);
+    let admission = admit_write(&state, &name, WriteOperation::INSERT_NODE);
     let coll = graph_preamble(&state, &name, admission).await?;
     // Payload upsert takes write locks and persists — run it on the blocking pool.
     run_blocking_typed(move || coll.upsert_node_payload(node_id, &request.payload))

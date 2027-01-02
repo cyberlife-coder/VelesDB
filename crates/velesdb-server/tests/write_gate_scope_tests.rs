@@ -97,3 +97,42 @@ async fn an_upsert_is_bounded_by_no_scope_on_either_way() {
         assert_eq!(app.row(2), by_statement, "{path}");
     }
 }
+
+/// How many rows a collection holds is a read of it: who may not read them all
+/// has the index rebuilt, and is not told.
+#[tokio::test]
+async fn a_rebuild_counts_rows_for_who_may_read_them() {
+    for path in ["index/rebuild", "vacuum"] {
+        let uri = format!("/collections/docs/{path}");
+        let app = App::new().await;
+        let mut counts = Vec::new();
+        for (denied, scoped) in [(false, false), (true, false), (false, true)] {
+            app.policy.denies_reads.store(denied, Ordering::SeqCst);
+            app.policy.scopes.store(scoped, Ordering::SeqCst);
+            let (status, answer) = app.send("POST", &uri, Sent::Nothing).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+            let answer: Value = serde_json::from_str(&answer).expect("test: json");
+            counts.push(answer["compacted_entries"].clone());
+        }
+        assert_eq!(counts, [json!(2), Value::Null, Value::Null], "{uri}");
+    }
+}
+
+/// A scope that a filter of rows cannot express refuses what chooses rows.
+#[tokio::test]
+async fn a_scope_no_row_filter_expresses_is_refused() {
+    let app = scoped().await;
+    *app.policy.shows.lock().expect("test: lock") = Some("owner MATCH 'alice'");
+    let ids = Sent::Json(json!({"ids": [1]}));
+    let ttl = Sent::Json(json!({"ttl_seconds": 60}));
+    for (method, uri, body) in [
+        ("DELETE", "/collections/docs/points/1", Sent::Nothing),
+        ("POST", DELETE_MANY, ids),
+        ("PATCH", "/collections/docs/points/1/ttl", ttl),
+    ] {
+        let (status, answer) = app.send(method, uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        assert!(answer.contains("VELES-009"), "{uri}: {answer}");
+    }
+    assert_eq!(app.row(1), Some(json!({"owner": "alice"})));
+}

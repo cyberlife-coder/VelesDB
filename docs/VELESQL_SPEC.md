@@ -3956,6 +3956,8 @@ TRAIN QUANTIZER ON my_collection WITH (m = 8, k = 256);
   are when it runs.
 - The collection must contain enough vectors (recommended: at least `k`).
 - Re-training overwrites the existing quantizer.
+- The answer gives `training_vectors`, how many vectors it was trained on,
+  unless an access policy keeps some of the rows from the caller.
 - OPQ can be enabled via the `type` parameter.
 - Trained quantizers are persisted in the collection directory
   (`codebook.pq` for PQ/OPQ, rotation included; `rabitq.idx` for RaBitQ;

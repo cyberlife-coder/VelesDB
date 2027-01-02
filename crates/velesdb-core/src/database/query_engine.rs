@@ -509,7 +509,7 @@ impl Database {
                 Ok(Some(self.execute_introspection(intro, params, decisions)?))
             }
             StatementType::Ddl(ddl) => Ok(Some(self.execute_ddl(ddl, decisions)?)),
-            StatementType::Train(train) => Ok(Some(self.execute_train(train)?)),
+            StatementType::Train(train) => Ok(Some(self.execute_train(train, decisions)?)),
             StatementType::Dml(dml) => Ok(Some(self.execute_dml(dml, params, decisions)?)),
             StatementType::Match => Ok(Some(self.execute_match_routed(authorized, params)?.0)),
             StatementType::Select => Ok(None),
@@ -686,10 +686,10 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         match dml {
             crate::velesql::DmlStatement::Insert(stmt) => {
-                self.execute_insert(stmt, params, WriteOperation::Insert, decisions)
+                self.execute_insert(stmt, params, WriteOperation::INSERT, decisions)
             }
             crate::velesql::DmlStatement::Upsert(stmt) => {
-                self.execute_insert(stmt, params, WriteOperation::Upsert, decisions)
+                self.execute_insert(stmt, params, WriteOperation::UPSERT, decisions)
             }
             crate::velesql::DmlStatement::Update(stmt) => {
                 self.execute_update(stmt, params, decisions)

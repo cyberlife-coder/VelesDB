@@ -322,13 +322,13 @@ fn truncate_result(row: Option<serde_json::Value>) -> Vec<SearchResult> {
 /// The write a DDL statement is, and the collection it is made to.
 fn ddl_write(ddl: &DdlStatement) -> (WriteOperation, &str) {
     match ddl {
-        DdlStatement::CreateCollection(stmt) => (WriteOperation::Create, &stmt.name),
-        DdlStatement::DropCollection(stmt) => (WriteOperation::Drop, &stmt.name),
-        DdlStatement::CreateIndex(stmt) => (WriteOperation::CreateIndex, &stmt.collection),
-        DdlStatement::DropIndex(stmt) => (WriteOperation::DropIndex, &stmt.collection),
-        DdlStatement::Analyze(stmt) => (WriteOperation::Analyze, &stmt.collection),
-        DdlStatement::Truncate(stmt) => (WriteOperation::Truncate, &stmt.collection),
-        DdlStatement::AlterCollection(stmt) => (WriteOperation::Alter, &stmt.collection),
+        DdlStatement::CreateCollection(stmt) => (WriteOperation::CREATE, &stmt.name),
+        DdlStatement::DropCollection(stmt) => (WriteOperation::DROP, &stmt.name),
+        DdlStatement::CreateIndex(stmt) => (WriteOperation::CREATE_INDEX, &stmt.collection),
+        DdlStatement::DropIndex(stmt) => (WriteOperation::DROP_INDEX, &stmt.collection),
+        DdlStatement::Analyze(stmt) => (WriteOperation::ANALYZE, &stmt.collection),
+        DdlStatement::Truncate(stmt) => (WriteOperation::TRUNCATE, &stmt.collection),
+        DdlStatement::AlterCollection(stmt) => (WriteOperation::ALTER, &stmt.collection),
     }
 }
 

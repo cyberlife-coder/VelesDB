@@ -18,7 +18,7 @@ use velesdb_core::WriteOperation;
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
-    run_blocking, vector_collection_to_write, worker_failure,
+    run_blocking, vector_collection_to_rebuild, vector_collection_to_write, worker_failure,
 };
 
 /// Get detailed collection configuration (HNSW params, storage mode, schema, etc.).
@@ -101,8 +101,9 @@ pub async fn get_collection_config(
 /// the current vector storage.
 ///
 /// This is a blocking operation: for large collections it may take
-/// several seconds. The response includes the number of entries that
-/// were compacted during the rebuild.
+/// several seconds. `compacted_entries` is how many vectors the new index
+/// holds, `null` when the access policy does not let the caller read every
+/// row.
 #[utoipa::path(
     post,
     path = "/collections/{name}/index/rebuild",
@@ -122,25 +123,7 @@ pub async fn rebuild_index(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-
-    let result = tokio::task::spawn_blocking(move || collection.rebuild_index()).await;
-    match result {
-        Ok(Ok(compacted)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "message": "Index rebuilt",
-                "collection": name,
-                "compacted_entries": compacted
-            })),
-        )
-            .into_response(),
-        Ok(Err(e)) => auto_core_error_response(&e),
-        Err(join_err) => auto_core_error_response(&worker_failure("rebuild_index", &join_err)),
-    }
+    rebuilt(&state, name, "Index rebuilt").await
 }
 
 /// Vacuums the HNSW index of a vector collection, removing tombstoned
@@ -150,7 +133,7 @@ pub async fn rebuild_index(
 /// but exposed under a more intuitive maintenance-oriented name.
 ///
 /// This is a blocking operation: for large collections it may take
-/// several seconds.
+/// several seconds. The answer is that of the rebuild.
 #[utoipa::path(
     post,
     path = "/collections/{name}/vacuum",
@@ -170,24 +153,28 @@ pub async fn vacuum_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
-        Ok(c) => c,
+    rebuilt(&state, name, "Index vacuumed").await
+}
+
+/// Rebuilds the index of the collection `name` and answers `message`.
+async fn rebuilt(
+    state: &Arc<AppState>,
+    name: String,
+    message: &'static str,
+) -> axum::response::Response {
+    let (counted, collection) = match vector_collection_to_rebuild(state, &name).await {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
-
-    let result = tokio::task::spawn_blocking(move || collection.rebuild_index()).await;
-    match result {
-        Ok(Ok(compacted)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "message": "Index vacuumed",
-                "collection": name,
-                "compacted_entries": compacted
-            })),
-        )
-            .into_response(),
+    match run_blocking(move || collection.rebuild_index()).await {
+        Ok(Ok(rows)) => Json(serde_json::json!({
+            "message": message,
+            "collection": name,
+            "compacted_entries": counted.then_some(rows)
+        }))
+        .into_response(),
         Ok(Err(e)) => auto_core_error_response(&e),
-        Err(join_err) => auto_core_error_response(&worker_failure("vacuum", &join_err)),
+        Err(resp) => resp,
     }
 }
 
@@ -215,7 +202,7 @@ pub async fn compact_collection(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::ALTER).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -262,7 +249,7 @@ pub async fn reorder_for_locality(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let collection = match vector_collection_to_write(&state, &name, WriteOperation::Alter).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::ALTER).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -308,7 +295,7 @@ pub async fn analyze_collection(
     // Core asks the read an analysis makes; the write is asked here, first.
     let result = tokio::task::spawn_blocking(move || {
         let db = &state_clone.db;
-        db.authorize_write(WriteOperation::Analyze, &coll_name)?;
+        db.authorize_write(WriteOperation::ANALYZE, &coll_name)?;
         db.analyze_collection(&coll_name)
     })
     .await;

@@ -32,7 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `graph/edges` and `graph/edges/batch` with an edge that cannot be built). They
   look the collection up first now: `404`, or `409` for one that is no graph,
   where they answered `400`. `flush` and `PUT /guardrails` ask nothing.
-  `TRAIN QUANTIZER`, which asked nothing, asks for `ALTER`.
+
+- **BREAKING behind an observer (core, REST server, Python): `TRAIN QUANTIZER`
+  asks for `ALTER`** (2027-01-02). It asked nothing. In Python, `train_pq` on a
+  database opened with `observer=` now raises the `ddl_request` event.
+  **What to change:** allow `ALTER` to whoever trains a quantizer.
+
+- **BREAKING behind an observer (core, REST server, TypeScript SDK): a rebuild
+  and a training no longer count the rows for a caller who may not read them
+  all** (2027-01-02). `index/rebuild` and `vacuum` answer
+  `"compacted_entries": null`, and `TRAIN QUANTIZER` leaves `training_vectors`
+  out, as `TRUNCATE` already did with its count. Both routes ask the read after
+  `ALTER`. **What to change:** in TypeScript, `compactedEntries` is
+  `number | null`.
 
 - **`PATCH /collections/{name}/points/{id}/ttl` asks the access policy**
   (core, REST server, 2027-01-01). The route changed a stored row without
@@ -4033,12 +4045,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Database::authorize_write(operation, collection)`,
   `Database::delete_points(collection, ids)` and
   `Database::admit_delete(collection)`** (core, 2027-01-02). They ask the
-  observer about a write that is no VelesQL statement. `WriteOperation` is the
-  list of what it can be asked, each with the name and the hook a statement
-  uses. `delete_points` removes points by their ids, within the rows the
+  observer about a write that is no VelesQL statement. The constants of
+  `WriteOperation` are what it can be asked, each with the name and the hook a
+  statement uses. `delete_points` removes points by their ids, within the rows the
   observer lets the caller choose, and returns how many were removed.
-  `admit_delete` asks the same and returns a `DeleteGrant`, for a caller that
-  looks the collection up itself before it deletes.
+  `admit_delete` asks the same and returns a `DeleteGrant`, good for that
+  collection alone, for a caller that looks it up itself before it deletes.
+  `Database::reads_every_row(collection)` tells whether the observer lets the
+  caller read all of it.
 
 - **`Database::set_point_ttl(collection, id, ttl_seconds)`** (core,
   2027-01-01) sets when a point expires, asks the observer as an `UPDATE`

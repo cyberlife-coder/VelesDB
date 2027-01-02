@@ -128,7 +128,7 @@ pub(crate) async fn admit_edge_removal(
     name: &str,
 ) -> velesdb_core::Result<()> {
     ask_the_gate(state, name, |db, name| {
-        db.authorize_write(WriteOperation::DeleteEdge, name)?;
+        db.authorize_write(WriteOperation::DELETE_EDGE, name)?;
         let grant = db.admit_read(name, QueryOperationKind::GraphTraversal, None, None)?;
         grant.unscoped("DELETE EDGE").map(drop)
     })
@@ -146,6 +146,22 @@ pub(crate) async fn vector_collection_to_write(
         .await
         .map_err(|refusal| auto_core_error_response(&refusal))?;
     get_vector_collection_or_404(state, name).await
+}
+
+/// The vector collection `name`, to rebuild the index of (`ALTER`), and
+/// whether the caller may be told how many rows that index holds.
+pub(crate) async fn vector_collection_to_rebuild(
+    state: &Arc<AppState>,
+    name: &str,
+) -> Result<(bool, VectorCollection), axum::response::Response> {
+    let counted = ask_the_gate(state, name, |db, name| {
+        db.authorize_write(WriteOperation::ALTER, name)?;
+        db.reads_every_row(name)
+    })
+    .await
+    .map_err(|refusal| auto_core_error_response(&refusal))?;
+    let collection = get_vector_collection_or_404(state, name).await?;
+    Ok((counted, collection))
 }
 
 /// The vector collection `name`, with the right to delete its points the

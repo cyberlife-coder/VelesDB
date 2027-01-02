@@ -25,7 +25,7 @@ export type MaintenanceTransport = BaseTransport;
 interface VacuumWire {
   message: string;
   collection: string;
-  compacted_entries: number;
+  compacted_entries: number | null;
 }
 
 interface CompactWire {
@@ -89,7 +89,7 @@ export async function vacuumCollection(
   const data = answerOf<VacuumWire>(response.data, `the vacuum of collection '${collection}'`, {
     message: 'text',
     collection: 'text',
-    compacted_entries: 'count',
+    compacted_entries: 'count or null',
   });
   return {
     message: data.message,
