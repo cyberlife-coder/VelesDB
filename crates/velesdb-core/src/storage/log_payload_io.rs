@@ -120,7 +120,7 @@ const LENGTH_FIELD: usize = 4;
 
 /// A payload as its record holds it: its length field, then its bytes. What
 /// the bytes are is not looked at.
-pub(super) struct StoredPayload(Vec<u8>);
+pub(crate) struct StoredPayload(Vec<u8>);
 
 impl StoredPayload {
     /// A payload of no bytes: no JSON, so an error of every read.
@@ -131,6 +131,16 @@ impl StoredPayload {
     /// The bytes behind the length field.
     pub(super) fn payload(&self) -> &[u8] {
         &self.0[LENGTH_FIELD..]
+    }
+
+    /// The JSON those bytes hold.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` when they hold none.
+    pub(crate) fn decoded(&self) -> io::Result<serde_json::Value> {
+        serde_json::from_slice(self.payload())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 

@@ -369,6 +369,20 @@ impl Database {
         Ok(scope.map_or(UnreadRow::Fails, |_| UnreadRow::IsAbsent))
     }
 
+    /// The rows of `table` the caller may choose to write, `None` for every
+    /// one: what narrows an `UPDATE` that names its row without `VelesQL`.
+    ///
+    /// # Errors
+    ///
+    /// The observer's refusal.
+    pub(super) fn written_rows_scope(&self, table: &str) -> Result<Option<crate::Filter>> {
+        let operation = site_operation_kind(&ReadSite::WrittenRows(table));
+        let scope = self.scope_filter(table, operation, &GateDecisions::default())?;
+        let own = scope.map(|scope| crate::velesql::resolve_base_qualifiers(&scope, table));
+        own.map(|own| Self::build_dml_filter("UPDATE", &own))
+            .transpose()
+    }
+
     /// A `MATCH` traverses its target with no row filter a scope could
     /// join: it must be allowed unscoped.
     fn authorize_match_target(

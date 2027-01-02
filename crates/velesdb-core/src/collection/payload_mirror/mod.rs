@@ -20,12 +20,12 @@
 //!
 //! The invariant is *mirror present ⇒ in sync with payload storage*:
 //!
-//! - The main mutation paths (`upsert`, `upsert_metadata`, `upsert_bulk`,
-//!   `delete`) maintain the mirror incrementally via
-//!   `bump_generation_with_mirror_upserts` / `..._deletes`.
-//! - Every other mutation path funnels through
-//!   `invalidate_caches_and_bump_generation`, which drops the mirror, so a
-//!   future write path can never serve stale columnar data — at worst it
+//! - Every write of a payload and every delete changes the mirror under the
+//!   write guard of `payload_storage` it stores under
+//!   (`Collection::index_payload_writes`, `Collection::unindex_deleted`). Of
+//!   two writes of a row, the mirror keeps the one storage keeps.
+//! - A write that may store a row without going there, one that carries no
+//!   payload, drops the mirror (`invalidate_caches_and_bump_generation`): it
 //!   costs a lazy rebuild.
 //!
 //! False positives from the bitmap are removed by the JSON post-filter
@@ -34,8 +34,7 @@
 
 use crate::collection::core::row_reads::payload_to_index;
 use crate::column_store::{AutoVacuumConfig, ColumnStore, ColumnType, ColumnValue, VacuumConfig};
-use crate::point::Point;
-use crate::storage::{PayloadStorage, VectorStorage};
+use crate::storage::{LogPayloadStorage, PayloadStorage, VectorStorage};
 use parking_lot::RwLock;
 use roaring::RoaringBitmap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -62,10 +61,10 @@ const BLOAT_MIN_ROWS: usize = 4096;
 
 /// Columnar mirror handle owned by a `Collection`.
 ///
-/// Lock order position: **1b** — the lazy build holds the state write lock
-/// while acquiring `vector_storage` (2) and `payload_storage` (3) read locks,
-/// in ascending order. Mutation hooks and queries acquire the state lock with
-/// no other collection lock held.
+/// Lock order position: **7a** — taken under the write guard of
+/// `payload_storage` (3) by the writes, under the read guards of
+/// `vector_storage` (2) and `payload_storage` (3) by the lazy build, and alone
+/// by the queries. No collection lock is taken under it.
 #[derive(Default)]
 pub(crate) struct PayloadMirror {
     state: RwLock<Option<MirrorState>>,
@@ -158,6 +157,23 @@ fn prepare_row(payload: Option<&serde_json::Value>) -> PreparedRow<'_> {
 }
 
 impl MirrorState {
+    /// The mirror of every row of `payloads`, and of those in `with_vector`
+    /// that have no payload. `None` when one cannot be read, or has no room.
+    fn of(with_vector: &[u64], payloads: &LogPayloadStorage) -> Option<Self> {
+        let mut state = Self::default();
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
+        for id in with_vector.iter().copied().chain(payloads.ids()) {
+            if !seen.insert(id) {
+                continue;
+            }
+            let payload = payload_to_index(payloads, id).ok()?;
+            if !state.upsert_row(id, payload.as_ref()) {
+                return None;
+            }
+        }
+        Some(state)
+    }
+
     /// Tombstones the previous row for `id` (if any) and appends a new row.
     ///
     /// Returns `false` when the row index space (`u32`) is exhausted, which
@@ -236,7 +252,7 @@ impl MirrorState {
     /// PostgreSQL-inspired auto-vacuum: compacts the store in place when the
     /// tombstone ratio crosses the [`AutoVacuumConfig`] threshold.
     ///
-    /// Runs under the mirror state write lock (position 1b) with no other
+    /// Runs under the mirror state write lock (position 7a) with no other
     /// collection lock held; `ColumnStore::vacuum` is a pure in-memory pass,
     /// so there is no lock-ordering or reentrance hazard.
     fn auto_vacuum_if_due(&mut self, config: &AutoVacuumConfig) {
@@ -285,14 +301,8 @@ impl PayloadMirror {
     }
 
     /// Whether the mirror is currently built — the cheap not-built fast path
-    /// for the mutation hooks.
-    ///
-    /// Racing against a concurrent lazy build is safe: the build holds the
-    /// state write lock across its whole storage snapshot, and mutation paths
-    /// write storage *before* calling the hooks — so this check either blocks
-    /// until the build finishes (then the hook applies its batch, idempotent),
-    /// or returns `false` before the build starts, in which case the build's
-    /// snapshot already contains the batch.
+    /// for the writes. They hold `payload_storage` for writing, so no build
+    /// runs meanwhile: one that starts later reads what they stored.
     fn is_built(&self) -> bool {
         self.state.read().is_some()
     }
@@ -308,13 +318,15 @@ impl PayloadMirror {
     /// row *preparation* (payload → scalar cells) runs outside the lock;
     /// string interning and store insertion need the shared state and stay
     /// under it.
-    pub(crate) fn apply_upserts(&self, points: &[Point]) {
+    pub(crate) fn apply_upserts<'p>(
+        &self,
+        rows: impl Iterator<Item = (u64, Option<&'p serde_json::Value>)>,
+    ) {
         if !self.is_built() {
             return;
         }
-        let prepared: Vec<(u64, PreparedRow<'_>)> = points
-            .iter()
-            .map(|point| (point.id, prepare_row(point.payload.as_ref())))
+        let prepared: Vec<(u64, PreparedRow<'_>)> = rows
+            .map(|(id, payload)| (id, prepare_row(payload)))
             .collect();
         let mut guard = self.state.write();
         let Some(state) = guard.as_mut() else {
@@ -332,9 +344,7 @@ impl PayloadMirror {
         }
     }
 
-    /// Applies a delete batch incrementally (no-op when not built), then
-    /// evaluates the auto-vacuum trigger so tombstone bloat is compacted on
-    /// the delete path (PostgreSQL-inspired: 20% dead-row ratio, ≥ 50 dead).
+    /// Applies a delete batch incrementally (no-op when not built).
     ///
     /// INVARIANT: same batch atomicity as [`Self::apply_upserts`] — one write
     /// lock for the whole batch, never per-id locking.
@@ -347,6 +357,17 @@ impl PayloadMirror {
             for &id in ids {
                 state.tombstone(id);
             }
+        }
+    }
+
+    /// Compacts the tombstones of the deletes once they are many
+    /// (PostgreSQL-inspired: 20% dead-row ratio, ≥ 50 dead). It reads every
+    /// row of the mirror, so it is called with no storage guard held.
+    pub(crate) fn vacuum_if_due(&self) {
+        if !self.is_built() {
+            return;
+        }
+        if let Some(state) = self.state.write().as_mut() {
             state.auto_vacuum_if_due(&AutoVacuumConfig::default());
         }
     }
@@ -402,44 +423,32 @@ impl crate::collection::types::Collection {
         rows >= MIRROR_MIN_ROWS && self.storage.payload_mirror.scan_debt() >= rows as u64
     }
 
-    /// Builds the mirror from storage under the mirror write lock.
+    /// Builds the mirror from storage, under the read guards of both stores:
+    /// a write waits for the build, then changes what it built.
     ///
-    /// LOCK ORDER: `payload_mirror` (1b) → `vector_storage` (2) →
-    /// `payload_storage` (3), ascending. Mutation hooks acquire the mirror
-    /// lock with no other collection lock held, so concurrent writers block
-    /// here during the build and re-apply their batch afterwards (idempotent),
-    /// keeping the mirror complete.
+    /// LOCK ORDER: `vector_storage` (2) → `payload_storage` (3), read →
+    /// `payload_mirror` (7a).
     ///
     /// The mirror stays unbuilt when a payload cannot be read: built without
     /// it, it would leave its row out of every filter it answers.
     pub(crate) fn build_payload_mirror(&self) {
+        let vectors = self.storage.vector_storage.read();
+        let payload_storage = self.storage.payload_storage.read();
         let mut guard = self.storage.payload_mirror.state.write();
         if guard.is_some() {
             return; // another query won the build race
         }
-        let vector_ids = {
-            let vectors = self.storage.vector_storage.read();
-            vectors.ids()
+        let Some(state) = MirrorState::of(&vectors.ids(), &payload_storage) else {
+            return;
         };
-        let payload_storage = self.storage.payload_storage.read();
-        let mut state = MirrorState::default();
-        let mut seen: FxHashSet<u64> = FxHashSet::default();
-        for id in vector_ids.into_iter().chain(payload_storage.ids()) {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Ok(payload) = payload_to_index(&payload_storage, id) else {
-                return;
-            };
-            if !state.upsert_row(id, payload.as_ref()) {
-                return; // u32 row space exhausted — leave mirror unbuilt
-            }
-        }
-        drop(payload_storage);
         self.storage
             .payload_mirror
             .scan_debt
             .store(0, Ordering::Relaxed);
         *guard = Some(state);
+        // Until here no write may end: the mirror would not have it.
+        drop(guard);
+        drop(payload_storage);
+        drop(vectors);
     }
 }

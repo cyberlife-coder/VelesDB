@@ -594,8 +594,14 @@ restart.
 |-------|------|----------|-------------|
 | ttl_seconds | integer | Yes | Seconds from now until expiry; `0` expires the point immediately |
 
-**Response:** `204 No Content` on success; `400` when the point's payload is not
-a JSON object; `404` when the collection or point does not exist.
+**Response:** `204 No Content` on success; `400` (`VELES-017`) when the point's
+payload is not a JSON object; `403` (`VELES-037`) when the access policy refuses
+writes to the collection, whether or not it exists; `404` when the collection or
+point does not exist, or when the point is outside the rows the policy shows the
+caller.
+
+Nothing else of the point changes: a field that another request writes at the
+same time is kept, and the vector is not written again.
 
 **TTL semantics:** expired points are excluded from **all** read surfaces
 (search, get, scroll, VelesQL query, and `MATCH`); refreshing an already-expired

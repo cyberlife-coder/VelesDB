@@ -1,3 +1,5 @@
+use velesdb_core::Point;
+
 use super::*;
 
 #[test]
@@ -19,7 +21,7 @@ fn next_edge_candidate_leaves_u64_max_for_fresh_random_ids() {
     assert_ne!(first, second, "each overflow must draw a new random id");
 }
 
-/// The TTL is written back with the rest of the payload: a point whose
+/// The TTL is stored with the rest of the payload: a point whose
 /// payload cannot be read is answered an error, and keeps what it holds.
 #[test]
 fn a_ttl_is_not_set_on_a_point_whose_payload_cannot_be_read() {
@@ -41,7 +43,7 @@ fn a_ttl_is_not_set_on_a_point_whose_payload_cannot_be_read() {
     damaged[at] = 1;
     std::fs::write(&log, damaged).expect("test: damage");
 
-    let answer = set_point_ttl_sync(&docs, 1, 60, "docs");
+    let answer = ttl_answer(&db.set_point_ttl("docs", 1, 60), "docs");
 
     assert!(answer.status().is_server_error(), "{}", answer.status());
     std::fs::write(&log, written).expect("test: whole again");

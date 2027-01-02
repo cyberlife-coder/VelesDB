@@ -10,6 +10,7 @@ use super::graph_api_node_payload::NodePayloads;
 use super::row_reads::old_payloads;
 use super::rows::{split_graph_rows, AbsentFields, NodeRows};
 use super::size::RowStores;
+use super::storing::Storing;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
 use crate::collection::write_telemetry::{Report, Untold};
@@ -64,8 +65,12 @@ impl Collection {
     /// A read returns no sparse vectors, so upserting a row that was read
     /// loses the ones it stores — an upsert states what the point is. This
     /// is the write of a row whose vector or payload changed and nothing
-    /// else: what `UPDATE` and a TTL change write. Sparse vectors the row
-    /// does carry are stored, by name, next to the ones it does not name.
+    /// else. Sparse vectors the row does carry are stored, by name, next to
+    /// the ones it does not name.
+    ///
+    /// What another write stored in the row since it was read is lost, and a
+    /// row deleted since is stored again. An `UPDATE` changes a row from what
+    /// it holds when it is written, and loses nothing.
     ///
     /// # Errors
     ///
@@ -110,10 +115,7 @@ impl Collection {
         absent: AbsentFields,
     ) -> Result<()> {
         self.upsert_storage_and_index(points, beside, storage_mode, absent)?;
-        self.note_written_rows(points, true);
-        if !beside.is_empty() {
-            self.note_written_rows(beside, NodeRows::of(beside).carry_payloads());
-        }
+        self.note_written_rows(NodeRows::of(beside).carry_payloads());
         Ok(())
     }
 
@@ -318,13 +320,23 @@ impl Collection {
         // Phase 2 (no lock held).
         self.apply_payload_histograms(&writes, &old_payloads);
         self.finish_node_payloads(&written);
-        self.per_point_updates(points, storage_mode);
-
-        // Phase 3: Batch HNSW insert.
-        let vector_refs: Vec<(u64, &[f32])> =
-            points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
-        self.bulk_index_or_defer(&vector_refs, storing);
+        self.index_written_vectors(points, storage_mode, storing);
         Ok(())
+    }
+
+    /// What follows the stores for rows whose vector was written, once their
+    /// write released its locks: the quantization of each, then the vector
+    /// index. `storing` has named them since before they were stored.
+    pub(super) fn index_written_vectors(
+        &self,
+        points: &[Point],
+        storage_mode: StorageMode,
+        storing: Storing<'_>,
+    ) {
+        self.per_point_updates(points, storage_mode);
+        let vectors: Vec<(u64, &[f32])> =
+            points.iter().map(|p| (p.id, p.vector.as_slice())).collect();
+        self.bulk_index_or_defer(&vectors, storing);
     }
 
     /// Phase 1: stores the batch's payloads — the rows without a vector with
@@ -517,7 +529,7 @@ impl Collection {
             },
         )?;
         self.apply_payload_histograms(&writes, &old_payloads);
-        self.bump_generation_with_mirror_upserts(points);
+        self.invalidate_stats_and_bump_generation();
         Ok((Report::Upserted(points.len()), ()))
     }
 

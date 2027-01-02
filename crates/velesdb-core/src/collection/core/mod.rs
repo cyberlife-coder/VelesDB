@@ -88,6 +88,7 @@ mod refused_write_tests;
 pub(crate) mod replaced_files;
 #[cfg(all(test, feature = "persistence"))]
 mod replaced_files_tests;
+pub(crate) mod row_changes;
 pub(crate) mod row_reads;
 #[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;

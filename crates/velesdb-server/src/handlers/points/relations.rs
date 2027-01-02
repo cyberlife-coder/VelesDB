@@ -17,17 +17,14 @@ use utoipa::ToSchema;
 use velesdb_core::api_types::serde_id;
 use velesdb_core::collection::graph::GraphEdge;
 use velesdb_core::observer::QueryOperationKind;
-use velesdb_core::point::Point;
 
 use crate::types::ErrorResponse;
 use crate::AppState;
 
 use super::super::helpers::{
-    authorize_unscoped_read, auto_core_error_response, edge_removal_answer, error_response,
-    get_collection_or_404, run_blocking,
+    authorize_unscoped_read, auto_core_error_response, core_error_body, edge_removal_answer,
+    error_response, get_collection_or_404, run_blocking,
 };
-
-use velesdb_core::EXPIRES_AT_KEY;
 
 /// Request body for `POST /collections/{name}/relations`.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -307,6 +304,8 @@ pub async fn get_point_relations(
 ///
 /// Persists `_veles_expires_at` in the point's payload so the expiry
 /// survives a restart. A `ttl_seconds` of `0` expires the point immediately.
+/// Nothing else of the point changes: a field that another request writes at
+/// the same time is kept.
 /// Expired points are excluded from all read surfaces (search/get/scroll/query);
 /// refreshing an expired point returns 404; storage is reclaimed lazily.
 #[utoipa::path(
@@ -319,7 +318,8 @@ pub async fn get_point_relations(
     request_body = SetTtlRequest,
     responses(
         (status = 204, description = "TTL set successfully"),
-        (status = 400, description = "Non-object payload", body = ErrorResponse),
+        (status = 400, description = "The point's payload is not a JSON object (`VELES-017`)", body = ErrorResponse),
+        (status = 403, description = "The access policy refuses writes to the collection (`VELES-037`), whether or not the collection exists", body = ErrorResponse),
         (status = 404, description = "Collection or point not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -332,97 +332,27 @@ pub async fn set_point_ttl(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SetTtlRequest>,
 ) -> axum::response::Response {
-    let coll = match get_collection_or_404(&state, &name).await {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-
-    // The read-modify-write (get + write back with fsync) is synchronous core
-    // code — run it on the blocking pool.
-    run_blocking(move || set_point_ttl_sync(&coll, id, req.ttl_seconds, &name))
-        .await
-        .unwrap_or_else(|resp| resp)
-}
-
-/// Synchronous body of [`set_point_ttl`]: reads the point, stamps the durable
-/// expiry, and writes it back. Runs on the blocking pool.
-fn set_point_ttl_sync(
-    coll: &velesdb_core::AnyCollection,
-    id: u64,
-    ttl_seconds: u64,
-    name: &str,
-) -> axum::response::Response {
-    // Written back below: a payload that cannot be read is no empty one.
-    let read = coll.try_get(&[id]);
-    let point = match read.map(|rows| rows.into_iter().flatten().next()) {
-        Ok(Some(p)) => p,
-        Err(e) => return auto_core_error_response(&e),
-        Ok(None) => {
-            let err = velesdb_core::Error::PointNotFound(id);
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse {
-                    error: format!("{err} in collection '{name}'"),
-                    code: Some(err.code().to_string()),
-                }),
-            )
-                .into_response();
-        }
-    };
-
-    let expires_at = now_secs().saturating_add(ttl_seconds);
-    let updated = match stamp_ttl(point, id, expires_at, name) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-
-    // The point was read, and a read returns no sparse vectors: written
-    // back, it keeps the ones it stores, where an upsert would drop them.
-    match coll.write_back(vec![updated]) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => auto_core_error_response(&e),
-    }
-}
-
-/// Injects `_veles_expires_at` into a point's payload and returns an updated
-/// [`Point`] ready for upsert. Returns an error response when the payload is
-/// not a JSON object.
-// axum::response::Response is intentionally large; this is the standard handler error type.
-#[allow(clippy::result_large_err)]
-fn stamp_ttl(
-    point: Point,
-    id: u64,
-    expires_at: u64,
-    collection: &str,
-) -> Result<Point, axum::response::Response> {
-    let mut payload = point
-        .payload
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-
-    let Some(obj) = payload.as_object_mut() else {
-        return Err(error_response(
-            StatusCode::BAD_REQUEST,
-            format!("point {id} in '{collection}' has a non-object payload"),
-        ));
-    };
-
-    obj.insert(
-        EXPIRES_AT_KEY.to_string(),
-        serde_json::Value::from(expires_at),
-    );
-
-    Ok(Point {
-        id,
-        vector: point.vector,
-        payload: Some(payload),
-        sparse_vectors: point.sparse_vectors,
+    // Synchronous core code, with an fsync: it runs on the blocking pool.
+    run_blocking(move || {
+        let set = state.db.set_point_ttl(&name, id, req.ttl_seconds);
+        ttl_answer(&set, &name)
     })
+    .await
+    .unwrap_or_else(|resp| resp)
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+/// The answer of [`set_point_ttl`]. The message of a point that is not there
+/// names the collection.
+fn ttl_answer(set: &velesdb_core::Result<()>, collection: &str) -> axum::response::Response {
+    let error = match set {
+        Ok(()) => return StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error,
+    };
+    let (status, Json(mut body)) = core_error_body(error);
+    if matches!(error, velesdb_core::Error::PointNotFound(_)) {
+        body.error = format!("{error} in collection '{collection}'");
+    }
+    (status, Json(body)).into_response()
 }
 
 #[cfg(test)]

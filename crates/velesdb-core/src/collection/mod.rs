@@ -108,6 +108,8 @@ mod write_gate_tests;
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::replaced_files::is_replaced;
 #[cfg(feature = "persistence")]
+pub(crate) use self::core::row_changes::{RowChange, RowSelection};
+#[cfg(feature = "persistence")]
 pub(crate) use self::core::row_reads::UnreadRow;
 #[cfg(all(test, feature = "persistence"))]
 pub(crate) use self::core::write_hooks;

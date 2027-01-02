@@ -279,7 +279,8 @@ impl AnyCollection {
     /// Writes back rows read from this collection ([`Self::try_get`]) and
     /// changed since (`Collection::write_back`): [`Self::upsert`], except
     /// that the sparse vectors a row does not carry — a read returns none —
-    /// are left as they are.
+    /// are left as they are. What another write stored in them since they were
+    /// read is lost; a statement's `UPDATE` loses nothing.
     ///
     /// # Errors
     ///

@@ -48,6 +48,8 @@ pub mod reinforcement;
 #[cfg(test)]
 mod reinforcement_tests;
 mod result_ceiling;
+#[cfg(test)]
+mod row_change_tests;
 mod semantic_memory;
 #[cfg(test)]
 mod semantic_memory_tests;

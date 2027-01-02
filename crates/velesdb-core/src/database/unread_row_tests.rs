@@ -1,6 +1,6 @@
 //! A statement that selects the rows it writes reads their payloads first:
 //! one it cannot read is not an absent one. The statement fails with the
-//! error of the read, and nothing of it is written (`Collection::rows_to_write`).
+//! error of the read, and nothing of it is written (`collection/core/row_changes.rs`).
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -180,8 +180,8 @@ fn an_update_whose_read_the_system_fails_once_writes_nothing() {
     let db = database(dir.path());
 
     for name in KINDS {
-        // The rows it selects, then the payloads its write replaces.
-        for look in 0..6 {
+        // The rows it selects, each read once.
+        for look in 0..3 {
             let unread = fault::at_a_look_after("a payload", look);
             let answer = run(&db, &format!("UPDATE {name} SET x = 1"));
             drop(unread);

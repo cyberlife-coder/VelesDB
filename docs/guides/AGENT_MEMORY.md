@@ -922,9 +922,17 @@ edges), not measured:
 - `AgentMemory` is **thread-safe**: uses `Arc<Database>` + `parking_lot::RwLock`
 - Multiple threads can **read** simultaneously (query, recent, recall)
 - Individual **storage writes** (store, record, learn) are serialized by the
-  underlying locks. Read-modify-write operations (`reinforce`,
-  `store_unique`, `snapshot`) are **not atomic**: two concurrent calls on the
-  same id can interleave between the read and the write (last writer wins)
+  underlying locks
+- A change of a memory from what it holds (`reinforce`, `update_metadata`,
+  `set_ttl`) **loses no concurrent change** of the same id: two `reinforce`
+  calls made at once both count. A `store` over an existing fact keeps what was
+  learned of it (its confidence and its counts), and replaces its text and its
+  other fields, those that `update_metadata` sets at the same time included. In Rust, a custom `ReinforcementStrategy` is called
+  again when the procedure changed while it ran, with no lock held and no limit
+  to the number of calls; one that writes the procedure it is asked about never
+  ends
+- `store_unique` and `snapshot` are **not atomic**: they read several memories,
+  and another thread can write between the read and the end of the call
 - No deadlock risk (deterministic lock ordering)
 
 ```python
@@ -1288,7 +1296,7 @@ On **mobile** (iOS/Android via UniFFI, `velesdb-mobile`), a semantic-only surfac
 Export your data (text + embeddings) and import via `semantic.store()` / `episodic.record()` / `procedural.learn()`. There is no automated migration tool.
 
 **Q: Is this production-ready?**
-Yes. The SDK is covered end-to-end by Rust and Python test suites, including snapshot round-trips, TTL expiration (including across restarts), and reinforcement strategies. Concurrent access is exercised by a smoke test; see the Thread Safety section above for the atomicity caveats on read-modify-write operations.
+Yes. The SDK is covered end-to-end by Rust and Python test suites, including snapshot round-trips, TTL expiration (including across restarts), and reinforcement strategies. Concurrent access is exercised by a smoke test; see the Thread Safety section above for what is atomic and what is not.
 
 ---
 

@@ -164,8 +164,8 @@ fn a_write_that_cannot_read_what_it_replaces_changes_nothing() {
     }
 }
 
-/// A delete reads the payloads twice: for the histograms, then under its
-/// guards for the indexes.
+/// A delete reads each payload once, under its guards, for the indexes and
+/// the histograms.
 #[test]
 fn a_delete_that_cannot_read_a_payload_removes_nothing() {
     let dir = tempfile::tempdir().expect("test: tempdir");
@@ -188,7 +188,7 @@ fn a_delete_that_cannot_read_a_payload_removes_nothing() {
         .expect("test: rows");
 
     for collection in [&graph, &rows] {
-        for after in 0..4 {
+        for after in 0..2 {
             let fault = fault::at_a_look_after("a payload", after);
             refused(collection.delete(&[1, 2]));
             drop(fault);

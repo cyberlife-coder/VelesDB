@@ -23,7 +23,6 @@
 //! rule ([`Collection::write_payload_rows`]), by each of those entry points.
 
 use super::graph_api_node_payload::{empty_payload, NodePayloads};
-use super::row_reads::UnreadRow;
 use super::size::HasVector;
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
@@ -65,31 +64,9 @@ impl Collection {
         kept_by(filter, self.get(&self.candidate_ids(filter)))
     }
 
-    /// The rows [`Self::rows_where`] selects, for a statement that writes
-    /// them: those an `UPDATE` rewrites and a `DELETE` that names no id
-    /// removes. All of them are read before one is returned, so a statement
-    /// refused here has written none.
-    ///
-    /// A candidate whose payload is there and cannot be read is what `unread`
-    /// says, whether the filter would have kept it or not: that is what its
-    /// payload says. A payload an open could not replay is not there: its row
-    /// reads as the older payload of its id, or as none.
-    ///
-    /// # Errors
-    ///
-    /// The storage error of such a candidate, under [`UnreadRow::Fails`].
-    pub(crate) fn rows_to_write(
-        &self,
-        filter: Option<&Filter>,
-        unread: UnreadRow,
-    ) -> Result<Vec<Point>> {
-        let rows = self.rows_or_unread(&self.candidate_ids(filter), unread)?;
-        Ok(kept_by(filter, rows))
-    }
-
     /// The ids of the rows `filter` may keep: those it narrows its matches to
     /// ([`Self::filter_candidate_ids`]), else every row id.
-    fn candidate_ids(&self, filter: Option<&Filter>) -> Vec<u64> {
+    pub(super) fn candidate_ids(&self, filter: Option<&Filter>) -> Vec<u64> {
         filter
             .and_then(|f| self.filter_candidate_ids(f))
             .unwrap_or_else(|| self.all_point_ids())
@@ -183,17 +160,18 @@ impl Collection {
         #[cfg(test)]
         super::write_hooks::after_row_write();
         let created = self.finish_node_payloads(&written);
-        self.note_written_rows(rows, nodes.carry_payloads());
+        self.note_written_rows(nodes.carry_payloads());
         Ok(nodes.count_written(&created))
     }
 
-    /// Brings what is cached of written `rows` in line with them, and moves
-    /// the write generation: the payload mirror follows incrementally when
-    /// `carry_payloads` — every row carried its payload — and is dropped
-    /// otherwise, a row that kept its stored payload being no empty row.
-    pub(super) fn note_written_rows(&self, rows: &[Point], carry_payloads: bool) {
+    /// Drops what a row write leaves out of date, and moves the write
+    /// generation. The payload mirror has followed the payloads stored
+    /// ([`Self::index_payload_writes`]); it is dropped unless
+    /// `carry_payloads` — every row carried its payload — since a row that
+    /// carried none may be a new one, which the mirror lacks.
+    pub(super) fn note_written_rows(&self, carry_payloads: bool) {
         if carry_payloads {
-            self.bump_generation_with_mirror_upserts(rows);
+            self.invalidate_stats_and_bump_generation();
         } else {
             self.invalidate_caches_and_bump_generation();
         }
