@@ -17,13 +17,14 @@ use utoipa::ToSchema;
 use velesdb_core::api_types::serde_id;
 use velesdb_core::collection::graph::GraphEdge;
 use velesdb_core::observer::QueryOperationKind;
+use velesdb_core::WriteOperation;
 
 use crate::types::ErrorResponse;
 use crate::AppState;
 
 use super::super::helpers::{
-    authorize_unscoped_read, auto_core_error_response, core_error_body, edge_removal_answer,
-    error_response, get_collection_or_404, run_blocking,
+    admit_edge_removal, admit_write, authorize_unscoped_read, auto_core_error_response,
+    core_error_body, edge_removal_answer, error_response, get_collection_or_404, run_blocking,
 };
 
 /// Request body for `POST /collections/{name}/relations`.
@@ -126,6 +127,7 @@ fn relation_properties(
     responses(
         (status = 201, description = "Relation created", body = RelateResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
@@ -138,6 +140,9 @@ pub async fn relate_points(
     State(state): State<Arc<AppState>>,
     Json(req): Json<RelateRequest>,
 ) -> axum::response::Response {
+    if let Err(refusal) = admit_write(&state, &name, WriteOperation::INSERT_EDGE).await {
+        return auto_core_error_response(&refusal);
+    }
     let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
@@ -226,6 +231,8 @@ fn random_edge_id() -> u64 {
     ),
     responses(
         (status = 204, description = "Relation removed"),
+        (status = 400, description = "The access policy shows the caller only some rows, a scope an edge removal cannot apply (`VELES-009`)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection or edge not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -236,6 +243,9 @@ pub async fn unrelate_points(
     Path((name, edge_id)): Path<(String, u64)>,
     State(state): State<Arc<AppState>>,
 ) -> axum::response::Response {
+    if let Err(refusal) = admit_edge_removal(&state, &name).await {
+        return auto_core_error_response(&refusal);
+    }
     let coll = match get_collection_or_404(&state, &name).await {
         Ok(c) => c,
         Err(r) => return r,
@@ -318,8 +328,8 @@ pub async fn get_point_relations(
     request_body = SetTtlRequest,
     responses(
         (status = 204, description = "TTL set successfully"),
-        (status = 400, description = "The point's payload is not a JSON object (`VELES-017`)", body = ErrorResponse),
-        (status = 403, description = "The access policy refuses writes to the collection (`VELES-037`), whether or not the collection exists", body = ErrorResponse),
+        (status = 400, description = "The point's payload is not a JSON object (`VELES-017`), or the access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection or point not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),

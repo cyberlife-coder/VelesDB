@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use crate::types::{CreateIndexRequest, ErrorResponse, IndexResponse, ListIndexesResponse};
 use crate::AppState;
+use velesdb_core::WriteOperation;
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response,
-    get_vector_collection_or_404, run_blocking,
+    get_vector_collection_or_404, run_blocking, vector_collection_to_write,
 };
 
 /// Create a property index on a vector collection.
@@ -32,6 +33,7 @@ use super::helpers::{
     responses(
         (status = 201, description = "Index created", body = IndexResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found, or not a vector collection", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
@@ -42,10 +44,11 @@ pub async fn create_index(
     Path(name): Path<String>,
     Json(req): Json<CreateIndexRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
+    let collection =
+        match vector_collection_to_write(&state, &name, WriteOperation::CREATE_INDEX).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
 
     // Index creation scans the collection under write locks — run it on
     // the blocking pool.
@@ -175,6 +178,7 @@ fn index_response(index: velesdb_core::IndexInfo) -> IndexResponse {
     ),
     responses(
         (status = 200, description = "Index deleted", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Index or collection not found, or the collection is not a vector collection", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse)
     )
@@ -183,10 +187,11 @@ pub async fn delete_index(
     State(state): State<Arc<AppState>>,
     Path((name, label, property)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
+    let collection =
+        match vector_collection_to_write(&state, &name, WriteOperation::DROP_INDEX).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
 
     // Index removal takes the index registry write lock and persists — run
     // it on the blocking pool.

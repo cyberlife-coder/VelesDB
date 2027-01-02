@@ -79,8 +79,18 @@ impl<'a> RowSelection<'a> {
     /// The row `id` when `scope`, if any, keeps it. One that cannot be read
     /// is not shown to be in the scope, so it is not there.
     pub(crate) fn one_within(id: u64, scope: Option<&'a Filter>) -> Self {
-        let unread = scope.map_or(UnreadRow::Fails, |_| UnreadRow::IsAbsent);
-        Self::among(vec![id], kept_by(scope), unread)
+        let Some(scope) = scope else {
+            return Self::among(vec![id], kept_by(None), UnreadRow::Fails);
+        };
+        Self::named_within(vec![id], scope)
+    }
+
+    /// The rows of `ids` that `scope` keeps, an id named twice taken once.
+    /// One that cannot be read is not there ([`Self::one_within`]).
+    pub(crate) fn named_within(mut ids: Vec<u64>, scope: &'a Filter) -> Self {
+        ids.sort_unstable();
+        ids.dedup();
+        Self::among(ids, kept_by(Some(scope)), UnreadRow::IsAbsent)
     }
 }
 

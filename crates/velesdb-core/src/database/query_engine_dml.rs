@@ -4,6 +4,7 @@
 //! query dispatch, plan caching, and SELECT execution.
 
 use crate::collection::RowChange;
+use crate::observer::WriteOperation;
 use crate::{Result, SearchResult};
 
 use super::read_authorization::GateDecisions;
@@ -12,8 +13,8 @@ use super::Database;
 impl Database {
     /// Executes an INSERT or UPSERT statement (single or multi-row).
     ///
-    /// `operation` is `"INSERT"` or `"UPSERT"`, reported to the observer's
-    /// `on_dml_mutation_request` veto hook before any write. Each row is
+    /// `operation` is the one of the two it is, asked of the observer before
+    /// any write. Each row is
     /// bound against the collection's `vector` column
     /// (`CollectionConfig::vector_column`): a graph with embeddings takes a row
     /// without one as a node without an embedding.
@@ -21,10 +22,10 @@ impl Database {
         &self,
         stmt: &crate::velesql::InsertStatement,
         params: &std::collections::HashMap<String, serde_json::Value>,
-        operation: &str,
+        operation: WriteOperation,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation(operation, &stmt.table)?;
+        self.authorize_write(operation, &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
 
         let config = collection.config();
@@ -80,7 +81,7 @@ impl Database {
         params: &std::collections::HashMap<String, serde_json::Value>,
         decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
-        self.check_dml_mutation("UPDATE", &stmt.table)?;
+        self.authorize_write(WriteOperation::UPDATE, &stmt.table)?;
         let collection = self.resolve_writable_collection(&stmt.table)?;
 
         debug_assert!(

@@ -80,6 +80,10 @@ pub struct NotAGraphCollection;
 /// was deleted meanwhile.
 pub struct GraphEdgeConflict;
 
+/// The `403` of every operation that writes: the observer's policy refuses it.
+/// The same for a collection that exists and for one that does not.
+pub struct WriteRefused;
+
 /// A `components/responses` entry whose body is the `ErrorResponse` schema,
 /// by reference.
 fn error_response_component(
@@ -105,6 +109,18 @@ impl<'r> utoipa::ToResponse<'r> for NotAGraphCollection {
                 "A collection of this name exists but is not a graph collection: graph \
                  operations run on a collection created with `collection_type = \"graph\"`. Or, \
                  for a write, it was deleted since it was looked up (VELES-040).",
+            ),
+        )
+    }
+}
+
+impl<'r> utoipa::ToResponse<'r> for WriteRefused {
+    fn response() -> (&'r str, utoipa::openapi::RefOr<utoipa::openapi::Response>) {
+        (
+            "WriteRefused",
+            error_response_component(
+                "The access policy refuses the write (VELES-037), whether or not the \
+                 collection exists; nothing is written.",
             ),
         )
     }

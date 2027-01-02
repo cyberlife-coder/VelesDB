@@ -252,7 +252,7 @@ impl Collection {
             // the secondary-index, label-index and range-index removals below.
             let removal = decide(payload_storage)?;
             let ids = &removal.ids;
-            let rows = count_rows(universe, &removal, |_| false);
+            let rows = count_rows(ids, |id| universe.admits(false, payload_storage.holds(id)));
 
             // The first store, with the edges around it
             // (`remove_rows_with_edges`): a failure removed nothing, and is
@@ -352,7 +352,9 @@ impl Collection {
             // the secondary-index, label-index and range-index removals below.
             let removal = decide(payload_storage)?;
             let ids = &removal.ids;
-            let rows = count_rows(universe, &removal, |id| vector_storage.contains(id));
+            let rows = count_rows(ids, |id| {
+                universe.admits(vector_storage.contains(id), payload_storage.holds(id))
+            });
             let had_vectors = ids.iter().any(|&id| vector_storage.contains(id));
 
             // ONE durability barrier per store for the whole batch (see
@@ -548,12 +550,12 @@ impl Collection {
     }
 }
 
-/// Number of distinct ids of `removal` that were `rows`, judged by what each
-/// stored: a payload and, per `has_vector`, a vector.
-fn count_rows(rows: RowUniverse, removal: &Removal, has_vector: impl Fn(u64) -> bool) -> usize {
-    let held = removal.ids.iter().zip(&removal.old_payloads);
-    held.filter(|(&id, payload)| rows.admits(has_vector(id), payload.is_some()))
-        .map(|(&id, _)| id)
+/// Number of distinct `ids` that are rows, by what the stores hold of each: a
+/// payload that cannot be read is held too.
+fn count_rows(ids: &[u64], is_row: impl Fn(u64) -> bool) -> usize {
+    ids.iter()
+        .copied()
+        .filter(|&id| is_row(id))
         .collect::<rustc_hash::FxHashSet<u64>>()
         .len()
 }

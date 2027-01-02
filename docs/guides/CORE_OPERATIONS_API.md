@@ -27,19 +27,44 @@ a single `Option` check per hook.
 
 | Hook | When it fires | Can refuse |
 |------|---------------|------------|
-| `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER` | yes, by returning `Err` |
-| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE`, and before `Database::set_point_ttl` (as `UPDATE`) | yes, by returning `Err` |
-| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, before `Database::set_point_ttl` (the row it names must be in the scope), and on every `gated_search`, `run_gated_read`, `admit_read` and `authorize_read` call | yes, through `AccessDecision` |
+| `on_ddl_request(operation, collection)` | before a VelesQL DDL statement: `CREATE`, `DROP`, `CREATE_INDEX`, `DROP_INDEX`, `ANALYZE`, `TRUNCATE`, `ALTER`, before a `TRAIN QUANTIZER` (as `ALTER`), and on a call of `Database::authorize_write` for one of them | yes, by returning `Err` |
+| `on_dml_mutation_request(operation, collection)` | before a VelesQL `INSERT`, `UPSERT`, `UPDATE`, `INSERT_EDGE`, `INSERT_NODE`, `DELETE` or `DELETE_EDGE`, before `Database::set_point_ttl` (as `UPDATE`), `Database::delete_points` and `Database::admit_delete` (as `DELETE`), and on a call of `Database::authorize_write` for one of them | yes, by returning `Err` |
+| `on_query_request(&QueryAccessContext)` | before a VelesQL statement reads anything — a `SELECT`, an aggregate, a `MATCH`, `SELECT EDGES`, and what an `UPDATE`, a `DELETE` or a `DELETE EDGE` selects to write — once for each collection it reads, before `Database::set_point_ttl`, `Database::delete_points` and `Database::admit_delete` (the rows they name must be in the scope), and on every `gated_search`, `run_gated_read`, `admit_read` and `authorize_read` call | yes, through `AccessDecision` |
 | `on_collection_created`, `on_collection_deleted` | after a collection is created or deleted, through VelesQL or the Rust API | no (telemetry) |
 | `on_upsert(collection, count)` | after every completed write to a registered collection, whatever surface made it: a VelesQL `INSERT` / `UPSERT`, `upsert`, `upsert_metadata`, `upsert_bulk`, a graph node payload | no (telemetry) |
 | `on_delete(collection, count)` | after every completed point delete from a registered collection: a VelesQL `DELETE` or a direct `delete` call | no (telemetry) |
 | `on_query(collection, duration_us)` | after every completed read core runs or gates: `execute_query`, `execute_aggregate`, `match_query`, `gated_search`, `run_gated_read`, `ReadGrant::run` | no (telemetry) |
 
 The two mutation gates cover statements that go through VelesQL
-(`Database::execute_query`) and `Database::set_point_ttl`, which the REST route
-`PATCH /collections/{name}/points/{id}/ttl` calls. Any other direct Rust call —
-`Database::create_collection`, `VectorCollection::upsert`, every method of a
-collection handle — is not gated.
+(`Database::execute_query`) and four methods of `Database`, beside
+`reads_every_row(collection)`, which refuses nothing: it answers whether the
+caller may read every row, for a write whose answer would tell how many there are:
+
+- `authorize_write(operation, collection)` asks for one `WriteOperation`, and
+  writes nothing. Its constants are the operations the two hooks hear, each
+  with its name and its hook; a statement goes through it too, so a direct
+  write asks in the same words. Ask before looking the collection up: a refused
+  caller then learns nothing of it.
+- `delete_points(collection, ids)` asks `DELETE`, then which rows the caller
+  may choose. Under a scope, a row outside it, or one whose payload cannot be
+  read, is not there: it stays, and is not counted. Without a scope a row is
+  removed whatever it holds.
+- `admit_delete(collection)` asks the same and returns a `DeleteGrant`, for a
+  caller that checks something between the question and the delete
+  (`DeleteGrant::delete_from`). It serves that collection alone.
+- `set_point_ttl(collection, id, ttl_seconds)` asks `UPDATE`, then the scope.
+
+A write that states its rows is not bounded by a scope: an `UPSERT`, by
+VelesQL or by REST, replaces the row of its id, whoever owns it. Refuse the
+operation to a caller who must not.
+
+Every REST route that writes asks through these, once per request
+([api-reference.md](../reference/api-reference.md#what-a-write-asks) has the
+list). `POST /collections/{name}/flush` asks nothing, like `FLUSH`: it changes
+no stored row. `PUT /guardrails` asks nothing: it names no collection. Any
+other direct Rust call — `Database::create_vector_collection`,
+`VectorCollection::upsert`, every method of a collection handle — is not gated,
+and neither are the direct writes of the bindings and of the CLI.
 The write telemetry is not limited that way: `on_upsert` and `on_delete` fire
 from the storage entry points every write and delete funnels through, once per
 operation, for any collection the database registered (a collection opened

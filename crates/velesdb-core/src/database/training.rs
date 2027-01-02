@@ -1,8 +1,10 @@
 //! `TRAIN QUANTIZER` statement execution (PQ, OPQ, `RaBitQ`, SQ8).
 
 use crate::index::hnsw::native::TraversalCodec;
+use crate::observer::WriteOperation;
 use crate::{Error, Result, SearchResult, StorageMode};
 
+use super::read_authorization::GateDecisions;
 use super::Database;
 
 impl Database {
@@ -10,6 +12,9 @@ impl Database {
     ///
     /// Trains a PQ/OPQ/RaBitQ codebook on the collection's vectors, stores the
     /// resulting quantizer, updates storage mode, and persists the codebook to disk.
+    /// It changes how the collection stores its vectors: the observer is asked
+    /// for an `ALTER`, first. How many vectors it was trained on is told to a
+    /// caller who may read every row ([`Self::readable_unscoped`]).
     ///
     /// # Lock Ordering
     ///
@@ -18,6 +23,7 @@ impl Database {
     ///
     /// # Errors
     ///
+    /// - The observer's refusal.
     /// - `Error::CollectionNotFound` if the target collection does not exist.
     /// - `Error::InvalidQuantizerConfig` for invalid params (unknown `WITH` key,
     ///   m=0, dim%m!=0, already trained).
@@ -26,7 +32,23 @@ impl Database {
     pub(super) fn execute_train(
         &self,
         stmt: &crate::velesql::TrainStatement,
+        decisions: &GateDecisions,
     ) -> Result<Vec<SearchResult>> {
+        self.authorize_write(WriteOperation::ALTER, &stmt.collection)?;
+        let readable = self.readable_unscoped(&stmt.collection, decisions)?;
+        let (mut trained, vectors) = self.train_collection(stmt)?;
+        if readable {
+            trained["training_vectors"] = vectors.into();
+        }
+        Ok(train_result_response(trained))
+    }
+
+    /// Trains what the statement says, and returns what the quantizer is and
+    /// how many vectors it was trained on.
+    fn train_collection(
+        &self,
+        stmt: &crate::velesql::TrainStatement,
+    ) -> Result<(serde_json::Value, usize)> {
         let collection = self.resolve_train_collection(stmt)?;
         // The codebook, the quantizer and the config are written by path:
         // held for the whole training, the collection's directory is its own.
@@ -35,16 +57,19 @@ impl Database {
         let params = TrainParams::checked(stmt, dim)?;
         Self::check_already_trained(&collection, params.force)?;
         let vectors = Self::extract_training_vectors(&collection, params.sample_limit)?;
-        Self::train(&collection, vectors, &params, dim)
+        let count = vectors.len();
+        let trained = Self::train(&collection, vectors, &params, dim)?;
+        Ok((trained, count))
     }
 
-    /// Trains the quantizer the statement names on `vectors`.
+    /// Trains the quantizer the statement names on `vectors`, and returns what
+    /// it is.
     fn train(
         collection: &crate::collection::Collection,
         vectors: Vec<Vec<f32>>,
         params: &TrainParams,
         dim: usize,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<serde_json::Value> {
         match params.train_type.as_str() {
             "pq" => Self::train_pq(collection, &vectors, params),
             "opq" => Self::train_opq(collection, &vectors, params),
@@ -145,7 +170,7 @@ impl Database {
         collection: &crate::collection::Collection,
         vectors: &[Vec<f32>],
         params: &TrainParams,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<serde_json::Value> {
         let pq = crate::quantization::ProductQuantizer::train(vectors, params.m, params.k)
             .map_err(|e| Error::TrainingFailed(e.to_string()))?;
 
@@ -162,14 +187,13 @@ impl Database {
             params.oversampling,
         )?;
 
-        Ok(train_result_response(serde_json::json!({
+        Ok(serde_json::json!({
             "status": "trained",
             "type": "pq",
             "m": params.m,
             "k": params.k,
-            "codebook_size": codebook_size,
-            "training_vectors": vectors.len()
-        })))
+            "codebook_size": codebook_size
+        }))
     }
 
     /// Trains an Optimized Product Quantizer (with rotation) and persists it.
@@ -184,7 +208,7 @@ impl Database {
         collection: &crate::collection::Collection,
         vectors: &[Vec<f32>],
         params: &TrainParams,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<serde_json::Value> {
         let metric = collection.config().metric;
         if !metric.is_rotation_invariant() {
             return Err(Error::InvalidQuantizerConfig(format!(
@@ -210,14 +234,13 @@ impl Database {
             params.oversampling,
         )?;
 
-        Ok(train_result_response(serde_json::json!({
+        Ok(serde_json::json!({
             "status": "trained",
             "type": "opq",
             "m": params.m,
             "k": params.k,
-            "codebook_size": codebook_size,
-            "training_vectors": vectors.len()
-        })))
+            "codebook_size": codebook_size
+        }))
     }
 
     /// Trains a `RaBitQ` quantizer, persists it, and installs it into the
@@ -231,7 +254,7 @@ impl Database {
         collection: &crate::collection::Collection,
         mut vectors: Vec<Vec<f32>>,
         dim: usize,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<serde_json::Value> {
         Self::normalize_training_for_cosine(collection, &mut vectors);
         let rbq = crate::quantization::RaBitQIndex::train(&vectors, 42)
             .map_err(|e| Error::TrainingFailed(e.to_string()))?;
@@ -253,12 +276,11 @@ impl Database {
         // RaBitQ uses default oversampling of 4.
         Self::finalize_pq_config(collection, StorageMode::RaBitQ, 4)?;
 
-        Ok(train_result_response(serde_json::json!({
+        Ok(serde_json::json!({
             "status": "trained",
             "type": "rabitq",
-            "dimension": dim,
-            "training_vectors": vectors.len()
-        })))
+            "dimension": dim
+        }))
     }
 
     /// Trains an SQ8 scalar quantizer, persists it to `sq8.idx`, and installs
@@ -274,7 +296,7 @@ impl Database {
         collection: &crate::collection::Collection,
         mut vectors: Vec<Vec<f32>>,
         dim: usize,
-    ) -> Result<Vec<SearchResult>> {
+    ) -> Result<serde_json::Value> {
         let metric = collection.config().metric;
         if !crate::index::hnsw::native::Sq8Codec::supports_metric(metric) {
             return Err(Error::InvalidQuantizerConfig(format!(
@@ -304,12 +326,11 @@ impl Database {
 
         Self::finalize_pq_config(collection, StorageMode::SQ8, 4)?;
 
-        Ok(train_result_response(serde_json::json!({
+        Ok(serde_json::json!({
             "status": "trained",
             "type": "sq8",
-            "dimension": dim,
-            "training_vectors": vectors.len()
-        })))
+            "dimension": dim
+        }))
     }
 
     /// Updates storage mode and oversampling in config, then persists it.

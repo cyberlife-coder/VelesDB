@@ -285,8 +285,10 @@ impl Database {
         })
     }
 
-    /// Whether an observer is asked about reads: with none,
-    /// [`admit_read`](Self::admit_read) does no work and never blocks.
+    /// Whether an observer is asked about reads and writes: with none,
+    /// [`admit_read`](Self::admit_read),
+    /// [`authorize_write`](Self::authorize_write) and
+    /// [`admit_delete`](Self::admit_delete) do no work and never block.
     #[must_use]
     pub fn has_observer(&self) -> bool {
         self.observer.is_some()

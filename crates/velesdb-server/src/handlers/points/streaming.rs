@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use crate::types::{EnableStreamingRequest, ErrorResponse, StreamInsertRequest};
 use crate::AppState;
-use velesdb_core::{BackpressureError, Point, VectorCollection};
+use velesdb_core::{BackpressureError, Point, VectorCollection, WriteOperation};
 
 use super::ndjson_lines::{LineSplitter, NdjsonLineLimit};
 use crate::handlers::content_type::{Ndjson, RequireContentType};
 use crate::handlers::helpers::{
-    auto_core_error_response, error_response, get_vector_collection_or_404,
+    auto_core_error_response, error_response, vector_collection_to_write,
 };
 
 const STREAM_BATCH_SIZE: usize = 100;
@@ -111,6 +111,7 @@ async fn flush_point_batch(
 /// not parse as one, a string `id` included, is counted in the response's
 /// `malformed` field.
 /// Points are accumulated into micro-batches and flushed via `upsert_bulk`.
+/// The access policy is asked once, before the body is read.
 ///
 /// The response body includes a `network_errors` field: a non-zero value means
 /// the HTTP body stream was truncated (e.g., client disconnect or proxy error),
@@ -125,6 +126,7 @@ async fn flush_point_batch(
     request_body(content = String, content_type = "application/x-ndjson", description = "NDJSON stream with one point per line"),
     responses(
         (status = 200, description = "Stream processed", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 415, description = "Content-Type is not application/x-ndjson", body = ErrorResponse)
     )
@@ -136,7 +138,7 @@ pub async fn stream_upsert_points(
     line_limit: Option<Extension<NdjsonLineLimit>>,
     body: Body,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -255,6 +257,7 @@ fn should_flush(batch: &[Point], last_flush: Instant) -> bool {
     responses(
         (status = 202, description = "Point accepted into streaming buffer"),
         (status = 400, description = "A point the collection refuses: wrong dimension (VELES-004), a non-finite component (VELES-005) or a vector on a metadata-only collection (VELES-014); nothing is queued", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 429, description = "Streaming buffer full — retry after 1 second", body = ErrorResponse),
         (status = 503, description = "Streaming drain task has exited — collection must be reconfigured", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
@@ -267,7 +270,7 @@ pub async fn stream_insert(
     Path(name): Path<String>,
     Json(req): Json<StreamInsertRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -342,6 +345,7 @@ fn stream_insert_result_to_response(
     responses(
         (status = 200, description = "Streaming enabled", body = Object),
         (status = 400, description = "A buffer_size of 0 or past the channel's limit, or a flush_interval_ms of 0 (VELES-009)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
@@ -352,7 +356,7 @@ pub async fn enable_streaming(
     Path(name): Path<String>,
     Json(req): Json<EnableStreamingRequest>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::ALTER).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };

@@ -94,7 +94,7 @@ impl VectorCollection {
 
     /// Rebuilds the HNSW index of this collection from the vector
     /// storage, reclaiming memory occupied by tombstoned entries.
-    /// Returns the number of entries compacted.
+    /// Returns how many vectors the new index holds.
     ///
     /// Used by the server admin endpoint
     /// `POST /collections/{name}/index/rebuild` (finding F-21).

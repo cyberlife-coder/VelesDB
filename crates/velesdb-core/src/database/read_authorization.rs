@@ -59,7 +59,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::collection::UnreadRow;
-use crate::observer::{AccessScope, QueryOperationKind};
+use crate::observer::{AccessScope, QueryOperationKind, WriteOperation};
 use crate::velesql::{CompoundQuery, Condition, DmlStatement, Query, ReadSite, SelectStatement};
 use crate::{Error, Result};
 
@@ -326,6 +326,20 @@ impl Database {
         }))
     }
 
+    /// Whether the observer lets the caller read every row of `collection`:
+    /// asked before a write whose answer would tell more of the rows than the
+    /// write states, as how many an index was rebuilt over. A read that is
+    /// denied, or narrowed to some rows, answers `false`.
+    ///
+    /// With no observer registered this is `true`, and asks nothing.
+    ///
+    /// # Errors
+    ///
+    /// The observer's own failure.
+    pub fn reads_every_row(&self, collection: &str) -> Result<bool> {
+        self.readable_unscoped(collection, &GateDecisions::default())
+    }
+
     /// Whether the caller may read `collection` with no scope: what a write
     /// returns of its target beyond what the statement itself states — the
     /// rows an `INSERT` left stored, how many rows a `TRUNCATE` removed — is
@@ -370,16 +384,21 @@ impl Database {
     }
 
     /// The rows of `table` the caller may choose to write, `None` for every
-    /// one: what narrows an `UPDATE` that names its row without `VelesQL`.
+    /// one: what narrows an `UPDATE` or a `DELETE` (`operation`) that names
+    /// its rows without `VelesQL`.
     ///
     /// # Errors
     ///
     /// The observer's refusal.
-    pub(super) fn written_rows_scope(&self, table: &str) -> Result<Option<crate::Filter>> {
-        let operation = site_operation_kind(&ReadSite::WrittenRows(table));
-        let scope = self.scope_filter(table, operation, &GateDecisions::default())?;
+    pub(super) fn written_rows_scope(
+        &self,
+        operation: WriteOperation,
+        table: &str,
+    ) -> Result<Option<crate::Filter>> {
+        let read = site_operation_kind(&ReadSite::WrittenRows(table));
+        let scope = self.scope_filter(table, read, &GateDecisions::default())?;
         let own = scope.map(|scope| crate::velesql::resolve_base_qualifiers(&scope, table));
-        own.map(|own| Self::build_dml_filter("UPDATE", &own))
+        own.map(|own| Self::build_dml_filter(operation.name(), &own))
             .transpose()
     }
 

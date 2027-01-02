@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::types::{CollectionResponse, CreateCollectionRequest, ErrorResponse};
 use crate::AppState;
 use velesdb_core::HnswOverrides;
-use velesdb_core::{DistanceMetric, StorageMode, VectorSettings};
+use velesdb_core::{DistanceMetric, StorageMode, VectorSettings, WriteOperation};
 
 use super::helpers::{
     authorize_unscoped_read, auto_core_error_response, error_response, get_collection_or_404,
@@ -48,6 +48,7 @@ pub async fn list_collections(State(state): State<Arc<AppState>>) -> impl IntoRe
     responses(
         (status = 201, description = "Collection created, whole — built in a staging directory of the data directory, then renamed onto its name", body = Object),
         (status = 400, description = "Invalid request", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 409, description = "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory). Also while Windows keeps a file of a deleted collection of that name, because a handle or another program has it open (`VELES-039`): create again once it is closed", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
@@ -56,28 +57,30 @@ pub async fn create_collection(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateCollectionRequest>,
 ) -> impl IntoResponse {
-    let metric = match parse_distance_metric(&req.metric) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-
-    let storage_mode = match parse_storage_mode(&req.storage_mode) {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-
     // Collection creation is synchronous core code (registry locks + disk
-    // I/O + fsync) — run it on the blocking pool.
-    let state_clone = Arc::clone(&state);
-    run_blocking(
-        move || match dispatch_create(&state_clone, &req, metric, storage_mode) {
-            Ok(Ok(())) => create_collection_success_response(&req),
-            Ok(Err(e)) => auto_core_error_response(&e),
-            Err(resp) => resp,
-        },
-    )
+    // I/O + fsync) — run it on the blocking pool, where the access policy is
+    // asked first.
+    run_blocking(move || match create_collection_sync(&state, &req) {
+        Ok(()) => create_collection_success_response(&req),
+        Err(resp) => resp,
+    })
     .await
     .unwrap_or_else(|resp| resp)
+}
+
+/// Synchronous body of [`create_collection`]: asks the access policy, reads
+/// what the request asks for, and creates it. Runs on the blocking pool.
+#[allow(clippy::result_large_err)]
+fn create_collection_sync(
+    state: &AppState,
+    req: &CreateCollectionRequest,
+) -> Result<(), axum::response::Response> {
+    let core_error = |error| auto_core_error_response(&error);
+    let asked = state.db.authorize_write(WriteOperation::CREATE, &req.name);
+    asked.map_err(core_error)?;
+    let metric = parse_distance_metric(&req.metric)?;
+    let storage_mode = parse_storage_mode(&req.storage_mode)?;
+    dispatch_create(state, req, metric, storage_mode)?.map_err(core_error)
 }
 
 /// Parse a distance metric string into the core enum.
@@ -353,6 +356,7 @@ fn sanity_hints(
     ),
     responses(
         (status = 200, description = "Collection deleted. A collection on disk that could not be opened is dropped too: its directory is moved aside whole, to `<name>.unreadable-<unix milliseconds>` in the data directory, and the name is free", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection could not be opened and its directory is a link, which the database does not rename (`VELES-039`); nothing was moved or deleted but what the open retried for the delete may have done. Also when its directory is another collection's, which the message names, and when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory)", body = ErrorResponse),
         (status = 500, description = "The collection's directory could not be moved aside; the collection is as it was, and writable", body = ErrorResponse)
@@ -363,10 +367,14 @@ pub async fn delete_collection(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     // Collection deletion is synchronous core code (registry locks + disk
-    // I/O) — run it on the blocking pool.
-    let state_clone = Arc::clone(&state);
+    // I/O) — run it on the blocking pool, where the access policy is asked
+    // first.
     let coll_name = name.clone();
-    match run_blocking(move || state_clone.db.delete_collection(&coll_name)).await {
+    let deleted = run_blocking(move || {
+        state.db.authorize_write(WriteOperation::DROP, &coll_name)?;
+        state.db.delete_collection(&coll_name)
+    });
+    match deleted.await {
         Ok(Ok(())) => Json(serde_json::json!({
             "message": "Collection deleted",
             "name": name

@@ -488,7 +488,9 @@ Delete a point by ID.
 ```
 
 When no point is stored under the id, the answer is the same `404` as
-`GET`'s, with code `VELES-003`; a missing collection is `404` `VELES-002`.
+`GET`'s, with code `VELES-003`; a missing collection is `404` `VELES-002`. A
+point outside the rows the access policy shows the caller is answered as one
+that is not stored, and stays.
 
 ### POST /collections/:name/points/delete
 
@@ -503,7 +505,8 @@ Bulk-delete points by ID in a single call (idempotent: missing IDs are skipped,
 ```
 
 **Response:** `200` with `deleted_count`, the number of points the delete
-removed — a missing ID is not counted, a repeated one counts once.
+removed — a missing ID is not counted, a repeated one counts once. A point
+outside the rows the access policy shows the caller is a missing one, and stays.
 
 ### POST /collections/:name/points/scroll
 
@@ -810,6 +813,30 @@ The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`
 The graph endpoints answer a core error, and a read the access gate denied, the same way: the error's canonical status and its `VELES-NNN` code. A scope narrowing that batch search, multi-query search or a graph read cannot apply answers `400` `VELES-009`.
 
 Every read endpoint asks the access gate before it looks the collection up. A caller the gate refuses gets the same answer for a collection that exists, one that does not, and a query of the wrong dimension. `GET /collections` and `SHOW COLLECTIONS` answer the same to everyone: the gate decides on one collection at a time and is not asked about the list.
+
+#### What a write asks
+
+Every write endpoint asks the access policy for the operation its VelesQL statement asks for, once per request. A refused caller gets `403` `VELES-037`, the same whether the collection exists or not, and nothing is written. The order is: a request that does not read, the policy, the collection (`404`, `409`), then what the body asks for (`400`). A request does not read when its body is no JSON (`400`), is not of the shape the endpoint takes (`422`), is of the wrong `Content-Type` (`415`) or is too large (`413`), or when an ID of its path is no number (`400`).
+
+| Endpoint | Operation |
+|----------|-----------|
+| `POST /collections` | `CREATE` |
+| `DELETE /collections/:name` | `DROP` |
+| `POST .../points`, `.../points/raw`, `.../points/stream`, `.../stream/insert` | `UPSERT` |
+| `DELETE .../points/:id`, `POST .../points/delete` | `DELETE`, then which rows the caller may choose |
+| `PATCH .../points/:id/ttl` | `UPDATE`, then which rows the caller may choose |
+| `POST .../relations`, `.../graph/edges`, `.../graph/edges/batch` | `INSERT_EDGE` |
+| `DELETE .../relations/:edge_id`, `.../graph/edges/:edge_id` | `DELETE_EDGE`, then a read of the graph |
+| `PUT .../graph/nodes/:id/payload` | `INSERT_NODE` |
+| `POST .../indexes` | `CREATE_INDEX` |
+| `DELETE .../indexes/:label/:property` | `DROP_INDEX` |
+| `POST .../analyze` | `ANALYZE`, then a read of the rows |
+| `POST .../index/rebuild`, `.../vacuum` | `ALTER`, then whether the caller may read every row |
+| `POST .../compact`, `.../locality/reorder`, `.../stream/enable` | `ALTER` |
+
+`POST .../points/stream` asks before it reads its body. Where the policy shows a caller only some rows, a delete or a TTL treats the others as absent: they stay, and are not counted. They answer `400` `VELES-009` to a scope that a filter of rows cannot express, such as a text `MATCH`. The removal of an edge, and an analysis, cannot apply such a scope and answer `400` `VELES-009`. A write that states its rows (`UPSERT`) is not bounded by it, as in VelesQL.
+
+`POST .../flush` and `PUT /guardrails` ask nothing: a flush changes no stored row, like `FLUSH`, and the guard-rails belong to no collection.
 
 ```json
 {
@@ -1209,7 +1236,8 @@ element has the same shape as `POST .../graph/edges` (`id`, `source`,
 ### DELETE /collections/:name/graph/edges/:edge_id
 
 Remove an edge by ID. Returns `204` on success, `404` when the edge or
-collection does not exist.
+collection does not exist, `400` (`VELES-009`) when the access policy shows the
+caller only some rows.
 
 ### GET /collections/:name/graph/edges/count
 
@@ -1345,7 +1373,8 @@ Create a relation edge between two points. The edge ID is auto-assigned.
 ### DELETE /collections/:name/relations/:edge_id
 
 Remove a relation edge by ID. Returns `204` on success, `404` when the edge or
-collection does not exist.
+collection does not exist, `400` (`VELES-009`) when the access policy shows the
+caller only some rows.
 
 ### GET /collections/:name/points/:id/relations
 
@@ -1409,8 +1438,9 @@ collection does not exist, or the collection is not a vector collection.
 
 Rebuild the HNSW index of a vector collection: reclaims memory held by
 tombstoned entries and produces a fresh graph from the current vector storage.
-Blocking — may take several seconds on large collections. The response includes
-the number of compacted entries.
+Blocking — may take several seconds on large collections. `compacted_entries` is
+how many vectors the new index holds, `null` when the access policy does not let
+the caller read every row.
 
 ### POST /collections/:name/vacuum
 

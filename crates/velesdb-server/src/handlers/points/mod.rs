@@ -29,11 +29,11 @@ use crate::types::{
 use crate::AppState;
 use velesdb_core::api_types::serde_id;
 use velesdb_core::observer::QueryOperationKind;
-use velesdb_core::Point;
+use velesdb_core::{Point, WriteOperation};
 
 use crate::handlers::helpers::{
     admit_read, and_scope, auto_core_error_response, error_response, get_vector_collection_or_404,
-    run_blocking, worker_failure,
+    run_blocking, vector_collection_to_delete_from, vector_collection_to_write, worker_failure,
 };
 
 use velesdb_core::index::sparse::SparseVector;
@@ -112,6 +112,7 @@ const MAX_UPSERT_BATCH_SIZE: usize = 100_000;
     request_body = UpsertPointsRequest,
     responses(
         (status = 200, description = "Points upserted", body = Object),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 400, description = "Invalid request or batch too large", body = ErrorResponse),
@@ -123,6 +124,11 @@ pub async fn upsert_points(
     Path(name): Path<String>,
     Json(req): Json<UpsertPointsRequest>,
 ) -> impl IntoResponse {
+    let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
     if req.points.len() > MAX_UPSERT_BATCH_SIZE {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -132,11 +138,6 @@ pub async fn upsert_points(
             ),
         );
     }
-
-    let collection = match get_vector_collection_or_404(&state, &name).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
 
     let points = match build_points_from_request(req) {
         Ok(p) => p,
@@ -242,7 +243,8 @@ pub async fn get_point(
 ///
 /// Answers like `GET` on the same path: `404 VELES-003` when no point is
 /// stored under `id`, so a client can tell "deleted" from "was not there".
-/// The delete is still idempotent — nothing changes either way.
+/// The delete is still idempotent — nothing changes either way. A point
+/// outside the rows the access policy shows the caller was not there.
 #[utoipa::path(
     delete,
     path = "/collections/{name}/points/{id}",
@@ -253,6 +255,8 @@ pub async fn get_point(
     ),
     responses(
         (status = 200, description = "Point deleted", body = Object),
+        (status = 400, description = "The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Point (VELES-003) or collection (VELES-002) not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse)
     )
@@ -261,13 +265,13 @@ pub async fn delete_point(
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, u64)>,
 ) -> impl IntoResponse {
-    let collection = match get_vector_collection_or_404(&state, &name).await {
-        Ok(c) => c,
+    let (grant, collection) = match vector_collection_to_delete_from(&state, &name).await {
+        Ok(admitted) => admitted,
         Err(resp) => return resp,
     };
 
     // Deletion takes write locks and fsyncs — run it on the blocking pool.
-    match run_blocking(move || collection.delete_counted(&[id])).await {
+    match run_blocking(move || grant.delete_from(&collection, &[id])).await {
         Ok(Ok(0)) => auto_core_error_response(&velesdb_core::Error::PointNotFound(id)),
         // ID as a string for JS precision-safety (see `serde_id`), consistent
         // with the string ID accepted in the path and returned by reads.
@@ -405,13 +409,13 @@ pub struct BulkDeleteRequest {
 
 /// Deletes multiple points by ID in a single request.
 ///
-/// Accepts a JSON body with a list of point IDs. All IDs are passed to
-/// the underlying `VectorCollection::delete_counted(&[u64])` in one call,
-/// which is more efficient than individual deletions.
+/// Accepts a JSON body with a list of point IDs. All IDs are deleted in one
+/// call to core, which is more efficient than individual deletions.
 ///
 /// Returns the number of points the delete removed: an id that held no
 /// point is silently skipped (idempotent delete) and not counted, and an id
-/// repeated in the batch counts once.
+/// repeated in the batch counts once. So is the id of a point outside the
+/// rows the access policy shows the caller: it stays, uncounted.
 ///
 /// # Empty payload semantics
 ///
@@ -437,7 +441,8 @@ pub struct BulkDeleteRequest {
     request_body = BulkDeleteRequest,
     responses(
         (status = 200, description = "Points deleted", body = Object),
-        (status = 400, description = "Batch too large", body = ErrorResponse),
+        (status = 400, description = "Batch too large. The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)", body = ErrorResponse),
+        (status = 403, response = crate::types::WriteRefused),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, description = "The collection was deleted since it was looked up (`VELES-040`)", body = ErrorResponse),
         (status = 500, description = "Delete failed", body = ErrorResponse),
@@ -449,6 +454,11 @@ pub async fn bulk_delete_points(
     Path(name): Path<String>,
     Json(req): Json<BulkDeleteRequest>,
 ) -> impl IntoResponse {
+    let (grant, collection) = match vector_collection_to_delete_from(&state, &name).await {
+        Ok(admitted) => admitted,
+        Err(resp) => return resp,
+    };
+
     if req.ids.len() > MAX_BULK_DELETE_SIZE {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -458,11 +468,6 @@ pub async fn bulk_delete_points(
             ),
         );
     }
-
-    let collection = match get_vector_collection_or_404(&state, &name).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
 
     if req.ids.is_empty() {
         return Json(serde_json::json!({
@@ -476,7 +481,7 @@ pub async fn bulk_delete_points(
     let ids = req.ids;
     let coll_name = name.clone();
 
-    let result = tokio::task::spawn_blocking(move || collection.delete_counted(&ids)).await;
+    let result = tokio::task::spawn_blocking(move || grant.delete_from(&collection, &ids)).await;
     match result {
         Ok(Ok(count)) => Json(serde_json::json!({
             "message": "Points deleted",

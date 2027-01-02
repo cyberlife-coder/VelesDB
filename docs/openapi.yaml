@@ -106,6 +106,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "409":
           description: "A collection of that name exists (`VELES-001`), or the name's directory holds a collection that could not be opened (`VELES-039`): the message says why, and that the open retried for the create may have cut a torn WAL tail or moved a sparse index that does not decode aside. DELETE the collection to move its directory aside and free the name. Also when the name's directory is no collection — no `config.json` — which the database leaves as it is (`VELES-039`; the message names the directory). Also while Windows keeps a file of a deleted collection of that name, because a handle or another program has it open (`VELES-039`): create again once it is closed"
           content:
@@ -171,6 +173,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -221,6 +225,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -266,6 +272,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -511,6 +519,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found, or the source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound)
           content:
@@ -564,6 +574,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found, or a source or target is not a stored node — an id with neither an embedding nor a payload (VELES-022 NodeNotFound) — the whole batch is rejected
           content:
@@ -655,6 +667,14 @@ paths:
       responses:
         "204":
           description: Edge removed successfully
+        "400":
+          description: The access policy shows the caller only some rows, a scope an edge removal cannot apply (`VELES-009`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Edge or collection not found
           content:
@@ -924,6 +944,8 @@ paths:
       responses:
         "204":
           description: Payload stored successfully
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1188,7 +1210,7 @@ paths:
       tags:
       - collections
       summary: "Rebuilds the HNSW index of a vector collection, reclaiming memory\noccupied by tombstoned entries and producing a fresh graph from\nthe current vector storage."
-      description: "This is a blocking operation: for large collections it may take\nseveral seconds. The response includes the number of entries that\nwere compacted during the rebuild."
+      description: "This is a blocking operation: for large collections it may take\nseveral seconds. `compacted_entries` is how many vectors the new index\nholds, `null` when the access policy does not let the caller read every\nrow."
       operationId: rebuild_index
       parameters:
       - name: name
@@ -1204,6 +1226,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1293,6 +1317,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found, or not a vector collection
           content:
@@ -1346,6 +1372,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Index or collection not found, or the collection is not a vector collection
           content:
@@ -1385,6 +1413,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1500,6 +1530,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1525,7 +1557,7 @@ paths:
       tags:
       - points
       summary: Deletes multiple points by ID in a single request.
-      description: "Accepts a JSON body with a list of point IDs. All IDs are passed to\nthe underlying `VectorCollection::delete_counted(&[u64])` in one call,\nwhich is more efficient than individual deletions.\n\nReturns the number of points the delete removed: an id that held no\npoint is silently skipped (idempotent delete) and not counted, and an id\nrepeated in the batch counts once.\n\n# Empty payload semantics\n\n`{ \"ids\": [] }` on a vector collection is a successful no-op: the\nresponse is `200 OK` with `deleted_count = 0`. The collection is looked\nup first, so an empty batch gets the `404` a non-empty one gets — for a\nmissing collection, and for a graph or metadata-only one, which this\nendpoint does not serve. This matches Kubernetes-style idempotent batch\nAPIs and lets callers send empty batches without special-casing on the\nclient side.\n\n# Limits\n\nBatches larger than `MAX_BULK_DELETE_SIZE` (10000) are rejected with\n`400 BAD_REQUEST`."
+      description: "Accepts a JSON body with a list of point IDs. All IDs are deleted in one\ncall to core, which is more efficient than individual deletions.\n\nReturns the number of points the delete removed: an id that held no\npoint is silently skipped (idempotent delete) and not counted, and an id\nrepeated in the batch counts once. So is the id of a point outside the\nrows the access policy shows the caller: it stays, uncounted.\n\n# Empty payload semantics\n\n`{ \"ids\": [] }` on a vector collection is a successful no-op: the\nresponse is `200 OK` with `deleted_count = 0`. The collection is looked\nup first, so an empty batch gets the `404` a non-empty one gets — for a\nmissing collection, and for a graph or metadata-only one, which this\nendpoint does not serve. This matches Kubernetes-style idempotent batch\nAPIs and lets callers send empty batches without special-casing on the\nclient side.\n\n# Limits\n\nBatches larger than `MAX_BULK_DELETE_SIZE` (10000) are rejected with\n`400 BAD_REQUEST`."
       operationId: bulk_delete_points
       parameters:
       - name: name
@@ -1548,11 +1580,13 @@ paths:
               schema:
                 type: object
         "400":
-          description: Batch too large
+          description: Batch too large. The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1613,6 +1647,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1695,7 +1731,7 @@ paths:
       tags:
       - points
       summary: Stream upsert points using NDJSON.
-      description: "Accepts an `application/x-ndjson` body, and refuses any other\n`Content-Type` with `415`. Each line is one JSON-encoded point,\nwhose `id` is an unsigned 64-bit integer: a line that is not blank and does\nnot parse as one, a string `id` included, is counted in the response's\n`malformed` field.\nPoints are accumulated into micro-batches and flushed via `upsert_bulk`.\n\nThe response body includes a `network_errors` field: a non-zero value means\nthe HTTP body stream was truncated (e.g., client disconnect or proxy error),\nand the server may have received fewer points than the client sent (M-7)."
+      description: "Accepts an `application/x-ndjson` body, and refuses any other\n`Content-Type` with `415`. Each line is one JSON-encoded point,\nwhose `id` is an unsigned 64-bit integer: a line that is not blank and does\nnot parse as one, a string `id` included, is counted in the response's\n`malformed` field.\nPoints are accumulated into micro-batches and flushed via `upsert_bulk`.\nThe access policy is asked once, before the body is read.\n\nThe response body includes a `network_errors` field: a non-zero value means\nthe HTTP body stream was truncated (e.g., client disconnect or proxy error),\nand the server may have received fewer points than the client sent (M-7)."
       operationId: stream_upsert_points
       parameters:
       - name: name
@@ -1718,6 +1754,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -1791,7 +1829,7 @@ paths:
       tags:
       - points
       summary: Delete a point by ID.
-      description: "Answers like `GET` on the same path: `404 VELES-003` when no point is\nstored under `id`, so a client can tell \"deleted\" from \"was not there\".\nThe delete is still idempotent — nothing changes either way."
+      description: "Answers like `GET` on the same path: `404 VELES-003` when no point is\nstored under `id`, so a client can tell \"deleted\" from \"was not there\".\nThe delete is still idempotent — nothing changes either way. A point\noutside the rows the access policy shows the caller was not there."
       operationId: delete_point
       parameters:
       - name: name
@@ -1814,6 +1852,14 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          description: The access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Point (VELES-003) or collection (VELES-002) not found
           content:
@@ -1914,17 +1960,13 @@ paths:
         "204":
           description: TTL set successfully
         "400":
-          description: The point's payload is not a JSON object (`VELES-017`)
+          description: The point's payload is not a JSON object (`VELES-017`), or the access policy shows the caller only some rows, by a scope that a filter of rows cannot express (`VELES-009`)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: The access policy refuses writes to the collection (`VELES-037`), whether or not the collection exists
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection or point not found
           content:
@@ -1984,6 +2026,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found, or the source or target is not stored — an id with neither a vector nor a payload (VELES-022 NodeNotFound)
           content:
@@ -2033,6 +2077,14 @@ paths:
       responses:
         "204":
           description: Relation removed
+        "400":
+          description: The access policy shows the caller only some rows, a scope an edge removal cannot apply (`VELES-009`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection or edge not found
           content:
@@ -2593,6 +2645,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -2642,6 +2696,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -2673,7 +2729,7 @@ paths:
       tags:
       - collections
       summary: "Vacuums the HNSW index of a vector collection, removing tombstoned\nentries and rebuilding the graph from current vectors."
-      description: "Semantically equivalent to `POST /collections/{name}/index/rebuild`\nbut exposed under a more intuitive maintenance-oriented name.\n\nThis is a blocking operation: for large collections it may take\nseveral seconds."
+      description: "Semantically equivalent to `POST /collections/{name}/index/rebuild`\nbut exposed under a more intuitive maintenance-oriented name.\n\nThis is a blocking operation: for large collections it may take\nseveral seconds. The answer is that of the rebuild."
       operationId: vacuum_collection
       parameters:
       - name: name
@@ -2689,6 +2745,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "403":
+          $ref: "#/components/responses/WriteRefused"
         "404":
           description: Collection not found
           content:
@@ -5051,6 +5109,12 @@ components:
             type: string
     NotAGraphCollection:
       description: "A collection of this name exists but is not a graph collection: graph operations run on a collection created with `collection_type = \"graph\"`. Or, for a write, it was deleted since it was looked up (VELES-040)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    WriteRefused:
+      description: The access policy refuses the write (VELES-037), whether or not the collection exists; nothing is written.
       content:
         application/json:
           schema:

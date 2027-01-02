@@ -376,7 +376,7 @@ version incompatibility, or internal bugs:
 
 - **Variant**: `AccessDenied(String)`
 - **Message**: `Access denied: {reason}`
-- **Cause**: The `DatabaseObserver` the database was opened with turned the request down: a read denied by `on_query_request` (`AccessDecision::Deny`), or a DDL statement or DML mutation vetoed by `on_ddl_request` / `on_dml_mutation_request`. The bindings' observers (Python `observer=`, mobile) refuse with it, including a strict-mode refusal when the policy itself failed.
+- **Cause**: The `DatabaseObserver` the database was opened with turned the request down: a read denied by `on_query_request` (`AccessDecision::Deny`), or a write vetoed by `on_ddl_request` / `on_dml_mutation_request`, made by a VelesQL statement, a REST route or a gated method of `Database` (`authorize_write`, `delete_points`, `admit_delete`, `set_point_ttl`). The bindings' observers (Python `observer=`, mobile) refuse with it, including a strict-mode refusal when the policy itself failed.
 - **Resolution**: The request is not malformed; it is not allowed. Ask for the access, or run the request as a principal the policy admits. Retrying it unchanged is refused again.
 - **Surfaces**: REST `403 Forbidden` on every endpoint, VelesQL `/query` and `/aggregate` included; Python `PermissionError`; mobile `VelesError.Database` with `code = "VELES-037"`; Tauri `CommandError.code = "VELES-037"`.
 - **Recoverable**: Yes -- a caller error; it never counts toward a circuit breaker.
