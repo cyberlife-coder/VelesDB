@@ -123,12 +123,12 @@ impl Collection {
         const SCAN_CHUNK: usize = 256;
 
         let mut results = Vec::new();
-        // Hydrate lazily, chunk by chunk: `self.get(ids)` up front paid
+        // Hydrate lazily, chunk by chunk: `self.query_rows(ids)` up front paid
         // N preads + N JSON parses + N vector copies before the first
         // filter check, so the early exit below only ever saved filter
         // work, never the dominant hydration cost.
         'chunks: for chunk in ids.chunks(SCAN_CHUNK) {
-            for point in self.get(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk).into_iter().flatten() {
                 // `matches_point` only borrows the payload; a missing payload
                 // is treated as `Null` (unchanged semantics).
                 if filter.matches_point(point.id, point.payload.as_ref()) {

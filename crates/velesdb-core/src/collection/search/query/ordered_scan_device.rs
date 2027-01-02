@@ -86,7 +86,7 @@ impl Collection {
     ) {
         let ids: Vec<_> = chunk.iter().map(|hit| hit.id).collect();
         let rows = self
-            .get(&ids)
+            .query_rows(&ids)
             .into_iter()
             .zip(chunk)
             .filter_map(|(point, hit)| Some(SearchResult::new(point?, hit.score)))

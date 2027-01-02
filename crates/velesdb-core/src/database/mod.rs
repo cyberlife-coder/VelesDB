@@ -106,6 +106,8 @@ mod query_join_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod query_qualifier_tests;
 #[cfg(all(test, feature = "persistence"))]
+mod query_row_tests;
+#[cfg(all(test, feature = "persistence"))]
 mod recreated_collection_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod refused_delete_tests;

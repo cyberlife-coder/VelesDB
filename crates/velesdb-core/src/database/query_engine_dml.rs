@@ -118,13 +118,13 @@ impl Database {
     /// write each row by what it stores and report themselves to the observer
     /// (`collection::write_telemetry`) — then reads back, in statement order,
     /// what each of those ids stores once the write returned, as a SELECT
-    /// reads it (`Collection::get`). A row is not always what the statement
-    /// states: one without a vector keeps the embedding a graph node has. The
-    /// read is a second step, so what it returns is exactly what `get` answers
-    /// then: a row already TTL-expired, or deleted by a concurrent write in
-    /// between, is left out; an id the statement wrote twice is returned
-    /// twice, both times as it is finally stored; and every row returned
-    /// carries no sparse vectors (`get` reads none).
+    /// reads it (`Collection::query_rows`). A row is not always what the
+    /// statement states: one without a vector keeps the embedding a graph
+    /// node has. The read is a second step, so what it returns is exactly
+    /// what a SELECT answers then: a row already TTL-expired, or deleted by a
+    /// concurrent write in between, is left out; an id the statement wrote
+    /// twice is returned twice, both times as it is finally stored; and every
+    /// row returned carries no sparse vectors, as a row of a SELECT.
     ///
     /// When the rows are not `readable` ([`Self::readable_unscoped`]),
     /// the statement still writes, and returns one metadata-only row,
@@ -143,7 +143,7 @@ impl Database {
             return Ok(vec![result]);
         }
         Ok(collection
-            .get(&ids)
+            .query_rows(&ids)
             .into_iter()
             .flatten()
             .map(|point| SearchResult::new(point, 0.0))

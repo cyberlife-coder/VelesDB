@@ -416,7 +416,7 @@ impl Collection {
         let snapshot = self.snapshot_pending();
         let mut rows = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
-            for point in self.get(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk).into_iter().flatten() {
                 if !filter.admits(point.id, point.payload.as_ref()) {
                     continue;
                 }
@@ -461,7 +461,7 @@ impl Collection {
 
         let mut results = Vec::new();
         for chunk in ids.chunks(ANCHOR_HYDRATION_CHUNK) {
-            for point in self.get(chunk).into_iter().flatten() {
+            for point in self.query_rows(chunk).into_iter().flatten() {
                 if results.len() >= limit {
                     return Ok(results);
                 }

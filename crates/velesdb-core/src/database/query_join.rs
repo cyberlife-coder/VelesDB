@@ -47,7 +47,7 @@ impl Database {
         let keys = JoinKeys::of(join).ok_or_else(|| Error::join_without_key(&join.table))?;
         let whole = LazyCell::new(|| self.join_side_points(&join.table, &collection, step.pushed));
         let matching = Self::matching_ids(&results, join, &keys, step, &collection)
-            .map(|ids| JoinSide::new(collection.get(&ids).into_iter().flatten().collect()));
+            .map(|ids| JoinSide::new(collection.query_rows(&ids).into_iter().flatten().collect()));
         Ok(crate::velesql::hash_join(
             results,
             matching.as_ref().unwrap_or_else(|| &whole),

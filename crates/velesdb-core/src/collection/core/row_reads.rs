@@ -160,6 +160,12 @@ impl Collection {
         live(readable(|payload_of| held.read_whole(ids, payload_of)))
     }
 
+    /// The live rows of `ids` as a query returns them: [`Self::get`] without
+    /// a look at the sparse indexes.
+    pub(crate) fn query_rows(&self, ids: &[u64]) -> Vec<Option<Point>> {
+        self.hold_rows().get(ids)
+    }
+
     /// Retrieves points by their IDs **without** the TTL-expiry filter: the
     /// ones with a vector, or on a metadata collection with a payload. Their
     /// sparse vectors are left out.
