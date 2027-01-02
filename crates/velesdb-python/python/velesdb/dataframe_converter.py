@@ -11,15 +11,22 @@ DataFrames. All pandas/polars imports are deferred to first use.
    DataFrame. If a payload contains a field with one of these names, it is
    renamed to ``payload_<name>`` (e.g. ``payload_id``, ``payload_score``) so
    the data is preserved rather than silently overwritten. So is a field
-   named ``sparse_vectors`` in a scroll batch: that column holds the sparse
-   vectors of the points, by index name, and is there only when a point of
-   the batch has some.
+   named ``sparse_vector`` or ``sparse_vectors`` in a scroll batch: an upsert
+   reads those columns as the sparse vectors of the points. ``sparse_vectors``
+   holds them by index name, and is there only when a point of the batch has
+   some. A renamed field keeps its new name when the DataFrame is upserted.
 """
 
 from __future__ import annotations
 
 import math
 from typing import Any
+
+# The columns that hold sparse vectors, read as the keys of a point dict are.
+_SPARSE_COLUMNS = ("sparse_vector", "sparse_vectors")
+
+# The columns an upsert does not read as payload fields.
+_POINT_COLUMNS = ("id", "vector", *_SPARSE_COLUMNS)
 
 
 def _import_pandas() -> Any:
@@ -149,12 +156,12 @@ def to_scroll_dataframe(batch: list[dict], backend: str = "pandas") -> Any:
     """Convert a scroll batch (list of point dicts) to a DataFrame.
 
     Each dict has 'id', 'vector', and 'payload' keys, and 'sparse_vectors'
-    when the point has some: these are kept as a 'sparse_vectors' column, so
-    that the DataFrame, upserted again, writes the points it was read from.
+    when the point has some: these are kept as a 'sparse_vectors' column,
+    which an upsert of the DataFrame writes back.
 
-    .. note:: Payload keys named ``id``, ``vector`` or ``sparse_vectors`` are
-       renamed to ``payload_id`` and so on, to avoid collision with
-       structural columns (see module-level note).
+    .. note:: Payload keys named ``id``, ``vector``, ``sparse_vector`` or
+       ``sparse_vectors`` are renamed to ``payload_id`` and so on, to avoid
+       collision with structural columns (see module-level note).
 
     Args:
         batch: List of point dicts from scroll.
@@ -181,7 +188,7 @@ def to_scroll_dataframe(batch: list[dict], backend: str = "pandas") -> Any:
     # - If no point has a dict payload: store raw payload under a "payload" column.
     # This guarantees a consistent schema regardless of per-point payload type.
     has_dict_payload = any(isinstance(p.get("payload"), dict) for p in batch)
-    reserved = frozenset({"id", "vector", "sparse_vectors"})
+    reserved = frozenset(_POINT_COLUMNS)
 
     rows = [_scroll_row(p, has_dict_payload, reserved) for p in batch]
     sparse = [p.get("sparse_vectors") for p in batch]
@@ -258,10 +265,6 @@ def _coerce_point_id(value: Any) -> int:
     return int(value)
 
 
-# The columns that hold sparse vectors, read as the keys of a point dict are.
-_SPARSE_COLUMNS = ("sparse_vector", "sparse_vectors")
-
-
 def _row_to_point(row: dict) -> dict[str, Any]:
     """Convert a single row dict to a point dict for upsert.
 
@@ -277,8 +280,9 @@ def _row_to_point(row: dict) -> dict[str, Any]:
         sparse = _nan_to_none(row.get(key))
         if sparse is not None:
             point[key] = sparse
-    structural = ("id", "vector", *_SPARSE_COLUMNS)
-    payload = {k: _nan_to_none(v) for k, v in row.items() if k not in structural}
+    payload = {
+        k: _nan_to_none(v) for k, v in row.items() if k not in _POINT_COLUMNS
+    }
     if payload:
         point["payload"] = payload
     return point

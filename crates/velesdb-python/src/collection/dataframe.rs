@@ -53,7 +53,7 @@ impl Collection {
     ///
     /// Args:
     ///     df: A pandas.DataFrame or polars.DataFrame with 'id', optional 'vector',
-    ///         and payload columns.
+    ///         'sparse_vector' and 'sparse_vectors', and payload columns.
     ///     backend: Accepted for API consistency but ignored — the DataFrame type
     ///         is detected automatically via its module path. Passing
     ///         ``backend='polars'`` with a pandas DataFrame (or vice versa) is

@@ -107,10 +107,25 @@ def test_a_dataframe_read_and_upserted_again_keeps_the_sparse_vectors(db, backen
     assert set(frame.columns) == {"id", "vector", "t", "payload_sparse_vectors", "sparse_vectors"}
 
     docs.delete([1, 2])
-    docs.upsert_dataframe(frame)
+    docs.upsert_from_dataframe(frame)
     first, second = docs.get([1, 2])
     assert first["sparse_vectors"] == NAMED
     assert "sparse_vectors" not in second
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("field", ["sparse_vector", "sparse_vectors"])
+def test_a_payload_field_is_not_taken_for_a_sparse_vector(db, backend, field):
+    pytest.importorskip(backend)
+    docs = db.create_collection("docs", dimension=2)
+    docs.upsert([{"id": 1, "vector": DENSE, "payload": {field: "note"}}])
+    (frame,) = docs.scroll(as_dataframe=True, backend=backend)
+
+    docs.upsert_from_dataframe(frame)
+
+    (point,) = docs.get([1])
+    assert point["payload"] == {f"payload_{field}": "note"}
+    assert "sparse_vectors" not in point
 
 
 def test_a_batch_without_sparse_vectors_has_no_column_for_them(db):

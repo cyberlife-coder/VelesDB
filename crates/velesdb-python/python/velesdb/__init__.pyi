@@ -1324,8 +1324,9 @@ class Collection:
         """Upsert points from a DataFrame.
 
         Args:
-            df: A pandas.DataFrame or polars.DataFrame with 'id',
-                optional 'vector', and payload columns.
+            df: A pandas.DataFrame or polars.DataFrame with 'id', optional
+                'vector', 'sparse_vector' and 'sparse_vectors', and payload
+                columns.
             backend: "pandas" or "polars" (default "pandas").
 
         Returns:

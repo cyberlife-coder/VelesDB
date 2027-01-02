@@ -4695,9 +4695,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A sparse vector sent with a point is stored, whatever the call** (REST
   server, Python, CLI, Tauri, 2027-01-02). `POST .../stream/insert`, Python's
-  `upsert_bulk`, `upsert_metadata` and `upsert_dataframe`, `velesdb data import`
-  and `data upsert`, and Tauri's `upsert` dropped it without an error. They store
-  it. Python reads `sparse_vectors` beside `sparse_vector`.
+  `upsert_bulk`, `velesdb data import` and `data upsert`, and Tauri's `upsert`
+  dropped it without an error. They store it. Python reads `sparse_vectors`
+  beside `sparse_vector`, in a point and as a column of `upsert_from_dataframe`,
+  which stored either one as a payload field. In a scroll read as a DataFrame, a
+  payload field of one of these names is a column `payload_<name>`.
 
 - **An export has the sparse vectors, and an import reads them back** (CLI,
   Python, 2027-01-02). `velesdb data export` left them out of its three formats,
