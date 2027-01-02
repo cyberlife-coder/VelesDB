@@ -488,32 +488,57 @@ impl GraphCollection {
     /// # use velesdb_core::collection::graph::TraversalConfig;
     /// # let coll = GraphCollection::create("./data/kg".into(), "kg", None, DistanceMetric::Cosine, GraphSchema::schemaless())?;
     /// let config = TraversalConfig { max_depth: 3, ..TraversalConfig::default() };
-    /// let results = coll.traverse_bfs(100, &config);
+    /// let results = coll.traverse_bfs(100, &config)?;
     /// for r in &results {
     ///     println!("node={} depth={}", r.target_id, r.depth);
     /// }
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
-    #[must_use]
-    pub fn traverse_bfs(&self, source_id: u64, config: &TraversalConfig) -> Vec<TraversalResult> {
+    ///
+    /// # Errors
+    ///
+    /// `VELES-027` when the traversal reaches a node deeper than the
+    /// collection's `max_depth` limit or more nodes than `max_cardinality`, or
+    /// runs past `timeout_ms` or the deadline of `config`.
+    pub fn traverse_bfs(
+        &self,
+        source_id: u64,
+        config: &TraversalConfig,
+    ) -> Result<Vec<TraversalResult>> {
         self.inner.traverse_bfs_config(source_id, config)
     }
 
     /// Performs DFS traversal from a source node.
     ///
     /// Reaches the nodes [`Self::traverse_bfs`] reaches, at the same depths,
-    /// in depth-first order. `config.limit` caps the results, not what is
-    /// read: bound that with `max_depth` or a `deadline`.
-    #[must_use]
-    pub fn traverse_dfs(&self, source_id: u64, config: &TraversalConfig) -> Vec<TraversalResult> {
+    /// in depth-first order. All of them are discovered before the first
+    /// result, whatever `config.limit`: where that is more than the
+    /// collection's `max_cardinality`, lower `max_depth`.
+    ///
+    /// # Errors
+    ///
+    /// `VELES-027` when the traversal reaches a node deeper than the
+    /// collection's `max_depth` limit or more nodes than `max_cardinality`, or
+    /// runs past `timeout_ms` or the deadline of `config`.
+    pub fn traverse_dfs(
+        &self,
+        source_id: u64,
+        config: &TraversalConfig,
+    ) -> Result<Vec<TraversalResult>> {
         self.inner.traverse_dfs_config(source_id, config)
     }
 
-    /// Performs parallel BFS traversal from multiple start nodes.
+    /// Performs a BFS traversal from several start nodes at once.
     ///
-    /// When `start_nodes` exceeds the parallel threshold (100 nodes), rayon
-    /// distributes independent per-start-node BFS traversals across CPU cores.
-    /// Results are deduplicated by path signature and truncated to `config.limit`.
+    /// The results are the nearest nodes first and, at equal distance, in the
+    /// order of `start_nodes`. A node near two of them is a result for each.
+    /// `config.limit` is the number of results of the whole call.
+    ///
+    /// # Errors
+    ///
+    /// `VELES-027` when the traversal reaches a node deeper than the
+    /// collection's `max_depth` limit or more nodes than `max_cardinality`, or
+    /// runs past `timeout_ms` or the deadline of `config`.
     ///
     /// # Examples
     ///
@@ -522,18 +547,17 @@ impl GraphCollection {
     /// # use velesdb_core::collection::graph::TraversalConfig;
     /// # let coll = GraphCollection::create("./data/kg".into(), "kg", None, DistanceMetric::Cosine, GraphSchema::schemaless())?;
     /// let config = TraversalConfig { max_depth: 3, ..TraversalConfig::default() };
-    /// let results = coll.traverse_bfs_parallel(&[100, 200, 300], &config);
+    /// let results = coll.traverse_bfs_parallel(&[100, 200, 300], &config)?;
     /// for r in &results {
     ///     println!("node={} depth={}", r.target_id, r.depth);
     /// }
     /// # Ok::<(), velesdb_core::Error>(())
     /// ```
-    #[must_use]
     pub fn traverse_bfs_parallel(
         &self,
         start_nodes: &[u64],
         config: &TraversalConfig,
-    ) -> Vec<TraversalResult> {
+    ) -> Result<Vec<TraversalResult>> {
         self.inner.traverse_bfs_parallel(start_nodes, config)
     }
 

@@ -3,22 +3,24 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use std::sync::Arc;
+use std::time::Instant;
+use velesdb_core::collection::VectorCollection;
+use velesdb_core::ReadGrant;
 
 use crate::types::{
-    parse_search_mode, validate_ef_search, BatchSearchRequest, BatchSearchResponse, ErrorResponse,
-    SearchResponse,
+    BatchSearchRequest, BatchSearchResponse, ErrorResponse, SearchRequest, SearchResponse,
 };
 use crate::AppState;
 
-use super::admission::{admit_search, SearchRead};
-use super::outcome::{build_search_response, record_circuit_breaker, search_error_response};
-use super::pipeline::{has_sparse_input, validate_query_dimension};
+use super::admission::SearchRead;
+use super::outcome::{build_search_response, record_if_empty};
+use super::pipeline::validate_query_dimension;
+use super::run::SearchCall;
 use crate::handlers::error_hint::FILTER_HINT;
-use crate::handlers::helpers::{record_query_timing, worker_failure};
 
 /// Batch search for multiple vectors.
 #[utoipa::path(
@@ -31,6 +33,7 @@ use crate::handlers::helpers::{record_query_timing, worker_failure};
     request_body = BatchSearchRequest,
     responses(
         (status = 200, description = "Batch search results", body = BatchSearchResponse),
+        (status = 408, description = "The request's own timeout_ms ran out", body = ErrorResponse),
         (status = 429, description = "The client's rate limit", body = ErrorResponse),
         (status = 500, description = "An engine fault (storage, I/O, internal)", body = ErrorResponse),
         (status = 503, description = "The circuit breaker is open, or a guard rail the engine could not carry stopped the search", body = ErrorResponse),
@@ -49,56 +52,30 @@ pub async fn batch_search(
     headers: axum::http::HeaderMap,
     Path(name): Path<String>,
     Json(req): Json<BatchSearchRequest>,
-) -> impl IntoResponse {
-    let start = std::time::Instant::now();
-    let admitted = admit_search(&state, &headers, &name, &SearchRead::BATCH).await;
-    let (grant, collection) = match admitted {
-        Ok(admitted) => admitted,
-        Err(resp) => return resp,
+) -> Response {
+    let started = Instant::now();
+    let call = SearchCall {
+        state: &state,
+        headers: &headers,
+        name: &name,
+        read: SearchRead::BATCH,
+        timeout_ms: req.timeout_ms,
     };
-
-    if let Err(resp) = validate_batch_queries(&state, &name, &collection, &req) {
-        state.operational_metrics.inc_errors();
-        return resp;
-    }
-
-    let filters = match parse_batch_filters(&state, &req) {
-        Ok(f) => f,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
+    let searches = req.searches;
+    let top_ks: Vec<usize> = searches.iter().map(|search| search.top_k).collect();
+    let search = move |state: &AppState, grant: ReadGrant, collection: &VectorCollection| {
+        validate_batch_queries(state, collection, &searches)?;
+        let filters = parse_batch_filters(state, &searches)?;
+        let queries: Vec<&[f32]> = searches.iter().map(|s| s.vector.as_slice()).collect();
+        let max_top_k = searches.iter().map(|s| s.top_k).max().unwrap_or(10);
+        Ok(grant.run(|_| run_batch_search(collection, &queries, max_top_k, &filters)))
     };
-
-    // F-01 sweep: batch search is CPU-bound (one HNSW pass per query) and must
-    // not run on the async runtime thread — a large batch would otherwise block
-    // a Tokio worker and starve concurrent requests. Move it to a blocking
-    // worker like the other search endpoints. `spawn_blocking` needs a 'static
-    // closure, so owned query vectors + filters are moved in and the `&[f32]`
-    // views are rebuilt inside.
-    let collection_for_work = collection.clone();
-    let query_vectors: Vec<Vec<f32>> = req.searches.iter().map(|s| s.vector.clone()).collect();
-    let max_top_k = req.searches.iter().map(|s| s.top_k).max().unwrap_or(10);
-
-    let worker = tokio::task::spawn_blocking(move || {
-        let queries: Vec<&[f32]> = query_vectors.iter().map(Vec::as_slice).collect();
-        grant.run(|_| run_batch_search(&collection_for_work, &queries, max_top_k, &filters))
-    });
-    // A panicked worker is the engine's fault: recorded below like any.
-    let batch_result = worker
-        .await
-        .unwrap_or_else(|join_err| Err(worker_failure("batch search", &join_err)));
-    record_circuit_breaker(&collection, &batch_result);
-
-    let all_results = match batch_result {
-        Ok(batch_results) => build_batch_responses(&state, batch_results, &req),
-        Err(e) => {
-            state.operational_metrics.inc_errors();
-            return search_error_response(&e);
-        }
+    let answer = |state: &AppState, results| {
+        let results = build_batch_responses(state, results, &top_ks);
+        let timing_ms = started.elapsed().as_secs_f64() * 1000.0;
+        Json(BatchSearchResponse { results, timing_ms }).into_response()
     };
-
-    finish_batch_search(&state, &name, start, all_results)
+    call.run(search, answer).await
 }
 
 /// Dispatch a batch search to the throughput-optimized parallel kernel when no
@@ -106,7 +83,7 @@ pub async fn batch_search(
 /// otherwise. Both paths share the same HNSW traversal, so results are
 /// identical for the unfiltered case — only the rayon parallelism differs.
 fn run_batch_search(
-    collection: &velesdb_core::collection::VectorCollection,
+    collection: &VectorCollection,
     queries: &[&[f32]],
     max_top_k: usize,
     filters: &[Option<velesdb_core::Filter>],
@@ -118,57 +95,50 @@ fn run_batch_search(
     }
 }
 
-/// Record timing metrics and build the final batch response envelope.
-fn finish_batch_search(
-    state: &AppState,
-    name: &str,
-    start: std::time::Instant,
-    results: Vec<SearchResponse>,
-) -> axum::response::Response {
-    let elapsed = start.elapsed();
-    let timing_ms = elapsed.as_secs_f64() * 1000.0;
-    record_query_timing(state, name, elapsed);
-
-    Json(BatchSearchResponse { results, timing_ms }).into_response()
-}
-
-/// Validate every query of a batch request: its vector matches the collection
-/// dimension, and its search mode and `ef_search`, when given, are ones the
-/// parser reads and the documented range accepts. The first bad query gets a
-/// 400 naming its index. The batch applies neither override, but a typo or an
-/// out-of-range value must not pass silently there either (#2267, #2274). An
-/// entry with a sparse vector is refused: its dense half answers another
-/// question.
+/// Refuses a batch one of whose entries has a vector of another dimension, or
+/// a field a batch does not apply: an answer would pass for one that did.
+///
+/// # Errors
+///
+/// A `400` naming the index of the first.
 #[allow(clippy::result_large_err)]
 fn validate_batch_queries(
     state: &AppState,
-    name: &str,
-    collection: &velesdb_core::collection::VectorCollection,
-    req: &BatchSearchRequest,
-) -> Result<(), axum::response::Response> {
-    let expected_dimension = collection.config().dimension;
-    for (idx, search) in req.searches.iter().enumerate() {
-        if let Err(error) =
-            validate_query_dimension(state, name, expected_dimension, &search.vector)
-        {
-            return Err(invalid_batch_query(idx, &error.error, error.code.clone()));
-        }
-        if has_sparse_input(search) {
-            let error = "a batch searches with 'vector' alone; send a sparse vector to '/search'";
-            return Err(invalid_batch_query(idx, error, None));
-        }
-        if let Some(Err(error)) = search.mode.as_deref().map(parse_search_mode) {
-            return Err(invalid_batch_query(idx, &error, None));
-        }
-        if let Some(Err(error)) = search.ef_search.map(validate_ef_search) {
+    collection: &VectorCollection,
+    searches: &[SearchRequest],
+) -> Result<(), Response> {
+    let config = collection.config();
+    for (idx, search) in searches.iter().enumerate() {
+        validate_query_dimension(state, &config.name, config.dimension, &search.vector)
+            .map_err(|error| invalid_batch_query(idx, &error.error, error.code))?;
+        if let Some(field) = field_not_applied(search) {
+            let error = format!(
+                "a batch applies 'vector', 'top_k' and 'filter' to an entry, not '{field}': \
+                 send that search to '/search'"
+            );
             return Err(invalid_batch_query(idx, &error, None));
         }
     }
     Ok(())
 }
 
+/// The first field `search` sets that a batch does not apply to its entries.
+fn field_not_applied(search: &SearchRequest) -> Option<&'static str> {
+    let set = [
+        ("mode", search.mode.is_some()),
+        ("ef_search", search.ef_search.is_some()),
+        ("timeout_ms", search.timeout_ms.is_some()),
+        ("fusion", search.fusion.is_some()),
+        ("sparse_vector", search.sparse_vector.is_some()),
+        ("sparse_vectors", search.sparse_vectors.is_some()),
+        ("sparse_index", search.sparse_index.is_some()),
+    ];
+    set.into_iter()
+        .find_map(|(field, set)| set.then_some(field))
+}
+
 /// The 400 answering the batch query at `idx`.
-fn invalid_batch_query(idx: usize, error: &str, code: Option<String>) -> axum::response::Response {
+fn invalid_batch_query(idx: usize, error: &str, code: Option<String>) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(ErrorResponse {
@@ -183,9 +153,9 @@ fn invalid_batch_query(idx: usize, error: &str, code: Option<String>) -> axum::r
 #[allow(clippy::result_large_err)]
 fn parse_batch_filters(
     state: &AppState,
-    req: &BatchSearchRequest,
-) -> Result<Vec<Option<velesdb_core::Filter>>, axum::response::Response> {
-    req.searches
+    searches: &[SearchRequest],
+) -> Result<Vec<Option<velesdb_core::Filter>>, Response> {
+    searches
         .iter()
         .enumerate()
         .map(|(idx, search)| {
@@ -215,26 +185,20 @@ fn parse_batch_filters(
 fn build_batch_responses(
     state: &AppState,
     batch_results: Vec<Vec<velesdb_core::SearchResult>>,
-    req: &BatchSearchRequest,
+    top_ks: &[usize],
 ) -> Vec<SearchResponse> {
-    let empty_count = batch_results
-        .iter()
-        .filter(|results| results.is_empty())
-        .count();
-    for _ in 0..empty_count {
-        state.onboarding_metrics.record_empty_search_results();
-    }
     debug_assert_eq!(
         batch_results.len(),
-        req.searches.len(),
+        top_ks.len(),
         "search_batch_with_filters must return one result-vec per query"
     );
     batch_results
         .into_iter()
-        .zip(req.searches.iter())
-        .map(|(results, search)| {
-            let truncated: Vec<_> = results.into_iter().take(search.top_k).collect();
-            build_search_response(truncated)
+        .zip(top_ks)
+        .map(|(mut results, &top_k)| {
+            record_if_empty(state, &results);
+            results.truncate(top_k);
+            build_search_response(results)
         })
         .collect()
 }

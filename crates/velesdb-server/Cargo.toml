@@ -46,6 +46,8 @@ tower_governor = { version = "0.8", default-features = false, features = [
     "axum",
 ] }
 governor = "0.10"
+# The addresses of trusted proxies.
+ipnet = "2.12"
 
 # TLS support via rustls, on `ring`: `tokio-rustls` links a second provider
 # by default (`aws-lc-rs`, 1.5 MiB in the binary).

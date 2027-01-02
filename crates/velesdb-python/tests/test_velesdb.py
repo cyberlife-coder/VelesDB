@@ -311,7 +311,6 @@ class TestCollection:
         limits = {
             "max_depth": 7,
             "max_cardinality": 1_000_000,
-            "memory_limit_bytes": 1_073_741_824,
             "timeout_ms": 5000,
             "rate_limit_qps": 50,
             "circuit_failure_threshold": 5,

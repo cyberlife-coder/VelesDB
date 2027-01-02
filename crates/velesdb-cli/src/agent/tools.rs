@@ -161,7 +161,9 @@ fn graph(db: &Database, a: &[&str]) -> Result<String, String> {
         limit: 50,
         ..TraversalConfig::default()
     };
-    let hits = col.traverse_bfs(node, &cfg);
+    let hits = col
+        .traverse_bfs(node, &cfg)
+        .map_err(|error| format!("graph traversal failed: {error}"))?;
     let desc: Vec<String> = hits
         .iter()
         .map(|r| format!("{}(d{})", r.target_id, r.depth))

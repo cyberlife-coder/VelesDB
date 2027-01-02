@@ -1,6 +1,6 @@
 //! Query execution context with guard-rail tracking (EPIC-048).
 //!
-//! Tracks per-query resource consumption (time, depth, cardinality, memory)
+//! Tracks per-query resource consumption (time, depth, cardinality)
 //! and enforces the configured limits.
 
 // Reason: Numeric casts in guardrails are intentional:
@@ -45,8 +45,6 @@ pub struct QueryContext {
     /// The rank inputs a set operand keeps for its compound, which publishes
     /// the `LET` bindings too; `None` for a statement of its own.
     pub(crate) window_rank_inputs: Option<Vec<String>>,
-    /// Estimated memory usage in bytes.
-    memory_used: AtomicUsize,
     /// Graph nodes visited during MATCH traversal (for EXPLAIN ANALYZE).
     traversal_nodes_visited: AtomicU64,
     /// Graph edges traversed during MATCH traversal (for EXPLAIN ANALYZE).
@@ -149,7 +147,6 @@ impl QueryContext {
             current_cardinality: AtomicUsize::new(0),
             join_input: false,
             window_rank_inputs: None,
-            memory_used: AtomicUsize::new(0),
             traversal_nodes_visited: AtomicU64::new(0),
             traversal_edges_traversed: AtomicU64::new(0),
             executed_filter_strategy: Arc::new(ExecutedStrategyCell::default()),
@@ -250,6 +247,30 @@ impl QueryContext {
         Ok(())
     }
 
+    /// [`Self::check_timeout`] for a caller that said when to end rather than
+    /// how long to run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GuardRailViolation::Timeout`] once `deadline` has passed.
+    pub(crate) fn check_deadline(
+        &self,
+        deadline: Option<Instant>,
+    ) -> Result<(), GuardRailViolation> {
+        let Some(passed) = deadline.filter(|&deadline| Instant::now() >= deadline) else {
+            return Ok(());
+        };
+        let given = passed.saturating_duration_since(self.start_time);
+        Err(exceeded(
+            LimitType::Timeout,
+            GuardRailViolation::Timeout {
+                max_ms: given.as_millis() as u64,
+                elapsed_ms: self.elapsed_ms(),
+                budget: crate::error::TimeoutBudget::Client,
+            },
+        ))
+    }
+
     /// Checks and updates traversal depth (US-002).
     ///
     /// # Errors
@@ -293,36 +314,10 @@ impl QueryContext {
         Ok(())
     }
 
-    /// Checks and updates memory usage (US-004).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GuardRailViolation::MemoryExceeded`] when cumulative estimated
-    /// memory usage exceeds the configured budget.
-    pub fn check_memory(&self, bytes: usize) -> Result<(), GuardRailViolation> {
-        let current = self.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        if current > self.limits.memory_limit_bytes {
-            return Err(exceeded(
-                LimitType::Memory,
-                GuardRailViolation::MemoryExceeded {
-                    max_bytes: self.limits.memory_limit_bytes,
-                    used_bytes: current,
-                },
-            ));
-        }
-        Ok(())
-    }
-
     /// Returns elapsed time since query start.
     #[must_use]
     pub fn elapsed(&self) -> Duration {
         self.start_time.elapsed()
-    }
-
-    /// Returns current memory usage estimate.
-    #[must_use]
-    pub fn memory_used(&self) -> usize {
-        self.memory_used.load(Ordering::Relaxed)
     }
 
     /// Accumulates graph-traversal counters measured during MATCH execution.

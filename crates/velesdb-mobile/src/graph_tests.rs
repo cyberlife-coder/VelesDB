@@ -307,16 +307,19 @@ fn traversals_are_cores() {
     };
     assert_eq!(
         triples(store.bfs_traverse(1, 3, 100).unwrap()),
-        to_mobile(core.traverse_bfs(1, &config))
+        to_mobile(core.traverse_bfs(1, &config).expect("test: traversal"))
     );
     assert_eq!(
         triples(store.dfs_traverse(1, 3, 100).unwrap()),
-        to_mobile(core.traverse_dfs(1, &config))
+        to_mobile(core.traverse_dfs(1, &config).expect("test: traversal"))
     );
     let parallel = triples(store.bfs_traverse_parallel(vec![1, 2], 3, 100).unwrap());
     assert_eq!(
         parallel,
-        to_mobile(core.traverse_bfs_parallel(&[1, 2], &config))
+        to_mobile(
+            core.traverse_bfs_parallel(&[1, 2], &config)
+                .expect("test: traversal")
+        )
     );
     assert_eq!(
         parallel.iter().filter(|(node, _, _)| *node == 4).count(),

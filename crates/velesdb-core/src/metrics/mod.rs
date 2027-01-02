@@ -34,7 +34,9 @@ pub use retrieval::{
 pub use latency::{compute_latency_percentiles, LatencyStats};
 
 // Re-export operational metrics
-pub use operational::{OperationalMetrics, DEPTH_BUCKETS, DURATION_BUCKETS, NODES_BUCKETS};
+pub use operational::{
+    OperationalMetrics, QueryKind, QueryOutcome, DEPTH_BUCKETS, DURATION_BUCKETS, NODES_BUCKETS,
+};
 
 // Re-export guard-rails and traversal metrics
 pub use guardrails::{global_guardrails_metrics, GuardRailsMetrics, LimitType};

@@ -3,6 +3,8 @@
 
 use crate::collection::graph::{GraphEdge, TraversalConfig, TraversalResult};
 use crate::collection::types::Collection;
+use crate::error::Result;
+use crate::guardrails::QueryLimits;
 use crate::DistanceMetric;
 use tempfile::TempDir;
 
@@ -21,6 +23,9 @@ fn chain_collection(n: u64) -> (Collection, TempDir) {
     let temp = TempDir::new().expect("test: temp dir");
     let collection = Collection::create(temp.path().to_path_buf(), 4, DistanceMetric::Cosine)
         .expect("test: create collection");
+    // The chains are longer than a traversal may go by default.
+    let limits = QueryLimits::default().with_max_depth(100);
+    collection.runtime.guard_rails.update_limits(&limits);
     for k in 1..n {
         for (id, target, label) in [
             (3 * k, k + 1, "NEXT"),
@@ -48,7 +53,7 @@ fn add_edge(collection: &Collection, id: u64, source: u64, target: u64, label: &
 /// order, under several depths and label filters and a limit of 7.
 fn answers(
     collection: &Collection,
-    traverse: impl Fn(&Collection, u64, &TraversalConfig) -> Vec<TraversalResult>,
+    traverse: impl Fn(&Collection, u64, &TraversalConfig) -> Result<Vec<TraversalResult>>,
 ) -> Vec<Vec<(u64, u32, Vec<u64>)>> {
     let labels: [Option<&[&str]>; 4] = [
         None,
@@ -61,6 +66,7 @@ fn answers(
         .flat_map(|labels| [1, 3, 14].map(|depth| hops(depth, *labels, 7)))
         .map(|config| {
             traverse(collection, 1, &config)
+                .expect("test: traversal")
                 .into_iter()
                 .map(|r| (r.target_id, r.depth, r.path))
                 .collect()
@@ -96,7 +102,9 @@ fn a_dfs_reads_the_csr_snapshot_as_a_bfs_does() {
     let store = &collection.graph.edge_store;
     assert!(store.csr_rebuild_due(), "control: enough writes to rebuild");
     assert!(!store.csr_is_authoritative(), "control: the CSR is stale");
-    let results = collection.traverse_dfs_config(1, &hops(40, None, 100));
+    let results = collection
+        .traverse_dfs_config(1, &hops(40, None, 100))
+        .expect("test: traversal");
     assert_eq!(results.len(), 39);
     assert!(
         store.csr_is_authoritative(),
@@ -110,7 +118,7 @@ fn a_dfs_reads_the_csr_snapshot_as_a_bfs_does() {
 const SHARD_OF_NODE_1: usize = 1;
 
 /// A collection's traversal, from a node, under a config.
-type Traverse = fn(&Collection, u64, &TraversalConfig) -> Vec<TraversalResult>;
+type Traverse = fn(&Collection, u64, &TraversalConfig) -> crate::Result<Vec<TraversalResult>>;
 
 /// Both walks of a collection.
 const WALKS: [Traverse; 2] = [
@@ -130,7 +138,8 @@ fn fan_out(collection: &Collection, count: u64) {
 
 /// How many nodes `walk` reaches one hop from node 1.
 fn fan_reached(collection: &Collection, walk: Traverse) -> usize {
-    walk(collection, 1, &hops(1, None, 10_000)).len()
+    let reached = walk(collection, 1, &hops(1, None, 10_000));
+    reached.expect("test: traversal").len()
 }
 
 /// A collection whose node 1 has 70 edges and whose CSR snapshot, holding
@@ -229,7 +238,7 @@ fn fan_of(ids: impl IntoIterator<Item = u64>) -> (Collection, TempDir) {
 
 /// The edges `walk` follows out of node 1, in order, up to `limit`.
 fn followed(collection: &Collection, walk: Traverse, limit: usize) -> Vec<u64> {
-    let results = walk(collection, 1, &hops(1, None, limit));
+    let results = walk(collection, 1, &hops(1, None, limit)).expect("test: traversal");
     results.into_iter().flat_map(|r| r.path).collect()
 }
 

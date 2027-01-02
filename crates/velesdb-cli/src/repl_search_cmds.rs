@@ -142,12 +142,6 @@ pub(crate) fn cmd_guardrails() -> CommandResult {
     println!("  {} {} ms", "Timeout:".cyan(), limits.timeout_ms);
     println!("  {} {}", "Max Depth:".cyan(), limits.max_depth);
     println!("  {} {}", "Max Cardinality:".cyan(), limits.max_cardinality);
-    println!(
-        "  {} {} bytes ({:.0} MB)",
-        "Memory Limit:".cyan(),
-        limits.memory_limit_bytes,
-        limits.memory_limit_bytes as f64 / (1024.0 * 1024.0)
-    );
     println!("  {} {} qps", "Rate Limit:".cyan(), limits.rate_limit_qps);
     println!(
         "  {} {} failures",

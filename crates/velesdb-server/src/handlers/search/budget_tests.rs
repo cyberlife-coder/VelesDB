@@ -6,12 +6,14 @@ use velesdb_core::QueryLimits;
 /// `limit_ms`, once the gate has used `gate_ms`.
 fn timer(asked_ms: Option<u64>, gate_ms: u64, limit_ms: u64) -> Option<u64> {
     let limits = QueryLimits::default().with_timeout_ms(limit_ms);
-    RequestBudget { asked_ms, gate_ms }.search_timer_ms(&limits)
+    let mut budget = RequestBudget::new(asked_ms);
+    budget.used_ms = gate_ms;
+    budget.search_timer_ms(&limits)
 }
 
 #[test]
 fn a_budget_is_clamped_to_the_servers_limit() {
-    assert_eq!(timer(None, 0, 1_000), None, "no budget asked");
+    assert_eq!(timer(None, 0, 1_000), Some(1_000), "none keeps the limit");
     assert_eq!(timer(Some(0), 0, 1_000), Some(1_000), "0 keeps the limit");
     assert_eq!(timer(Some(250), 0, 1_000), Some(250));
     assert_eq!(timer(Some(1_000), 0, 1_000), Some(1_000));
@@ -52,7 +54,7 @@ async fn the_wait_for_the_gate_is_taken_off() {
     };
     let mut budget = RequestBudget::new(Some(60_000));
     assert_eq!(budget.await_gate(slow()).await.expect("test: answer"), 7);
-    assert!(budget.gate_ms >= 29, "{}", budget.gate_ms);
+    assert!(budget.used_ms >= 29, "{}", budget.used_ms);
     for asked_ms in [None, Some(0)] {
         let mut budget = RequestBudget::new(asked_ms);
         assert_eq!(budget.await_gate(slow()).await.expect("test: answer"), 7);

@@ -750,7 +750,6 @@ fn update_then_get_guardrails() {
     let limits = GuardrailLimits {
         max_depth: 7,
         max_cardinality: 1234,
-        memory_limit_bytes: 4096,
         timeout_ms: 500,
         rate_limit_qps: 42,
         circuit_failure_threshold: 3,

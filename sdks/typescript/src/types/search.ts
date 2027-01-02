@@ -105,8 +105,9 @@ export interface SearchOptions {
   efSearch?: number;
   /**
    * Per-request timeout budget in milliseconds, sent as `timeout_ms`. It can
-   * only shorten the server's own limit, never lengthen it; `0` keeps the
-   * server limit. Running out answers `408`/`503`.
+   * only shorten the server's own limit (`timeoutMs` of `getGuardrails`),
+   * never lengthen it; left out or `0`, the search has that limit. A budget
+   * that runs out answers `408`, the server's limit `503`.
    *
    * **Backend support:** REST only (there is no server-side budget on WASM).
    */
@@ -124,9 +125,8 @@ export interface SearchOptions {
  * One entry of `searchBatch`. The wire accepts a full per-entry
  * `SearchRequest` (`BatchSearchRequest.searches: Vec<SearchRequest>`), but the
  * server's batch kernel applies only `vector`, `top_k` and `filter` per entry
- * and refuses or ignores the other fields, so the client refuses
- * them with `NOT_SUPPORTED` rather than return dense-only rankings that imply
- * otherwise. Use `search()` for entries that need them.
+ * and refuses an entry with another field, as the client does first, with
+ * `NOT_SUPPORTED`. Use `search()` for entries that need them.
  */
 export interface BatchSearchItem {
   /** Query vector for this entry. */
@@ -151,7 +151,23 @@ export interface BatchSearchItem {
   fusion?: SearchFusionOptions;
 }
 
-/** Options for `hybridSearch` (`/search/hybrid`, `HybridSearchRequestWithRrf`). */
+/** Options of a whole `searchBatch`. */
+export interface BatchSearchOptions {
+  /** Time budget of the batch in ms (REST only); see {@link SearchOptions.timeoutMs}. */
+  timeoutMs?: number;
+}
+
+/** Options for `textSearch`. */
+export interface TextSearchOptions {
+  /** Number of results to return (default: 10). */
+  k?: number;
+  /** Filter expression (optional). */
+  filter?: FilterInput;
+  /** Time budget in ms (REST only); see {@link SearchOptions.timeoutMs}. */
+  timeoutMs?: number;
+}
+
+/** Options for `hybridSearch`. */
 export interface HybridSearchOptions {
   /** Number of results to return (default: 10). */
   k?: number;
@@ -160,11 +176,13 @@ export interface HybridSearchOptions {
   /** Filter expression (optional). */
   filter?: FilterInput;
   /**
-   * RRF `k` parameter, sent as `rrf_k` (`HybridSearchRequestWithRrf`).
+   * RRF `k` parameter, sent as `rrf_k`.
    *
    * **Backend support:** REST only.
    */
   rrfK?: number;
+  /** Time budget in ms (REST only); see {@link SearchOptions.timeoutMs}. */
+  timeoutMs?: number;
 }
 
 /** Fusion strategy for multi-query search */
@@ -213,6 +231,8 @@ export interface MultiQuerySearchOptions {
   fusionParams?: FusionParams;
   /** Filter expression (optional). Accepts typed `Filter` (recommended) or legacy raw JSON. */
   filter?: FilterInput;
+  /** Time budget in ms (REST only); see {@link SearchOptions.timeoutMs}. */
+  timeoutMs?: number;
 }
 
 /** Search result */

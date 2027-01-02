@@ -519,7 +519,6 @@ fn test_collection_guardrails_update_and_read() {
     db.update_guardrails(MobileQueryLimits {
         max_depth: 7,
         max_cardinality: 1000,
-        memory_limit_bytes: 1_048_576,
         timeout_ms: 5000,
         rate_limit_qps: 50,
         circuit_failure_threshold: 3,
@@ -531,7 +530,6 @@ fn test_collection_guardrails_update_and_read() {
     assert_eq!(read.max_depth, 7);
     assert_eq!(read.timeout_ms, 5000);
     assert_eq!(read.rate_limit_qps, 50);
-    assert_eq!(read.memory_limit_bytes, 1_048_576);
 }
 
 #[test]

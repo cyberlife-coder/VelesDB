@@ -202,3 +202,32 @@ crates/tauri-plugin-velesdb/src/types.rs struct SparsePointInput
 # Its check is core's (`SparseVector::try_from_parallel`), which refuses the
 # point where this one left its vector out.
 crates/velesdb-migrate/src/connectors/common.rs fn is_valid_sparse_vector
+
+# Moved to graph/breadth_first.rs, one walk for all of them, and re-exported
+# from `graph` by `pub use`: the public path is unchanged.
+crates/velesdb-core/src/collection/graph/traversal.rs fn bfs_traverse
+crates/velesdb-core/src/collection/graph/traversal.rs fn bfs_traverse_reverse
+crates/velesdb-core/src/collection/graph/traversal_bidir.rs fn bfs_traverse_both
+crates/velesdb-core/src/collection/graph/traversal_csr.rs fn bfs_traverse_csr
+crates/velesdb-core/src/collection/graph/traversal_csr.rs fn bfs_traverse_csr_filtered
+# Moved to collection/core/traversals.rs: methods of the same type.
+crates/velesdb-core/src/collection/core/graph_api.rs fn traverse_bfs_config
+crates/velesdb-core/src/collection/core/graph_api.rs fn traverse_dfs_config
+crates/velesdb-core/src/collection/core/graph_api.rs fn traverse_bfs_parallel
+# The memory guard-rail, which no query was measured against: breaking, in the
+# CHANGELOG.
+crates/velesdb-core/src/guardrails/context.rs fn check_memory
+crates/velesdb-core/src/guardrails/context.rs fn memory_used
+crates/velesdb-core/src/guardrails/limits.rs const DEFAULT_MEMORY_LIMIT_BYTES
+crates/velesdb-core/src/guardrails/limits.rs fn with_memory_limit
+# One `record_query(kind, outcome)`, called when the query has ended, for the
+# six: breaking, in the CHANGELOG.
+crates/velesdb-core/src/metrics/operational.rs fn inc_errors
+crates/velesdb-core/src/metrics/operational.rs fn inc_queries
+crates/velesdb-core/src/metrics/operational.rs fn inc_rate_limited
+crates/velesdb-core/src/metrics/operational.rs fn record_graph_query
+crates/velesdb-core/src/metrics/operational.rs fn record_hybrid_query
+crates/velesdb-core/src/metrics/operational.rs fn record_vector_query
+# Their two fields are core's requests' own: breaking, in the CHANGELOG.
+crates/velesdb-server/src/types.rs struct HybridSearchRequestWithRrf
+crates/velesdb-server/src/types.rs struct MultiQuerySearchRequestWithWeights

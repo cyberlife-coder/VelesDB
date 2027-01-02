@@ -1,9 +1,10 @@
 //! Tests for `traversal` module - Graph traversal algorithms.
 
+use super::breadth_first::{
+    bfs_traverse, bfs_traverse_both, bfs_traverse_csr, bfs_traverse_reverse,
+};
 use super::csr_snapshot::SnapshotBuilder;
 use super::traversal::*;
-use super::traversal_bidir::bfs_traverse_both;
-use super::traversal_csr::bfs_traverse_csr;
 use super::{EdgeStore, GraphEdge};
 use std::time::{Duration, Instant};
 

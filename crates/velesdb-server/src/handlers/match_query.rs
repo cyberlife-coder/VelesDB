@@ -14,8 +14,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use utoipa::ToSchema;
 use velesdb_core::api_types::serde_id;
+use velesdb_core::metrics::QueryKind;
 use velesdb_core::Error;
 
+use crate::handlers::counted::CountedQuery;
 use crate::handlers::helpers::auto_core_error_response;
 use crate::types::{ErrorResponse, VELESQL_CONTRACT_VERSION};
 use crate::AppState;
@@ -111,7 +113,7 @@ pub struct MatchQueryMeta {
 ///   `400 BAD_REQUEST` for other invalid input and for a depth, cardinality
 ///   or capacity ceiling the query crossed; `429 TOO_MANY_REQUESTS` for the
 ///   rate limit; `503 SERVICE_UNAVAILABLE` for a locked database, an open
-///   circuit breaker, the memory budget or a timeout under the server's
+///   circuit breaker, or a timeout under the server's
 ///   limit; `500 INTERNAL_SERVER_ERROR` for anything else
 #[utoipa::path(
     post,
@@ -125,7 +127,7 @@ pub struct MatchQueryMeta {
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
         (status = 429, description = "The client's rate limit", body = ErrorResponse),
-        (status = 503, description = "The database is locked, the circuit breaker is open, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the query", body = ErrorResponse),
+        (status = 503, description = "The database is locked, the circuit breaker is open, or the query ran past the server's time limit", body = ErrorResponse),
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
@@ -134,6 +136,7 @@ pub async fn match_query(
     State(state): State<Arc<AppState>>,
     Json(request): Json<MatchQueryRequest>,
 ) -> axum::response::Response {
+    let counted = CountedQuery::begin(&state, QueryKind::Graph);
     // MATCH execution is a synchronous graph traversal (lock-taking core
     // code) — run it on the blocking pool so the async workers stay
     // responsive.
@@ -142,11 +145,13 @@ pub async fn match_query(
         run_match(&state_clone, &collection_name, &request)
     })
     .await;
-    match outcome {
+    let response = match outcome {
         Ok(Ok(response)) => Json(response).into_response(),
         Ok(Err(e)) => auto_core_error_response(&e),
         Err(resp) => resp,
-    }
+    };
+    counted.answered(&response);
+    response
 }
 
 /// Parse, validate and execute a MATCH request, surfacing every
@@ -168,9 +173,6 @@ fn run_match(
     let rows = state
         .db
         .match_query(collection_name, &match_clause, &request.params, scoring)?;
-    // Counted once the read is admitted and run, as on the traversal
-    // handlers.
-    state.operational_metrics.record_graph_query();
 
     let results: Vec<MatchQueryResultItem> = rows
         .into_iter()

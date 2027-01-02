@@ -14,6 +14,8 @@ import type {
   SearchResult,
   SearchIdResult,
   BatchSearchItem,
+  BatchSearchOptions,
+  TextSearchOptions,
   HybridSearchOptions,
   TextSearchResult,
   MultiQuerySearchOptions,
@@ -35,7 +37,6 @@ import type {
   StreamingConfig,
   SparseVector,
 } from '../types';
-import type { FilterInput } from '../filter';
 import { ValidationError, VelesDBError } from '../types';
 import { parsePointId } from '../backends/point-id';
 import {
@@ -56,11 +57,12 @@ export function search(
   return backend.search(collection, query, options);
 }
 
-/** Search for multiple vectors in parallel (each entry is a full SearchRequest). */
+/** Search for multiple vectors in parallel. */
 export function searchBatch(
   backend: IVelesDBBackend,
   collection: string,
-  searches: BatchSearchItem[]
+  searches: BatchSearchItem[],
+  options?: BatchSearchOptions
 ): Promise<SearchResult[][]> {
   if (!Array.isArray(searches)) {
     throw new ValidationError('Searches must be an array');
@@ -70,7 +72,7 @@ export function searchBatch(
     requireVector(s.vector, 'Each search vector');
   }
 
-  return backend.searchBatch(collection, searches);
+  return backend.searchBatch(collection, searches, options);
 }
 
 /** Full-text search: BM25 on REST, an unranked substring match on WASM. */
@@ -78,7 +80,7 @@ export function textSearch(
   backend: IVelesDBBackend,
   collection: string,
   query: string,
-  options?: { k?: number; filter?: FilterInput }
+  options?: TextSearchOptions
 ): Promise<TextSearchResult[]> {
   requireNonEmptyString(query, 'Query');
   return backend.textSearch(collection, query, options);

@@ -17,16 +17,40 @@ pub const DEPTH_BUCKETS: [u64; 6] = [1, 2, 3, 5, 10, 20];
 /// Nodes visited histogram buckets.
 pub const NODES_BUCKETS: [u64; 7] = [10, 50, 100, 500, 1000, 5000, 10000];
 
+/// What a query is, for `velesdb_queries_by_type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryKind {
+    /// A vector search.
+    Vector,
+    /// A graph traversal.
+    Graph,
+    /// A search by a vector and something else, fused.
+    Hybrid,
+    /// Any other: a text search, a `VelesQL` statement. In the total only.
+    Other,
+}
+
+/// How a query ended, the `status` of `velesdb_queries_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryOutcome {
+    /// It was answered.
+    Success,
+    /// It was refused, or failed.
+    Error,
+    /// The client was over its rate limit.
+    RateLimited,
+}
+
 /// Operational metrics for `VelesDB` monitoring (EPIC-050 US-001).
 ///
 /// Thread-safe counters and gauges that can be exported in Prometheus format.
 #[derive(Debug, Default)]
 pub struct OperationalMetrics {
-    /// Total queries executed
-    pub queries_total: AtomicU64,
-    /// Total query errors
+    /// Queries that were answered
+    pub query_successes: AtomicU64,
+    /// Queries refused or failed
     pub query_errors: AtomicU64,
-    /// Queries rejected by guard rails (rate limiting, circuit breaker)
+    /// Queries of clients over their rate limit
     pub query_rate_limited: AtomicU64,
     /// Vector search queries
     pub vector_queries: AtomicU64,
@@ -63,37 +87,23 @@ impl OperationalMetrics {
         Arc::new(Self::new())
     }
 
-    /// Increments the total query counter.
-    pub fn inc_queries(&self) {
-        self.queries_total.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increments the query error counter.
-    pub fn inc_errors(&self) {
-        self.query_errors.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increments the rate-limited/rejected counter.
-    pub fn inc_rate_limited(&self) {
-        self.query_rate_limited.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Records a vector search query.
-    pub fn record_vector_query(&self) {
-        self.inc_queries();
-        self.vector_queries.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Records a graph traversal query.
-    pub fn record_graph_query(&self) {
-        self.inc_queries();
-        self.graph_queries.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Records a hybrid query.
-    pub fn record_hybrid_query(&self) {
-        self.inc_queries();
-        self.hybrid_queries.fetch_add(1, Ordering::Relaxed);
+    /// Counts a query, once it has ended: one counter of
+    /// `velesdb_queries_total` moves, and no counter ever goes down.
+    pub fn record_query(&self, kind: QueryKind, outcome: QueryOutcome) {
+        let of_kind = match kind {
+            QueryKind::Vector => Some(&self.vector_queries),
+            QueryKind::Graph => Some(&self.graph_queries),
+            QueryKind::Hybrid => Some(&self.hybrid_queries),
+            QueryKind::Other => None,
+        };
+        let of_outcome = match outcome {
+            QueryOutcome::Success => &self.query_successes,
+            QueryOutcome::Error => &self.query_errors,
+            QueryOutcome::RateLimited => &self.query_rate_limited,
+        };
+        for counter in of_kind.into_iter().chain([of_outcome]) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Sets the document count.
@@ -128,16 +138,15 @@ impl OperationalMetrics {
         use std::fmt::Write;
         let mut output = String::new();
 
-        let total = self.queries_total.load(Ordering::Relaxed);
+        let success = self.query_successes.load(Ordering::Relaxed);
         let errors = self.query_errors.load(Ordering::Relaxed);
         let rate_limited = self.query_rate_limited.load(Ordering::Relaxed);
-        let success = total.saturating_sub(errors).saturating_sub(rate_limited);
 
         Self::write_metric_header(
             &mut output,
             "velesdb_queries_total",
             "counter",
-            "Total number of queries executed",
+            "Queries that have ended, by how",
         );
         let _ = writeln!(
             output,

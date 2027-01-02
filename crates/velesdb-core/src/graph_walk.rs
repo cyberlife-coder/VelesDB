@@ -103,6 +103,18 @@ impl ShortestDepthFirst {
         walk
     }
 
+    /// How many nodes the walk discovered, the source left out.
+    #[must_use]
+    pub fn discovered(&self) -> usize {
+        self.found.len() - 1
+    }
+
+    /// The most hops between the source and a node the walk discovered.
+    #[must_use]
+    pub fn deepest(&self) -> u32 {
+        self.found.last().map_or(0, |last| last.depth)
+    }
+
     /// The walk that has discovered only `source`.
     fn at(source: u64) -> Self {
         Self {

@@ -8,7 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 use tower_governor::governor::{GovernorConfig, GovernorConfigBuilder};
-use tower_governor::key_extractor::SmartIpKeyExtractor;
+
+use crate::client_address::ClientAddress;
 
 /// Re-export so callers can build a `GovernorLayer` from the config.
 pub use tower_governor::GovernorLayer;
@@ -17,7 +18,7 @@ pub use tower_governor::GovernorLayer;
 type HeaderMiddleware = ::governor::middleware::StateInformationMiddleware;
 
 /// Concrete governor config type with per-IP keying and rate-limit headers.
-pub type RateLimitConfig = GovernorConfig<SmartIpKeyExtractor, HeaderMiddleware>;
+pub type RateLimitConfig = GovernorConfig<ClientAddress, HeaderMiddleware>;
 
 /// The interval after which one request is given back to a client that may
 /// send `requests_per_second`: a `requests_per_second`-th of a second.
@@ -37,9 +38,7 @@ fn refill_interval(requests_per_second: u32) -> Option<Duration> {
 /// `1 / burst` seconds, so a client that keeps to `burst` per second is never
 /// refused and an emptied bucket is full again a second later.
 ///
-/// Uses [`SmartIpKeyExtractor`] which inspects `x-forwarded-for`,
-/// `x-real-ip`, `forwarded` headers before falling back to the peer IP,
-/// making it safe behind reverse proxies.
+/// `client` says whose a request is.
 ///
 /// A background thread periodically prunes stale entries from the
 /// governor limiter map (every 60 s).
@@ -48,7 +47,10 @@ fn refill_interval(requests_per_second: u32) -> Option<Duration> {
 ///
 /// Returns an error if `burst` is zero or the governor configuration cannot
 /// be built.
-pub fn build_rate_limit_config(burst: u32) -> anyhow::Result<Arc<RateLimitConfig>> {
+pub fn build_rate_limit_config(
+    burst: u32,
+    client: ClientAddress,
+) -> anyhow::Result<Arc<RateLimitConfig>> {
     let interval = refill_interval(burst)
         .ok_or_else(|| anyhow::anyhow!("a rate limit of 0 requests per second has no bucket"))?;
     let mut builder = GovernorConfigBuilder::default();
@@ -57,7 +59,7 @@ pub fn build_rate_limit_config(burst: u32) -> anyhow::Result<Arc<RateLimitConfig
     // `per_second(burst)` gave one request back every `burst` seconds.
     builder.period(interval);
     builder.burst_size(burst);
-    let mut builder = builder.key_extractor(SmartIpKeyExtractor);
+    let mut builder = builder.key_extractor(client);
     let mut builder = builder.use_headers();
 
     let config = Arc::new(

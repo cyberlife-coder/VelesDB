@@ -6,9 +6,11 @@
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use std::collections::HashMap;
 use std::sync::Arc;
+use velesdb_core::metrics::QueryKind;
 use velesdb_core::velesql::Query;
 
-use crate::handlers::helpers::record_query_timing;
+use crate::handlers::counted::CountedQuery;
+use crate::handlers::helpers::{record_query_timing, run_blocking};
 use crate::types::{
     AggregationResponse, QueryRequest, QueryResponseMeta, VELESQL_CONTRACT_VERSION,
 };
@@ -39,13 +41,9 @@ pub(crate) fn execute_aggregation_query(
     let result = match state.db.execute_aggregate(parsed, params) {
         Ok(r) => r,
         Err(velesdb_core::Error::CollectionNotFound(name)) => {
-            state.operational_metrics.inc_errors();
             return velesql_collection_not_found(&name);
         }
-        Err(e) => {
-            state.operational_metrics.inc_errors();
-            return velesql_execution_error(&e, "VELESQL_AGGREGATION_ERROR");
-        }
+        Err(e) => return velesql_execution_error(&e, "VELESQL_AGGREGATION_ERROR"),
     };
 
     let elapsed = start.elapsed();
@@ -68,8 +66,7 @@ pub(crate) fn execute_aggregation_query(
 /// query parses and it IS an aggregation (row/search/graph belong on
 /// `/query`). Its collection is its `FROM`, which the grammar requires of
 /// every `SELECT` (pinned by core's `a_select_without_from_does_not_parse`,
-/// beside `velesql::collection_target`). Split out so the handler charges
-/// the error metric in ONE place instead of once per refusal arm.
+/// beside `velesql::collection_target`).
 #[allow(clippy::result_large_err)]
 fn prepare_aggregation(req: &QueryRequest) -> Result<Query, axum::response::Response> {
     let parsed = parse_statement(&req.query)?;
@@ -96,7 +93,7 @@ fn prepare_aggregation(req: &QueryRequest) -> Result<Query, axum::response::Resp
     responses(
         (status = 200, description = "Aggregation results", body = AggregationResponse),
         (status = 500, description = "An engine fault during execution (storage, I/O, internal)", body = crate::types::VelesqlErrorResponse),
-        (status = 503, description = "The circuit breaker is open, the database is locked, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the statement", body = crate::types::VelesqlErrorResponse),
+        (status = 503, description = "The circuit breaker is open, the database is locked, or the statement ran past the server's time limit", body = crate::types::VelesqlErrorResponse),
         (status = 400, description = "Query syntax error", body = crate::types::QueryErrorResponse),
         (status = 422, description = "Aggregation validation/execution error, or a `$name` parameter unbound or of the wrong type (`VELESQL_PARAMETER_ERROR`)", body = crate::types::VelesqlErrorResponse),
         (status = 404, description = "Collection not found", body = crate::types::VelesqlErrorResponse)
@@ -105,22 +102,19 @@ fn prepare_aggregation(req: &QueryRequest) -> Result<Query, axum::response::Resp
 pub async fn aggregate(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     Json(req): Json<QueryRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let start = std::time::Instant::now();
-    state.operational_metrics.inc_queries();
+    let counted = CountedQuery::begin(&state, QueryKind::Other);
 
     let parsed = match prepare_aggregation(&req) {
         Ok(parsed) => parsed,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
+        Err(resp) => return resp,
     };
 
     // The aggregation scan is synchronous core code — run it on the
     // blocking pool so the async workers stay responsive.
     let state_clone = Arc::clone(&state);
-    crate::handlers::helpers::run_blocking(move || {
+    let response = run_blocking(move || {
         execute_aggregation_query(
             &state_clone,
             &parsed.select.from,
@@ -130,5 +124,7 @@ pub async fn aggregate(
         )
     })
     .await
-    .unwrap_or_else(|resp| resp)
+    .unwrap_or_else(|resp| resp);
+    counted.answered(&response);
+    response
 }

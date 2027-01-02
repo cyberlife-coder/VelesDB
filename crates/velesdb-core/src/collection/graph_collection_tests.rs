@@ -93,7 +93,9 @@ fn test_traverse_bfs_parallel_through_graph_collection() {
         min_depth: 1,
         ..TraversalConfig::default()
     };
-    let results = col.traverse_bfs_parallel(&[1], &config);
+    let results = col
+        .traverse_bfs_parallel(&[1], &config)
+        .expect("test: traversal");
     let target_ids: std::collections::HashSet<u64> = results.iter().map(|r| r.target_id).collect();
     assert!(target_ids.contains(&2), "should reach node 2");
     assert!(target_ids.contains(&3), "should reach node 3");

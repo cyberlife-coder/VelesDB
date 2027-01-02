@@ -360,7 +360,9 @@ fn test_traverse_bfs_parallel_multiple_sources_deduplicates() {
     // WHEN: parallel BFS from [1, 3]
     let col = open_graph(&path);
     let config = velesdb_core::collection::graph::TraversalConfig::with_range(1, 3).with_limit(100);
-    let results = col.traverse_bfs_parallel(&[1, 3], &config);
+    let results = col
+        .traverse_bfs_parallel(&[1, 3], &config)
+        .expect("test: traversal");
 
     // THEN: node 4 appears (reachable from 3), node 2 appears (from 1)
     // Deduplication is by path signature (not target_id), so the same node
@@ -379,7 +381,9 @@ fn test_traverse_bfs_parallel_empty_sources_returns_empty() {
     // WHEN: parallel BFS with empty sources
     let col = open_graph(&path);
     let config = velesdb_core::collection::graph::TraversalConfig::with_range(1, 3).with_limit(100);
-    let results = col.traverse_bfs_parallel(&[], &config);
+    let results = col
+        .traverse_bfs_parallel(&[], &config)
+        .expect("test: traversal");
 
     // THEN: no results
     assert!(results.is_empty());
@@ -394,8 +398,10 @@ fn test_traverse_bfs_parallel_single_source_same_as_regular() {
     // WHEN: parallel BFS with single source vs regular BFS
     let col = open_graph(&path);
     let config = velesdb_core::collection::graph::TraversalConfig::with_range(1, 3).with_limit(100);
-    let parallel = col.traverse_bfs_parallel(&[1], &config);
-    let regular = col.traverse_bfs(1, &config);
+    let parallel = col
+        .traverse_bfs_parallel(&[1], &config)
+        .expect("test: traversal");
+    let regular = col.traverse_bfs(1, &config).expect("test: traversal");
 
     // THEN: same results
     let par_ids: std::collections::HashSet<u64> = parallel.iter().map(|r| r.target_id).collect();

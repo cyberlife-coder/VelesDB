@@ -21,15 +21,14 @@ use tokio_rustls::TlsAcceptor;
 use tower::Layer;
 use tower_http::trace::TraceLayer;
 
+use crate::client_address::ClientAddress;
 use crate::connections::{CountedStream, CountingListener, OpenConnection};
+use crate::transport_args::TransportArgs;
 #[cfg(feature = "swagger-ui")]
 use crate::ApiDoc;
 use crate::{
     auth::{auth_middleware, AuthState},
-    config::{
-        apply_browser_policy, load_core_config, parse_api_keys_env, CliOverrides, CorsConfig,
-        ServerConfig,
-    },
+    config::{apply_browser_policy, load_core_config, CliOverrides, CorsConfig, ServerConfig},
     routes::api_routes_with_body_limit,
     AppState, OnboardingMetrics,
 };
@@ -54,34 +53,8 @@ struct Args {
     #[arg(short, long, env = "VELESDB_CONFIG")]
     config: Option<PathBuf>,
 
-    /// Data directory for persistent storage
-    #[arg(short, long, env = "VELESDB_DATA_DIR")]
-    data_dir: Option<String>,
-
-    /// Host address to bind to
-    #[arg(long, env = "VELESDB_HOST")]
-    host: Option<String>,
-
-    /// Port to listen on
-    #[arg(short, long, env = "VELESDB_PORT")]
-    port: Option<u16>,
-
-    /// TLS certificate file (PEM)
-    #[arg(long, env = "VELESDB_TLS_CERT")]
-    tls_cert: Option<String>,
-
-    /// TLS private key file (PEM)
-    #[arg(long, env = "VELESDB_TLS_KEY")]
-    tls_key: Option<String>,
-
-    /// Rate limit: max requests per second per IP (0 = disabled)
-    #[arg(long, env = "VELESDB_RATE_LIMIT")]
-    rate_limit: Option<u32>,
-
-    /// Host names to answer to besides localhost, 127.0.0.0/8, [::1] and the
-    /// bind host (comma-separated; "*" disables the Host check)
-    #[arg(long, env = "VELESDB_ALLOWED_HOSTS", value_delimiter = ',')]
-    allowed_hosts: Option<Vec<String>>,
+    #[command(flatten)]
+    transport: TransportArgs,
 }
 
 /// What the configuration asked for that will not happen, said once the
@@ -256,7 +229,10 @@ fn build_router(
     let router = apply_browser_policy(router, cfg).layer(TraceLayer::new_for_http());
 
     if cfg.rate_limit > 0 {
-        let config = crate::rate_limit::build_rate_limit_config(cfg.rate_limit)?;
+        let config = crate::rate_limit::build_rate_limit_config(
+            cfg.rate_limit,
+            ClientAddress::behind(cfg.trusted_proxies.clone()),
+        )?;
         Ok(router.layer(crate::rate_limit::GovernorLayer::new(config)))
     } else {
         Ok(router)
@@ -487,21 +463,6 @@ fn flush_and_exit(state: &AppState) {
     tracing::info!("Shutdown complete");
 }
 
-fn build_cli_overrides(args: Args) -> CliOverrides {
-    CliOverrides {
-        config_path: args.config,
-        host: args.host,
-        port: args.port,
-        data_dir: args.data_dir,
-        api_keys: parse_api_keys_env(),
-        tls_cert: args.tls_cert,
-        tls_key: args.tls_key,
-        rate_limit: args.rate_limit,
-        log_level: crate::logging::level_from_env(),
-        allowed_hosts: crate::config::normalize_list_arg(args.allowed_hosts),
-    }
-}
-
 /// Reads and validates the configuration, installs logging as it says, then
 /// starts the runtime it sizes. Both need the configuration first, which is
 /// why this is not `#[tokio::main]`: that runtime and its worker count would
@@ -512,7 +473,8 @@ fn build_cli_overrides(args: Args) -> CliOverrides {
 ///
 /// See [`run_with_overrides`].
 pub fn main() -> anyhow::Result<()> {
-    run_with_overrides(build_cli_overrides(Args::parse()))
+    let args = Args::parse();
+    run_with_overrides(args.transport.over(args.config))
 }
 
 /// The server's whole bootstrap, callable in-process: resolves the

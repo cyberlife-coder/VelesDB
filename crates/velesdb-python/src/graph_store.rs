@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use crate::collection_helpers::core_err;
 use crate::graph::{dict_to_edge, edge_to_dict};
+use crate::utils::deadline_in;
 use velesdb_core::collection::graph::EdgeStore;
 
 // FLAG-1 FIX: Use core's traversals instead of re-implementing BFS or DFS.
-use std::time::{Duration, Instant};
 use velesdb_core::collection::graph::{
     bfs_stream, bfs_traverse, bfs_traverse_both, bfs_traverse_reverse, dfs_traverse,
     StreamingConfig as CoreStreamingConfig, TraversalConfig as CoreTraversalConfig,
@@ -273,9 +273,7 @@ impl GraphStore {
             max_visited_size: config.max_visited,
             rel_types,
             limit: config.limit.or(Some(config.max_visited)),
-            deadline: config
-                .deadline_ms
-                .map(|ms| Instant::now() + Duration::from_millis(ms)),
+            deadline: deadline_in(config.deadline_ms),
         };
 
         // Release GIL during traversal (no Py<PyAny> involved)
@@ -383,9 +381,7 @@ impl GraphStore {
             max_depth: max_depth_u32(config.max_depth)?,
             limit: config.limit.unwrap_or(config.max_visited),
             rel_types: config.relationship_types.clone().unwrap_or_default(),
-            deadline: config
-                .deadline_ms
-                .map(|ms| Instant::now() + Duration::from_millis(ms)),
+            deadline: deadline_in(config.deadline_ms),
         };
 
         py.detach(|| {
@@ -404,7 +400,7 @@ impl GraphStore {
     ///     config: StreamingConfig (max_depth, max_visited, relationship_types,
     ///         limit, deadline_ms)
     ///     direction: "forward" (outgoing edges, default), "reverse" (incoming
-    ///         edges), or "both" (forward then reverse, deduplicated)
+    ///         edges), or "both" (either way at each hop)
     ///
     /// Returns:
     ///     List of TraversalResult objects (each carries the full edge-ID
@@ -423,9 +419,7 @@ impl GraphStore {
             max_depth: max_depth_u32(config.max_depth)?,
             limit: config.limit.unwrap_or(config.max_visited),
             rel_types: config.relationship_types.clone().unwrap_or_default(),
-            deadline: config
-                .deadline_ms
-                .map(|ms| Instant::now() + Duration::from_millis(ms)),
+            deadline: deadline_in(config.deadline_ms),
         };
         let direction = direction.to_ascii_lowercase();
         py.detach(|| {

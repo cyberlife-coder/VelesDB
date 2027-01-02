@@ -211,7 +211,7 @@ VelesDB core architecture is explicitly **hybrid by design**:
   reconstructed on-demand via `reconstruct_path()` only when emitting
   results. Uses `FxHashSet` visited sets (via `rustc_hash`) for faster
   hashing than `std::HashSet`.
-- **Parallel BFS**: Multi-source BFS traversal (`traverse_bfs_parallel`)
+- **Multi-source BFS**: one queue over several start nodes (`traverse_bfs_parallel`)
   launches concurrent BFS from multiple source nodes with deduplication
   by path signature. Available across all components: server REST API,
   Python bindings (GIL-released), Mobile (UniFFI), Tauri plugin, and

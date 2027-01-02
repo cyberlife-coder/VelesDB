@@ -118,8 +118,8 @@ pub(crate) fn handle_traverse(
         TraverseAlgo::Dfs => "DFS",
     };
     let results = match algorithm {
-        TraverseAlgo::Bfs => col.traverse_bfs(source, &config),
-        TraverseAlgo::Dfs => col.traverse_dfs(source, &config),
+        TraverseAlgo::Bfs => col.traverse_bfs(source, &config)?,
+        TraverseAlgo::Dfs => col.traverse_dfs(source, &config)?,
     };
     if crate::output::is_machine(format) {
         let data: Vec<_> = results

@@ -3,27 +3,28 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use std::sync::Arc;
+use velesdb_core::collection::VectorCollection;
+use velesdb_core::ReadGrant;
 
-use crate::types::{
-    ErrorResponse, MultiQuerySearchRequestWithWeights, SearchIdsResponse, SearchResponse,
-};
+use crate::types::{ErrorResponse, MultiQuerySearchRequest, SearchIdsResponse, SearchResponse};
 use crate::AppState;
 
-use super::admission::{admit_search, SearchRead};
-use super::outcome::{finish_search_ids_with_cb, finish_search_with_cb};
-use super::pipeline::{id_score_results, parse_filter_or_400, validate_query_dimension};
-use super::workers::run_blocking_search;
+use super::admission::SearchRead;
+use super::outcome::{answer_ids, answer_rows};
+use super::pipeline::{
+    bad_request, id_score_results, parse_optional_filter, validate_query_dimension,
+};
+use super::run::SearchCall;
 
 /// Build the `FusionStrategy` a multi-query request asks for, or the message
 /// explaining why it cannot be built.
 ///
-/// Split from [`parse_fusion_strategy`] so the decision is testable without
-/// an `AppState`: everything here is a pure function of the request body,
-/// and the caller owns the metrics and the HTTP shell.
+/// A pure function of the request body: the caller makes its message a
+/// response.
 ///
 /// The name, its aliases and the weight rules are core's
 /// ([`velesdb_core::FusionStrategy::from_name`]), and its message is reported
@@ -34,102 +35,62 @@ use super::workers::run_blocking_search;
 /// reached the fusion kernel and came back as a silently wrong ranking
 /// instead of an error (#2095).
 pub(super) fn build_fusion_strategy(
-    req: &MultiQuerySearchRequestWithWeights,
+    req: &MultiQuerySearchRequest,
 ) -> Result<velesdb_core::FusionStrategy, String> {
     let reads_branch_weights = ["weighted_rrf", "relative_score", "rsf"]
         .iter()
-        .any(|name| req.base.strategy.eq_ignore_ascii_case(name));
+        .any(|name| req.strategy.eq_ignore_ascii_case(name));
     if reads_branch_weights
         && req
             .branch_weights
             .as_ref()
-            .is_some_and(|w| !w.is_empty() && w.len() != req.base.vectors.len())
+            .is_some_and(|w| !w.is_empty() && w.len() != req.vectors.len())
     {
         return Err(format!(
             "{} requires one weight per query vector: {} weights for {} vectors",
-            req.base.strategy,
+            req.strategy,
             req.branch_weights.as_ref().map_or(0, Vec::len),
-            req.base.vectors.len(),
+            req.vectors.len(),
         ));
     }
     let params = velesdb_core::FusionParams::default()
-        .with_rrf_k(Some(req.base.rrf_k))
-        .with_avg_weight(Some(req.base.avg_weight))
-        .with_max_weight(Some(req.base.max_weight))
-        .with_hit_weight(Some(req.base.hit_weight))
-        .with_dense_weight(Some(req.base.dense_weight))
-        .with_sparse_weight(Some(req.base.sparse_weight));
+        .with_rrf_k(Some(req.rrf_k))
+        .with_avg_weight(Some(req.avg_weight))
+        .with_max_weight(Some(req.max_weight))
+        .with_hit_weight(Some(req.hit_weight))
+        .with_dense_weight(Some(req.dense_weight))
+        .with_sparse_weight(Some(req.sparse_weight));
     velesdb_core::FusionStrategy::from_name_with_weights(
-        &req.base.strategy,
+        &req.strategy,
         params,
         req.branch_weights.as_deref(),
     )
     .map_err(|e| e.to_string())
 }
 
-/// Parse the fusion strategy the request asks for, returning a 400 response
-/// (and bumping the error counter) for an unknown strategy or for weights the
-/// strategy refuses.
+/// The fusion `req` asks for, its query vectors checked too.
+///
+/// # Errors
+///
+/// A `400` for a strategy or weights that are none, or naming the first
+/// vector of another dimension.
 #[allow(clippy::result_large_err)]
-fn parse_fusion_strategy(
-    req: &MultiQuerySearchRequestWithWeights,
+fn prepare_multi_query(
     state: &AppState,
-) -> Result<velesdb_core::FusionStrategy, axum::response::Response> {
-    build_fusion_strategy(req).map_err(|error| {
-        state.operational_metrics.inc_errors();
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error, code: None }),
-        )
-            .into_response()
-    })
-}
-
-/// Validate every query vector's dimension, returning a 400 on the first
-/// mismatch (with the offending index in the message).
-#[allow(clippy::result_large_err)]
-fn validate_query_vectors(
-    state: &AppState,
-    name: &str,
-    expected_dimension: usize,
-    vectors: &[Vec<f32>],
-) -> Result<(), axum::response::Response> {
-    for (idx, vector) in vectors.iter().enumerate() {
-        if let Err(error) = validate_query_dimension(state, name, expected_dimension, vector) {
-            state.operational_metrics.inc_errors();
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(ErrorResponse {
-                    error: format!("Invalid query vector at index {idx}: {}", error.error),
-                    code: error.code.clone(),
-                }),
-            )
-                .into_response());
-        }
+    collection: &VectorCollection,
+    req: &MultiQuerySearchRequest,
+) -> Result<velesdb_core::FusionStrategy, Response> {
+    let strategy = build_fusion_strategy(req).map_err(bad_request)?;
+    let config = collection.config();
+    for (idx, vector) in req.vectors.iter().enumerate() {
+        validate_query_dimension(state, &config.name, config.dimension, vector).map_err(
+            |mut error| {
+                error.error = format!("Invalid query vector at index {idx}: {}", error.error);
+                (StatusCode::BAD_REQUEST, Json(error)).into_response()
+            },
+        )?;
     }
-    Ok(())
-}
-
-/// Shared preamble for the multi-query handlers: admits the search, parses
-/// the fusion strategy and checks every query vector's dimension.
-async fn prepare_multi_query(
-    state: &Arc<AppState>,
-    headers: &axum::http::HeaderMap,
-    name: &str,
-    req: &MultiQuerySearchRequestWithWeights,
-) -> Result<
-    (
-        velesdb_core::ReadGrant,
-        velesdb_core::collection::VectorCollection,
-        velesdb_core::FusionStrategy,
-    ),
-    axum::response::Response,
-> {
-    let (grant, collection) = admit_search(state, headers, name, &SearchRead::MULTI_QUERY).await?;
-    let strategy = parse_fusion_strategy(req, state)?;
-    let expected_dimension = collection.config().dimension;
-    validate_query_vectors(state, name, expected_dimension, &req.base.vectors)?;
-    Ok((grant, collection, strategy))
+    Ok(strategy)
 }
 
 /// Multi-query search with fusion strategies.
@@ -138,9 +99,10 @@ async fn prepare_multi_query(
     path = "/collections/{name}/search/multi",
     tag = "search",
     params(("name" = String, Path, description = "Collection name")),
-    request_body = MultiQuerySearchRequestWithWeights,
+    request_body = MultiQuerySearchRequest,
     responses(
         (status = 200, description = "Multi-query search results", body = SearchResponse),
+        (status = 408, description = "The request's own timeout_ms ran out", body = ErrorResponse),
         (status = 400, description = "Invalid request", body = ErrorResponse),
         (status = 429, description = "The client's rate limit", body = ErrorResponse),
         (status = 503, description = "The circuit breaker is open, or a guard rail the engine could not carry stopped the search", body = ErrorResponse),
@@ -149,67 +111,27 @@ async fn prepare_multi_query(
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
-#[allow(clippy::result_large_err)]
 pub async fn multi_query_search(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     Path(name): Path<String>,
-    Json(req): Json<MultiQuerySearchRequestWithWeights>,
-) -> impl IntoResponse {
-    let prepared = prepare_multi_query(&state, &headers, &name, &req).await;
-    let (grant, collection, strategy) = match prepared {
-        Ok(prepared) => prepared,
-        Err(resp) => return resp,
+    Json(req): Json<MultiQuerySearchRequest>,
+) -> Response {
+    let call = SearchCall {
+        state: &state,
+        headers: &headers,
+        name: &name,
+        read: SearchRead::MULTI_QUERY,
+        timeout_ms: req.timeout_ms,
     };
-
-    // Parse the optional metadata filter. We need to materialise the
-    // `Filter` before starting the stopwatch so that a malformed filter
-    // yields a 400 response instead of a misleading 200 with unfiltered
-    // results. Regression guard: see
-    // `test_multi_query_search_with_filter_excludes_nonmatching_points`
-    // and `test_multi_query_search_with_invalid_filter_returns_400`
-    // (F-04).
-    let filter = match req.base.filter.as_ref() {
-        Some(filter_json) => match parse_filter_or_400(filter_json, &state.onboarding_metrics) {
-            Ok(f) => Some(f),
-            Err(resp) => {
-                state.operational_metrics.inc_errors();
-                return resp;
-            }
-        },
-        None => None,
+    let search = move |state: &AppState, grant: ReadGrant, collection: &VectorCollection| {
+        let strategy = prepare_multi_query(state, collection, &req)?;
+        let filter = parse_optional_filter(req.filter.as_ref(), &state.onboarding_metrics)?;
+        let queries: Vec<&[f32]> = req.vectors.iter().map(Vec::as_slice).collect();
+        Ok(grant
+            .run(|_| collection.multi_query_search(&queries, req.top_k, strategy, filter.as_ref())))
     };
-
-    let start = std::time::Instant::now();
-
-    // F-01 sweep: multi-vector fusion is CPU-bound (multiple HNSW
-    // passes plus a fusion step) and was previously executed on the
-    // async runtime thread. Move it to a blocking worker so concurrent
-    // requests stay responsive. We move `vectors` (owned
-    // `Vec<Vec<f32>>`) into the closure and rebuild the `&[f32]` slice
-    // view inside, because `spawn_blocking` requires a 'static closure
-    // and borrowed slice references cannot cross the boundary.
-    let collection_for_work = collection.clone();
-    let vectors = req.base.vectors;
-    let top_k = req.base.top_k;
-
-    let work_result = run_blocking_search(move || {
-        let query_refs: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
-        Ok(grant.run(|_| {
-            collection_for_work.multi_query_search(&query_refs, top_k, strategy, filter.as_ref())
-        }))
-    })
-    .await;
-
-    let search_result = match work_result {
-        Ok(inner) => inner,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
-    };
-
-    finish_search_with_cb(&state, &name, start, &collection, search_result)
+    call.run(search, answer_rows).await
 }
 
 /// Multi-query fusion search returning only ids and scores (no payloads).
@@ -222,9 +144,10 @@ pub async fn multi_query_search(
     path = "/collections/{name}/search/multi/ids",
     tag = "search",
     params(("name" = String, Path, description = "Collection name")),
-    request_body = MultiQuerySearchRequestWithWeights,
+    request_body = MultiQuerySearchRequest,
     responses(
         (status = 200, description = "Multi-query ids-only results", body = SearchIdsResponse),
+        (status = 408, description = "The request's own timeout_ms ran out", body = ErrorResponse),
         (status = 429, description = "The client's rate limit", body = ErrorResponse),
         (status = 500, description = "An engine fault (storage, I/O, internal)", body = ErrorResponse),
         (status = 503, description = "The circuit breaker is open, or a guard rail the engine could not carry stopped the search", body = ErrorResponse),
@@ -233,57 +156,35 @@ pub async fn multi_query_search(
         (status = 422, response = crate::types::MalformedBody)
     )
 )]
-#[allow(clippy::result_large_err)]
 pub async fn multi_query_search_ids(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     Path(name): Path<String>,
-    Json(req): Json<MultiQuerySearchRequestWithWeights>,
-) -> impl IntoResponse {
-    let prepared = prepare_multi_query(&state, &headers, &name, &req).await;
-    let (grant, collection, strategy) = match prepared {
-        Ok(prepared) => prepared,
-        Err(resp) => return resp,
+    Json(req): Json<MultiQuerySearchRequest>,
+) -> Response {
+    let call = SearchCall {
+        state: &state,
+        headers: &headers,
+        name: &name,
+        read: SearchRead::MULTI_QUERY,
+        timeout_ms: req.timeout_ms,
     };
-
-    // The ids-only fusion kernel has no filter parameter. Reject filters
-    // explicitly rather than silently returning unfiltered results.
-    if req.base.filter.is_some() {
-        state.operational_metrics.inc_errors();
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse {
-                error: "Metadata filters are not supported on /search/multi/ids; \
-                        use /search/multi for filtered multi-query search."
+    let search = move |state: &AppState, grant: ReadGrant, collection: &VectorCollection| {
+        let strategy = prepare_multi_query(state, collection, &req)?;
+        // The ids-only kernel takes no filter: one is refused, never dropped.
+        if req.filter.is_some() {
+            return Err(bad_request(
+                "Metadata filters are not supported on /search/multi/ids; \
+                 use /search/multi for filtered multi-query search."
                     .to_string(),
-                code: None,
-            }),
-        )
-            .into_response();
-    }
-
-    let start = std::time::Instant::now();
-    let collection_for_work = collection.clone();
-    let vectors = req.base.vectors;
-    let top_k = req.base.top_k;
-
-    let work_result = run_blocking_search(move || {
-        let query_refs: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
+            ));
+        }
+        let queries: Vec<&[f32]> = req.vectors.iter().map(Vec::as_slice).collect();
         Ok(grant.run(|_| {
-            collection_for_work
-                .multi_query_search_ids(&query_refs, top_k, strategy)
+            collection
+                .multi_query_search_ids(&queries, req.top_k, strategy)
                 .map(id_score_results)
         }))
-    })
-    .await;
-
-    let search_result = match work_result {
-        Ok(inner) => inner,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
     };
-
-    finish_search_ids_with_cb(&state, &name, start, &collection, search_result)
+    call.run(search, answer_ids).await
 }

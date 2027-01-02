@@ -14,10 +14,11 @@ import type {
   SparseVector,
   SparseSearchNamedOptions,
   BatchSearchItem,
+  BatchSearchOptions,
+  TextSearchOptions,
   HybridSearchOptions,
   SearchFusionOptions,
 } from '../types';
-import type { FilterInput } from '../filter';
 import { normalizeFilter } from '../filter';
 import { VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
@@ -132,7 +133,8 @@ export async function search(
 export async function searchBatch(
   transport: SearchTransport,
   collection: string,
-  searches: BatchSearchItem[]
+  searches: BatchSearchItem[],
+  options?: BatchSearchOptions
 ): Promise<SearchResult[][]> {
   // Each entry is a full SearchRequest server-side, so forward every field.
   const formattedSearches = searches.map((s) => searchBody(transport, s.vector, s));
@@ -140,7 +142,7 @@ export async function searchBatch(
   const response = await transport.requestJson<BatchSearchResponse>(
     'POST',
     `${collectionPath(collection)}/search/batch`,
-    { searches: formattedSearches }
+    { searches: formattedSearches, timeout_ms: options?.timeoutMs }
   );
 
   throwOnError(response, `Collection '${collection}'`);
@@ -155,7 +157,7 @@ export async function textSearch(
   transport: SearchTransport,
   collection: string,
   query: string,
-  options?: { k?: number; filter?: FilterInput }
+  options?: TextSearchOptions
 ): Promise<SearchResult[]> {
   const response = await transport.requestJson<{ results: SearchResult[] }>(
     'POST',
@@ -164,6 +166,7 @@ export async function textSearch(
       query,
       top_k: options?.k ?? 10,
       filter: normalizeFilter(options?.filter),
+      timeout_ms: options?.timeoutMs,
     }
   );
 
@@ -185,11 +188,9 @@ export async function hybridSearch(
     top_k: options?.k ?? 10,
     vector_weight: options?.vectorWeight ?? 0.5,
     filter: normalizeFilter(options?.filter),
+    rrf_k: options?.rrfK,
+    timeout_ms: options?.timeoutMs,
   };
-  // `rrf_k` comes from HybridSearchRequestWithRrf (flattened on the wire).
-  if (options?.rrfK !== undefined) {
-    body.rrf_k = options.rrfK;
-  }
 
   const response = await transport.requestJson<{ results: SearchResult[] }>(
     'POST',
@@ -254,6 +255,7 @@ function multiQueryBody(
     sparse_weight: options?.fusionParams?.sparseWeight,
     branch_weights: options?.fusionParams?.branchWeights,
     filter: normalizeFilter(options?.filter),
+    timeout_ms: options?.timeoutMs,
   };
 }
 

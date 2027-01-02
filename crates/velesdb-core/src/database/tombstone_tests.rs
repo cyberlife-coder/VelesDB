@@ -104,9 +104,9 @@ fn a_create_removes_what_was_left_or_says_what_holds_it() {
 
     assert_eq!(refused.code(), "VELES-039", "{refused}");
     let said = refused.to_string();
-    let left = dir.path().join("v").display().to_string();
+    let left = "`v` of the data directory";
     let causes = ["mount point", "permissions", "on Windows"];
-    for part in [&*left, "deleted", "MoveAside"].iter().chain(&causes) {
+    for part in [left, "deleted", "MoveAside"].iter().chain(&causes) {
         assert!(said.contains(part), "{part}: {said}");
     }
     assert_no_collection(&db);

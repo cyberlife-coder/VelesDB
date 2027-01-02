@@ -9,10 +9,8 @@
 //! lazily: what a caller does not ask for is not expanded, but every node
 //! reached so far stays in memory.
 
-use super::EdgeStore;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::collections::VecDeque;
 use std::time::Instant;
 
 /// Number of queue pops between wall-clock deadline checks.
@@ -125,10 +123,9 @@ pub struct TraversalConfig {
     pub limit: usize,
     /// Filter by relationship types (empty = all types).
     pub rel_types: Vec<String>,
-    /// Optional wall-clock deadline. When set and reached, traversal stops
-    /// expanding and returns the partial result accumulated so far (same
-    /// convention as the `limit` / `MAX_VISITED_SIZE` guards). `None` (the
-    /// default) disables the time bound entirely.
+    /// The time a traversal must have ended by, if any. A collection refuses
+    /// one that has not (`VELES-027`); a traversal of a standalone
+    /// [`EdgeStore`](super::EdgeStore) returns what it had reached.
     pub deadline: Option<Instant>,
 }
 
@@ -191,8 +188,7 @@ impl TraversalConfig {
         self
     }
 
-    /// Sets a wall-clock deadline after which traversal returns its partial
-    /// result instead of continuing to expand.
+    /// Sets the [`deadline`](Self::deadline).
     #[must_use]
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
@@ -242,210 +238,3 @@ pub(super) fn reconstruct_path(
     path.reverse();
     path
 }
-
-/// Direction of edge traversal used by the shared BFS helper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BfsDirection {
-    /// Follow outgoing edges (source -> target).
-    Forward,
-    /// Follow incoming edges (target -> source).
-    Reverse,
-}
-
-/// Mutable state of one BFS run, shared by the CSR and legacy expansion paths.
-struct BfsWalk<'a> {
-    config: &'a TraversalConfig,
-    source_id: u64,
-    results: Vec<TraversalResult>,
-    visited: FxHashSet<u64>,
-    queue: VecDeque<BfsState>,
-    /// Parent-pointer map: target_node -> (parent_node, edge_id).
-    /// O(visited_nodes) memory vs O(visited_nodes * avg_depth) for path cloning.
-    parent_map: FxHashMap<u64, (u64, u64)>,
-}
-
-impl<'a> BfsWalk<'a> {
-    /// Starts a walk at `source_id`, marked visited so cycles back to it
-    /// cause no duplicate work.
-    fn new(config: &'a TraversalConfig, source_id: u64) -> Self {
-        let mut visited = FxHashSet::default();
-        visited.insert(source_id);
-        let mut queue = VecDeque::new();
-        queue.push_back(BfsState {
-            node_id: source_id,
-            depth: 0,
-        });
-        Self {
-            config,
-            source_id,
-            results: Vec::new(),
-            visited,
-            queue,
-            parent_map: FxHashMap::default(),
-        }
-    }
-
-    fn limit_reached(&self) -> bool {
-        self.results.len() >= self.config.limit
-    }
-
-    /// Processes a single BFS candidate: checks depth, visited status, records
-    /// parent pointer, emits result if within depth range, and enqueues for
-    /// further expansion.
-    #[inline]
-    fn visit(&mut self, target: u64, edge_id: u64, parent: &BfsState) {
-        let new_depth = parent.depth + 1;
-        if new_depth > self.config.max_depth {
-            return;
-        }
-        if self.visited.insert(target) {
-            self.parent_map.insert(target, (parent.node_id, edge_id));
-
-            if new_depth >= self.config.min_depth {
-                let path = reconstruct_path(target, self.source_id, &self.parent_map);
-                self.results
-                    .push(TraversalResult::new(target, path, new_depth));
-            }
-            if new_depth < self.config.max_depth {
-                self.queue.push_back(BfsState {
-                    node_id: target,
-                    depth: new_depth,
-                });
-            }
-        }
-    }
-}
-
-/// Core BFS loop shared by forward and reverse traversal.
-///
-/// Uses parent-pointer map instead of per-state path cloning.
-/// Paths are reconstructed lazily only for nodes that qualify as results
-/// (depth >= min_depth), eliminating O(visited * avg_depth) clone overhead.
-///
-/// For forward direction, uses CSR zero-copy path when snapshot exists,
-/// avoiding `GraphEdge` cloning. Reverse direction always uses legacy path
-/// since the CSR snapshot only covers outgoing edges.
-#[must_use]
-fn bfs_traverse_directed(
-    edge_store: &EdgeStore,
-    source_id: u64,
-    config: &TraversalConfig,
-    direction: BfsDirection,
-) -> Vec<TraversalResult> {
-    let mut walk = BfsWalk::new(config, source_id);
-
-    // Pre-build a FxHashSet<&str> once for the entire traversal, not per-node.
-    let rel_filter: FxHashSet<&str> = config.rel_types.iter().map(String::as_str).collect();
-
-    // Use CSR zero-copy path for forward traversal when snapshot exists.
-    let use_csr = direction == BfsDirection::Forward && edge_store.has_csr_snapshot();
-
-    // Start at the threshold so an already-expired deadline aborts on the
-    // first pop; otherwise the clock is only read every N pops.
-    let mut nodes_since_check = DEADLINE_CHECK_INTERVAL;
-    while let Some(state) = walk.queue.pop_front() {
-        if walk.limit_reached() {
-            break;
-        }
-        if deadline_reached(config.deadline, &mut nodes_since_check) {
-            break;
-        }
-        if use_csr {
-            process_bfs_csr(edge_store, &state, &rel_filter, &mut walk);
-        } else {
-            let edges = match direction {
-                BfsDirection::Forward => edge_store.get_outgoing(state.node_id),
-                BfsDirection::Reverse => edge_store.get_incoming(state.node_id),
-            };
-            process_bfs_neighbors(&edges, &state, &rel_filter, direction, &mut walk);
-        }
-    }
-
-    walk.results
-}
-
-/// CSR zero-copy BFS expansion for forward traversal.
-///
-/// Reads target IDs, edge IDs, and interned labels from contiguous memory
-/// instead of cloning full `GraphEdge` objects (96+ bytes each).
-/// Uses parent-pointer insertion instead of path cloning.
-/// Only emits results for newly-discovered nodes (no duplicates).
-#[inline]
-fn process_bfs_csr(
-    edge_store: &EdgeStore,
-    state: &BfsState,
-    rel_filter: &FxHashSet<&str>,
-    walk: &mut BfsWalk<'_>,
-) {
-    let Some(snapshot) = edge_store.csr_snapshot() else {
-        return;
-    };
-    for (target, edge_id) in snapshot.followed_edges(state.node_id, rel_filter) {
-        if walk.limit_reached() {
-            break;
-        }
-        walk.visit(target, edge_id, state);
-    }
-}
-
-/// Processes neighbors for a single BFS level: filters edges, records results,
-/// and enqueues unvisited nodes for the next hop.
-/// Uses parent-pointer insertion instead of path cloning.
-/// Only emits results for newly-discovered nodes (no duplicates).
-#[inline]
-fn process_bfs_neighbors(
-    edges: &[&super::GraphEdge],
-    state: &BfsState,
-    rel_filter: &FxHashSet<&str>,
-    direction: BfsDirection,
-    walk: &mut BfsWalk<'_>,
-) {
-    for edge in edges {
-        if walk.limit_reached() {
-            break;
-        }
-        if !rel_filter.is_empty() && !rel_filter.contains(edge.label()) {
-            continue;
-        }
-        let next_node = match direction {
-            BfsDirection::Forward => edge.target(),
-            BfsDirection::Reverse => edge.source(),
-        };
-        walk.visit(next_node, edge.id(), state);
-    }
-}
-
-/// Performs BFS traversal from a source node.
-///
-/// Finds all paths from `source_id` within the configured depth range.
-/// Uses iterative BFS with `VecDeque` for better cache locality.
-///
-/// # Arguments
-///
-/// * `edge_store` - The edge storage to traverse.
-/// * `source_id` - Starting node ID.
-/// * `config` - Traversal configuration.
-///
-/// # Returns
-///
-/// Vector of traversal results, limited by `config.limit`.
-#[must_use]
-pub fn bfs_traverse(
-    edge_store: &EdgeStore,
-    source_id: u64,
-    config: &TraversalConfig,
-) -> Vec<TraversalResult> {
-    bfs_traverse_directed(edge_store, source_id, config, BfsDirection::Forward)
-}
-
-/// Performs BFS traversal in the reverse direction (following incoming edges).
-#[must_use]
-pub fn bfs_traverse_reverse(
-    edge_store: &EdgeStore,
-    source_id: u64,
-    config: &TraversalConfig,
-) -> Vec<TraversalResult> {
-    bfs_traverse_directed(edge_store, source_id, config, BfsDirection::Reverse)
-}
-
-// Tests moved to traversal_tests.rs per project rules

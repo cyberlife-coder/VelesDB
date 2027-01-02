@@ -402,6 +402,24 @@ fn test_allowed_hosts_entries_must_be_bare_hosts() {
 }
 
 #[test]
+fn trusted_proxies_are_read_from_the_command_line_then_the_file() {
+    let of = |entries: &[&str]| TrustedProxies::parse(entries).expect("test: proxies");
+    assert_eq!(from_file("").trusted_proxies, of(&[]));
+    let file = "[server]\ntrusted_proxies = [\"10.0.0.0/8\"]\n";
+    assert_eq!(from_file(file).trusted_proxies, of(&["10.0.0.0/8"]));
+    let cli = CliOverrides {
+        trusted_proxies: Some(vec!["::1".to_string()]),
+        ..CliOverrides::default()
+    };
+    let cfg = merged(file, cli).expect("test: merge");
+    assert_eq!(cfg.trusted_proxies, of(&["::1"]));
+
+    let bad = "[server]\ntrusted_proxies = [\"proxy.local\"]\n";
+    let refused = merged(bad, CliOverrides::default()).expect_err("test: a name");
+    assert!(refused.to_string().contains("proxy.local"), "{refused}");
+}
+
+#[test]
 fn test_list_args_are_trimmed_and_an_empty_one_is_unset() {
     let list = |items: &[&str]| Some(items.iter().map(ToString::to_string).collect::<Vec<_>>());
     assert_eq!(

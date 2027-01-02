@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use velesdb_core::{DistanceMetric, StorageMode, MAX_JSON_NESTING};
 
 /// Extract an optional typed value for `key` from `dict`, returning `None` when
@@ -277,3 +278,8 @@ pub fn json_to_python(py: Python<'_>, value: &serde_json::Value) -> PyResult<Py<
 #[cfg(test)]
 #[path = "utils_tests.rs"]
 mod tests;
+
+/// The time `timeout_ms` from now, none for a budget too long to end.
+pub fn deadline_in(timeout_ms: Option<u64>) -> Option<Instant> {
+    Instant::now().checked_add(Duration::from_millis(timeout_ms?))
+}

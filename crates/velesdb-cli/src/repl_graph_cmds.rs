@@ -192,6 +192,10 @@ fn cmd_graph_traverse(db: &Database, parts: &[&str]) -> CommandResult {
         "dfs" => col.traverse_dfs(source, &config),
         _ => col.traverse_bfs(source, &config),
     };
+    let results = match results {
+        Ok(results) => results,
+        Err(error) => return CommandResult::Error(error.to_string()),
+    };
 
     graph_display::print_traversal(&results, algo_label, source, max_depth);
     CommandResult::Continue

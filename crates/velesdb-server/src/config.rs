@@ -14,6 +14,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::client_address::TrustedProxies;
 pub use crate::cors::{build_cors_layer, CorsConfig};
 use crate::cors::{resolve_cors, CorsSection};
 pub use crate::host_guard::apply_browser_policy;
@@ -134,6 +135,7 @@ struct ServerSection {
     cors_enabled: Option<bool>,
     cors_origins: Option<Vec<String>>,
     allowed_hosts: Option<Vec<String>>,
+    trusted_proxies: Option<Vec<String>>,
     #[serde(flatten)]
     unknown: UnknownKeys,
 }
@@ -261,6 +263,10 @@ pub struct ServerConfig {
     /// `VELESDB_ALLOWED_HOSTS`); `["*"]` turns the `Host` check off. See
     /// `host_guard`.
     pub allowed_hosts: Vec<String>,
+    /// Who may say, in `X-Forwarded-For`, which client the rate limit counts
+    /// (`[server] trusted_proxies`, `--trusted-proxies`,
+    /// `VELESDB_TRUSTED_PROXIES`).
+    pub trusted_proxies: TrustedProxies,
     /// Keys of the server-owned sections that nothing reads, as
     /// `section.key` — a typo, or a setting this build does not have. The
     /// binary warns about them at startup instead of dropping them silently.
@@ -285,6 +291,7 @@ impl Default for ServerConfig {
             max_body_size: crate::routes::DEFAULT_MAX_BODY_SIZE,
             logging: LoggingConfig::default(),
             allowed_hosts: Vec::new(),
+            trusted_proxies: TrustedProxies::default(),
             ignored_entries: Vec::new(),
         }
     }
@@ -312,6 +319,7 @@ impl ServerConfig {
     /// # Errors
     ///
     /// Returns an error when the file cannot be read or parsed, when a
+    /// `trusted_proxies` entry is no address or network, when a
     /// `[logging]` value (or `VELESDB_LOGGING_LEVEL`) is not one the server
     /// knows, or when both `[server] cors_origins` and
     /// `[cors] allowed_origins` are set.
@@ -321,7 +329,7 @@ impl ServerConfig {
         Self::merge(defaults, file_cfg, cli)
     }
 
-    fn merge(defaults: Self, file: FileConfig, cli: CliOverrides) -> anyhow::Result<Self> {
+    fn merge(defaults: Self, file: FileConfig, mut cli: CliOverrides) -> anyhow::Result<Self> {
         let ignored_entries = file.unknown_entries();
         let logging =
             LoggingConfig::resolve(&file.logging.unwrap_or_default(), cli.log_level.as_deref())?;
@@ -332,6 +340,8 @@ impl ServerConfig {
             server.cors_enabled,
             server.cors_origins.take(),
         )?;
+        let trusted_proxies = cli.trusted_proxies.take().or(server.trusted_proxies.take());
+        let trusted_proxies = TrustedProxies::parse(&trusted_proxies.unwrap_or_default())?;
         let workers = server.workers.unwrap_or(defaults.workers);
         let max_body_size = server.max_body_size.unwrap_or(defaults.max_body_size);
         let transport = Self::merge_transport(
@@ -346,6 +356,7 @@ impl ServerConfig {
             workers,
             max_body_size,
             logging,
+            trusted_proxies,
             ignored_entries,
             ..transport
         })
@@ -530,6 +541,8 @@ pub struct CliOverrides {
     pub log_level: Option<String>,
     /// `--allowed-hosts` / `VELESDB_ALLOWED_HOSTS` (comma-separated).
     pub allowed_hosts: Option<Vec<String>>,
+    /// `--trusted-proxies` / `VELESDB_TRUSTED_PROXIES` (comma-separated).
+    pub trusted_proxies: Option<Vec<String>>,
 }
 
 // ============================================================================

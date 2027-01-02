@@ -84,46 +84,34 @@ pub(crate) fn velesql_execution_status(error: &velesdb_core::Error) -> StatusCod
 /// `VELESQL_PARAMETER_ERROR`, naming the parameter in `details`; a statement
 /// the validator refuses ([`velesdb_core::Error::InvalidQuery`], `V0xx`) is
 /// `VELESQL_VALIDATION_ERROR`, with the validator's message and remedy. The
-/// hint is [`statement_hint`]'s: empty when the message says it all.
+/// hint is [`statement_hint`]'s: empty when the message says it all. The
+/// engine's own code is in `details`.
 pub(crate) fn velesql_execution_error(
     error: &velesdb_core::Error,
     code: &str,
 ) -> axum::response::Response {
-    let hint = statement_hint(error);
-    if let velesdb_core::Error::QueryParameter { name, .. } = error {
-        return velesql_error(
-            velesql_execution_status(error),
-            "VELESQL_PARAMETER_ERROR",
-            &error.to_string(),
-            hint,
-            Some(serde_json::json!({ "parameter": name })),
-        );
-    }
-    if let velesdb_core::Error::InvalidQuery(refusal) = error {
-        return velesql_error(
-            velesql_execution_status(error),
-            "VELESQL_VALIDATION_ERROR",
-            &refusal.to_string(),
-            hint,
-            None,
-        );
-    }
-    velesql_error(
-        velesql_execution_status(error),
-        code,
-        &error.to_string(),
-        hint,
-        None,
-    )
+    let mut details = serde_json::json!({ "engine_code": error.code() });
+    let (code, message) = match error {
+        velesdb_core::Error::QueryParameter { name, .. } => {
+            details["parameter"] = name.as_str().into();
+            ("VELESQL_PARAMETER_ERROR", error.to_string())
+        }
+        velesdb_core::Error::InvalidQuery(refusal) => {
+            ("VELESQL_VALIDATION_ERROR", refusal.to_string())
+        }
+        _ => (code, error.to_string()),
+    };
+    let (status, hint) = (velesql_execution_status(error), statement_hint(error));
+    velesql_error(status, code, &message, hint, Some(details))
 }
 
-/// Build a 404 "collection not found" VelesQL error response.
+/// A `404` for the collection `name`, which a statement reads and is none.
 pub(crate) fn velesql_collection_not_found(name: &str) -> axum::response::Response {
     velesql_error(
         StatusCode::NOT_FOUND,
         "VELESQL_COLLECTION_NOT_FOUND",
         &format!("Collection '{}' not found", name),
         "Create the collection first or correct the collection name",
-        Some(serde_json::json!({ "collection": name })),
+        Some(serde_json::json!({ "collection": name, "engine_code": "VELES-002" })),
     )
 }

@@ -262,7 +262,6 @@ use velesdb_core::QueryLimits;
 let limits = QueryLimits::new()
     .with_max_depth(5)                      // graph traversal depth
     .with_max_cardinality(10_000)           // intermediate results
-    .with_memory_limit(64 * 1024 * 1024)    // bytes per query
     .with_timeout_ms(5_000);                // 0 disables the timeout
 db.update_guardrails(&limits);
 
@@ -280,10 +279,10 @@ which skips every error `Error::is_caller_error()` classifies as the caller's
 breaker's own refusal, so a client repeating its own mistake never opens the
 breaker for everyone. `Error::GuardRail` carries a `GuardRailKind` saying
 which limit was crossed. `Database::update_guardrails`
-replaces all seven fields, and every one of them reaches every collection:
+replaces all six fields, and every one of them reaches every collection:
 
-- `max_depth`, `max_cardinality`, `memory_limit_bytes` and `timeout_ms` apply
-  from the next query;
+- `max_depth`, `max_cardinality` and `timeout_ms` apply from the next query or
+  graph traversal;
 - `rate_limit_qps` reconfigures each collection's `RateLimiter` in place: the
   next refill uses the new rate and clamps the tokens a client has banked to
   the new ceiling, so a lowered limit takes hold at once;
@@ -587,12 +586,12 @@ application renders them in the Prometheus text format.
 
 ```rust
 use std::time::Duration;
-use velesdb_core::metrics::global_guardrails_metrics;
+use velesdb_core::metrics::{global_guardrails_metrics, QueryKind, QueryOutcome};
 use velesdb_core::{compute_latency_percentiles, DurationHistogram, OperationalMetrics};
 
 // Your own counters, in the same families the server exports.
 let ops = OperationalMetrics::new();
-ops.record_vector_query();             // also counts in velesdb_queries_total
+ops.record_query(QueryKind::Vector, QueryOutcome::Success); // once it has ended
 let search_seconds = DurationHistogram::new();
 search_seconds.observe(0.004);         // seconds
 

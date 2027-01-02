@@ -33,7 +33,7 @@ New integrations should use the `/v1/` prefix exclusively. Legacy routes will be
 
 ### Rate Limiting
 
-Per-IP rate limiting is enabled by default (100 requests/second per IP). When a client exceeds the limit, the server responds with `429 Too Many Requests`.
+Per-IP rate limiting is enabled by default (100 requests/second per IP). When a client exceeds the limit, the server responds with `429 Too Many Requests`. Behind a reverse proxy every client has the proxy's address, and shares one limit, until the proxy is listed in `trusted_proxies`.
 
 **Rate-limit response headers** (present on every response when rate limiting is enabled):
 
@@ -645,7 +645,7 @@ Search for similar vectors.
 | filter | object | No | Optional metadata filter (see shape below) |
 | mode | string | No | Search quality, in any letter case: `fast`, `balanced`, `accurate`, `perfect`, `autotune` (aliases `auto_tune`, `auto`), `custom:<ef>` or `adaptive:<min_ef>:<max_ef>` (`min_ef` ≤ `max_ef`, each ef in `[16, 4096]`). Any other value gets a `400` naming the accepted forms (#2267, #2275). Applied only to a dense search with neither `filter` nor `ef_search` |
 | ef_search | integer | No | HNSW `ef_search`, in `[16, 4096]`; outside it, a `400` naming the value (#2274). Wins over `mode` for an unfiltered dense search; a filtered search applies neither |
-| timeout_ms | integer | No | Time budget in milliseconds for the access gate's answer and the search together. `0` sets none and gives the search the server's limit. Left out, the search runs to its end |
+| timeout_ms | integer | No | Time budget in milliseconds for the access gate's answer and the search together. It can only shorten the server's limit (`timeout_ms` of `/guardrails`, 30,000 by default); left out or `0`, the search has that limit |
 | sparse_vector | object | No | Sparse query vector, `{"indices": [...], "values": [...]}` or `{"<term id>": weight}`. Alone: a sparse search; with `vector`: a hybrid search |
 | sparse_vectors | object | No | Named sparse query vectors, `{"<index name>": <sparse vector>}`. One is searched with: the one `sparse_index` names, or the only one, in the index of its name. Not together with `sparse_vector` (`400`) |
 | sparse_index | string | No | The sparse index to search, for `sparse_vector` or one of `sparse_vectors` (default: the unnamed index). Refused with a `400` when the request holds no sparse vector for it |
@@ -721,6 +721,8 @@ BM25 full-text search across document payloads.
 |-------|------|----------|-------------|
 | query | string | Yes | Text search query |
 | top_k | integer | No | Number of results (default: 10) |
+| filter | object | No | Metadata filter, as for `/search` |
+| timeout_ms | integer | No | Time budget, as for `/search` |
 
 **Example:**
 ```json
@@ -739,8 +741,7 @@ BM25 full-text search across document payloads.
       "score": 2.45,
       "payload": {"content": "Learn Rust programming"}
     }
-  ],
-  "timing_ms": 1.23
+  ]
 }
 ```
 
@@ -756,6 +757,9 @@ Hybrid search combining vector similarity and BM25 text relevance using Reciproc
 | query | string | Yes | Text search query |
 | top_k | integer | No | Number of results (default: 10) |
 | vector_weight | float | No | Weight for vector results (0.0-1.0, default: 0.5) |
+| rrf_k | integer | No | Constant of the rank fusion (default: 60) |
+| filter | object | No | Metadata filter, as for `/search` |
+| timeout_ms | integer | No | Time budget, as for `/search` |
 
 **Example:**
 ```json
@@ -776,8 +780,7 @@ Hybrid search combining vector similarity and BM25 text relevance using Reciproc
       "score": 0.0312,
       "payload": {"content": "Rust programming guide"}
     }
-  ],
-  "timing_ms": 2.45
+  ]
 }
 ```
 
@@ -815,9 +818,9 @@ containing the structured VELES-XXX error code (when applicable):
 The `code` field is omitted when no structured error code applies (e.g., generic
 validation errors). See [ERROR_CODES.md](ERROR_CODES.md) for the full list of codes.
 
-For VelesQL semantic/runtime errors (`/query`, `/aggregate`, `/query/explain`), payload is standardized. A statement that fails during execution answers `422` when the failure is the client's, and the engine's own status otherwise (`500` for a storage, I/O or internal fault, `503` for a timeout under the server's limit, the memory budget, an open circuit breaker or a locked database or collection). A `WITH (timeout_ms = N)` tighter than the server's limit that runs out is the client's own budget: `422` with `VELESQL_EXECUTION_ERROR` (code `VELES-027` in the message), not `408`.
+For VelesQL semantic/runtime errors (`/query`, `/aggregate`, `/query/explain`), payload is standardized. A statement that fails during execution answers `422` when the failure is the client's, and the engine's own status otherwise (`500` for a storage, I/O or internal fault, `503` for a timeout under the server's limit, an open circuit breaker or a locked database or collection). A `WITH (timeout_ms = N)` tighter than the server's limit that runs out is the client's own budget: `422` with `VELESQL_EXECUTION_ERROR` (`VELES-027` in `details.engine_code`), not `408`.
 
-The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`, `/search/batch`, `/search/multi`, `/search/multi/ids`) answer a failed search, and a read the access gate denied, with the error's canonical status: `4xx` for the client's errors, `5xx` for the engine's. A search's `timeout_ms` can shorten the server's `timeout_ms`, never lengthen it, and `0` keeps the server's limit (the same resolution as VelesQL `WITH (timeout_ms = N)`); a search sent without one has no time limit. The server's limit is the search's alone; the request's budget also pays for the access gate's answer. A search that ran as long as the server's limit answers `503`. One stopped sooner answers `408`, as does a gate that did not answer within the budget.
+The search endpoints (`/search`, `/search/ids`, `/search/text`, `/search/hybrid`, `/search/batch`, `/search/multi`, `/search/multi/ids`) answer a failed search, and a read the access gate denied, with the error's canonical status: `4xx` for the client's errors, `5xx` for the engine's. A search's `timeout_ms` can shorten the server's `timeout_ms`, never lengthen it, and `0` keeps the server's limit (the same resolution as VelesQL `WITH (timeout_ms = N)`); a search sent without one has the server's limit. A batch has one budget and one limit for all its entries: split one that runs past it. The server's limit is the search's alone; the request's budget also pays for the access gate's answer. A search that ran as long as the server's limit answers `503`. One stopped sooner answers `408`, as does a gate that did not answer within the budget. The time a search waits for a free thread of the server counts in its limit, and a search that waited all of it answers the same way, without opening the circuit breaker.
 
 The graph endpoints answer a core error, and a read the access gate denied, the same way: the error's canonical status and its `VELES-NNN` code. A scope narrowing that batch search, multi-query search or a graph read cannot apply answers `400` `VELES-009`.
 
@@ -852,7 +855,8 @@ Every write endpoint asks the access policy for the operation its VelesQL statem
   "error": {
     "code": "VELESQL_COLLECTION_NOT_FOUND",
     "message": "Collection 'documents' not found",
-    "hint": "Create the collection first or correct the collection name"
+    "hint": "Create the collection first or correct the collection name",
+    "details": {"collection": "documents", "engine_code": "VELES-002"}
   }
 }
 ```
@@ -871,7 +875,7 @@ Every write endpoint asks the access policy for the operation its VelesQL statem
 | 422 | Unprocessable Entity (a VelesQL statement the client got wrong, or a JSON body with a missing field or one of the wrong type; the latter answers in plain text) |
 | 429 | Too Many Requests (rate limit exceeded or streaming backpressure) |
 | 500 | Internal Server Error |
-| 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, the memory budget, a database or a collection another process holds) |
+| 503 | Service Unavailable (circuit breaker open, a timeout under the server's limit, a database or a collection another process holds) |
 
 ---
 
@@ -889,9 +893,12 @@ Execute multiple searches in a single request.
 | searches[].vector | array[float] | Yes | Query vector |
 | searches[].top_k | integer | No | Results per query (default: 10) |
 | searches[].filter | object | No | Per-entry metadata filter (same shape as `/search`) |
-| searches[].timeout_ms, searches[].fusion | integer, object | No | Not applied |
-| searches[].sparse_vector, searches[].sparse_vectors, searches[].sparse_index | object, object, string | No | Refused with a `400`: a batch searches with `vector` alone |
-| searches[].mode, searches[].ef_search | string, integer | No | **Validated, not applied**: an invalid value refuses the whole batch with a `400`, a valid one is ignored — every entry runs at the collection's default quality |
+| timeout_ms | integer | No | Time budget of the whole batch, as for `/search` |
+
+An entry with another field of `/search` (`mode`, `ef_search`, `timeout_ms`,
+`fusion`, `sparse_vector`, `sparse_vectors`, `sparse_index`) refuses the batch
+with a `400` naming it: a batch runs every entry at the collection's default
+quality.
 
 **Example:**
 ```json
@@ -916,19 +923,26 @@ Execute multiple searches in a single request.
 
 ### POST /collections/:name/search/multi
 
-Execute multiple vector queries and merge results using Reciprocal Rank Fusion (RRF).
+Execute 1 to 10 vector queries and fuse their results.
 
 **Request Body:**
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| queries | array | Yes | Array of query vectors |
-| top_k | integer | No | Results per query (default: 10) |
+| vectors | array | Yes | Query vectors |
+| top_k | integer | No | Number of results (default: 10) |
+| strategy | string | No | `rrf` (default), `weighted_rrf`, `average`, `maximum`, `weighted` or `relative_score`, in any letter case |
+| rrf_k | integer | No | Constant of `rrf` and `weighted_rrf` (default: 60) |
+| branch_weights | array[float] | For `weighted_rrf` | One weight per query vector; `relative_score` takes them too |
+| avg_weight, max_weight, hit_weight | float | No | Weights of `weighted` (defaults: 0.6, 0.3, 0.1) |
+| dense_weight, sparse_weight | float | No | Weights of `relative_score` over two vectors (defaults: 0.5, 0.5) |
+| filter | object | No | Metadata filter, as for `/search` |
+| timeout_ms | integer | No | Time budget, as for `/search` |
 
 **Example:**
 ```json
 {
-  "queries": [
+  "vectors": [
     [0.1, 0.2, 0.3, ...],
     [0.4, 0.5, 0.6, ...]
   ],
@@ -942,8 +956,7 @@ Execute multiple vector queries and merge results using Reciprocal Rank Fusion (
   "results": [
     {"id": "1", "score": 0.0312, "payload": {...}},
     {"id": "2", "score": 0.0298, "payload": {...}}
-  ],
-  "timing_ms": 3.45
+  ]
 }
 ```
 
@@ -1300,6 +1313,12 @@ Traverse the graph using BFS or DFS.
 }
 ```
 
+**Limits:** a traversal is bounded by the guard-rails, as `MATCH` is. One that
+reaches a node deeper than `max_depth`, or more nodes than `max_cardinality`, is
+refused with `400`, and one that runs past `timeout_ms` with `503`, all with the
+code `VELES-027`. The two other traversal routes answer alike. `dfs` reaches
+every node within `max_depth` before its first result, whatever `limit`.
+
 ### GET /collections/:name/graph/nodes/:id/degree
 
 Get node degree (in/out edge counts).
@@ -1316,9 +1335,10 @@ Get node degree (in/out edge counts).
 
 ### POST /collections/:name/graph/traverse/parallel
 
-Parallel multi-source BFS traversal. Same response shape as
+BFS traversal from several nodes at once. Same response shape as
 `POST .../graph/traverse`; the request takes a `sources` array instead of a
-single `source`.
+single `source`. The nearest nodes come first, whatever their source, and
+`limit` is that of the whole call. A node near two sources is a result for each.
 
 ### GET /collections/:name/graph/traverse/stream
 
@@ -1326,8 +1346,9 @@ Stream traversal results as Server-Sent Events (SSE). Query parameters:
 `start_node` (required), `algorithm` (`bfs`/`dfs`), `max_depth`, `limit`,
 `relationship_types` (comma-separated). Emits `node`, periodic `stats`, `done`,
 and `error` events; `error` is sent alone when the traversal worker fails.
-Before any stream opens, it answers like `POST .../graph/traverse`: 404 for
-a missing collection, 409 for a non-graph one, 400 for an unknown `algorithm`.
+The traversal ends before the stream opens, so a refusal is answered as by
+`POST .../graph/traverse`: 404 for a missing collection, 409 for a non-graph
+one, 400 for an unknown `algorithm`, and the limits above.
 
 ### POST /collections/:name/graph/search
 
@@ -1489,7 +1510,6 @@ Get the current query guard-rails configuration.
 {
   "max_depth": 10,
   "max_cardinality": 100000,
-  "memory_limit_bytes": 104857600,
   "timeout_ms": 30000,
   "rate_limit_qps": 100000,
   "circuit_failure_threshold": 5,
@@ -1502,7 +1522,7 @@ The values above are the defaults a server starts with
 results, 100 MiB per query, 30 s, a rate limit of 100 000 queries per second
 per client, and a circuit breaker that opens after 5 consecutive failures for
 30 s. Only engine failures count — storage, I/O and internal errors, a
-timeout under this `timeout_ms`, the memory budget; an error answered with a
+timeout under this `timeout_ms`; an error answered with a
 `4xx` (the client's own, its request's own `timeout_ms` included) never
 does, nor does a read the access gate denied. A `timeout_ms` of `0` disables
 the timeout.
@@ -1516,8 +1536,8 @@ What an update reaches (`Database::update_guardrails_with`, which applies the
 named fields and propagates the result in one step, so two concurrent partial
 updates both land):
 
-- `max_depth`, `max_cardinality`, `memory_limit_bytes` and `timeout_ms` apply
-  to the next query on every collection.
+- `max_depth`, `max_cardinality` and `timeout_ms` apply to the next query or
+  graph traversal on every collection.
 - `rate_limit_qps` reconfigures every collection's rate limiter in place: the
   next refill uses the new rate and caps the tokens a client has banked at
   the new limit, so lowering it takes hold at once.
@@ -1561,12 +1581,12 @@ The families, in the order they are written:
 | `velesdb_plan_cache_hits_total`, `velesdb_plan_cache_misses_total` | counter | — | VelesQL plan cache |
 | `velesdb_plan_cache_size` | gauge | — | cached plans (L1 + L2) |
 | `velesdb_plan_cache_hit_rate` | gauge | — | hits / (hits + misses) |
-| `velesdb_queries_total` | counter | `status` = `success` \| `error` \| `rate_limited` | REST search handlers, and the graph queries `velesdb_queries_by_type{type="graph"}` counts |
-| `velesdb_queries_by_type` | counter | `type` = `vector` \| `graph` \| `hybrid` | REST search handlers; `graph` counts `/graph/traverse`, `/graph/traverse/parallel`, `/graph/traverse/stream` and `/match` once the read is admitted (collection found, request valid, read authorized) |
+| `velesdb_queries_total` | counter | `status` = `success` \| `error` \| `rate_limited` | every query of the search routes, of `/graph/traverse`, `/graph/traverse/parallel` and `/graph/traverse/stream`, of `/match`, `/query` and `/aggregate`, once, when it has ended; a batch is one query. `rate_limited` is a `429`; `error` any other refusal or failure, an open circuit breaker and a client that left before the answer included. A body that cannot be read is not counted |
+| `velesdb_queries_by_type` | counter | `type` = `vector` \| `graph` \| `hybrid` | the same queries but those of `/search/text`, `/query` and `/aggregate`, by what they are |
 | `velesdb_documents_total` | gauge | — | points across every collection, read from the database at each scrape |
 | `velesdb_index_size_bytes` | gauge | — | estimated heap of every secondary, graph property and range index (`indexes_memory_usage` summed), read at each scrape; the HNSW graph and BM25 are not counted |
 | `velesdb_active_connections` | gauge | — | open client connections, HTTP and HTTPS, from accept to close |
-| `velesdb_limits_exceeded_total` | counter | `limit_type` = `timeout` \| `depth` \| `cardinality` \| `memory` | every guard-rail limit a query exceeds while running |
+| `velesdb_limits_exceeded_total` | counter | `limit_type` = `timeout` \| `depth` \| `cardinality` | every guard-rail limit a query exceeds while running |
 | `velesdb_rate_limit_requests_total` | counter | `decision` = `allowed` \| `rejected` | every per-collection rate-limiter decision (REST search handlers, VelesQL, `MATCH`) |
 | `velesdb_like_guardrail_rejected_total` | counter | — | `LIKE`/`ILIKE` patterns refused by the guard-rail |
 | `velesdb_parser_depth_limit_rejected_total` | counter | — | VelesQL statements refused for nesting depth |

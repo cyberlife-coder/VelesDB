@@ -95,7 +95,7 @@ collection writes payloads only, and refuses them (`VELES-014`).
 | `add_edges_batch` | Add several edges in one call |
 | `get_edges` | Query edges by label / source / target |
 | `traverse_graph` | BFS or DFS traversal from one node |
-| `traverse_graph_parallel` | Multi-source parallel BFS with deduplication |
+| `traverse_graph_parallel` | BFS from several sources, nearest nodes first |
 | `get_node_degree` | In-degree and out-degree of a node |
 
 Graph ids follow REST's graph endpoints. Every node or edge id a command

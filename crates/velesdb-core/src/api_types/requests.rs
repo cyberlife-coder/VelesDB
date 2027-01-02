@@ -344,10 +344,11 @@ pub struct SearchRequest {
     pub ef_search: Option<usize>,
     /// Time budget in milliseconds, for the access gate's answer and the search
     /// together. It can shorten the server's `timeout_ms` limit for the search,
-    /// never lengthen it; `0` sets no budget and gives the search that limit. Left
-    /// out, the search runs to its end. A search stopped before it ran that long,
-    /// or a gate that did not answer in time, is a `408`; a search that ran as
-    /// long as the server's limit is a `503`. A batch entry's is not applied.
+    /// never lengthen it; `0`, or none, gives the search that limit. A search
+    /// stopped before it ran that long, or a gate that did not answer in time,
+    /// is a `408`; a search that ran as long as the server's limit is a `503`.
+    /// A batch has one budget, its own: an entry that gives one is refused with
+    /// a `400`.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = 30000))]
     pub timeout_ms: Option<u64>,
@@ -379,6 +380,10 @@ pub struct SearchRequest {
 pub struct BatchSearchRequest {
     /// List of search requests.
     pub searches: Vec<SearchRequest>,
+    /// Time budget in milliseconds, as for `SearchRequest`, for the whole batch.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = 30000))]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Request for BM25 text search.
@@ -396,6 +401,10 @@ pub struct TextSearchRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = metadata_filter_schema))]
     pub filter: Option<serde_json::Value>,
+    /// Time budget in milliseconds, as for `SearchRequest`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = 30000))]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Request for hybrid search (vector + text).
@@ -419,6 +428,15 @@ pub struct HybridSearchRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = metadata_filter_schema))]
     pub filter: Option<serde_json::Value>,
+    /// Reciprocal-rank-fusion constant; the engine's own when left out. A
+    /// lower one weighs the first ranks of each branch more.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = 60))]
+    pub rrf_k: Option<u32>,
+    /// Time budget in milliseconds, as for `SearchRequest`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = 30000))]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Request for multi-query vector search with fusion.
@@ -466,6 +484,16 @@ pub struct MultiQuerySearchRequest {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(schema_with = metadata_filter_schema))]
     pub filter: Option<serde_json::Value>,
+    /// One weight per query vector, in vector order: `weighted_rrf`'s, the
+    /// parameter it cannot default, and `relative_score` / `rsf`'s, which
+    /// then replace its `dense_weight` / `sparse_weight`. Ignored by every
+    /// other strategy, like the scalar weight fields.
+    #[serde(default)]
+    pub branch_weights: Option<Vec<f32>>,
+    /// Time budget in milliseconds, as for `SearchRequest`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(example = 30000))]
+    pub timeout_ms: Option<u64>,
 }
 
 // ============================================================================
@@ -530,8 +558,10 @@ pub struct CreateIndexRequest {
 // GuardRails Types
 // ============================================================================
 
-/// Request to configure query guard-rails.
+/// Request to configure query guard-rails. A field that names none of them is
+/// refused: a limit that is not applied must not look as if it were.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct GuardRailsConfigRequest {
     /// Maximum graph traversal depth.
@@ -540,9 +570,6 @@ pub struct GuardRailsConfigRequest {
     /// Maximum intermediate cardinality.
     #[cfg_attr(feature = "openapi", schema(example = 100_000))]
     pub max_cardinality: Option<usize>,
-    /// Memory limit per query in bytes.
-    #[cfg_attr(feature = "openapi", schema(example = 104_857_600))]
-    pub memory_limit_bytes: Option<usize>,
     /// Query timeout in milliseconds (0 = no timeout).
     #[cfg_attr(feature = "openapi", schema(example = 30000))]
     pub timeout_ms: Option<u64>,

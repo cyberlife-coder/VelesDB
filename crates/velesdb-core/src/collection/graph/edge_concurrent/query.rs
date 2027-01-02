@@ -5,9 +5,9 @@
 //! - BFS traversal
 //! - Edge count
 
+use super::super::breadth_first::{bfs_traverse_csr, bfs_traverse_csr_filtered};
 use super::super::csr_snapshot::{CsrSnapshot, EdgePredicate};
 use super::super::traversal::{TraversalConfig, TraversalResult};
-use super::super::traversal_csr::{bfs_traverse_csr, bfs_traverse_csr_filtered};
 use super::{ConcurrentEdgeStore, GraphEdge};
 use arc_swap::Guard;
 use rustc_hash::FxHashSet;
@@ -21,6 +21,19 @@ impl ConcurrentEdgeStore {
         let shard = &self.shards[self.shard_index(node_id)];
         let guard = shard.read();
         guard.get_outgoing(node_id).into_iter().cloned().collect()
+    }
+
+    /// The `(target, edge_id)` of the edges out of `node_id` with one of
+    /// `types`, every one when empty. Copies no edge.
+    pub(crate) fn followed_edges(&self, node_id: u64, types: &FxHashSet<&str>) -> Vec<(u64, u64)> {
+        let guard = self.shards[self.shard_index(node_id)].read();
+        let mut followed = Vec::new();
+        guard.for_each_outgoing(node_id, |edge| {
+            if types.is_empty() || types.contains(edge.label()) {
+                followed.push((edge.target(), edge.id()));
+            }
+        });
+        followed
     }
 
     /// Gets all incoming edges to a node (thread-safe).

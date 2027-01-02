@@ -70,7 +70,7 @@
           "expect_scores": [1.0, 0.99694186, 0.8904344, 0.27607882]
         }
       },
-      "note": "BM25+dense RRF with rrf_k=10, weight 0.5 — REST takes the same rrf_k through HybridSearchRequestWithRrf; the three \"rust\" hits tie in BM25 and rank by ascending id"
+      "note": "BM25+dense RRF with rrf_k=10, weight 0.5 — REST takes the same rrf_k; the three \"rust\" hits tie in BM25 and rank by ascending id"
     }
   ],
   "expected_divergences": [

@@ -959,7 +959,6 @@ fn test_guardrail_limits_roundtrip_conversion() {
     let limits = GuardrailLimits {
         max_depth: 9,
         max_cardinality: 2000,
-        memory_limit_bytes: 4096,
         timeout_ms: 1234,
         rate_limit_qps: 77,
         circuit_failure_threshold: 5,
@@ -977,13 +976,21 @@ fn test_guardrail_limits_roundtrip_conversion() {
 #[test]
 fn test_guardrail_limits_deserialize_camel_case() {
     use crate::types::GuardrailLimits;
-    let json = r#"{"maxDepth":3,"maxCardinality":10,"memoryLimitBytes":100,
+    let json = r#"{"maxDepth":3,"maxCardinality":10,
                    "timeoutMs":5,"rateLimitQps":2,"circuitFailureThreshold":1,
                    "circuitRecoverySeconds":9}"#;
     let g: GuardrailLimits = serde_json::from_str(json).unwrap();
     assert_eq!(g.max_depth, 3);
     assert_eq!(g.timeout_ms, 5);
     assert_eq!(g.circuit_recovery_seconds, 9);
+
+    // Accepted up to 8.2.0, and never applied.
+    let removed = json.replace("\"timeoutMs\"", "\"memoryLimitBytes\":100,\"timeoutMs\"");
+    let refused = serde_json::from_str::<GuardrailLimits>(&removed).unwrap_err();
+    assert!(
+        refused.to_string().contains("memoryLimitBytes"),
+        "{refused}"
+    );
 }
 
 /// Text and hybrid searches reach the observer once per completed search,

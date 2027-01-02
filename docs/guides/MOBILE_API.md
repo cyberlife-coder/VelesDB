@@ -297,7 +297,7 @@ fails closed on a scope filter.
 | `getNodesByLabel(label)` / `getEdgesByLabel(label)` | Label scans |
 | `outDegree(nodeId)` / `inDegree(nodeId)` | Degrees |
 | `bfsTraverse(sourceId, maxDepth, limit)` | Core's breadth-first traversal |
-| `bfsTraverseParallel(sourceIds, maxDepth, limit)` | Core's multi-source BFS, deduplicated by path |
+| `bfsTraverseParallel(sourceIds, maxDepth, limit)` | Core's multi-source BFS, nearest nodes first |
 | `dfsTraverse(sourceId, maxDepth, limit)` | Core's depth-first traversal |
 | `removeNode(nodeId)` | Removes the node and every connected edge |
 | `removeEdge(edgeId)` | Removes one edge and returns `true`; `false` (a no-op) when absent. Throws core's storage error (`VELES-006`), the edge left in place, when the edge write-ahead log refuses the removal |
@@ -309,8 +309,9 @@ Traversal semantics are core's (pinned by `traversals_are_cores` in
 `src/graph_tests.rs` and by `tests/coverage_native.rs`): the source node is
 never emitted, each `TraversalResult.path` lists the **edge IDs** taken from the
 source, a single-source traversal emits each node once, and
-`bfsTraverseParallel` emits a node once per path, so once per source that
-reaches it.
+`bfsTraverseParallel` emits a node once per source that reaches it. A traversal
+that goes past a limit of the collection (depth, nodes reached, time) throws
+`VELES-027`.
 
 Migrating from the in-memory store of earlier releases (`MobileGraphStore()`,
 `save(path)`, `MobileGraphStore.load(path)`, all removed): create the graph
@@ -334,7 +335,7 @@ VelesQL `SELECT` and `MATCH`, and every `MobileGraphStore` read).
 - Core's scope-narrowing decision (`AllowWithScope`) is intentionally not bridged yet.
 
 Guardrails are the other half of the control plane: `updateGuardrails(limits)` sets
-`maxDepth`, `maxCardinality`, `memoryLimitBytes`, `timeoutMs` (0 disables),
+`maxDepth`, `maxCardinality`, `timeoutMs` (0 disables),
 `rateLimitQps`, `circuitFailureThreshold`, and `circuitRecoverySeconds` on every
 collection — the rate limiter and circuit breaker included — and every collection
 opened afterwards starts from them. They are not persisted. It throws
@@ -423,7 +424,7 @@ Used by the `multiQuerySearch*` methods.
 | `IndividualSearchRequest` | `vector: [Float]`, `topK: UInt32`, `filter: String?` |
 | `PqTrainConfig` | `m: UInt32`, `k: UInt32`, `opq: Bool` |
 | `MobileStreamingConfig` | `bufferSize`, `batchSize`, `flushIntervalMs` |
-| `MobileQueryLimits` | `maxDepth`, `maxCardinality`, `memoryLimitBytes`, `timeoutMs`, `rateLimitQps`, `circuitFailureThreshold`, `circuitRecoverySeconds` |
+| `MobileQueryLimits` | `maxDepth`, `maxCardinality`, `timeoutMs`, `rateLimitQps`, `circuitFailureThreshold`, `circuitRecoverySeconds` |
 | `MobileAdvancedConfig` | `pqRescoreOversampling?`, `deferredIndexing?`, `asyncIndexBuilder?` |
 | `MobileGraphNode` | `id: UInt64`, `label: String`, `propertiesJson: String?`, `vector: [Float]?` |
 | `MobileGraphEdge` | `id: UInt64`, `source: UInt64`, `target: UInt64`, `label: String`, `propertiesJson: String?` |

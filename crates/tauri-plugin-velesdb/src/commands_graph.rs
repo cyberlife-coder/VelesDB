@@ -248,8 +248,8 @@ pub async fn traverse_graph<R: Runtime>(
                 build_traversal_config(request.max_depth, request.limit, request.rel_types);
 
             let results = match algorithm {
-                TraversalAlgorithm::Bfs => coll.traverse_bfs(request.source, &config),
-                TraversalAlgorithm::Dfs => coll.traverse_dfs(request.source, &config),
+                TraversalAlgorithm::Bfs => coll.traverse_bfs(request.source, &config)?,
+                TraversalAlgorithm::Dfs => coll.traverse_dfs(request.source, &config)?,
             };
 
             Ok(to_traversal_outputs(results))
@@ -307,7 +307,7 @@ pub async fn traverse_graph_parallel<R: Runtime>(
             let config =
                 build_traversal_config(request.max_depth, request.limit, request.rel_types);
 
-            let results = coll.traverse_bfs_parallel(&request.sources, &config);
+            let results = coll.traverse_bfs_parallel(&request.sources, &config)?;
 
             Ok(to_traversal_outputs(results))
         })

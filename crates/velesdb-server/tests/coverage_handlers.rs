@@ -6,9 +6,8 @@
 //!   per-vector dimension validation (the indexed 400), and the
 //!   rate-limited (429) preamble path shared by `/search/multi` and
 //!   `/search/multi/ids`.
-//! - `handlers/search/admission.rs` — the operational counters
-//!   `admit_search` records for `/search` and `/search/ids`
-//!   (vector-query counter, and `status="rate_limited"` on a 429).
+//! - `handlers/counted.rs` — the counters a `/search` and a `/search/ids`
+//!   move (vector-query counter, and `status="rate_limited"` on a 429).
 //! - `handlers/graph/handlers.rs` — `build_edge` rejection of non-object
 //!   /non-null `properties` (400) for both the single-edge and batch
 //!   endpoints.
@@ -272,7 +271,7 @@ async fn test_multi_query_search_rate_limited_returns_429() {
 }
 
 // ============================================================================
-// search/admission.rs — the counters `admit_search` records for both
+// handlers/counted.rs — the counters moved by both
 // `/search` and `/search/ids`
 // ============================================================================
 
@@ -295,11 +294,8 @@ fn counter(exposition: &str, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("test: `{line}` carries no numeric value"))
 }
 
-/// `/search` and `/search/ids` share `admit_search`, so both must
-/// move the same two counters: one vector query per accepted request, and —
-/// the counter being recorded BEFORE the guard rail, so a refused request
-/// stays visible by type — one vector query AND one `status="rate_limited"`
-/// on a 429.
+/// A search moves two counters: one vector query, and one of its ending,
+/// `status="rate_limited"` on a 429.
 ///
 /// The assertions read the very string `GET /metrics` serves for these two
 /// families: `handlers/metrics.rs` pushes `operational_metrics
@@ -351,8 +347,7 @@ async fn test_search_pre_check_records_vector_and_rate_limited_metrics() {
         assert_eq!(
             counter(&refused, VECTOR_QUERIES),
             counter(&accepted, VECTOR_QUERIES) + 1,
-            "uri={uri}: the vector counter is recorded before the guard rail, \
-             so a rate-limited search stays visible by type"
+            "uri={uri}: a rate-limited search stays visible by type"
         );
     }
 }

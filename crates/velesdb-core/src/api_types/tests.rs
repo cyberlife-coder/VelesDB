@@ -846,10 +846,21 @@ fn deserialize_guardrails_config_request_partial() {
     assert_eq!(req.max_depth, Some(5));
     assert_eq!(req.timeout_ms, Some(10000));
     assert_eq!(req.max_cardinality, None);
-    assert_eq!(req.memory_limit_bytes, None);
     assert_eq!(req.rate_limit_qps, None);
     assert_eq!(req.circuit_failure_threshold, None);
     assert_eq!(req.circuit_recovery_seconds, None);
+}
+
+/// `memory_limit_bytes` was accepted up to 8.2.0, and never applied.
+#[test]
+fn a_guard_rail_that_does_not_exist_is_refused() {
+    for unknown in ["memory_limit_bytes", "max_dept"] {
+        let refused = serde_json::from_value::<GuardRailsConfigRequest>(json!({unknown: 5}));
+        let refused = refused
+            .expect_err("test: an unknown guard-rail")
+            .to_string();
+        assert!(refused.contains(unknown), "{refused}");
+    }
 }
 
 #[test]

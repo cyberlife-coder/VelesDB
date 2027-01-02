@@ -488,8 +488,8 @@ impl Error {
         Self::CollectionUnopenable {
             name: name.to_string(),
             reason: format!(
-                "it was deleted, and what is left of it in `{}` cannot be removed: {error}",
-                dir.display()
+                "it was deleted, and what is left of it in {} cannot be removed: {error}",
+                place(dir)
             ),
             refused: "the create is refused. Unmount it if it is a mount point, or give the \
                       data directory its permissions back, or, on Windows, close the file that \
@@ -502,8 +502,8 @@ impl Error {
     #[cfg(feature = "persistence")]
     fn foreign_reason(dir: &std::path::Path) -> String {
         format!(
-            "`{}` exists and is no collection: it holds no config.json",
-            dir.display()
+            "{} exists and is no collection: it holds no config.json",
+            place(dir)
         )
     }
 
@@ -581,7 +581,7 @@ impl Error {
     /// own timeout budget, a depth, cardinality or capacity ceiling, the
     /// client's rate limit) is the caller's. Every other error comes from the
     /// engine or its environment (storage, I/O, corruption, an internal
-    /// fault, a timeout under the server's own limit, the memory budget): load
+    /// fault, a timeout under the server's own limit): load
     /// the engine could not carry, which is what the circuit breaker sheds.
     ///
     /// This is the one classification of that question. The circuit breaker
@@ -684,8 +684,6 @@ pub enum GuardRailKind {
     Depth,
     /// A query produced more intermediate results than `max_cardinality`.
     Cardinality,
-    /// A query used more memory than `memory_limit_bytes`.
-    Memory,
     /// A request would cross a configured capacity: `max_collections`,
     /// `max_dimensions`, `max_vectors_per_collection`, `max_payload_size`,
     /// `max_perfect_mode_vectors`, or `search.max_results` (the most rows one
@@ -722,8 +720,8 @@ impl GuardRailKind {
     /// The client's own timeout budget, a depth, cardinality or capacity
     /// ceiling its request crossed, and its rate limit are the caller's: the
     /// same request is refused however healthy the collection is. A timeout
-    /// under the server's limit and the memory budget are load. An open
-    /// circuit breaker is the breaker's own answer, neither.
+    /// under the server's limit is load. An open circuit breaker is the
+    /// breaker's own answer, neither.
     #[must_use]
     pub const fn is_caller_error(self) -> bool {
         match self {
@@ -732,7 +730,15 @@ impl GuardRailKind {
             | Self::Cardinality
             | Self::Capacity
             | Self::RateLimit => true,
-            Self::Timeout(TimeoutBudget::Configured) | Self::Memory | Self::CircuitOpen => false,
+            Self::Timeout(TimeoutBudget::Configured) | Self::CircuitOpen => false,
         }
     }
+}
+
+/// A directory of the data directory, by its name: where the data directory is
+/// is not for a REST client, whom the message reaches.
+#[cfg(feature = "persistence")]
+fn place(dir: &std::path::Path) -> String {
+    let name = dir.file_name().unwrap_or_default();
+    format!("`{}` of the data directory", name.to_string_lossy())
 }

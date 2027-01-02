@@ -594,7 +594,7 @@ impl Database {
     /// Every field reaches every collection — the registered ones now, and
     /// every one created or opened afterwards, which starts from this value:
     /// the per-query snapshot (`max_depth`, `max_cardinality`,
-    /// `memory_limit_bytes`, `timeout_ms`), the rate limiter
+    /// `timeout_ms`), the rate limiter
     /// (`rate_limit_qps`) and the circuit breaker
     /// (`circuit_failure_threshold`, `circuit_recovery_seconds`). Token
     /// buckets and breaker state survive the update (see

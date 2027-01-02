@@ -187,14 +187,17 @@ Labels are case-sensitive. `"Product"` and `"product"` are different labels. Ens
 ```rust
 // Direct graph API example
 let outgoing = graph_collection.get_outgoing(node_id)?;
-let bfs_results = graph_collection.traverse_bfs(start_id, max_depth)?;
+let config = TraversalConfig::with_range(1, max_depth);
+let bfs_results = graph_collection.traverse_bfs(start_id, &config)?;
 ```
 
 ---
 
 ## Parallel BFS Traversal
 
-Multi-source BFS launches concurrent traversals from multiple starting nodes with automatic deduplication by path signature. Available across all components.
+A BFS from several starting nodes at once. The nearest nodes come first, whatever
+their source; `limit` is that of the whole call, and a node near two sources is a
+result for each.
 
 ### REST API
 

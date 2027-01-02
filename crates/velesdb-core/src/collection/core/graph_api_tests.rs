@@ -233,7 +233,9 @@ mod tests {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
-        let results = collection.traverse_bfs_config(1, &hops(3, None, 100));
+        let results = collection
+            .traverse_bfs_config(1, &hops(3, None, 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 3, "should reach nodes 2, 3, 4");
     }
 
@@ -242,7 +244,9 @@ mod tests {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
-        let results = collection.traverse_bfs_config(1, &hops(1, None, 100));
+        let results = collection
+            .traverse_bfs_config(1, &hops(1, None, 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 1, "depth=1 should only reach node 2");
         assert_eq!(results[0].target_id, 2);
         assert_eq!(results[0].depth, 1);
@@ -254,7 +258,9 @@ mod tests {
         add_edge_with_nodes(&collection, make_edge(1, 1, 2, "NEXT")).unwrap();
         add_edge_with_nodes(&collection, make_edge(2, 1, 3, "OTHER")).unwrap();
 
-        let results = collection.traverse_bfs_config(1, &hops(3, Some(&["NEXT"]), 100));
+        let results = collection
+            .traverse_bfs_config(1, &hops(3, Some(&["NEXT"]), 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].target_id, 2);
     }
@@ -264,7 +270,9 @@ mod tests {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
-        let results = collection.traverse_bfs_config(1, &hops(10, None, 2));
+        let results = collection
+            .traverse_bfs_config(1, &hops(10, None, 2))
+            .expect("test: traversal");
         assert_eq!(
             results.len(),
             2,
@@ -277,7 +285,9 @@ mod tests {
     #[test]
     fn test_traverse_bfs_empty_graph() {
         let (collection, _temp) = create_test_collection();
-        let results = collection.traverse_bfs_config(1, &hops(5, None, 100));
+        let results = collection
+            .traverse_bfs_config(1, &hops(5, None, 100))
+            .expect("test: traversal");
         assert!(results.is_empty());
     }
 
@@ -289,7 +299,9 @@ mod tests {
         add_edge_with_nodes(&collection, make_edge(2, 2, 3, "A")).unwrap();
         add_edge_with_nodes(&collection, make_edge(3, 3, 1, "A")).unwrap();
 
-        let results = collection.traverse_bfs_config(1, &hops(10, None, 100));
+        let results = collection
+            .traverse_bfs_config(1, &hops(10, None, 100))
+            .expect("test: traversal");
         // Should visit 2 and 3, but not revisit 1
         assert_eq!(results.len(), 2);
     }
@@ -303,7 +315,9 @@ mod tests {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
-        let results = collection.traverse_dfs_config(1, &hops(3, None, 100));
+        let results = collection
+            .traverse_dfs_config(1, &hops(3, None, 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 3, "should reach nodes 2, 3, 4");
     }
 
@@ -312,7 +326,9 @@ mod tests {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
-        let results = collection.traverse_dfs_config(1, &hops(1, None, 100));
+        let results = collection
+            .traverse_dfs_config(1, &hops(1, None, 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 1);
     }
 
@@ -322,7 +338,9 @@ mod tests {
         add_edge_with_nodes(&collection, make_edge(1, 1, 2, "NEXT")).unwrap();
         add_edge_with_nodes(&collection, make_edge(2, 1, 3, "OTHER")).unwrap();
 
-        let results = collection.traverse_dfs_config(1, &hops(3, Some(&["NEXT"]), 100));
+        let results = collection
+            .traverse_dfs_config(1, &hops(3, Some(&["NEXT"]), 100))
+            .expect("test: traversal");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].target_id, 2);
     }
@@ -330,7 +348,9 @@ mod tests {
     #[test]
     fn test_traverse_dfs_empty_graph() {
         let (collection, _temp) = create_test_collection();
-        let results = collection.traverse_dfs_config(1, &hops(5, None, 100));
+        let results = collection
+            .traverse_dfs_config(1, &hops(5, None, 100))
+            .expect("test: traversal");
         assert!(results.is_empty());
     }
 
@@ -350,7 +370,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_bfs_config(1, &config);
+        let results = collection
+            .traverse_bfs_config(1, &config)
+            .expect("test: traversal");
         assert_eq!(
             results.len(),
             3,
@@ -370,7 +392,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_bfs_config(1, &config);
+        let results = collection
+            .traverse_bfs_config(1, &config)
+            .expect("test: traversal");
         // min_depth=2 so only nodes at depth >= 2 are returned
         assert!(results.iter().all(|r| r.depth >= 2));
     }
@@ -387,7 +411,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_dfs_config(1, &config);
+        let results = collection
+            .traverse_dfs_config(1, &config)
+            .expect("test: traversal");
         assert_eq!(
             results.len(),
             3,
@@ -408,7 +434,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_dfs_config(1, &config);
+        let results = collection
+            .traverse_dfs_config(1, &config)
+            .expect("test: traversal");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].target_id, 2);
     }
@@ -432,7 +460,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            shape(collection.traverse_dfs_config(1, &config)),
+            shape(
+                collection
+                    .traverse_dfs_config(1, &config)
+                    .expect("test: traversal")
+            ),
             shape(crate::collection::graph::dfs_traverse(&store, 1, &config)),
         );
     }
@@ -442,7 +474,7 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn test_traverse_dfs_config_expired_deadline_returns_partial() {
+    fn a_dfs_past_its_deadline_is_refused() {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
@@ -454,13 +486,14 @@ mod tests {
                     .expect("test: clock before epoch"),
             );
 
-        // Expired deadline aborts before expanding (counter seeded at threshold).
-        let results = collection.traverse_dfs_config(1, &config);
-        assert!(results.is_empty(), "expired deadline aborts DFS traversal");
+        let refused = collection
+            .traverse_dfs_config(1, &config)
+            .expect_err("test: too late");
+        assert_eq!(refused.code(), "VELES-027", "{refused}");
     }
 
     #[test]
-    fn test_traverse_bfs_config_expired_deadline_returns_partial() {
+    fn a_bfs_past_its_deadline_is_refused() {
         let (collection, _temp) = create_test_collection();
         build_chain(&collection);
 
@@ -472,8 +505,10 @@ mod tests {
                     .expect("test: clock before epoch"),
             );
 
-        let results = collection.traverse_bfs_config(1, &config);
-        assert!(results.is_empty(), "expired deadline aborts BFS traversal");
+        let refused = collection
+            .traverse_bfs_config(1, &config)
+            .expect_err("test: too late");
+        assert_eq!(refused.code(), "VELES-027", "{refused}");
     }
 
     #[test]
@@ -487,8 +522,12 @@ mod tests {
             .with_deadline(future);
         let without = TraversalConfig::with_range(1, 3).with_limit(100);
 
-        let a = collection.traverse_bfs_config(1, &with_deadline);
-        let b = collection.traverse_bfs_config(1, &without);
+        let a = collection
+            .traverse_bfs_config(1, &with_deadline)
+            .expect("test: traversal");
+        let b = collection
+            .traverse_bfs_config(1, &without)
+            .expect("test: traversal");
         assert_eq!(a.len(), b.len(), "far-future deadline must not truncate");
         assert!(!a.is_empty());
     }
@@ -500,7 +539,9 @@ mod tests {
 
         let before = collection.graph.edge_store.metrics().traversals_total();
         let config = TraversalConfig::with_range(1, 3).with_limit(100);
-        let results = collection.traverse_bfs_config(1, &config);
+        let results = collection
+            .traverse_bfs_config(1, &config)
+            .expect("test: traversal");
         assert!(!results.is_empty());
 
         let metrics = collection.graph.edge_store.metrics();
@@ -526,7 +567,9 @@ mod tests {
 
         let before = collection.graph.edge_store.metrics().traversals_total();
         let config = TraversalConfig::with_range(1, 3).with_limit(100);
-        let _ = collection.traverse_dfs_config(1, &config);
+        let _ = collection
+            .traverse_dfs_config(1, &config)
+            .expect("test: traversal");
 
         assert_eq!(
             collection.graph.edge_store.metrics().traversals_total(),
@@ -551,7 +594,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_bfs_parallel(&[1], &config);
+        let results = collection
+            .traverse_bfs_parallel(&[1], &config)
+            .expect("test: traversal");
         assert!(!results.is_empty(), "parallel BFS should find neighbors");
         // Chain: 1->2->3->4, so we should get nodes 2, 3, 4
         let target_ids: std::collections::HashSet<u64> =
@@ -577,7 +622,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_bfs_parallel(&[1, 10], &config);
+        let results = collection
+            .traverse_bfs_parallel(&[1, 10], &config)
+            .expect("test: traversal");
 
         let target_ids: std::collections::HashSet<u64> =
             results.iter().map(|r| r.target_id).collect();
@@ -611,9 +658,15 @@ mod tests {
             limit,
             deadline: None,
         };
-        let one = collection.traverse_bfs_parallel(&[1], &limited(1));
-        let sequential = collection.traverse_bfs_config(1, &limited(1));
-        let two = collection.traverse_bfs_parallel(&[1, 10], &limited(2));
+        let one = collection
+            .traverse_bfs_parallel(&[1], &limited(1))
+            .expect("test: traversal");
+        let sequential = collection
+            .traverse_bfs_config(1, &limited(1))
+            .expect("test: traversal");
+        let two = collection
+            .traverse_bfs_parallel(&[1, 10], &limited(2))
+            .expect("test: traversal");
 
         assert_eq!(one.len(), 1, "got {one:?}");
         assert_eq!(one.len(), sequential.len());
@@ -625,7 +678,9 @@ mod tests {
     fn test_traverse_bfs_parallel_empty_graph() {
         let (collection, _temp) = create_test_collection();
         let config = TraversalConfig::default();
-        let results = collection.traverse_bfs_parallel(&[1], &config);
+        let results = collection
+            .traverse_bfs_parallel(&[1], &config)
+            .expect("test: traversal");
         // Start node itself has depth 0 (filtered by min_depth=1), so no results
         assert!(
             results.is_empty(),
@@ -645,7 +700,9 @@ mod tests {
             limit: 100,
             deadline: None,
         };
-        let results = collection.traverse_bfs_parallel(&[1], &config);
+        let results = collection
+            .traverse_bfs_parallel(&[1], &config)
+            .expect("test: traversal");
         assert!(results.iter().all(|r| r.depth <= 1));
         let target_ids: std::collections::HashSet<u64> =
             results.iter().map(|r| r.target_id).collect();
@@ -711,7 +768,9 @@ mod tests {
             "B must have no incoming edge to the deleted node A"
         );
         // Traversal from A returns nothing.
-        let results = collection.traverse_bfs_config(100, &hops(5, None, 100));
+        let results = collection
+            .traverse_bfs_config(100, &hops(5, None, 100))
+            .expect("test: traversal");
         assert!(
             results.is_empty(),
             "traversal from deleted node yields nothing"
@@ -784,39 +843,6 @@ mod tests {
     }
 
     #[test]
-    fn test_eager_dfs_bounded_on_dense_cyclic_graph() {
-        // A dense cyclic graph with an absurdly high depth/limit must still
-        // terminate and stay bounded (visited cap prevents unbounded growth).
-        let (collection, _temp) = create_graph_test_collection();
-        build_dense_cyclic_graph(&collection, 200, 8);
-
-        let config = TraversalConfig {
-            max_depth: u32::MAX,
-            min_depth: 0,
-            rel_types: vec![],
-            limit: usize::MAX,
-            deadline: None,
-        };
-        let results = collection.traverse_dfs_config(0, &config);
-
-        // Bounded by the number of distinct reachable nodes (199 targets, the
-        // source itself is not emitted) and by MAX_VISITED_SIZE. The key
-        // assertion is that the call terminates and never exceeds these bounds.
-        assert!(
-            results.len() <= crate::collection::graph::MAX_VISITED_SIZE,
-            "DFS result must be bounded by the visited cap"
-        );
-        assert!(
-            results.len() <= 199,
-            "cannot exceed distinct reachable nodes"
-        );
-        assert!(
-            !results.is_empty(),
-            "should still traverse the reachable graph"
-        );
-    }
-
-    #[test]
     fn test_dfs_hub_stays_bounded_and_terminates() {
         // Regression (#906): DFS from a single very-high-out-degree hub with
         // min_depth past the graph's reach yields an empty result but must
@@ -844,27 +870,37 @@ mod tests {
             limit: usize::MAX,
             deadline: None,
         };
-        let results = collection.traverse_dfs_config(0, &config);
+        let results = collection
+            .traverse_dfs_config(0, &config)
+            .expect("test: traversal");
         assert!(
             results.is_empty(),
             "star graph has no node at depth >= 2, result must be empty"
         );
     }
 
+    /// Every node of a graph full of cycles once, whatever the depth and the
+    /// count asked, and a refusal of one deeper than the collection allows.
     #[test]
-    fn test_bfs_on_a_dense_cyclic_graph_terminates_within_its_reachable_nodes() {
-        // BFS on a dense cyclic graph with unbounded limit and depth must
-        // terminate, visiting each reachable node at most once.
-        let (collection, _temp) = create_graph_test_collection();
-        build_dense_cyclic_graph(&collection, 200, 8);
-
-        let results = collection.traverse_bfs_config(0, &hops(u32::MAX, None, usize::MAX));
-
-        assert!(
-            results.len() <= 199,
-            "cannot exceed distinct reachable nodes"
-        );
-        assert!(!results.is_empty());
+    fn a_traversal_of_a_dense_cyclic_graph_ends() {
+        let all = hops(u32::MAX, None, usize::MAX);
+        let both = |nodes: u64| {
+            let (collection, _temp) = create_graph_test_collection();
+            build_dense_cyclic_graph(&collection, nodes, 8);
+            [
+                collection.traverse_bfs_config(0, &all),
+                collection.traverse_dfs_config(0, &all),
+            ]
+        };
+        for found in both(80) {
+            let found = found.expect("test: ten hops reach them all");
+            let mut ids: Vec<u64> = found.iter().map(|node| node.target_id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, (1..80).collect::<Vec<_>>());
+        }
+        for refused in both(200) {
+            assert_eq!(refused.expect_err("test: too deep").code(), "VELES-027");
+        }
     }
 
     // =========================================================================
@@ -1366,6 +1402,7 @@ mod tests {
 
         let streamed: Vec<u64> = collection
             .traverse_bfs_config(1, &config)
+            .expect("test: traversal")
             .iter()
             .map(|r| r.target_id)
             .collect();

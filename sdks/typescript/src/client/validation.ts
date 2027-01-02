@@ -117,9 +117,9 @@ export function refuseRestOnlyOptions(
 /**
  * Refuse per-entry batch fields the batch kernel never applies, on every
  * backend: `run_batch_search` (server) uses only each entry's `vector`,
- * `top_k` and `filter`. It refuses sparse input and does not apply
- * `mode`/`ef_search`/`timeout_ms`/`fusion`; the WASM dispatcher drops sparse.
- * Accepting them would return dense-only rankings while implying otherwise.
+ * `top_k` and `filter`, and refuses the others; the WASM dispatcher drops
+ * sparse. Accepting them would return dense-only rankings while implying
+ * otherwise.
  */
 export function refuseUnsupportedBatchFields(searches: BatchSearchItem[]): void {
   const ignored = [

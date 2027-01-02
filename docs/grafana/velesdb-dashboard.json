@@ -70,7 +70,7 @@
       "gridPos": { "h": 4, "w": 4, "x": 8, "y": 8 },
       "targets": [
         {
-          "expr": "rate(velesdb_queries_total{status=\"error\"}[5m]) / rate(velesdb_queries_total[5m]) * 100",
+          "expr": "sum(rate(velesdb_queries_total{status=\"error\"}[5m])) / sum(rate(velesdb_queries_total[5m])) * 100",
           "legendFormat": "Error %"
         }
       ],

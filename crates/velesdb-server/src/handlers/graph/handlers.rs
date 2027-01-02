@@ -14,10 +14,12 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use velesdb_core::collection::graph::{GraphEdge, TraversalConfig};
+use velesdb_core::collection::graph::{GraphEdge, TraversalConfig, TraversalResult};
+use velesdb_core::metrics::QueryKind;
 use velesdb_core::observer::QueryOperationKind;
 use velesdb_core::WriteOperation;
 
+use crate::handlers::counted::CountedQuery;
 use crate::handlers::helpers::{
     admit_write, authorize_unscoped_read, auto_core_error_response, core_error_body,
     find_off_the_runtime, run_blocking, run_blocking_typed,
@@ -297,8 +299,9 @@ pub async fn add_edges_batch(
     request_body = TraverseRequest,
     responses(
         (status = 200, description = "Traversal completed successfully", body = TraverseResponse),
-        (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
+        (status = 400, description = "Invalid request, a traversal deeper than the max_depth guard-rail or reaching more nodes than max_cardinality (VELES-027), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
+        (status = 503, description = "The traversal ran past the server's time limit (VELES-027)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, response = crate::types::NotAGraphCollection),
         (status = 422, response = crate::types::MalformedBody)
@@ -310,6 +313,7 @@ pub async fn traverse_graph(
     State(state): State<Arc<AppState>>,
     Json(request): Json<TraverseRequest>,
 ) -> Result<Json<TraverseResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let counted = CountedQuery::begin(&state, QueryKind::Graph);
     let coll = graph_read_preamble(
         &state,
         &name,
@@ -317,7 +321,6 @@ pub async fn traverse_graph(
         "graph reads",
     )
     .await?;
-    state.operational_metrics.record_graph_query();
 
     let use_bfs = match request.strategy.to_lowercase().as_str() {
         "bfs" => true,
@@ -347,37 +350,41 @@ pub async fn traverse_graph(
 
     // Traversal is synchronous, lock-taking core code — run it on the
     // blocking pool so the async workers stay responsive.
-    let raw_results = run_blocking_typed(move || {
+    let reached = run_blocking_typed(move || {
         if use_bfs {
             coll.traverse_bfs(source, &config)
         } else {
             coll.traverse_dfs(source, &config)
         }
     })
-    .await?;
+    .await?
+    .map_err(|e| core_error_body(&e))?;
 
-    let mut results: Vec<super::types::TraversalResultItem> = raw_results
+    counted.succeeded();
+    Ok(Json(traverse_response(reached, limit)))
+}
+
+/// The answer to a traversal that asked for one result more than `limit`.
+pub(super) fn traverse_response(reached: Vec<TraversalResult>, limit: usize) -> TraverseResponse {
+    let has_more = reached.len() > limit;
+    let results: Vec<_> = reached
         .into_iter()
+        .take(limit)
         .map(|r| super::types::TraversalResultItem {
             target_id: r.target_id,
             depth: r.depth,
             path: r.path,
         })
         .collect();
-
-    let has_more = results.len() > limit;
-    results.truncate(limit);
-    let depth_reached = results.iter().map(|r| r.depth).max().unwrap_or(0);
-    let visited = results.len();
-
-    Ok(Json(TraverseResponse {
+    let stats = TraversalStats {
+        visited: results.len(),
+        depth_reached: results.iter().map(|r| r.depth).max().unwrap_or(0),
+    };
+    TraverseResponse {
         results,
         has_more,
-        stats: TraversalStats {
-            visited,
-            depth_reached,
-        },
-    }))
+        stats,
+    }
 }
 
 /// Get the degree (in and out) of a specific node.

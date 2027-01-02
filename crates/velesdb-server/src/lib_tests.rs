@@ -784,6 +784,61 @@ async fn test_openapi_routes_match_router() {
     );
 }
 
+/// An operation with a body documents what it answers to one it cannot read:
+/// no JSON, a wrong type of field, a wrong `Content-Type`, too large.
+#[tokio::test]
+async fn test_every_refusal_of_a_body_is_documented() {
+    let (state, _dir) = create_conformance_state();
+    let limit = crate::routes::JSON_BODY_LIMIT;
+    let router = crate::routes::api_routes_with_body_limit(limit).with_state(state);
+    let spec = serde_json::to_value(crate::ApiDoc::openapi()).expect("test: the document");
+    let too_large = " ".repeat(limit + 1);
+    let json = "application/json";
+    let refused = [
+        ("400", json, "{"),
+        ("422", json, "\"a string\""),
+        ("415", "text/csv", "{}"),
+        ("413", json, too_large.as_str()),
+    ];
+    let mut wrong = Vec::new();
+    for (path, item) in spec["paths"].as_object().expect("test: paths") {
+        for (method, operation) in item.as_object().expect("test: operations") {
+            if operation["requestBody"]["content"].get(json).is_none() {
+                continue;
+            }
+            for (expected, content_type, body) in refused {
+                let uri = template_to_uri(path);
+                let method = method.to_uppercase();
+                let status = status_of(&router, &method, &uri, content_type, body).await;
+                let documented = operation["responses"].get(expected).is_some();
+                if status.as_str() != expected || !documented {
+                    wrong.push(format!(
+                        "{method} {path} {expected}: {status}, {documented}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+async fn status_of(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    content_type: &str,
+    body: &str,
+) -> axum::http::StatusCode {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", content_type)
+        .body(axum::body::Body::from(body.to_string()))
+        .expect("test: build request");
+    let response = tower::ServiceExt::oneshot(router.clone(), request).await;
+    response.expect("test: send request").status()
+}
+
 /// Status of `POST uri` with a body of `size` bytes through `router`.
 async fn post_status(router: &axum::Router, uri: &str, size: usize) -> axum::http::StatusCode {
     let req = axum::http::Request::builder()

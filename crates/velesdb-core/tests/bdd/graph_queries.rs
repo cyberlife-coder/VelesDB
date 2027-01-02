@@ -416,7 +416,7 @@ fn test_bfs_traverse_both_dedup_e2e() {
 
     // Use the traversal API directly.
     let config = velesdb_core::TraversalConfig::with_range(1, 2).with_limit(100);
-    let results = gc.traverse_bfs(1, &config);
+    let results = gc.traverse_bfs(1, &config).expect("test: traversal");
 
     // Verify no duplicate target IDs.
     let mut seen = std::collections::HashSet::new();

@@ -4,7 +4,6 @@
 //! - **Query Timeout**: Maximum execution time (US-001 — already in `SearchConfig`)
 //! - **Traversal Depth Limit**: Maximum graph traversal depth (US-002)
 //! - **Cardinality Limit**: Maximum intermediate results (US-003)
-//! - **Memory Limit**: Memory budget per query (US-004)
 //! - **Rate Limiting**: Queries per second per client (US-005)
 //! - **Circuit Breaker**: Auto-disable on repeated failures (US-006)
 //!
@@ -36,7 +35,7 @@ pub use context::QueryContext;
 pub use limits::{
     GuardRailViolation, QueryLimits, DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
     DEFAULT_CIRCUIT_RECOVERY_SECONDS, DEFAULT_MAX_CARDINALITY, DEFAULT_MAX_DEPTH,
-    DEFAULT_MEMORY_LIMIT_BYTES, DEFAULT_RATE_LIMIT_QPS,
+    DEFAULT_RATE_LIMIT_QPS,
 };
 #[cfg(feature = "persistence")]
 #[allow(unused_imports)] // Re-exported for test access

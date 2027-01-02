@@ -11,9 +11,6 @@ pub const DEFAULT_MAX_DEPTH: u32 = 10;
 /// Default maximum cardinality (intermediate results).
 pub const DEFAULT_MAX_CARDINALITY: usize = 100_000;
 
-/// Default memory limit per query (100 MB).
-pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = 100 * 1024 * 1024;
-
 /// Default rate limit (queries per second).
 pub const DEFAULT_RATE_LIMIT_QPS: u32 = 100_000;
 
@@ -31,8 +28,6 @@ pub struct QueryLimits {
     pub max_depth: u32,
     /// Maximum intermediate cardinality (US-003).
     pub max_cardinality: usize,
-    /// Memory limit per query in bytes (US-004).
-    pub memory_limit_bytes: usize,
     /// Query timeout in milliseconds (US-001).
     ///
     /// A value of `0` disables the timeout check entirely (no timeout fired).
@@ -52,7 +47,6 @@ impl Default for QueryLimits {
         Self {
             max_depth: DEFAULT_MAX_DEPTH,
             max_cardinality: DEFAULT_MAX_CARDINALITY,
-            memory_limit_bytes: DEFAULT_MEMORY_LIMIT_BYTES,
             timeout_ms: 30_000,
             rate_limit_qps: DEFAULT_RATE_LIMIT_QPS,
             circuit_failure_threshold: DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
@@ -79,13 +73,6 @@ impl QueryLimits {
     #[must_use]
     pub fn with_max_cardinality(mut self, cardinality: usize) -> Self {
         self.max_cardinality = cardinality;
-        self
-    }
-
-    /// Sets the memory limit in bytes.
-    #[must_use]
-    pub fn with_memory_limit(mut self, bytes: usize) -> Self {
-        self.memory_limit_bytes = bytes;
         self
     }
 
@@ -179,13 +166,6 @@ pub enum GuardRailViolation {
         /// Actual cardinality reached.
         actual: usize,
     },
-    /// Query exceeded memory limit (US-004).
-    MemoryExceeded {
-        /// Maximum allowed memory in bytes.
-        max_bytes: usize,
-        /// Actual memory used in bytes.
-        used_bytes: usize,
-    },
     /// Query timed out (US-001).
     Timeout {
         /// Maximum allowed time in milliseconds.
@@ -216,7 +196,6 @@ impl GuardRailViolation {
         match self {
             Self::DepthExceeded { .. } => K::Depth,
             Self::CardinalityExceeded { .. } => K::Cardinality,
-            Self::MemoryExceeded { .. } => K::Memory,
             Self::Timeout { budget, .. } => K::Timeout(*budget),
             Self::RateLimitExceeded { .. } => K::RateLimit,
             Self::CircuitOpen { .. } => K::CircuitOpen,
@@ -232,17 +211,6 @@ impl std::fmt::Display for GuardRailViolation {
             }
             Self::CardinalityExceeded { max, actual } => {
                 write!(f, "Cardinality exceeded: max={max}, actual={actual}")
-            }
-            Self::MemoryExceeded {
-                max_bytes,
-                used_bytes,
-            } => {
-                write!(
-                    f,
-                    "Memory limit exceeded: max={}MB, used={}MB",
-                    max_bytes / (1024 * 1024),
-                    used_bytes / (1024 * 1024)
-                )
             }
             Self::Timeout {
                 max_ms, elapsed_ms, ..

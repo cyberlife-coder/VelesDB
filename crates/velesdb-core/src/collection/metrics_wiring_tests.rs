@@ -33,7 +33,6 @@ fn every_query_context_violation_feeds_limits_exceeded() {
     let ctx = QueryContext::new(QueryLimits {
         max_depth: 1,
         max_cardinality: 1,
-        memory_limit_bytes: 1,
         ..QueryLimits::default()
     });
 
@@ -45,10 +44,6 @@ fn every_query_context_violation_feeds_limits_exceeded() {
         delta(&metrics.cardinality_exceeded, || drop(
             ctx.check_cardinality(2)
         )),
-        1
-    );
-    assert_eq!(
-        delta(&metrics.memory_exceeded, || drop(ctx.check_memory(2))),
         1
     );
 

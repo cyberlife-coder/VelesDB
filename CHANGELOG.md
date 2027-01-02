@@ -9,6 +9,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING (server, `velesdb serve`): the rate limit counts the address a
+  connection comes from** (2027-01-02). It read the client's address in
+  `X-Forwarded-For`, `X-Real-IP` and `Forwarded`, which any client can write: one
+  that changed the header at each request was never limited. `X-Forwarded-For` is
+  now read only on a connection from one of the new `[server] trusted_proxies`
+  (`--trusted-proxies`, `VELESDB_TRUSTED_PROXIES`), and the two others never. An
+  IPv6 client is counted by its /64, not by its address.
+  **What to change:** behind a reverse proxy, add its address or its network to
+  `trusted_proxies`, and have it add the client's address to `X-Forwarded-For`.
+  Until then all of its clients share one limit, and the log says so once.
+
+- **BREAKING: a graph traversal is bounded as `MATCH` is, and refused past a
+  bound** (every component that reads a graph collection, 2027-01-02).
+  `/graph/traverse`, its `parallel` and `stream` routes and the `traverse_*`
+  methods took any `max_depth` and `limit`: one request could walk the whole
+  graph, without end. Some were cut at 100,000 nodes or at their deadline, and
+  returned the part as if it were the whole. They now obey `max_depth` (10 by
+  default), `max_cardinality` (100,000 nodes reached) and `timeout_ms` (30 s) of
+  the guard-rails, and answer `VELES-027` past one of them or past their own
+  deadline. In Rust, `traverse_bfs`, `traverse_dfs` and `traverse_bfs_parallel`
+  return a `Result`.
+  **What to change:** to walk deeper than 10 hops, raise `max_depth` with
+  `PUT /guardrails` or `Database::update_guardrails`. In Python, catch
+  `VelesDBError` where you relied on the partial result of a `timeout_ms`.
+
+- **BREAKING (server, `velesdb serve`): every search has the server's time
+  limit** (2027-01-02). `/search/text`, `/search/hybrid`, `/search/batch` and
+  `/search/multi` had none, nor had `/search` without a `timeout_ms`: a search
+  could hold a thread for as long as it ran. They now obey `timeout_ms` of the
+  guard-rails (30 s), a batch as a whole, and each takes a `timeout_ms` that
+  shortens it. A search that no thread of the server was free to run does not
+  open the collection's circuit breaker any more, and is not run once its
+  client has its answer.
+  **What to change:** split a batch that runs past the limit, or raise
+  `timeout_ms` with `PUT /guardrails`. In Rust, `TextSearchRequest`,
+  `HybridSearchRequest`, `MultiQuerySearchRequest` and `BatchSearchRequest` have
+  a `timeout_ms`; `HybridSearchRequest` has the `rrf_k` and
+  `MultiQuerySearchRequest` the `branch_weights` that the server's
+  `HybridSearchRequestWithRrf` and `MultiQuerySearchRequestWithWeights`, removed,
+  added to them. The TypeScript SDK takes `timeoutMs` in every search.
+
+- **BREAKING (server): a batch refuses a field it does not apply to an entry**
+  (2027-01-02). `mode`, `ef_search`, `timeout_ms` and `fusion` of an entry were
+  read and ignored: the answer passed for one that had them. They are a `400`
+  naming the entry, as a sparse vector was.
+  **What to change:** send such a search to `/search`.
+
+- **BREAKING (server metrics): each query is counted once, when it has ended**
+  (2027-01-02). `velesdb_queries_total{status="success"}` was the queries begun
+  less the errors: it went down when a search failed, and Prometheus took that
+  for a restart. The graph traversals, `/match`, `/query` and `/aggregate` were
+  counted in part, or not when they failed. An open circuit breaker is now an
+  `error`, a `429` alone is `rate_limited`, and a query whose client left is an
+  `error`. In the Grafana dashboard, the error rate divided series whose labels
+  do not match, and showed nothing but 100 %.
+  **What to change:** in Rust, call
+  `OperationalMetrics::record_query(kind, outcome)` once per query in place of
+  `inc_queries`, `inc_errors`, `inc_rate_limited`, `record_vector_query`,
+  `record_graph_query` and `record_hybrid_query`. Import the dashboard again.
+
+- **BREAKING: the guard-rail `memory_limit_bytes` is removed** (every component,
+  2027-01-02). It could be set and read back, and its metric exported, but no
+  query was ever measured against it: a request far over the limit ran. What
+  bounds a query is `max_cardinality`, `timeout_ms` and `search.max_results`.
+  `PUT /guardrails` and the Tauri `update_guardrails` now refuse a field they do
+  not know, as Python did.
+  **What to change:** drop `memory_limit_bytes` (`memoryLimitBytes`) from
+  `PUT /guardrails`, `update_guardrails` and the typed limits of Tauri, mobile
+  and the TypeScript SDK. In Rust, `QueryLimits::memory_limit_bytes`,
+  `with_memory_limit`, `DEFAULT_MEMORY_LIMIT_BYTES`, `QueryContext::check_memory`
+  and `memory_used`, `GuardRailViolation::MemoryExceeded` and the two
+  `Memory` variants (`GuardRailKind`, `LimitType`) are gone. The series
+  `velesdb_limits_exceeded_total{limit_type="memory"}`, always 0, is no longer
+  exported.
+
+- **BREAKING: `traverse_bfs_parallel` gives the nearest nodes first** (every
+  component, 2027-01-02). It walked from each source up to the whole `limit`,
+  then sorted and cut, in an order that could change between two calls. It is now
+  one walk, which ends at `limit` results: nearest first, then in the order of
+  the sources. Two results were wrong: with a `min_depth` of 2 or more, nodes
+  too near to be results used up the limit, and a deadline was ignored.
+
+- **BREAKING: a traversal in `both` directions follows an edge either way at each
+  hop** (Python `GraphStore`, Rust `bfs_traverse_both`, 2027-01-02), as `-[]-`
+  does in `MATCH`. It went only forward, then only backward, so a node reached
+  along one edge and against the next was missing. Each way also had half of the
+  limit: 100 outgoing neighbours and a `limit` of 100 gave 51.
+
 - **BREAKING: a point that is read has its sparse vectors** (core, REST server,
   Python, TypeScript SDK, Tauri, mobile, CLI, WASM, 2027-01-02). A read by id and
   a scroll left them out. An upsert replaces the whole point, so one that was
@@ -4692,6 +4780,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **A refused statement gives the engine's code in `details.engine_code`**
+  (`/query`, `/aggregate`, `/query/explain`, 2027-01-02). `VELES-027` or
+  `VELES-038` was only in the text of the message.
+
+- **The refusal of a name whose directory is no collection (`VELES-039`) names
+  that directory, not where the server keeps its data** (2027-01-02).
+
+- **The OpenAPI document lists the `400`, `413` and `415` of a body that cannot
+  be read** (2027-01-02), on every operation that takes one.
+
+- **A panic in the access policy or the engine is not quoted to the client**
+  (server, 2027-01-02). The `500` held the text of the panic. It is in the
+  server's log, and the answer says to look there.
 
 - **A sparse vector sent with a point is stored, whatever the call** (REST
   server, Python, CLI, Tauri, 2027-01-02). `POST .../stream/insert`, Python's

@@ -14,12 +14,14 @@
 pub mod admin;
 pub mod collections;
 mod content_type;
+mod counted;
 mod error_hint;
 pub mod graph;
 pub mod health;
 pub mod helpers;
 pub mod indexes;
 pub mod match_query;
+mod on_worker;
 pub mod points;
 pub mod query;
 pub mod search;

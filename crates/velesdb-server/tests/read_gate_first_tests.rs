@@ -263,6 +263,40 @@ async fn a_denied_caller_gets_one_answer_whatever_it_names() {
     }
 }
 
+/// The routes that take a statement, which names the collection it reads.
+fn statements(collection: &str) -> [(&'static str, Value); 5] {
+    let rows = json!({"query": format!("SELECT * FROM {collection} LIMIT 1")});
+    let count = json!({"query": format!("SELECT COUNT(*) FROM {collection}")});
+    let nodes = json!({"query": "MATCH (a) RETURN a LIMIT 1", "collection": collection});
+    [
+        ("/query", rows.clone()),
+        ("/query", nodes),
+        ("/query", count.clone()),
+        ("/aggregate", count),
+        ("/query/explain", rows),
+    ]
+}
+
+/// As the reads of one collection: nothing of it is told by the refusal of a
+/// statement.
+#[tokio::test]
+async fn a_denied_statement_gets_one_answer_whatever_it_names() {
+    let (_dir, app, policy) = setup().await;
+    policy.denies.store(true, Ordering::SeqCst);
+    for collection in ["docs", "links", "notes", "gone", "held"] {
+        for (uri, body) in statements(collection) {
+            let (status, answer) = send(&app, "POST", uri, Some(&body)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {body}: {answer}");
+            let answer: Value = serde_json::from_str(&answer).expect("test: json");
+            let details = &answer["error"]["details"];
+            assert_eq!(
+                details["engine_code"], "VELES-037",
+                "{uri} {body}: {answer}"
+            );
+        }
+    }
+}
+
 /// The question is asked once a read, on the routes that serve it and on the
 /// ones that find nothing: an observer that audits counts reads by it.
 #[tokio::test]

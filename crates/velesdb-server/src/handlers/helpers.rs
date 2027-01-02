@@ -6,6 +6,7 @@ use axum::{http::StatusCode, response::IntoResponse, Json};
 use velesdb_core::observer::QueryOperationKind;
 use velesdb_core::{Database, DeleteGrant, ReadGrant, VectorCollection, WriteOperation};
 
+use crate::handlers::on_worker::OnWorker;
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -26,16 +27,20 @@ pub(crate) fn error_response(status: StatusCode, message: String) -> axum::respo
 
 /// The error a blocking worker that panicked or was cancelled reports: an
 /// engine fault ([`velesdb_core::Error::Internal`], `VELES-013`, `500`), never
-/// the request's.
+/// the request's. What it panicked with is the server's log's: an observer's
+/// words, or the engine's, are not for the client.
 pub(crate) fn worker_failure(task: &str, join_err: &tokio::task::JoinError) -> velesdb_core::Error {
-    velesdb_core::Error::Internal(format!("{task} worker failed: {join_err}"))
+    tracing::error!(task, error = %join_err, "a blocking worker failed");
+    velesdb_core::Error::Internal(format!(
+        "the {task} worker failed; the server's log says why"
+    ))
 }
 
 /// Runs a synchronous, potentially lock-taking or fsync-bearing core call on
 /// the blocking pool so it cannot starve the async runtime workers.
 ///
 /// Mirrors the established discipline in `points::upsert_points` and
-/// `search::workers`: the closure is moved onto `tokio::task::spawn_blocking`
+/// `search::run`: the closure is moved onto `tokio::task::spawn_blocking`
 /// and a panic or cancellation of the blocking task is answered as the
 /// engine fault it is ([`worker_failure`]).
 pub(crate) async fn run_blocking<T, F>(work: F) -> Result<T, axum::response::Response>
@@ -74,7 +79,8 @@ async fn ask_the_gate<T: Send + 'static>(
         return ask(&state.db, name);
     }
     let (state, name) = (Arc::clone(state), name.to_string());
-    tokio::task::spawn_blocking(move || ask(&state.db, &name))
+    OnWorker::run(move || ask(&state.db, &name))
+        .ended()
         .await
         .unwrap_or_else(|e| Err(worker_failure("gate", &e)))
 }
@@ -337,7 +343,8 @@ pub(crate) async fn find_off_the_runtime<C: Send + 'static>(
         return find(&state.db, name);
     }
     let (state, name) = (Arc::clone(state), name.to_string());
-    tokio::task::spawn_blocking(move || find(&state.db, &name))
+    OnWorker::run(move || find(&state.db, &name))
+        .ended()
         .await
         .unwrap_or_else(|error| Err(worker_failure("lookup", &error)))
 }

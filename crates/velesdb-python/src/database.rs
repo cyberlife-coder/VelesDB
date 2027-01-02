@@ -24,10 +24,9 @@ mod ops;
 /// replacement (matching the Mobile/Tauri typed structs), so the supplied dict
 /// must contain exactly these keys: omitting one would silently reset it to its
 /// default, and a typo'd key would silently reset every field.
-const GUARDRAIL_FIELDS: [&str; 7] = [
+const GUARDRAIL_FIELDS: [&str; 6] = [
     "max_depth",
     "max_cardinality",
-    "memory_limit_bytes",
     "timeout_ms",
     "rate_limit_qps",
     "circuit_failure_threshold",

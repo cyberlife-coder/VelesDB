@@ -555,8 +555,6 @@ pub struct MobileQueryLimits {
     pub max_depth: u32,
     /// Maximum intermediate cardinality.
     pub max_cardinality: u64,
-    /// Memory limit per query in bytes.
-    pub memory_limit_bytes: u64,
     /// Query timeout in milliseconds (0 disables the timeout).
     pub timeout_ms: u64,
     /// Rate limit: max queries per second per client.
@@ -572,7 +570,6 @@ impl From<velesdb_core::guardrails::QueryLimits> for MobileQueryLimits {
         Self {
             max_depth: v.max_depth,
             max_cardinality: u64::try_from(v.max_cardinality).unwrap_or(u64::MAX),
-            memory_limit_bytes: u64::try_from(v.memory_limit_bytes).unwrap_or(u64::MAX),
             timeout_ms: v.timeout_ms,
             rate_limit_qps: v.rate_limit_qps,
             circuit_failure_threshold: v.circuit_failure_threshold,
@@ -586,7 +583,6 @@ impl From<MobileQueryLimits> for velesdb_core::guardrails::QueryLimits {
         Self {
             max_depth: v.max_depth,
             max_cardinality: usize::try_from(v.max_cardinality).unwrap_or(usize::MAX),
-            memory_limit_bytes: usize::try_from(v.memory_limit_bytes).unwrap_or(usize::MAX),
             timeout_ms: v.timeout_ms,
             rate_limit_qps: v.rate_limit_qps,
             circuit_failure_threshold: v.circuit_failure_threshold,

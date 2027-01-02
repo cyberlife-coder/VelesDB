@@ -1,20 +1,50 @@
 use super::*;
 
+/// The value of one sample of the exposition.
+fn sample(metrics: &OperationalMetrics, key: &str) -> u64 {
+    let exposition = metrics.export_prometheus();
+    let value = exposition
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '));
+    value
+        .and_then(|value| value.parse().ok())
+        .expect("test: a sample")
+}
+
+const STATUSES: [(&str, QueryOutcome); 3] = [
+    ("success", QueryOutcome::Success),
+    ("error", QueryOutcome::Error),
+    ("rate_limited", QueryOutcome::RateLimited),
+];
+
+/// A query moves the counter of how it ended and that of what it is, by one,
+/// and no other.
 #[test]
-fn test_operational_metrics_counters() {
-    let metrics = OperationalMetrics::new();
-
-    metrics.record_vector_query();
-    metrics.record_vector_query();
-    metrics.record_graph_query();
-    metrics.record_hybrid_query();
-    metrics.inc_errors();
-
-    assert_eq!(metrics.queries_total.load(Ordering::Relaxed), 4);
-    assert_eq!(metrics.vector_queries.load(Ordering::Relaxed), 2);
-    assert_eq!(metrics.graph_queries.load(Ordering::Relaxed), 1);
-    assert_eq!(metrics.hybrid_queries.load(Ordering::Relaxed), 1);
-    assert_eq!(metrics.query_errors.load(Ordering::Relaxed), 1);
+fn a_query_is_counted_once_under_what_it_is_and_how_it_ended() {
+    let kinds = [
+        ("vector", QueryKind::Vector),
+        ("graph", QueryKind::Graph),
+        ("hybrid", QueryKind::Hybrid),
+        ("other", QueryKind::Other),
+    ];
+    for (kind_name, kind) in kinds {
+        for (status, outcome) in STATUSES {
+            let metrics = OperationalMetrics::new();
+            metrics.record_query(kind, outcome);
+            for (other, _) in STATUSES {
+                let key = format!("velesdb_queries_total{{status=\"{other}\"}}");
+                assert_eq!(sample(&metrics, &key), u64::from(other == status), "{key}");
+            }
+            for (other, _) in &kinds[..3] {
+                let key = format!("velesdb_queries_by_type{{type=\"{other}\"}}");
+                assert_eq!(
+                    sample(&metrics, &key),
+                    u64::from(*other == kind_name),
+                    "{key}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -38,7 +68,6 @@ fn test_operational_metrics_gauges() {
 #[test]
 fn test_operational_metrics_prometheus_export() {
     let metrics = OperationalMetrics::new();
-    metrics.record_vector_query();
     metrics.set_documents(100);
 
     let output = metrics.export_prometheus();
@@ -47,48 +76,4 @@ fn test_operational_metrics_prometheus_export() {
     assert!(output.contains("velesdb_documents_total 100"));
     assert!(output.contains("# TYPE"));
     assert!(output.contains("# HELP"));
-}
-
-#[test]
-fn test_operational_metrics_new_arc() {
-    let metrics = OperationalMetrics::new_arc();
-    metrics.record_vector_query();
-
-    // Clone Arc and verify shared state
-    let metrics2 = Arc::clone(&metrics);
-    metrics2.record_vector_query();
-
-    assert_eq!(metrics.queries_total.load(Ordering::Relaxed), 2);
-}
-
-#[test]
-fn test_rate_limited_request_increments_status_rate_limited() {
-    let metrics = OperationalMetrics::new();
-
-    // Simulate 3 queries: 1 succeeds, 1 errors, 1 rate-limited
-    metrics.record_vector_query(); // queries_total = 1
-    metrics.record_vector_query(); // queries_total = 2
-    metrics.record_vector_query(); // queries_total = 3
-    metrics.inc_errors(); // 1 error
-    metrics.inc_rate_limited(); // 1 rate-limited
-
-    assert_eq!(metrics.queries_total.load(Ordering::Relaxed), 3);
-    assert_eq!(metrics.query_errors.load(Ordering::Relaxed), 1);
-    assert_eq!(metrics.query_rate_limited.load(Ordering::Relaxed), 1);
-
-    let output = metrics.export_prometheus();
-
-    // success = total - errors - rate_limited = 3 - 1 - 1 = 1
-    assert!(
-        output.contains("velesdb_queries_total{status=\"success\"} 1"),
-        "expected success=1 in:\n{output}"
-    );
-    assert!(
-        output.contains("velesdb_queries_total{status=\"error\"} 1"),
-        "expected error=1 in:\n{output}"
-    );
-    assert!(
-        output.contains("velesdb_queries_total{status=\"rate_limited\"} 1"),
-        "expected rate_limited=1 in:\n{output}"
-    );
 }

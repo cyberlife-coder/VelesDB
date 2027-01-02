@@ -327,8 +327,6 @@ export interface GuardrailLimits {
   maxDepth: number;
   /** Maximum intermediate cardinality. */
   maxCardinality: number;
-  /** Memory limit per query in bytes. */
-  memoryLimitBytes: number;
   /** Query timeout in milliseconds (0 disables the timeout). */
   timeoutMs: number;
   /** Rate limit: max queries per second per client. `0` is refused. */

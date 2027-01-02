@@ -43,7 +43,6 @@ function mockGuardrailsResponse(overrides: Record<string, number> = {}): void {
       Promise.resolve({
         max_depth: 10,
         max_cardinality: 100_000,
-        memory_limit_bytes: 104_857_600,
         timeout_ms: 30_000,
         rate_limit_qps: 100,
         circuit_failure_threshold: 5,
@@ -102,7 +101,6 @@ describe('getGuardrails', () => {
     expect(lastCall().url).toContain('/guardrails');
     expect(cfg.maxDepth).toBe(10);
     expect(cfg.maxCardinality).toBe(100_000);
-    expect(cfg.memoryLimitBytes).toBe(104_857_600);
     expect(cfg.timeoutMs).toBe(30_000);
     expect(cfg.rateLimitQps).toBe(100);
     expect(cfg.circuitFailureThreshold).toBe(5);

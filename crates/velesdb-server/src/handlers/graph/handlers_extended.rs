@@ -11,20 +11,22 @@ use axum::{
     Json,
 };
 use velesdb_core::collection::graph::TraversalConfig;
+use velesdb_core::metrics::QueryKind;
 use velesdb_core::observer::QueryOperationKind;
 use velesdb_core::WriteOperation;
 
+use crate::handlers::counted::CountedQuery;
 use crate::handlers::helpers::{
     admit_edge_removal, admit_write, core_error_body, edge_removal_answer, run_blocking_typed,
 };
 use crate::types::ErrorResponse;
 use crate::AppState;
 
-use super::handlers::{graph_preamble, graph_read_preamble};
+use super::handlers::{graph_preamble, graph_read_preamble, traverse_response};
 use super::types::{
     EdgeCountResponse, EdgeResponse, EdgesResponse, GraphSearchRequest, GraphSearchResponse,
     GraphSearchResultItem, NodeEdgeQueryParams, NodeListResponse, NodePayloadResponse,
-    ParallelTraverseRequest, TraversalStats, TraverseResponse, UpsertNodePayloadRequest,
+    ParallelTraverseRequest, TraverseResponse, UpsertNodePayloadRequest,
 };
 
 /// Remove an edge by ID.
@@ -282,8 +284,9 @@ pub async fn get_node_payload(
     request_body = ParallelTraverseRequest,
     responses(
         (status = 200, description = "Parallel traversal completed", body = TraverseResponse),
-        (status = 400, description = "Invalid request, a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
+        (status = 400, description = "Invalid request, a traversal deeper than the max_depth guard-rail or reaching more nodes than max_cardinality (VELES-027), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse),
+        (status = 503, description = "The traversal ran past the server's time limit (VELES-027)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
         (status = 409, response = crate::types::NotAGraphCollection),
         (status = 422, response = crate::types::MalformedBody)
@@ -295,6 +298,7 @@ pub async fn traverse_parallel(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ParallelTraverseRequest>,
 ) -> Result<Json<TraverseResponse>, (StatusCode, Json<ErrorResponse>)> {
+    let counted = CountedQuery::begin(&state, QueryKind::Graph);
     if request.sources.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -312,7 +316,6 @@ pub async fn traverse_parallel(
         "graph reads",
     )
     .await?;
-    state.operational_metrics.record_graph_query();
 
     let limit = request.limit;
     // Over-fetch by one so `has_more` can tell "exactly `limit` reachable"
@@ -324,31 +327,12 @@ pub async fn traverse_parallel(
     // Parallel traversal is synchronous, rayon-dispatching core code — run
     // it on the blocking pool so the async workers stay responsive.
     let sources = request.sources;
-    let raw_results =
-        run_blocking_typed(move || coll.traverse_bfs_parallel(&sources, &config)).await?;
+    let reached = run_blocking_typed(move || coll.traverse_bfs_parallel(&sources, &config))
+        .await?
+        .map_err(|e| core_error_body(&e))?;
 
-    let mut results: Vec<super::types::TraversalResultItem> = raw_results
-        .into_iter()
-        .map(|r| super::types::TraversalResultItem {
-            target_id: r.target_id,
-            depth: r.depth,
-            path: r.path,
-        })
-        .collect();
-
-    let has_more = results.len() > limit;
-    results.truncate(limit);
-    let depth_reached = results.iter().map(|r| r.depth).max().unwrap_or(0);
-    let visited = results.len();
-
-    Ok(Json(TraverseResponse {
-        results,
-        has_more,
-        stats: TraversalStats {
-            visited,
-            depth_reached,
-        },
-    }))
+    counted.succeeded();
+    Ok(Json(traverse_response(reached, limit)))
 }
 
 /// Search graph nodes by embedding similarity.

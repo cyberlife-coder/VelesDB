@@ -11,6 +11,8 @@ import type {
   SearchResult,
   SearchIdResult,
   BatchSearchItem,
+  BatchSearchOptions,
+  TextSearchOptions,
   HybridSearchOptions,
   TextSearchResult,
   IVelesDBBackend,
@@ -65,7 +67,6 @@ import type {
   StreamTraverseRequest,
   TraverseStreamEvent,
 } from './types';
-import type { FilterInput } from './filter';
 import type { CapabilityMap } from './capabilities';
 import { ValidationError, VelesDBError } from './types';
 import { WasmBackend } from './backends/wasm';
@@ -287,35 +288,39 @@ export class VelesDB {
     return searchMethods.search(this.backend, collection, query, options);
   }
 
-  async searchBatch(collection: string, searches: BatchSearchItem[]): Promise<SearchResult[][]> {
+  async searchBatch(collection: string, searches: BatchSearchItem[], options?: BatchSearchOptions): Promise<SearchResult[][]> {
     this.ensureInitialized();
+    refuseRestOnlyOptions(this.config.backend, options, ['timeoutMs']);
     // search-methods validates the array shape; guard the per-entry options
     // only once it is one.
     if (Array.isArray(searches)) {
       refuseUnsupportedBatchFields(searches);
     }
-    return searchMethods.searchBatch(this.backend, collection, searches);
+    return searchMethods.searchBatch(this.backend, collection, searches, options);
   }
 
-  async textSearch(collection: string, query: string, options?: { k?: number; filter?: FilterInput }): Promise<TextSearchResult[]> {
+  async textSearch(collection: string, query: string, options?: TextSearchOptions): Promise<TextSearchResult[]> {
     this.ensureInitialized();
+    refuseRestOnlyOptions(this.config.backend, options, ['timeoutMs']);
     return searchMethods.textSearch(this.backend, collection, query, options);
   }
 
   async hybridSearch(collection: string, vector: number[] | Float32Array, textQuery: string, options?: HybridSearchOptions): Promise<SearchResult[]> {
     this.ensureInitialized();
-    refuseRestOnlyOptions(this.config.backend, options, ['rrfK']);
+    refuseRestOnlyOptions(this.config.backend, options, ['rrfK', 'timeoutMs']);
     return searchMethods.hybridSearch(this.backend, collection, vector, textQuery, options);
   }
 
   async multiQuerySearch(collection: string, vectors: Array<number[] | Float32Array>, options?: MultiQuerySearchOptions): Promise<SearchResult[]> {
     this.ensureInitialized();
+    refuseRestOnlyOptions(this.config.backend, options, ['timeoutMs']);
     return searchMethods.multiQuerySearch(this.backend, collection, vectors, options);
   }
 
   /** Multi-query fusion search returning only IDs and scores (no payloads). */
   async multiQuerySearchIds(collection: string, vectors: Array<number[] | Float32Array>, options?: MultiQuerySearchOptions): Promise<SearchIdResult[]> {
     this.ensureInitialized();
+    refuseRestOnlyOptions(this.config.backend, options, ['timeoutMs']);
     return searchMethods.multiQuerySearchIds(this.backend, collection, vectors, options);
   }
 

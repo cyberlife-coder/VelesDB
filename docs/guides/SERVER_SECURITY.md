@@ -498,6 +498,9 @@ the `Host` header, which still says `evil.example.com`. Hence the check:
 - `X-Forwarded-Host` is never read — any client can send it. Behind a reverse
   proxy, forward the original `Host` (nginx `proxy_set_header Host $host;`) and
   list the public name in `allowed_hosts`.
+- `X-Forwarded-For` is read for the rate limit only, and only from the proxies
+  of `trusted_proxies`
+  ([Rate Limiting](CONFIGURATION.md#rate-limiting)).
 - Refused requests get `421 Misdirected Request`, RFC 9110's code for a request
   sent to a server that does not answer for its authority. A distinct status
   from the origin guard's `403` tells an operator which check fired, and a

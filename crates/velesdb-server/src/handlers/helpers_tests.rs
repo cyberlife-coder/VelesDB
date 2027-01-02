@@ -94,7 +94,6 @@ fn status_cases() -> Vec<(velesdb_core::Error, StatusCode)> {
             guard_rail(K::Timeout(B::Configured)),
             StatusCode::SERVICE_UNAVAILABLE,
         ),
-        (guard_rail(K::Memory), StatusCode::SERVICE_UNAVAILABLE),
         (guard_rail(K::CircuitOpen), StatusCode::SERVICE_UNAVAILABLE),
         (
             Error::DatabaseLocked("pid".into()),

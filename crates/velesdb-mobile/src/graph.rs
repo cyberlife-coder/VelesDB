@@ -349,14 +349,15 @@ impl MobileGraphStore {
         self.authorize("bfs_traverse")?;
         let config = Self::traversal_config(max_depth, limit);
         Ok(to_mobile_results(
-            self.inner.traverse_bfs(source_id, &config),
+            self.inner.traverse_bfs(source_id, &config)?,
         ))
     }
 
     /// Performs core's multi-source BFS.
     ///
-    /// Each source is traversed independently; results are deduplicated by
-    /// path, so a node reached from two sources is reported once per source.
+    /// The nearest nodes come first, whatever their source; `limit` is that
+    /// of the whole call. A node reached from two sources is reported once
+    /// per source.
     ///
     /// # Arguments
     ///
@@ -372,7 +373,7 @@ impl MobileGraphStore {
         self.authorize("bfs_traverse_parallel")?;
         let config = Self::traversal_config(max_depth, limit);
         Ok(to_mobile_results(
-            self.inner.traverse_bfs_parallel(&source_ids, &config),
+            self.inner.traverse_bfs_parallel(&source_ids, &config)?,
         ))
     }
 
@@ -392,7 +393,7 @@ impl MobileGraphStore {
         self.authorize("dfs_traverse")?;
         let config = Self::traversal_config(max_depth, limit);
         Ok(to_mobile_results(
-            self.inner.traverse_dfs(source_id, &config),
+            self.inner.traverse_dfs(source_id, &config)?,
         ))
     }
 

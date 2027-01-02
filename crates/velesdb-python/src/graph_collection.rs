@@ -9,12 +9,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::collection::{deny_if_scoped, retain_by_filters};
 use crate::collection_helpers::{core_err, point_to_dict, search_result_to_dict};
 use crate::graph::{dict_to_edge, edge_to_dict, traversal_to_dict};
-use crate::utils::{extract_vector, json_to_python, python_to_json};
+use crate::utils::{deadline_in, extract_vector, json_to_python, python_to_json};
 use velesdb_core::collection::graph::TraversalConfig;
 use velesdb_core::{Database as CoreDatabase, GraphCollection, GraphSchema, QueryOperationKind};
 
@@ -553,11 +552,15 @@ impl PyGraphCollection {
     ///         Alias: ``relationship_types`` (same effect, either name works).
     ///     min_depth: Minimum hops (inclusive) to include
     ///         (default: core's ``TraversalConfig::default``, 1)
-    ///     timeout_ms: Wall-clock budget in milliseconds; when it expires the
-    ///         partial result accumulated so far is returned (default: none)
+    ///     timeout_ms: Time given to the traversal, in milliseconds (default:
+    ///         the collection's limit). It is refused once that has passed.
     ///
     /// Returns:
     ///     List of traversal result dicts with keys: target_id, path, depth
+    ///
+    /// Raises:
+    ///     VelesDBError: ``VELES-027``, when the traversal goes past a limit
+    ///         of the collection (depth, nodes reached, time) or ``timeout_ms``.
     ///
     /// Example:
     ///     >>> results = graph.traverse_bfs(source_id=1, max_depth=3)
@@ -580,7 +583,9 @@ impl PyGraphCollection {
         let effective_rel_types = rel_types.or(relationship_types);
         let config =
             build_traversal_config(min_depth, max_depth, limit, effective_rel_types, timeout_ms);
-        let results = py.detach(|| self.inner.traverse_bfs(source_id, &config));
+        let results = py
+            .detach(|| self.inner.traverse_bfs(source_id, &config))
+            .map_err(core_err)?;
         results.iter().map(|r| traversal_to_dict(py, r)).collect()
     }
 
@@ -592,9 +597,13 @@ impl PyGraphCollection {
     ///     limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
     ///     rel_types: Optional list of relationship types to follow.
     ///         Alias: ``relationship_types`` (same effect, either name works).
+    ///     min_depth, timeout_ms: As for ``traverse_bfs``
     ///
     /// Returns:
     ///     List of traversal result dicts with keys: target_id, path, depth
+    ///
+    /// Raises:
+    ///     VelesDBError: ``VELES-027``, as for ``traverse_bfs``
     ///
     /// Example:
     ///     >>> results = graph.traverse_dfs(source_id=1, max_depth=3)
@@ -617,14 +626,16 @@ impl PyGraphCollection {
         let effective_rel_types = rel_types.or(relationship_types);
         let config =
             build_traversal_config(min_depth, max_depth, limit, effective_rel_types, timeout_ms);
-        let results = py.detach(|| self.inner.traverse_dfs(source_id, &config));
+        let results = py
+            .detach(|| self.inner.traverse_dfs(source_id, &config))
+            .map_err(core_err)?;
         results.iter().map(|r| traversal_to_dict(py, r)).collect()
     }
 
-    /// Perform multi-source BFS traversal with deduplication.
+    /// Perform BFS traversal from several source nodes at once.
     ///
-    /// Starts BFS from multiple source nodes simultaneously and deduplicates
-    /// results by path signature.
+    /// The nearest nodes come first, whatever their source. A node near two
+    /// sources is a result for each; a source given twice counts once.
     ///
     /// Args:
     ///     source_ids: List of starting node IDs
@@ -632,9 +643,13 @@ impl PyGraphCollection {
     ///     limit: Maximum results to return (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100)
     ///     rel_types: Optional list of relationship types to follow.
     ///         Alias: ``relationship_types`` (same effect, either name works).
+    ///     min_depth, timeout_ms: As for ``traverse_bfs``
     ///
     /// Returns:
     ///     List of traversal result dicts with keys: target_id, path, depth
+    ///
+    /// Raises:
+    ///     VelesDBError: ``VELES-027``, as for ``traverse_bfs``
     ///
     /// Example:
     ///     >>> results = graph.traverse_bfs_parallel([1, 5, 10], max_depth=3)
@@ -655,7 +670,9 @@ impl PyGraphCollection {
         let effective_rel_types = rel_types.or(relationship_types);
         let config =
             build_traversal_config(min_depth, max_depth, limit, effective_rel_types, timeout_ms);
-        let results = py.detach(|| self.inner.traverse_bfs_parallel(&source_ids, &config));
+        let results = py
+            .detach(|| self.inner.traverse_bfs_parallel(&source_ids, &config))
+            .map_err(core_err)?;
         results.iter().map(|r| traversal_to_dict(py, r)).collect()
     }
 
@@ -911,9 +928,7 @@ impl PyGraphCollection {
 
 /// Build a `TraversalConfig` from optional Python parameters.
 ///
-/// `timeout_ms` becomes a wall-clock deadline (`Instant::now() + timeout`);
-/// when it expires mid-traversal, core returns the partial result accumulated
-/// so far — the same convention as the `limit` guard.
+/// A `timeout_ms` of 0 is no budget of its own, as in VelesQL.
 fn build_traversal_config(
     min_depth: Option<u32>,
     max_depth: Option<u32>,
@@ -928,7 +943,7 @@ fn build_traversal_config(
         max_depth: max_depth.unwrap_or(defaults.max_depth),
         limit: limit.unwrap_or(defaults.limit),
         rel_types: rel_types.unwrap_or_default(),
-        deadline: timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
+        deadline: deadline_in(timeout_ms.filter(|&ms| ms > 0)),
     }
 }
 

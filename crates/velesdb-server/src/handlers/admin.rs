@@ -451,7 +451,6 @@ fn limits_to_response(limits: &velesdb_core::guardrails::QueryLimits) -> GuardRa
     GuardRailsConfigResponse {
         max_depth: limits.max_depth,
         max_cardinality: limits.max_cardinality,
-        memory_limit_bytes: limits.memory_limit_bytes,
         timeout_ms: limits.timeout_ms,
         rate_limit_qps: limits.rate_limit_qps,
         circuit_failure_threshold: limits.circuit_failure_threshold,
@@ -523,9 +522,6 @@ fn apply_guardrails_update(
     }
     if let Some(v) = req.max_cardinality {
         limits.max_cardinality = v;
-    }
-    if let Some(v) = req.memory_limit_bytes {
-        limits.memory_limit_bytes = v;
     }
     if let Some(v) = req.timeout_ms {
         limits.timeout_ms = v;

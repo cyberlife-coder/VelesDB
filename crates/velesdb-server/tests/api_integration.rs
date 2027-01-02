@@ -3690,11 +3690,10 @@ async fn test_bad_ef_search_counts_one_request_error() {
 }
 
 /// A bad `ef_search` is the client's error, not the collection's: refusing it
-/// records no circuit-breaker failure, exactly like a bad `mode` (#2267), and
-/// a `/search/batch` entry is checked too, naming its index, though the batch
-/// applies no `ef_search` either (#2274).
+/// records no circuit-breaker failure, exactly like a bad `mode` (#2267,
+/// #2274).
 #[tokio::test]
-async fn test_bad_ef_search_does_not_open_the_circuit_breaker_and_is_checked_in_batch() {
+async fn test_bad_ef_search_does_not_open_the_circuit_breaker() {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
     let (app, state) = create_test_app_with_state(&temp_dir);
     let post = |uri: &str, body: &Value| {
@@ -3751,23 +3750,6 @@ async fn test_bad_ef_search_does_not_open_the_circuit_breaker_and_is_checked_in_
             .expect("Request failed");
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
     }
-
-    let batch = json!({"searches": [
-        {"vector": [1.0, 0.0, 0.0, 0.0], "top_k": 1},
-        {"vector": [1.0, 0.0, 0.0, 0.0], "top_k": 1, "ef_search": 999_999}
-    ]});
-    let response = app
-        .clone()
-        .oneshot(post("/collections/ef_search_breaker/search/batch", &batch))
-        .await
-        .expect("Request failed");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("Failed to read body");
-    let json: Value = serde_json::from_slice(&body).expect("Invalid JSON");
-    let error = json["error"].as_str().expect("error is string");
-    assert!(error.contains("index 1"), "{error}");
 }
 
 /// A query vector of the wrong dimension is the client's error, refused
@@ -4139,9 +4121,9 @@ async fn test_bad_mode_does_not_open_the_circuit_breaker() {
 }
 
 /// A bad `mode` is refused on `/search` and `/search/ids` whatever the
-/// request's shape (sparse, or dense plus sparse), on a `/search/batch` entry,
-/// and by `/query` and `/query/explain` (`V013`). The five `/search*` requests
-/// succeed with a good mode (#2267).
+/// request's shape (sparse, or dense plus sparse), and by `/query` and
+/// `/query/explain` (`V013`). The four `/search*` requests succeed with a good
+/// mode (#2267).
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn test_bad_mode_is_refused_on_every_search_shape() {
@@ -4204,13 +4186,6 @@ async fn test_bad_mode_is_refused_on_every_search_shape() {
                     "top_k": 2,
                     "mode": mode
                 }),
-            ),
-            (
-                "/collections/mode_shapes/search/batch",
-                json!({"searches": [
-                    {"vector": dense.clone(), "top_k": 2},
-                    {"vector": dense.clone(), "top_k": 2, "mode": mode}
-                ]}),
             ),
         ]
     };

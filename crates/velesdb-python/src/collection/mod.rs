@@ -711,7 +711,7 @@ impl Collection {
     ///
     /// Returns:
     ///     dict with keys ``max_depth``, ``max_cardinality``,
-    ///     ``memory_limit_bytes``, ``timeout_ms``, ``rate_limit_qps``,
+    ///     ``timeout_ms``, ``rate_limit_qps``,
     ///     ``circuit_failure_threshold``, ``circuit_recovery_seconds``.
     fn guard_rails(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let scope = self.authorize(QueryOperationKind::Select, None, None)?;
@@ -720,7 +720,6 @@ impl Collection {
         let dict = PyDict::new(py);
         dict.set_item("max_depth", limits.max_depth)?;
         dict.set_item("max_cardinality", limits.max_cardinality)?;
-        dict.set_item("memory_limit_bytes", limits.memory_limit_bytes)?;
         dict.set_item("timeout_ms", limits.timeout_ms)?;
         dict.set_item("rate_limit_qps", limits.rate_limit_qps)?;
         dict.set_item(

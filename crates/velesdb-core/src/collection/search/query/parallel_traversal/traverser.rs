@@ -3,7 +3,8 @@
 //! Uses rayon to parallelize traversal from independent start nodes.
 
 use super::{ParallelConfig, TraversalResult, TraversalStats};
-use crate::collection::graph::{dfs_traverse_with, TraversalConfig};
+use crate::collection::graph::traversal_dfs::until_deadline;
+use crate::collection::graph::TraversalConfig;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 
@@ -144,7 +145,7 @@ impl ParallelTraverser {
     {
         let config = TraversalConfig::with_range(1, self.config.max_depth)
             .with_limit(self.config.limit.saturating_sub(1));
-        let reached = dfs_traverse_with(start, &config, usize::MAX, |node| {
+        let reached = until_deadline(start, &config, usize::MAX, |node| {
             let neighbors = adjacency(node);
             stats.add_edges_traversed(neighbors.len());
             neighbors

@@ -77,7 +77,7 @@ pub enum GatedRead<'a> {
 
 impl GatedRead<'_> {
     /// The [`QueryOperationKind`] the observer is told this read represents, so
-    /// premium RBAC/audit records the correct operation label.
+    /// access policy judges, and an audit records, the operation that ran.
     fn operation_kind(&self) -> QueryOperationKind {
         match self {
             GatedRead::Dense { .. } => QueryOperationKind::VectorSearch,

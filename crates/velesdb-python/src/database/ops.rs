@@ -67,7 +67,7 @@ impl Database {
     ///
     /// Args:
     ///     limits: dict with exactly these keys: ``max_depth``,
-    ///         ``max_cardinality``, ``memory_limit_bytes``, ``timeout_ms``,
+    ///         ``max_cardinality``, ``timeout_ms``,
     ///         ``rate_limit_qps``, ``circuit_failure_threshold``,
     ///         ``circuit_recovery_seconds``.
     ///
@@ -108,7 +108,7 @@ impl Database {
     ///
     /// Returns:
     ///     dict with keys ``max_depth``, ``max_cardinality``,
-    ///     ``memory_limit_bytes``, ``timeout_ms``, ``rate_limit_qps``,
+    ///     ``timeout_ms``, ``rate_limit_qps``,
     ///     ``circuit_failure_threshold``, ``circuit_recovery_seconds``.
     fn guardrail_limits(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let limits = self.inner.guardrail_limits();

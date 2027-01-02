@@ -50,7 +50,7 @@ fn test_traverse_bfs_reaches_edges_added_via_shared_edge_store() {
         min_depth: 1,
         ..TraversalConfig::default()
     };
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
 
     let target_ids: std::collections::HashSet<u64> = results.iter().map(|r| r.target_id).collect();
     assert!(target_ids.contains(&2), "should reach node 2 at depth 1");
@@ -80,7 +80,7 @@ fn test_traverse_bfs_respects_max_depth_on_vector_collection() {
         min_depth: 1,
         ..TraversalConfig::default()
     };
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
 
     let target_ids: std::collections::HashSet<u64> = results.iter().map(|r| r.target_id).collect();
     assert!(target_ids.contains(&2));
@@ -95,7 +95,7 @@ fn test_traverse_bfs_on_vector_collection_with_no_edges_returns_empty() {
     let (coll, _dir) = create_test_vc();
 
     let config = TraversalConfig::default();
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
 
     assert!(results.is_empty());
 }

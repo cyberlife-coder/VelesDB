@@ -7,11 +7,9 @@ fn test_guardrails_record_limits() {
     metrics.record_limit_exceeded(LimitType::Timeout);
     metrics.record_limit_exceeded(LimitType::Timeout);
     metrics.record_limit_exceeded(LimitType::Depth);
-    metrics.record_limit_exceeded(LimitType::Memory);
 
     assert_eq!(metrics.timeout_exceeded.load(Ordering::Relaxed), 2);
     assert_eq!(metrics.depth_exceeded.load(Ordering::Relaxed), 1);
-    assert_eq!(metrics.memory_exceeded.load(Ordering::Relaxed), 1);
     assert_eq!(metrics.cardinality_exceeded.load(Ordering::Relaxed), 0);
 }
 
@@ -53,5 +51,4 @@ fn test_limit_type_as_str() {
     assert_eq!(LimitType::Timeout.as_str(), "timeout");
     assert_eq!(LimitType::Depth.as_str(), "depth");
     assert_eq!(LimitType::Cardinality.as_str(), "cardinality");
-    assert_eq!(LimitType::Memory.as_str(), "memory");
 }

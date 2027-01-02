@@ -44,7 +44,7 @@
       "expected_error_code": "VELESQL_COLLECTION_NOT_FOUND",
       "expected_error_message": "Collection 'docs_missing_conformance' not found",
       "expected_error_hint": "Create the collection first or correct the collection name",
-      "expected_error_details": { "collection": "docs_missing_conformance" }
+      "expected_error_details": { "collection": "docs_missing_conformance", "engine_code": "VELES-002" }
     },
     {
       "id": "C004",

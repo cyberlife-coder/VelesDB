@@ -57,7 +57,6 @@ function rawBulkHeader(body: unknown): { count: number; dim: number } {
 const GUARDRAILS = {
   max_depth: 10,
   max_cardinality: 100000,
-  memory_limit_bytes: 104857600,
   timeout_ms: 30000,
   rate_limit_qps: 100,
   circuit_failure_threshold: 5,

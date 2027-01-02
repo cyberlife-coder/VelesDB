@@ -395,10 +395,6 @@ fn test_engine_failures_and_load_guard_rails_are_not_caller_errors() {
             message: "Query timed out".into(),
         },
         Error::GuardRail {
-            kind: GuardRailKind::Memory,
-            message: "Memory limit exceeded".into(),
-        },
-        Error::GuardRail {
             kind: GuardRailKind::CircuitOpen,
             message: "Circuit breaker open".into(),
         },
@@ -471,8 +467,8 @@ fn test_a_directory_that_is_no_collection_is_refused_naming_it() {
         let message = err.to_string();
         assert!(
             message.starts_with(
-                "[VELES-039] Collection 'c' could not be opened (`/data/_state` exists and is \
-                 no collection"
+                "[VELES-039] Collection 'c' could not be opened (`_state` of the data directory \
+                 exists and is no collection"
             ),
             "{message}"
         );

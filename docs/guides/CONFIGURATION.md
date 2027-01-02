@@ -288,6 +288,11 @@ shutdown_timeout_secs = 30
 # Default: 100
 rate_limit = 100
 
+# Reverse proxies whose X-Forwarded-For names the client the rate limit counts:
+# addresses or networks. Env: VELESDB_TRUSTED_PROXIES (a,b,c).
+# Default: []
+# trusted_proxies = ["10.0.0.0/8"]
+
 # Noms d'hôte (en-tête Host) auxquels le serveur répond, en plus de localhost,
 # 127.0.0.0/8, [::1] et de `host` s'il n'est pas 0.0.0.0/::. Les autres
 # requêtes reçoivent 421 (protection contre le DNS rebinding).
@@ -452,6 +457,7 @@ They have no effect on an embedded engine:
 | `VELESDB_DATA_DIR` | Server data directory | `/var/lib/velesdb` |
 | `VELESDB_RATE_LIMIT` | Requests per window | `100` |
 | `VELESDB_ALLOWED_HOSTS` | Extra `Host` names to answer to (comma-separated) | `db.example.com,10.0.0.5` |
+| `VELESDB_TRUSTED_PROXIES` | Reverse proxies whose `X-Forwarded-For` is believed (comma-separated) | `10.0.0.0/8` |
 | `VELESDB_LOGGING_LEVEL` | Log level; overrides `[logging] level`, and `RUST_LOG` overrides it | `debug` |
 | `RUST_LOG` | Full `tracing` filter (`info,velesdb_core=debug`); overrides both of the above | `info` |
 | `VELESDB_API_KEYS` | API keys | `key1,key2,key3` (comma-separated) |
@@ -517,7 +523,7 @@ Configuration follows this priority order (from lowest to highest):
    ↓
 3. VELESDB_* environment variables
    ↓
-4. CLI parameters (--host, --port, --data-dir, --tls-cert, --tls-key, --rate-limit, --allowed-hosts)
+4. CLI parameters (--host, --port, --data-dir, --tls-cert, --tls-key, --rate-limit, --allowed-hosts, --trusted-proxies)
    ↓
 5. Runtime override (REPL \set, VelesQL WITH, API params)
 ```
@@ -663,6 +669,7 @@ unaffected.
 | `max_body_size` | int | — | — | `104857600` | Largest request body, in bytes (see below). Range `1`–`1073741824` |
 | `rate_limit` | int | `VELESDB_RATE_LIMIT` | `--rate-limit` | `100` | Max req/s per IP (0=disabled) |
 | `allowed_hosts` | array | `VELESDB_ALLOWED_HOSTS` | `--allowed-hosts` | `[]` | `Host` names answered besides loopback and the bind host; `["*"]` = any (see below) |
+| `trusted_proxies` | array | `VELESDB_TRUSTED_PROXIES` | `--trusted-proxies` | `[]` | Reverse proxies whose `X-Forwarded-For` names the client the rate limit counts (see [Rate Limiting](#rate-limiting)) |
 | `cors_enabled` | bool | — | — | `true` | Master switch; `false` sends no CORS header whatever the origins |
 | `cors_origins` | array | — | — | `[]` | Allowed origins, matched exactly; `["*"]` = any; empty = no CORS header (same list as `[cors] allowed_origins`) |
 
@@ -980,7 +987,15 @@ prints the typed `ConfigError` (e.g. `Invalid configuration value for
 
 ## Rate Limiting
 
-VelesDB Server includes per-IP rate limiting backed by a token-bucket algorithm (`tower-governor`). The rate limiter uses `SmartIpKeyExtractor`, which inspects `x-forwarded-for`, `x-real-ip`, and `forwarded` headers before falling back to the peer IP, making it safe behind reverse proxies.
+The limit is per client address, an IPv6 client being counted by its /64. That
+address is the one the connection comes from. Behind a reverse proxy it is the
+proxy's, so declare the proxy: for a connection that comes from one of
+`trusted_proxies`, the client is the last address of `X-Forwarded-For` that is not
+a declared proxy. From anyone else the header is ignored, since any client can
+write it, and the first such request is logged as a warning. `X-Real-IP` and
+`Forwarded` are never read. The proxy must add the address it was reached from to
+`X-Forwarded-For` (nginx:
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`).
 
 ### Configuration
 
@@ -989,9 +1004,13 @@ VelesDB Server includes per-IP rate limiting backed by a token-bucket algorithm 
 | CLI | `--rate-limit N` | `velesdb-server --rate-limit 200` |
 | Environment | `VELESDB_RATE_LIMIT` | `VELESDB_RATE_LIMIT=200` |
 | TOML | `[server] rate_limit` | `rate_limit = 200` |
+| CLI | `--trusted-proxies A,B` | `velesdb-server --trusted-proxies 10.0.0.0/8` |
+| Environment | `VELESDB_TRUSTED_PROXIES` | `VELESDB_TRUSTED_PROXIES=10.0.0.5,::1` |
+| TOML | `[server] trusted_proxies` | `trusted_proxies = ["10.0.0.0/8"]` |
 
 - **Default**: `100` (requests per second per IP)
 - **Disable**: Set to `0` to disable rate limiting entirely
+- **Proxies**: none by default; each entry is an address or a network, and another value is refused at startup
 
 ### Behavior
 

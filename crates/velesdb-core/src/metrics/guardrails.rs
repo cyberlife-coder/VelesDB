@@ -1,7 +1,7 @@
 //! Guard-rail metrics for rate limiting and resource protection.
 //!
 //! Provides thread-safe metrics for:
-//! - Guard-rail limit tracking (timeout, depth, cardinality, memory)
+//! - Guard-rail limit tracking (timeout, depth, cardinality)
 //! - Rate limiting decisions
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,8 +19,6 @@ pub enum LimitType {
     Depth,
     /// Cardinality limit exceeded
     Cardinality,
-    /// Memory limit exceeded
-    Memory,
 }
 
 impl LimitType {
@@ -31,7 +29,6 @@ impl LimitType {
             Self::Timeout => "timeout",
             Self::Depth => "depth",
             Self::Cardinality => "cardinality",
-            Self::Memory => "memory",
         }
     }
 }
@@ -45,8 +42,6 @@ pub struct GuardRailsMetrics {
     pub depth_exceeded: AtomicU64,
     /// Cardinality limits exceeded
     pub cardinality_exceeded: AtomicU64,
-    /// Memory limits exceeded
-    pub memory_exceeded: AtomicU64,
     /// Rate limit requests allowed
     pub rate_limit_allowed: AtomicU64,
     /// Rate limit requests rejected
@@ -76,7 +71,6 @@ impl GuardRailsMetrics {
             LimitType::Timeout => self.timeout_exceeded.fetch_add(1, Ordering::Relaxed),
             LimitType::Depth => self.depth_exceeded.fetch_add(1, Ordering::Relaxed),
             LimitType::Cardinality => self.cardinality_exceeded.fetch_add(1, Ordering::Relaxed),
-            LimitType::Memory => self.memory_exceeded.fetch_add(1, Ordering::Relaxed),
         };
     }
 
@@ -153,11 +147,6 @@ impl GuardRailsMetrics {
             output,
             "velesdb_limits_exceeded_total{{limit_type=\"cardinality\"}} {}",
             self.cardinality_exceeded.load(Ordering::Relaxed)
-        );
-        let _ = writeln!(
-            output,
-            "velesdb_limits_exceeded_total{{limit_type=\"memory\"}} {}",
-            self.memory_exceeded.load(Ordering::Relaxed)
         );
         let _ = writeln!(output);
     }

@@ -8,38 +8,27 @@ use velesdb_core::collection::VectorCollection;
 use velesdb_core::index::sparse::SparseVector;
 use velesdb_core::ReadGrant;
 
+use super::run::SearchOutcome;
 use crate::handlers::error_hint::DIMENSION_HINT;
 use crate::handlers::helpers::and_scope;
 use crate::types::{parse_search_mode, validate_ef_search, ErrorResponse, SearchRequest};
 use crate::AppState;
 
-/// Parse a JSON value into a `Filter`, returning a 400 response on failure.
+/// The metadata filter of a request, if it gives one.
+///
+/// # Errors
+///
+/// A `400` for one that is none.
 #[allow(clippy::result_large_err)]
-pub(crate) fn parse_filter_or_400(
-    filter_json: &serde_json::Value,
-    onboarding_metrics: &crate::OnboardingMetrics,
-) -> Result<velesdb_core::Filter, axum::response::Response> {
-    velesdb_core::Filter::from_json_value(filter_json.clone()).map_err(|error| {
-        onboarding_metrics.record_filter_parse_error();
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error, code: None }),
-        )
-            .into_response()
-    })
-}
-
-/// Parse an optional metadata filter: `None` stays `None`, `Some(json)` is
-/// parsed via [`parse_filter_or_400`] (yielding a 400 response on error).
-#[allow(clippy::result_large_err)]
-pub(crate) fn parse_optional_filter(
+pub(super) fn parse_optional_filter(
     filter_json: Option<&serde_json::Value>,
     onboarding_metrics: &crate::OnboardingMetrics,
 ) -> Result<Option<velesdb_core::Filter>, axum::response::Response> {
-    match filter_json {
-        Some(fj) => parse_filter_or_400(fj, onboarding_metrics).map(Some),
-        None => Ok(None),
-    }
+    let filter = filter_json.map(|json| velesdb_core::Filter::from_json_value(json.clone()));
+    filter.transpose().map_err(|error| {
+        onboarding_metrics.record_filter_parse_error();
+        bad_request(error)
+    })
 }
 
 pub(crate) fn dimension_mismatch_error(
@@ -140,7 +129,8 @@ fn resolve_sparse_input(
         .map_err(bad_request)
 }
 
-fn bad_request(error: String) -> axum::response::Response {
+/// A `400` saying `error`.
+pub(super) fn bad_request(error: String) -> axum::response::Response {
     let body = ErrorResponse { error, code: None };
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
@@ -203,54 +193,29 @@ pub(crate) fn parse_fusion_strategy(
         })
 }
 
-/// Parses a search request's `mode`, or counts a request error and answers
-/// `400` naming the accepted forms. The `/search` and `/search/ids` handlers
-/// run it after the circuit breaker's pre-check, before the section whose
-/// failures the breaker counts, and before choosing a shape: a mode the
-/// parser rejects fails every shape, including the sparse and hybrid ones
-/// that do not apply it, never silently, and never as the collection's
-/// failure (#2267).
+/// The search quality a request's `mode` names, its `ef_search` checked too.
+/// Every shape of search asks for both, those that apply neither included: a
+/// value the parser does not read is refused, never ignored (#2267), and an
+/// `ef_search` out of its range never reaches the walk of the graph, which
+/// would run as wide as asked (#2274).
+///
+/// # Errors
+///
+/// A `400` naming what is accepted.
 #[allow(clippy::result_large_err)]
-pub(crate) fn parse_mode_or_400(
-    state: &AppState,
-    mode: Option<&str>,
+pub(super) fn parse_search_tuning(
+    req: &SearchRequest,
 ) -> Result<Option<velesdb_core::SearchQuality>, axum::response::Response> {
-    mode.map(parse_search_mode).transpose().map_err(|error| {
-        state.operational_metrics.inc_errors();
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error, code: None }),
-        )
-            .into_response()
-    })
-}
-
-/// Validates a search request's `ef_search` against the documented range, or
-/// counts a request error and answers `400` naming it. Run alongside
-/// [`parse_mode_or_400`], before the circuit breaker could count a value it
-/// rejects as the collection's failure: an out-of-range `ef_search` —
-/// `usize::MAX` from a client, say — must never reach the HNSW traversal it
-/// would otherwise run uncapped (#2274).
-#[allow(clippy::result_large_err)]
-pub(crate) fn validate_ef_search_or_400(
-    state: &AppState,
-    ef_search: Option<usize>,
-) -> Result<(), axum::response::Response> {
-    let Some(ef) = ef_search else {
-        return Ok(());
-    };
-    validate_ef_search(ef).map_err(|error| {
-        state.operational_metrics.inc_errors();
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error, code: None }),
-        )
-            .into_response()
-    })
+    let mode = req.mode.as_deref().map(parse_search_mode).transpose();
+    let quality = mode.map_err(bad_request)?;
+    req.ef_search
+        .map_or(Ok(()), validate_ef_search)
+        .map_err(bad_request)?;
+    Ok(quality)
 }
 
 /// Executes the dense-only search path, honoring filter, ef_search, and the
-/// `quality_mode` [`parse_mode_or_400`] parsed from the request's `mode`.
+/// `quality_mode` [`parse_search_tuning`] read in the request's `mode`.
 ///
 /// # Errors
 ///
@@ -263,15 +228,12 @@ pub(crate) fn execute_dense_search(
     collection: &VectorCollection,
     req: &SearchRequest,
     quality_mode: Option<velesdb_core::SearchQuality>,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
     check_query_dimension(state, collection, &req.vector)?;
 
     // A filter drops neither `mode` nor `ef_search`: the dense read resolves
     // both, `ef_search` winning over `mode`.
-    let filter = match req.filter {
-        Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
-        None => None,
-    };
+    let filter = parse_optional_filter(req.filter.as_ref(), &state.onboarding_metrics)?;
 
     let read = velesdb_core::GatedRead::Dense {
         query: &req.vector,
@@ -317,8 +279,7 @@ pub(super) fn has_sparse_input(req: &SearchRequest) -> bool {
 /// `search_ids` run the same HNSW traversal, so the fast path returns an
 /// identical id/score ranking; any other shape falls back to the generic
 /// pipeline to stay correct. A request carrying a `mode` always falls back,
-/// as this path has no quality dispatch of its own; the handler has already
-/// refused a `mode` it cannot parse (#2267).
+/// as this path has no quality dispatch of its own.
 pub(crate) fn ids_fast_path_eligible(req: &SearchRequest) -> bool {
     !req.vector.is_empty()
         && req.filter.is_none()
@@ -339,7 +300,7 @@ pub(crate) fn execute_dense_search_ids(
     grant: ReadGrant,
     collection: &VectorCollection,
     req: &SearchRequest,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
     check_query_dimension(state, collection, &req.vector)?;
     Ok(grant.run(|_| {
         let scored = collection.search_ids(&req.vector, req.top_k)?;
@@ -347,6 +308,25 @@ pub(crate) fn execute_dense_search_ids(
             scored.into_iter().map(|s| (s.id, s.score)),
         ))
     }))
+}
+
+/// Runs a `/search/ids` body: [`execute_dense_search_ids`] when it can, else
+/// as `/search` does.
+///
+/// # Errors
+///
+/// As [`execute_search_request`].
+#[allow(clippy::result_large_err)]
+pub(super) fn execute_search_ids_request(
+    state: &AppState,
+    grant: ReadGrant,
+    collection: &VectorCollection,
+    req: SearchRequest,
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
+    if ids_fast_path_eligible(&req) {
+        return execute_dense_search_ids(state, grant, collection, &req);
+    }
+    execute_search_request(state, grant, collection, req)
 }
 
 /// Runs a `/search` body: dense, sparse, or both fused, by the vectors it
@@ -360,10 +340,11 @@ pub(crate) fn execute_search_request(
     state: &AppState,
     grant: ReadGrant,
     collection: &VectorCollection,
-    req: &mut SearchRequest,
-    quality_mode: Option<velesdb_core::SearchQuality>,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
-    let sparse = resolve_sparse_input(req)?;
+    mut req: SearchRequest,
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
+    let quality_mode = parse_search_tuning(&req)?;
+    let sparse = resolve_sparse_input(&mut req)?;
+    let req = &req;
     match (req.vector.is_empty(), sparse) {
         (false, Some((index, sparse))) => {
             execute_hybrid_sparse(state, grant, collection, req, &sparse, &index)
@@ -391,11 +372,8 @@ fn execute_sparse_search(
     req: &SearchRequest,
     sparse_query: &SparseVector,
     index_name: &str,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
-    let filter = match req.filter {
-        Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
-        None => None,
-    };
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
+    let filter = parse_optional_filter(req.filter.as_ref(), &state.onboarding_metrics)?;
     Ok(grant.run(|scope| match and_scope(filter, scope) {
         Some(filter) => {
             collection.sparse_search_with_filter(sparse_query, req.top_k, index_name, &filter)
@@ -413,16 +391,13 @@ fn execute_hybrid_sparse(
     req: &SearchRequest,
     sparse_query: &SparseVector,
     index_name: &str,
-) -> Result<velesdb_core::Result<Vec<velesdb_core::SearchResult>>, axum::response::Response> {
+) -> SearchOutcome<Vec<velesdb_core::SearchResult>> {
     check_query_dimension(state, collection, &req.vector)?;
     let strategy = parse_fusion_strategy(req.fusion.as_ref())?;
     // The request's metadata filter applies to BOTH branches (dense pre-filter
     // + sparse post-filter) inside core; it was previously never read on this
     // path, silently returning unfiltered hybrid results.
-    let filter = match req.filter {
-        Some(ref filter_json) => Some(parse_filter_or_400(filter_json, &state.onboarding_metrics)?),
-        None => None,
-    };
+    let filter = parse_optional_filter(req.filter.as_ref(), &state.onboarding_metrics)?;
     Ok(grant.run(|_| {
         collection.hybrid_sparse_search_filtered(
             &req.vector,
@@ -434,9 +409,6 @@ fn execute_hybrid_sparse(
         )
     }))
 }
-
-// Async worker wrappers (TimeoutElapsed, run_search_with_optional_timeout,
-// run_blocking_search) extracted to workers.rs — Extract Module (Fowler).
 
 #[cfg(test)]
 #[path = "parse_fusion_strategy_tests.rs"]

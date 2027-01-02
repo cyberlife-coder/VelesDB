@@ -401,11 +401,12 @@ fn circuit_record_error_ignores_the_callers_guard_rails_and_its_own_refusal() {
         assert_eq!(cb.failure_count(), 0, "{kind:?} must not count");
     }
     assert_eq!(cb.state(), CircuitState::Closed);
-    cb.record_error(&guard_rail(GuardRailKind::Memory));
+    let configured = GuardRailKind::Timeout(TimeoutBudget::Configured);
+    cb.record_error(&guard_rail(configured));
     assert_eq!(
         cb.failure_count(),
         1,
-        "the memory budget is load and counts"
+        "a timeout under the server's limit is load and counts"
     );
 }
 

@@ -87,7 +87,6 @@ export async function rebuildIndex(
 interface GuardRailsWire {
   max_depth: number;
   max_cardinality: number;
-  memory_limit_bytes: number;
   timeout_ms: number;
   rate_limit_qps: number;
   circuit_failure_threshold: number;
@@ -98,7 +97,6 @@ function mapGuardRailsWire(answer: unknown): GuardRailsConfigResponse {
   const data = answerOf<GuardRailsWire>(answer, 'the guard-rails configuration', {
     max_depth: 'count',
     max_cardinality: 'count',
-    memory_limit_bytes: 'count',
     timeout_ms: 'count',
     rate_limit_qps: 'count',
     circuit_failure_threshold: 'count',
@@ -107,7 +105,6 @@ function mapGuardRailsWire(answer: unknown): GuardRailsConfigResponse {
   return {
     maxDepth: data.max_depth,
     maxCardinality: data.max_cardinality,
-    memoryLimitBytes: data.memory_limit_bytes,
     timeoutMs: data.timeout_ms,
     rateLimitQps: data.rate_limit_qps,
     circuitFailureThreshold: data.circuit_failure_threshold,
@@ -121,7 +118,6 @@ function toGuardRailsWireUpdate(
   const wire: Record<string, unknown> = {};
   if (req.maxDepth !== undefined) wire.max_depth = req.maxDepth;
   if (req.maxCardinality !== undefined) wire.max_cardinality = req.maxCardinality;
-  if (req.memoryLimitBytes !== undefined) wire.memory_limit_bytes = req.memoryLimitBytes;
   if (req.timeoutMs !== undefined) wire.timeout_ms = req.timeoutMs;
   if (req.rateLimitQps !== undefined) wire.rate_limit_qps = req.rateLimitQps;
   if (req.circuitFailureThreshold !== undefined) {

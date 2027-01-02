@@ -224,11 +224,11 @@ fn assert_refused_naming(error: &crate::Error, dir: &Path) {
     assert_eq!(error.code(), "VELES-039", "{error}");
     let message = error.to_string();
     assert!(message.contains("is no collection"), "{message}");
-    let canonical = dir.canonicalize().expect("test: canonical path");
-    let named = [dir, canonical.as_path()]
-        .iter()
-        .any(|path| message.contains(&path.display().to_string()));
-    assert!(named, "names the directory: {message}");
+    let name = dir.file_name().expect("test: a name").to_string_lossy();
+    let named = format!("`{name}` of the data directory");
+    assert!(message.contains(&named), "names the directory: {message}");
+    let data = dir.parent().expect("test: a parent").display().to_string();
+    assert!(!message.contains(&data), "not where it is: {message}");
 }
 
 /// Another program's state under the data directory — a directory with a

@@ -45,6 +45,11 @@ shutdown_timeout_secs = 30
 # CLI override: --rate-limit. Env: VELESDB_RATE_LIMIT.
 rate_limit = 100
 
+# Reverse proxies (addresses or networks) whose X-Forwarded-For names the client
+# the limit counts. Without it, all clients of a proxy share one limit.
+# CLI override: --trusted-proxies. Env: VELESDB_TRUSTED_PROXIES.
+trusted_proxies = ["10.0.0.5"]
+
 [auth]
 # Bearer API keys. An empty list (or an absent [auth] section) means local dev
 # mode: no authentication at all. Keys are read once at startup, so rotation

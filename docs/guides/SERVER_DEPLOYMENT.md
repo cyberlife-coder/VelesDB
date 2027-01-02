@@ -63,7 +63,7 @@ It runs as the non-root `velesdb` user, exposes port 8080, and declares a
 
 ### Behind a reverse proxy
 
-Two settings follow from where the browser and the proxy stand:
+Three settings follow from where the browser and the proxy stand:
 
 - **`Host`:** forward the client's original `Host` (nginx:
   `proxy_set_header Host $host;`, which Traefik and Caddy do by default) and
@@ -73,6 +73,8 @@ Two settings follow from where the browser and the proxy stand:
 - **`Origin`:** a browser front end served from another origin needs that
   public origin (`https://app.example.com`) in `cors_origins`, both for its
   reads and for the origin guard to let its writes through.
+- **The rate limit:** name the proxy in `trusted_proxies`, or all of its clients
+  share one limit ([Rate limiting](#3-rate-limiting)).
 
 `docker compose up` uses the same image with the `velesdb_data` volume and the
 health check pre-wired.
@@ -179,10 +181,9 @@ Equivalent settings: `VELESDB_RATE_LIMIT`, or `[server] rate_limit` in
 - Over-limit requests get `429 Too Many Requests`.
 - Responses carry `x-ratelimit-limit`, `x-ratelimit-remaining`, and — on a 429 —
   `retry-after`.
-- The client IP is resolved through `x-forwarded-for` / `x-real-ip` /
-  `forwarded` before falling back to the peer address, so the limiter stays
-  correct behind a reverse proxy. Make sure that proxy overwrites those headers
-  instead of forwarding client-supplied ones.
+- Behind a reverse proxy, name it in `trusted_proxies` (`--trusted-proxies`,
+  `VELESDB_TRUSTED_PROXIES`): otherwise all of its clients share one limit. See
+  [CONFIGURATION.md](CONFIGURATION.md#rate-limiting).
 
 ---
 

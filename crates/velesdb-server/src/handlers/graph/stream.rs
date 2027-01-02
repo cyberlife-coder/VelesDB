@@ -2,26 +2,9 @@
 //!
 //! Provides a Server-Sent Events endpoint for graph traversal results.
 //!
-//! # Streaming contract (finding F-17)
-//!
-//! The server-side traversal produced by `velesdb_core::GraphCollection::
-//! traverse_bfs` / `traverse_dfs` is a synchronous call that returns a
-//! fully materialised `Vec<TraversalResult>`. That means the "streaming"
-//! semantics of this endpoint currently apply to the **wire level**
-//! only — every node event is delivered to the client as an individual
-//! SSE record (with back-pressure handled by axum's SSE wrapper), but
-//! the traversal itself runs to completion before the first node
-//! reaches the wire.
-//!
-//! F-17 of the pre-seed audit flagged this as a "fake SSE" problem.
-//! Sprint 1 addresses the most damaging half of that finding: the
-//! synchronous traversal is now executed on a `spawn_blocking` worker
-//! so the async runtime stays responsive for concurrent requests,
-//! and the SSE events are built off the runtime thread. True
-//! incremental streaming — where each node is emitted to the wire
-//! as soon as the traversal visits it — requires a new callback-based
-//! core method (`traverse_bfs_stream(config, cb)`) and is tracked as
-//! a post-seed EPIC in `docs/TECH_DEBT_REGISTRY.md`.
+//! The traversal runs to its end, on a blocking worker, before the first event
+//! is sent: a refusal is therefore an HTTP error, never a stream that breaks
+//! off.
 
 use axum::response::IntoResponse;
 use axum::{
@@ -34,9 +17,12 @@ use futures::stream;
 use std::convert::Infallible;
 use std::time::Instant;
 use tracing::warn;
+use velesdb_core::metrics::QueryKind;
 
 use std::sync::Arc;
 
+use crate::handlers::counted::CountedQuery;
+use crate::handlers::helpers::{core_error_body, worker_failure};
 use crate::types::ErrorResponse;
 use crate::AppState;
 
@@ -65,8 +51,9 @@ const STATS_INTERVAL: usize = 100;
     ),
     responses(
         (status = 200, description = "SSE stream of traversal events (node, stats, done, error)"),
-        (status = 400, description = "Invalid algorithm (use 'bfs' or 'dfs'), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
+        (status = 400, description = "Invalid algorithm (use 'bfs' or 'dfs'), a traversal deeper than the max_depth guard-rail or reaching more nodes than max_cardinality (VELES-027), a scope narrowing graph reads cannot apply (VELES-009), or a read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 404, description = "Collection not found", body = ErrorResponse),
+        (status = 503, description = "The traversal ran past the server's time limit (VELES-027)", body = ErrorResponse),
         (status = 409, response = crate::types::NotAGraphCollection)
     )
 )]
@@ -76,6 +63,7 @@ pub async fn stream_traverse(
     Query(params): Query<StreamTraverseParams>,
 ) -> axum::response::Response {
     let start_time = Instant::now();
+    let counted = CountedQuery::begin(&state, QueryKind::Graph);
 
     // Resolved and gated like every other graph read: a missing collection
     // answers 404 and a non-graph one 409, as `POST /graph/traverse` does,
@@ -113,28 +101,21 @@ pub async fn stream_traverse(
                 .into_response();
         }
     };
-    state.operational_metrics.record_graph_query();
 
-    // F-17 fix: execute the synchronous traversal and event
-    // construction on a blocking worker so the Tokio async runtime
-    // stays responsive to other requests. The completed Vec<Event>
-    // is then handed back to the async handler and fed to the SSE
-    // wrapper as a lazy iterator, so individual events are still
-    // pushed to the wire progressively under back-pressure.
-    let events = tokio::task::spawn_blocking(move || {
-        let results = run_traversal_blocking(&coll, use_bfs, &params);
-        build_success_events(results, start_time)
-    })
-    .await
-    .unwrap_or_else(|e| {
-        // JoinError: panic or cancellation inside the blocking task.
-        // Report it as an SSE error event so the client receives a
-        // well-formed SSE frame instead of an aborted connection.
-        build_error_events(format!(
-            "Graph traversal worker failed: {e}. This is an internal \
-             server error; please retry or contact the operator."
-        ))
+    let traversal = tokio::task::spawn_blocking(move || {
+        let results = run_traversal_blocking(&coll, use_bfs, &params)?;
+        Ok(build_success_events(results, start_time))
     });
+    let events = match traversal.await {
+        Ok(Ok(events)) => {
+            counted.succeeded();
+            events
+        }
+        Ok(Err(refused)) => return core_error_body(&refused).into_response(),
+        // A panic in the worker. An `error` event keeps the answer a
+        // well-formed stream.
+        Err(e) => build_error_events(worker_failure("traversal", &e).to_string()),
+    };
 
     Sse::new(stream::iter(events))
         .keep_alive(KeepAlive::default())
@@ -148,7 +129,7 @@ fn run_traversal_blocking(
     coll: &velesdb_core::GraphCollection,
     use_bfs: bool,
     params: &StreamTraverseParams,
-) -> Vec<TraversalResultItem> {
+) -> velesdb_core::Result<Vec<TraversalResultItem>> {
     use velesdb_core::collection::graph::TraversalConfig;
 
     let rel_types = parse_relationship_types(params.relationship_types.as_deref());
@@ -161,15 +142,14 @@ fn run_traversal_blocking(
         coll.traverse_bfs(params.start_node, &config)
     } else {
         coll.traverse_dfs(params.start_node, &config)
-    };
+    }?;
 
-    raw.into_iter()
-        .map(|r| TraversalResultItem {
-            target_id: r.target_id,
-            depth: r.depth,
-            path: r.path,
-        })
-        .collect()
+    let items = raw.into_iter().map(|r| TraversalResultItem {
+        target_id: r.target_id,
+        depth: r.depth,
+        path: r.path,
+    });
+    Ok(items.collect())
 }
 
 /// Splits the comma-separated `relationship_types` query parameter.

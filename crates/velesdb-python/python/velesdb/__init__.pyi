@@ -925,7 +925,7 @@ class Collection:
 
         Returns:
             Dict with keys ``max_depth``, ``max_cardinality``,
-            ``memory_limit_bytes``, ``timeout_ms``, ``rate_limit_qps``,
+            ``timeout_ms``, ``rate_limit_qps``,
             ``circuit_failure_threshold``, ``circuit_recovery_seconds``.
         """
         ...
@@ -1652,7 +1652,7 @@ class Database:
 
         This is a full replacement, not a partial patch: the dict must
         contain all guardrail fields (``max_depth``, ``max_cardinality``,
-        ``memory_limit_bytes``, ``timeout_ms``, ``rate_limit_qps``,
+        ``timeout_ms``, ``rate_limit_qps``,
         ``circuit_failure_threshold``, ``circuit_recovery_seconds``).
 
         Args:
@@ -1740,7 +1740,7 @@ class Database:
 
         Returns:
             Dict with keys ``max_depth``, ``max_cardinality``,
-            ``memory_limit_bytes``, ``timeout_ms``, ``rate_limit_qps``,
+            ``timeout_ms``, ``rate_limit_qps``,
             ``circuit_failure_threshold``, ``circuit_recovery_seconds``.
         """
         ...
@@ -2107,8 +2107,9 @@ class GraphStore:
         10000 results). Passing both raises ``TypeError``.
 
         ``direction`` is ``"forward"`` (outgoing edges, default),
-        ``"reverse"`` (incoming) or ``"both"``; ``timeout_ms`` is a
-        wall-clock budget after which the partial result is returned.
+        ``"reverse"`` (incoming) or ``"both"`` (either way at each hop);
+        ``timeout_ms`` is a wall-clock budget after which the partial result
+        is returned.
         """
         ...
 
@@ -2354,8 +2355,11 @@ class _GraphCollectionMembers:
         (default: core's ``DEFAULT_TRAVERSAL_LIMIT``, 100), ``min_depth`` the
         minimum hop count included (default: core's
         ``TraversalConfig::default``, 1);
-        ``timeout_ms`` is a wall-clock budget after which the partial result
-        accumulated so far is returned (default: none).
+        ``timeout_ms`` is the time given to the traversal (default, and 0:
+        the collection's limit).
+
+        Raises ``VelesDBError`` (``VELES-027``) when the traversal goes past a
+        limit of the collection (depth, nodes reached, time) or ``timeout_ms``.
         """
         ...
 
@@ -2370,8 +2374,9 @@ class _GraphCollectionMembers:
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResultDict]:
         """Perform DFS traversal from a source node (``min_depth`` and
-        ``timeout_ms`` as for :meth:`traverse_bfs`). ``limit`` caps the
-        results, not what is read: the ``max_depth`` neighbourhood is."""
+        ``timeout_ms`` as for :meth:`traverse_bfs`, and the same error).
+        Every node within ``max_depth`` is reached before the first result,
+        whatever ``limit``: where they are too many, lower ``max_depth``."""
         ...
 
     def traverse_bfs_parallel(
@@ -2384,7 +2389,10 @@ class _GraphCollectionMembers:
         min_depth: Optional[int] = None,
         timeout_ms: Optional[int] = None,
     ) -> List[TraversalResultDict]:
-        """Perform multi-source BFS traversal with deduplication.
+        """Perform BFS traversal from several source nodes at once.
+
+        The nearest nodes come first, whatever their source. A node near two
+        sources is a result for each; a source given twice counts once.
 
         Args:
             source_ids: List of starting node IDs
@@ -2393,7 +2401,7 @@ class _GraphCollectionMembers:
             rel_types: Optional relationship type filter
             relationship_types: Alias for rel_types
             min_depth: Minimum hops included (default: core's ``TraversalConfig::default``, 1)
-            timeout_ms: Wall-clock budget in milliseconds (default: none)
+            timeout_ms: As for :meth:`traverse_bfs`, and the same error
         """
         ...
 

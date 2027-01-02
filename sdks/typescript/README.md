@@ -449,7 +449,7 @@ Vector similarity search.
 | `sparseVectors` | `Record<string, SparseVector>` | - | Sparse vectors by index name (REST only). One is searched: the one `sparseIndexName` names, or the only one. The server refuses several without a name, and `sparseVector` beside them |
 | `quality` | `SearchQuality` | - | Search quality mode (e.g., `'fast'`, `'balanced'`, `'custom:256'`, `'adaptive:32:512'`) |
 | `efSearch` | `number` | - | HNSW `ef_search` in `[16, 4096]`; wins over `quality` for a dense unfiltered search (REST only) |
-| `timeoutMs` | `number` | - | Per-request server timeout budget in ms; can only shorten the server limit, `0` keeps it; left out, the search runs to its end (REST only) |
+| `timeoutMs` | `number` | - | Per-request server timeout budget in ms; can only shorten the server's limit; left out or `0`, the search has that limit (REST only). `textSearch`, `hybridSearch`, `multiQuerySearch`, `multiQuerySearchIds` take it too, and `searchBatch` in its third argument, for the whole batch |
 | `fusion` | `SearchFusionOptions` | - | Fusion config sent as `fusion` on `/search`: `{ strategy, k, avgWeight, maxWeight, hitWeight, denseWeight, sparseWeight }` (REST only) |
 
 > **WASM backend:** `filter` applies to dense search only (filtered results need the fix shipped in velesdb-wasm 8.0.0, see [Binding version](#wasm-backend-browser--nodejs)). Combined with `sparseVector` it is refused with `NOT_SUPPORTED`, and so is `sparseIndexName`; neither is silently ignored. `quality` goes to velesdb-wasm's own parser, so a preset it cannot read (`fast`, `balanced`, `accurate`, `perfect`, `autotune`, `custom:<ef>`, `adaptive:<min_ef>:<max_ef>`) is refused with `BAD_REQUEST` instead of being accepted and dropped — and `searchBatch` refuses in its pre-loop, before any entry searches. A preset it can read has nothing to tune, since WASM search scans every stored vector; as core states of the same field on REST, it "applies only to a dense search with neither a `filter` nor `ef_search`", so a filtered or sparse-only search validates the preset without applying it. `k` must be an integer from 0 to 2^32 - 1: non-negative as core's is, and at most 2^32 - 1 because velesdb-wasm's `usize` is 32-bit (`BAD_REQUEST` otherwise, a value that is not a number included); 0 returns nothing. `db.capabilities()` reports each case (`filteredSearch`, `namedSparseIndexes`).
@@ -483,15 +483,14 @@ such as `{ category: 'tech' }` is not a filter: every backend refuses it with
 velesdb-server would have answered `400` and velesdb-wasm would have read it
 as "no filter".
 
-#### `db.searchBatch(collection, searches)`
+#### `db.searchBatch(collection, searches, options?)`
 
-Execute multiple dense search queries in parallel. The wire accepts a full
-`SearchRequest` per entry, but the server's batch kernel applies only each
-entry's `vector`, `k` and `filter` — the other fields (`quality`, `efSearch`,
-`timeoutMs`, `sparseVector`, `sparseVectors`, `sparseIndexName`, `fusion`) are
-refused by the server or have no effect there, so the client refuses them all
-with `NOT_SUPPORTED`. Use `search()` for
-entries that need them.
+Execute multiple dense search queries in parallel. A batch applies each
+entry's `vector`, `k` and `filter`; an entry with another field (`quality`,
+`efSearch`, `timeoutMs`, `sparseVector`, `sparseVectors`, `sparseIndexName`,
+`fusion`) is refused with `NOT_SUPPORTED`. Use `search()` for entries that need
+them. The server's time limit is the whole batch's, and so is
+`options.timeoutMs` (REST only): split a batch that runs past the limit.
 
 ```typescript
 const batchResults = await db.searchBatch('docs', [
@@ -1010,7 +1009,8 @@ console.log(`In: ${degree.inDegree}, Out: ${degree.outDegree}`);
 
 #### `db.traverseParallel(collection, request)`
 
-Multi-source parallel BFS traversal with deduplication. Starts BFS from multiple source nodes simultaneously.
+BFS traversal from several source nodes at once: the nearest nodes first, whatever
+their source. A node near two sources is a result for each.
 
 ```typescript
 const result = await db.traverseParallel('social', {
@@ -1024,6 +1024,9 @@ for (const node of result.results) {
   console.log(`Node ${node.targetId} at depth ${node.depth}`);
 }
 ```
+
+A traversal that goes past a guard-rail of the server (depth, nodes reached,
+time) is refused with `VELES-027`.
 
 A traversal has no cursor: `result.hasMore` is `true` when it stopped at
 `limit`, and a larger `limit` reaches further.

@@ -219,12 +219,15 @@ impl VectorCollection {
     /// [`GraphCollection::traverse_bfs`](crate::GraphCollection::traverse_bfs).
     ///
     /// Traversal that finds nothing reachable returns an empty `Vec`.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// As [`GraphCollection::traverse_bfs`](crate::GraphCollection::traverse_bfs).
     pub fn traverse_bfs(
         &self,
         source_id: u64,
         config: &crate::collection::TraversalConfig,
-    ) -> Vec<crate::collection::TraversalResult> {
+    ) -> crate::error::Result<Vec<crate::collection::TraversalResult>> {
         self.inner.traverse_bfs_config(source_id, config)
     }
 }

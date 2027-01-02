@@ -12,7 +12,10 @@ import {
   searchBatch,
   searchIds,
   hybridSearch,
+  multiQuerySearch,
+  multiQuerySearchIds,
   sparseSearchNamed,
+  textSearch,
   type SearchTransport,
 } from '../src/backends/search-backend';
 import {
@@ -87,6 +90,24 @@ describe('search option fields (full SearchRequest)', () => {
     expect(searches[1]!.filter).toBeDefined();
   });
 
+  it('every search sends its time budget, and none when none is given', async () => {
+    const calls: Array<(t: SearchTransport, timeoutMs?: number) => Promise<unknown>> = [
+      (t, timeoutMs) => searchBatch(t, 'docs', [{ vector: [0.1] }], { timeoutMs }),
+      (t, timeoutMs) => textSearch(t, 'docs', 'rust', { timeoutMs }),
+      (t, timeoutMs) => hybridSearch(t, 'docs', [0.1], 'rust', { timeoutMs }),
+      (t, timeoutMs) => multiQuerySearch(t, 'docs', [[0.1]], { timeoutMs }),
+      (t, timeoutMs) => multiQuerySearchIds(t, 'docs', [[0.1]], { timeoutMs }),
+    ];
+    for (const call of calls) {
+      const timed = buildSearchTransport();
+      await call(timed, 250);
+      expect(bodyOf(timed).timeout_ms).toBe(250);
+      const untimed = buildSearchTransport();
+      await call(untimed);
+      expect(bodyOf(untimed).timeout_ms).toBeUndefined();
+    }
+  });
+
   it('searchIds forwards the full option bag', async () => {
     const t = buildSearchTransport();
     await searchIds(t, 'docs', [0.1], { k: 4, efSearch: 32, timeoutMs: 250 });
@@ -129,11 +150,20 @@ describe('client refuses REST-only options on a non-REST backend', () => {
       db.searchBatch('c', [{ vector: [0.1], timeoutMs: 5 }])
     ).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     await expect(db.search('c', [0.1], { timeoutMs: 5 })).rejects.toBeInstanceOf(VelesDBError);
+    for (const timed of [
+      db.searchBatch('c', [{ vector: [0.1] }], { timeoutMs: 5 }),
+      db.textSearch('c', 'q', { timeoutMs: 5 }),
+      db.hybridSearch('c', [0.1], 'q', { timeoutMs: 5 }),
+      db.multiQuerySearch('c', [[0.1]], { timeoutMs: 5 }),
+      db.multiQuerySearchIds('c', [[0.1]], { timeoutMs: 5 }),
+    ]) {
+      await expect(timed).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    }
   });
 
   it('refuses batch entry fields the server batch kernel ignores, on REST too', async () => {
-    // run_batch_search applies only vector/top_k/filter per entry; the other
-    // fields are validated then ignored, so the client must refuse them.
+    // run_batch_search applies only vector/top_k/filter per entry; the server
+    // refuses the other fields.
     const db = new VelesDB({ backend: 'rest', url: 'http://localhost:9999' });
     (db as unknown as { initialized: boolean }).initialized = true;
     for (const entry of [

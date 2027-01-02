@@ -250,7 +250,7 @@ the client's (`Error::is_caller_error`: a query error, an unsupported shape,
 a guard-rail ceiling the query crossed, a `WITH (timeout_ms = N)` budget
 tighter than the server's limit running out, …) and the engine's own status
 otherwise — `500` for a storage, I/O or internal fault, `503` for a timeout
-under the server's limit, the memory budget, an open circuit breaker or a
+under the server's limit, an open circuit breaker or a
 locked database — keeping the `VELESQL_*` code. A statement the database's
 observer refuses (`Error::AccessDenied`, VELES-037) is the exception among
 the client's errors: it is not malformed, so it answers `403`, as on every
@@ -277,7 +277,7 @@ for a parse error, `VELES-038` for an unbound or mistyped parameter,
 `VELES-019` for a duplicate edge), and the HTTP status is derived from the error variant. Guard-rail
 stops carry the `VELES-027` code, with the status of the limit crossed: the
 rate limit `429`; a depth, cardinality or capacity ceiling `400`; the circuit
-breaker, the memory budget and a timeout under the server's limit `503`. An
+breaker and a timeout under the server's limit `503`. An
 `ORDER BY` MATCH cannot sort by is refused before traversal with `VELES-010`
 carrying `V015`, as `/query` refuses it with `VELESQL_VALIDATION_ERROR`. The
 request's `vector` and every `similarity()` query vector of the clause are

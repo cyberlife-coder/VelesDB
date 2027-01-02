@@ -218,7 +218,7 @@ form: the start node, then either a `StreamingConfig` or the keyword options
 (`store.traverse_dfs(100, max_depth=2, limit=500)`); an option left out takes
 `StreamingConfig`'s default. Passing a config and keyword options together
 raises `TypeError`. `traverse_bfs` also takes `direction="forward"` (default),
-`"reverse"` or `"both"`.
+`"reverse"` or `"both"`, which follows an edge either way at each hop.
 
 `TraversalResult` attributes:
 

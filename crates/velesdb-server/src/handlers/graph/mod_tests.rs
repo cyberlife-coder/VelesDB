@@ -71,7 +71,7 @@ fn test_traverse_bfs_basic() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 3).with_limit(100);
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
     assert!(results.iter().any(|r| r.target_id == 2 && r.depth == 1));
     assert!(results.iter().any(|r| r.target_id == 3 && r.depth == 2));
     assert!(results.iter().any(|r| r.target_id == 4 && r.depth == 3));
@@ -83,7 +83,7 @@ fn test_traverse_bfs_with_limit() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 5).with_limit(2);
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
     assert_eq!(results.len(), 2);
 }
 
@@ -94,7 +94,7 @@ fn test_traverse_bfs_with_rel_type_filter() {
     let config = TraversalConfig::with_range(1, 5)
         .with_limit(100)
         .with_rel_types(vec!["KNOWS".to_string()]);
-    let results = coll.traverse_bfs(1, &config);
+    let results = coll.traverse_bfs(1, &config).expect("test: traversal");
     assert!(!results.iter().any(|r| r.target_id == 5));
     assert!(results.iter().any(|r| r.target_id == 4));
 }
@@ -104,7 +104,7 @@ fn test_traverse_dfs_basic() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 3).with_limit(100);
-    let results = coll.traverse_dfs(1, &config);
+    let results = coll.traverse_dfs(1, &config).expect("test: traversal");
     assert!(results.iter().any(|r| r.target_id == 2));
     assert!(results.iter().any(|r| r.target_id == 3));
     assert!(results.iter().any(|r| r.target_id == 4));
@@ -115,7 +115,7 @@ fn test_traverse_dfs_with_limit() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 5).with_limit(2);
-    let results = coll.traverse_dfs(1, &config);
+    let results = coll.traverse_dfs(1, &config).expect("test: traversal");
     assert_eq!(results.len(), 2);
 }
 
@@ -243,7 +243,9 @@ fn test_traverse_bfs_parallel() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 2).with_limit(100);
-    let results = coll.traverse_bfs_parallel(&[1, 3], &config);
+    let results = coll
+        .traverse_bfs_parallel(&[1, 3], &config)
+        .expect("test: traversal");
     // From 1: reaches 2 (depth 1), 3,5 (depth 2)
     // From 3: reaches 4 (depth 1)
     assert!(results.iter().any(|r| r.target_id == 2));
@@ -255,7 +257,9 @@ fn test_traverse_bfs_parallel_deduplicates() {
     let (coll, _dir) = make_graph();
     add_test_edges(&coll);
     let config = TraversalConfig::with_range(1, 3).with_limit(100);
-    let results = coll.traverse_bfs_parallel(&[1, 2], &config);
+    let results = coll
+        .traverse_bfs_parallel(&[1, 2], &config)
+        .expect("test: traversal");
     // Node 3 reachable from both 1 (path [1,2,3]) and 2 (path [2,3])
     // — different paths produce different path signatures, so both are kept.
     let count_3 = results.iter().filter(|r| r.target_id == 3).count();

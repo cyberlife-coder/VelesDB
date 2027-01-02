@@ -29,7 +29,6 @@ export interface RebuildIndexResponse {
 export interface GuardRailsUpdateRequest {
   maxDepth?: number;
   maxCardinality?: number;
-  memoryLimitBytes?: number;
   timeoutMs?: number;
   rateLimitQps?: number;
   circuitFailureThreshold?: number;
@@ -40,7 +39,6 @@ export interface GuardRailsUpdateRequest {
 export interface GuardRailsConfigResponse {
   maxDepth: number;
   maxCardinality: number;
-  memoryLimitBytes: number;
   timeoutMs: number;
   rateLimitQps: number;
   circuitFailureThreshold: number;

@@ -252,11 +252,39 @@ def test_graph_traversal_min_depth_and_timeout(tmp_path):
     # min_depth=2 skips the direct neighbour
     deep_only = g.traverse_bfs(10, max_depth=2, min_depth=2)
     assert {r["target_id"] for r in deep_only} == {30}
-    # a zero timeout still returns a partial (possibly empty) result, no error
-    partial = g.traverse_bfs(10, max_depth=2, timeout_ms=0)
-    assert isinstance(partial, list)
+    # 0 is no budget of its own, and one too long to end is none either
+    for budget in (0, 2**64 - 1):
+        assert g.traverse_bfs(10, max_depth=2, timeout_ms=budget) == full
     dfs = g.traverse_dfs(10, max_depth=2, min_depth=1, timeout_ms=1000)
     assert {r["target_id"] for r in dfs} == {20, 30}
+
+
+def test_graph_traversal_past_a_limit_is_refused(tmp_path):
+    db = velesdb.Database(str(tmp_path))
+    g = db.create_graph_collection("chain")
+    for node in range(1, 14):
+        g.store_node_payload(node, {})
+    for node in range(1, 13):
+        g.add_edge({"id": node, "source": node, "target": node + 1, "label": "NEXT"})
+    asked = {"max_depth": 50, "limit": 100}
+    assert len(g.traverse_bfs(3, **asked)) == 10
+    for refused in (
+        lambda: g.traverse_bfs(1, **asked),
+        lambda: g.traverse_dfs(1, **asked),
+        lambda: g.traverse_bfs_parallel([3, 1], **asked),
+    ):
+        with pytest.raises(velesdb.VelesDBError, match="depth"):
+            refused()
+
+
+def test_graph_store_both_directions_mix_at_each_hop():
+    store = velesdb.GraphStore()
+    for edge_id, source, target in ((1, 10, 20), (2, 30, 20), (3, 30, 40)):
+        store.add_edge(
+            {"id": edge_id, "source": source, "target": target, "label": "KNOWS"}
+        )
+    both = store.traverse_bfs(10, velesdb.StreamingConfig(max_depth=3), "both")
+    assert [(r.target, r.depth) for r in both] == [(20, 1), (30, 2), (40, 3)]
 
 
 def test_graph_store_direction_and_reads():
@@ -432,7 +460,6 @@ def test_database_getters_guardrails_flush_all(tmp_path):
     for key in (
         "max_depth",
         "max_cardinality",
-        "memory_limit_bytes",
         "timeout_ms",
         "rate_limit_qps",
         "circuit_failure_threshold",

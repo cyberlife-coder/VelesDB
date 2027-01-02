@@ -1441,7 +1441,9 @@ fn test_traverse_bfs_config_respects_min_depth() {
         .unwrap();
 
     let cfg = crate::collection::graph::TraversalConfig::with_range(2, 3).with_limit(10);
-    let results = collection.traverse_bfs_config(1, &cfg);
+    let results = collection
+        .traverse_bfs_config(1, &cfg)
+        .expect("test: traversal");
 
     assert!(!results.is_empty());
     assert!(results.iter().all(|r| r.depth >= 2));
@@ -1473,20 +1475,24 @@ fn test_traverse_paths_use_edge_ids() {
         .add_edge(crate::collection::graph::GraphEdge::new(101, 2, 3, "KNOWS").unwrap())
         .unwrap();
 
-    let bfs = collection.traverse_bfs_config(
-        1,
-        &crate::collection::graph::TraversalConfig::with_range(1, 3).with_limit(10),
-    );
+    let bfs = collection
+        .traverse_bfs_config(
+            1,
+            &crate::collection::graph::TraversalConfig::with_range(1, 3).with_limit(10),
+        )
+        .expect("test: traversal");
     let bfs_to_3 = bfs
         .iter()
         .find(|r| r.target_id == 3 && r.depth == 2)
         .expect("BFS must reach node 3 at depth 2");
     assert_eq!(bfs_to_3.path.as_slice(), &[100, 101]);
 
-    let dfs = collection.traverse_dfs_config(
-        1,
-        &crate::collection::graph::TraversalConfig::with_range(1, 3).with_limit(10),
-    );
+    let dfs = collection
+        .traverse_dfs_config(
+            1,
+            &crate::collection::graph::TraversalConfig::with_range(1, 3).with_limit(10),
+        )
+        .expect("test: traversal");
     let dfs_to_3 = dfs
         .iter()
         .find(|r| r.target_id == 3 && r.depth == 2)

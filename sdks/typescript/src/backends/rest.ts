@@ -12,7 +12,10 @@ import type {
   Collection,
   VectorDocument,
   SearchOptions,
-  SearchQuality,
+  BatchSearchItem,
+  BatchSearchOptions,
+  HybridSearchOptions,
+  TextSearchOptions,
   SearchResult,
   SearchIdResult,
   MultiQuerySearchOptions,
@@ -64,7 +67,6 @@ import type {
   StreamTraverseRequest,
   TraverseStreamEvent,
 } from '../types';
-import type { FilterInput } from '../filter';
 import type { CapabilityMap } from '../capabilities';
 import { REST_CAPABILITIES } from '../capabilities';
 import { ConnectionError } from '../types';
@@ -218,9 +220,9 @@ export class RestBackend implements IVelesDBBackend {
 
   // Search
   async search(c: string, q: number[] | Float32Array, o?: SearchOptions): Promise<SearchResult[]> { this.ensureInitialized(); return _search(buildSearchTransport(this.httpConfig), c, q, o); }
-  async searchBatch(c: string, s: Array<{ vector: number[] | Float32Array; k?: number; filter?: FilterInput; quality?: SearchQuality }>): Promise<SearchResult[][]> { this.ensureInitialized(); return _searchBatch(buildSearchTransport(this.httpConfig), c, s); }
-  async textSearch(c: string, q: string, o?: { k?: number; filter?: FilterInput }): Promise<SearchResult[]> { this.ensureInitialized(); return _textSearch(buildSearchTransport(this.httpConfig), c, q, o); }
-  async hybridSearch(c: string, v: number[] | Float32Array, t: string, o?: { k?: number; vectorWeight?: number; filter?: FilterInput }): Promise<SearchResult[]> { this.ensureInitialized(); return _hybridSearch(buildSearchTransport(this.httpConfig), c, v, t, o); }
+  async searchBatch(c: string, s: BatchSearchItem[], o?: BatchSearchOptions): Promise<SearchResult[][]> { this.ensureInitialized(); return _searchBatch(buildSearchTransport(this.httpConfig), c, s, o); }
+  async textSearch(c: string, q: string, o?: TextSearchOptions): Promise<SearchResult[]> { this.ensureInitialized(); return _textSearch(buildSearchTransport(this.httpConfig), c, q, o); }
+  async hybridSearch(c: string, v: number[] | Float32Array, t: string, o?: HybridSearchOptions): Promise<SearchResult[]> { this.ensureInitialized(); return _hybridSearch(buildSearchTransport(this.httpConfig), c, v, t, o); }
   async multiQuerySearch(c: string, v: Array<number[] | Float32Array>, o?: MultiQuerySearchOptions): Promise<SearchResult[]> { this.ensureInitialized(); return _multiQuerySearch(buildSearchTransport(this.httpConfig), c, v, o); }
   async multiQuerySearchIds(c: string, v: Array<number[] | Float32Array>, o?: MultiQuerySearchOptions): Promise<SearchIdResult[]> { this.ensureInitialized(); return _multiQuerySearchIds(buildSearchTransport(this.httpConfig), c, v, o); }
   async searchIds(c: string, q: number[] | Float32Array, o?: SearchOptions): Promise<SearchIdResult[]> { this.ensureInitialized(); return _searchIds(buildSearchTransport(this.httpConfig), c, q, o); }

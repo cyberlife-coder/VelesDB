@@ -11,11 +11,13 @@ pub use explain::{__path_explain, explain};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use std::sync::Arc;
 use velesdb_core::collection::search::query::projection;
+use velesdb_core::metrics::QueryKind;
 use velesdb_core::velesql::{DmlStatement, Query};
 
 use crate::types::{QueryRequest, QueryResponse, QueryResponseMeta, VELESQL_CONTRACT_VERSION};
 use crate::AppState;
 
+use crate::handlers::counted::CountedQuery;
 use crate::handlers::helpers::run_blocking;
 use aggregation::execute_aggregation_query;
 use velesql_helpers::{
@@ -53,7 +55,7 @@ fn requires_mutation_dispatch(parsed: &Query) -> bool {
     responses(
         (status = 200, description = "Query results", body = QueryResponse),
         (status = 500, description = "An engine fault during execution (storage, I/O, internal)", body = crate::types::VelesqlErrorResponse),
-        (status = 503, description = "The circuit breaker is open, the database is locked, or a guard rail the engine could not carry (the server's time limit, the memory budget) stopped the statement", body = crate::types::VelesqlErrorResponse),
+        (status = 503, description = "The circuit breaker is open, the database is locked, or the statement ran past the server's time limit", body = crate::types::VelesqlErrorResponse),
         (status = 400, description = "Query syntax error", body = crate::types::QueryErrorResponse),
         (status = 422, description = "Query validation/execution error, or a `$name` parameter unbound or of the wrong type (`VELESQL_PARAMETER_ERROR`)", body = crate::types::VelesqlErrorResponse),
         (status = 404, description = "Collection not found", body = crate::types::VelesqlErrorResponse)
@@ -62,25 +64,23 @@ fn requires_mutation_dispatch(parsed: &Query) -> bool {
 pub async fn query(
     State(state): State<Arc<AppState>>,
     Json(req): Json<QueryRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let start = std::time::Instant::now();
-    state.operational_metrics.inc_queries();
-
+    let counted = CountedQuery::begin(&state, QueryKind::Other);
     let parsed = match parse_statement(&req.query) {
         Ok(q) => q,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
+        Err(resp) => return resp,
     };
 
     // Query execution calls synchronous core code (locks, and fsync on the
     // DML/DDL paths) — run it on the blocking pool so the async workers stay
     // responsive, mirroring the points/search handler discipline.
     let state_clone = Arc::clone(&state);
-    run_blocking(move || dispatch_parsed_query(&state_clone, &parsed, &req, start))
+    let response = run_blocking(move || dispatch_parsed_query(&state_clone, &parsed, &req, start))
         .await
-        .unwrap_or_else(|resp| resp)
+        .unwrap_or_else(|resp| resp);
+    counted.answered(&response);
+    response
 }
 
 /// Synchronous post-parse dispatch for [`query`]: routes the parsed query to
@@ -108,10 +108,7 @@ fn dispatch_parsed_query(
     );
     let collection_name = match resolve_collection_name(parsed, &params) {
         Ok(name) => name,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
+        Err(resp) => return resp,
     };
 
     // Core's routing rule (`Query::is_aggregation`), which every surface
@@ -122,10 +119,7 @@ fn dispatch_parsed_query(
 
     let results = match execute_standard_query(state, parsed, &params) {
         Ok(r) => r,
-        Err(resp) => {
-            state.operational_metrics.inc_errors();
-            return resp;
-        }
+        Err(resp) => return resp,
     };
 
     build_query_response(state, start, results, parsed)
@@ -150,15 +144,8 @@ fn execute_mutation_query(
 ) -> axum::response::Response {
     match state.db.execute_query(parsed, params) {
         Ok(results) => build_query_response(state, start, results, parsed),
-        Err(e) => {
-            state.operational_metrics.inc_errors();
-            match e {
-                velesdb_core::Error::CollectionNotFound(name) => {
-                    velesql_collection_not_found(&name)
-                }
-                other => velesql_execution_error(&other, "VELESQL_MUTATION_ERROR"),
-            }
-        }
+        Err(velesdb_core::Error::CollectionNotFound(name)) => velesql_collection_not_found(&name),
+        Err(other) => velesql_execution_error(&other, "VELESQL_MUTATION_ERROR"),
     }
 }
 

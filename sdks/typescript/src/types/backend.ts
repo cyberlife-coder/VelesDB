@@ -5,7 +5,6 @@
  * @packageDocumentation
  */
 
-import type { FilterInput } from '../filter';
 import type { CapabilityMap } from '../capabilities';
 import type {
   CollectionConfig,
@@ -22,6 +21,8 @@ import type {
   MultiQuerySearchOptions,
   SparseSearchNamedOptions,
   BatchSearchItem,
+  BatchSearchOptions,
+  TextSearchOptions,
   HybridSearchOptions,
 } from './search';
 import type {
@@ -149,17 +150,18 @@ export interface IVelesDBBackend {
   /** Get a vector by ID */
   get(collection: string, id: string | number): Promise<VectorDocument | null>;
 
-  /** Search for multiple vectors in batch (each entry is a full SearchRequest) */
+  /** Search for multiple vectors in batch */
   searchBatch(
     collection: string,
-    searches: BatchSearchItem[]
+    searches: BatchSearchItem[],
+    options?: BatchSearchOptions
   ): Promise<SearchResult[][]>;
 
   /** Full-text search: BM25 on REST, unranked substring match on WASM */
   textSearch(
     collection: string,
     query: string,
-    options?: { k?: number; filter?: FilterInput }
+    options?: TextSearchOptions
   ): Promise<TextSearchResult[]>;
 
   /** Hybrid search combining vector and text */

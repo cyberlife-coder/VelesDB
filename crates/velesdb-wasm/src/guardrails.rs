@@ -12,9 +12,8 @@
 //! caller-controlled input.
 //!
 //! So this module bounds the caller-amplified sites with explicit caps in
-//! core's own vocabulary: the *numbers* are `QueryLimits`' defaults
-//! (`DEFAULT_MAX_CARDINALITY`, `DEFAULT_MEMORY_LIMIT_BYTES`), and the
-//! refusals carry core's [`velesdb_core::Error::GuardRail`] taxonomy
+//! core's own vocabulary: the number of rows is core's
+//! `DEFAULT_MAX_CARDINALITY`, and the refusals carry core's [`velesdb_core::Error::GuardRail`] taxonomy
 //! (`VELES-027`) so a
 //! browser refusal reads exactly like a core refusal.
 //!
@@ -22,7 +21,7 @@
 //! - WHERE-scan materialized rows and MATCH walk rows, the same unit core
 //!   checks post-filter and pre-LIMIT (`QueryContext::check_cardinality`).
 //! - Batch / fused-search retained footprint (`num_queries × ids`), priced
-//!   in bytes like US-004's memory limit.
+//!   in bytes.
 //! - `k`-derived fan-out arithmetic, checked before it can wrap.
 
 /// Maximum rows a single WHERE scan or MATCH walk may materialize.
@@ -36,11 +35,9 @@ pub(crate) const MAX_INTERMEDIATE_CARDINALITY: usize =
 
 /// Estimated live-result budget for one batch/fused search call, in bytes.
 ///
-/// Core's `DEFAULT_MEMORY_LIMIT_BYTES` (EPIC-048 US-004).
 /// 100 MiB is heavy for a browser tab but unreachable by legitimate
 /// workloads: it admits e.g. 64 queries × 64K retained rows (~64 MiB).
-pub(crate) const QUERY_MEMORY_LIMIT_BYTES: usize =
-    velesdb_core::guardrails::DEFAULT_MEMORY_LIMIT_BYTES;
+pub(crate) const QUERY_MEMORY_LIMIT_BYTES: usize = 100 * 1024 * 1024;
 
 /// The retained per-result entry a batch/fused search materializes:
 /// `Vec<(u64, f32)>` items — 16 bytes each (8-byte alignment).
@@ -82,7 +79,7 @@ pub(crate) fn check_fanout_memory(
         })?;
     if bytes > QUERY_MEMORY_LIMIT_BYTES {
         return Err(velesdb_core::Error::GuardRail {
-            kind: velesdb_core::error::GuardRailKind::Memory,
+            kind: velesdb_core::error::GuardRailKind::Capacity,
             message: format!(
                 "batch fan-out of {num_queries} queries retaining {per_query_rows} rows each \
                  ({bytes} bytes) exceeds WASM limit of {QUERY_MEMORY_LIMIT_BYTES} bytes"

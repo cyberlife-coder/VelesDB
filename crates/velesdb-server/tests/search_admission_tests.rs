@@ -33,7 +33,11 @@ enum Rule {
     Allow,
     Deny,
     ScopeToA,
+    Panic,
 }
+
+/// What an observer that panics says.
+const SECRET: &str = "the tenant of the caller";
 
 /// Answers by its rule, and keeps what it was asked and on which thread. With
 /// a `hold` it answers only once that is released.
@@ -74,6 +78,7 @@ impl DatabaseObserver for Policy {
         let rule = *self.rule.lock().expect("test: rule");
         Ok(match rule {
             Rule::Allow => AccessDecision::Allow,
+            Rule::Panic => panic!("{SECRET}"),
             Rule::Deny => {
                 AccessDecision::Deny(velesdb_core::Error::AccessDenied("no reads".to_string()))
             }
@@ -296,17 +301,18 @@ async fn a_refused_search_leaves_the_success_counter_alone() {
     }
 }
 
-/// `timeout_ms` runs from the start of the request: a gate that does not
-/// answer in time is a `408`, the same for a collection that does not exist.
+/// `timeout_ms` runs from the start of the request, on every route: a gate
+/// that does not answer in time is a `408`, the same for a collection that
+/// does not exist.
 #[tokio::test]
 async fn a_gate_slower_than_the_requests_budget_is_a_timeout() {
     let fixture = setup().await;
-    let body = with(dense(), "timeout_ms", json!(30));
     let release = fixture.policy.hold();
     let mut answers = Vec::new();
     for collection in ["docs", "gone"] {
-        for path in ["search", "search/ids"] {
+        for (path, body) in every_route() {
             let uri = format!("/collections/{collection}/{path}");
+            let body = with(body, "timeout_ms", json!(30));
             answers.push((uri.clone(), post(&fixture.app, &uri, &body).await));
         }
     }
@@ -315,6 +321,63 @@ async fn a_gate_slower_than_the_requests_budget_is_a_timeout() {
         assert_eq!(*status, StatusCode::REQUEST_TIMEOUT, "{uri}: {answer}");
         assert_eq!(answer["code"], "VELES-027", "{uri}");
         assert_eq!(answer, &answers[0].1 .1, "{uri}");
+    }
+}
+
+/// Each search route, with a body it answers.
+fn every_route() -> [(&'static str, Value); 7] {
+    let vectors = json!({"vectors": [[1.0, 0.0]], "top_k": 3});
+    [
+        ("search", dense()),
+        ("search/ids", dense()),
+        ("search/text", text()),
+        ("search/hybrid", hybrid()),
+        ("search/batch", json!({"searches": [dense()]})),
+        ("search/multi", vectors.clone()),
+        ("search/multi/ids", vectors),
+    ]
+}
+
+/// A field a batch would read and not apply to its entry is refused, the
+/// entry named: its answer would pass for one that did.
+#[tokio::test]
+async fn a_batch_entry_with_a_field_not_applied_is_refused() {
+    let fixture = setup().await;
+    for (field, value) in [
+        ("mode", json!("accurate")),
+        ("ef_search", json!(256)),
+        ("timeout_ms", json!(50)),
+        ("fusion", json!({"strategy": "rrf"})),
+        ("sparse_vector", json!({"0": 1.0})),
+        ("sparse_vectors", json!({"title": {"0": 1.0}})),
+        ("sparse_index", json!("title")),
+    ] {
+        let body = json!({"searches": [dense(), with(dense(), field, value)]});
+        let (status, answer) = post(&fixture.app, "/collections/docs/search/batch", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {answer}");
+        let said = answer["error"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("index 1") && said.contains(&format!("'{field}'")),
+            "{said}"
+        );
+    }
+}
+
+/// An observer that panics is the server's fault, and what it says stays in
+/// the server's log.
+#[tokio::test]
+async fn the_words_of_a_gate_that_panics_are_not_answered() {
+    let fixture = setup().await;
+    fixture.policy.set(Rule::Panic);
+    for (path, body) in every_route() {
+        let uri = format!("/collections/docs/{path}");
+        let (status, answer) = post(&fixture.app, &uri, &body).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{path}: {answer}"
+        );
+        assert!(!answer.to_string().contains(SECRET), "{path}: {answer}");
     }
 }
 
@@ -470,7 +533,7 @@ fn by_type(state: &AppState) -> [u64; 2] {
 }
 
 /// Every search is counted under what it is, refused or not, and one that
-/// names no collection is not counted.
+/// names no collection is an error as any other.
 #[tokio::test]
 async fn a_search_is_counted_under_what_it_is() {
     let fixture = setup().await;
@@ -493,11 +556,14 @@ async fn a_search_is_counted_under_what_it_is() {
             assert_eq!(moved, counted, "{path}");
         }
         fixture.policy.set(Rule::Allow);
-        let all = || ["success", "error"].map(|status| queries(&fixture.state, status));
-        let before = (all(), by_type(&fixture.state));
+        let errors = queries(&fixture.state, "error");
+        let before = by_type(&fixture.state);
         let uri = format!("/collections/gone/{path}");
         let (status, answer) = post(&fixture.app, &uri, &body).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
-        assert_eq!((all(), by_type(&fixture.state)), before, "{path}");
+        let after = by_type(&fixture.state);
+        let moved = [after[0] - before[0], after[1] - before[1]];
+        assert_eq!(moved, counted, "{path}");
+        assert_eq!(queries(&fixture.state, "error"), errors + 1, "{path}");
     }
 }

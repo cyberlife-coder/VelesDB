@@ -284,7 +284,9 @@ pub struct VelesqlErrorDetail {
     pub message: String,
     /// What to change in the request; empty when the message says it all.
     pub hint: String,
-    /// Optional additional details.
+    /// What a program needs of the refusal: `engine_code`, the engine's own
+    /// `VELES-NNN` code, when it is the engine's, then the `parameter` or the
+    /// `collection` it names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }
@@ -510,8 +512,6 @@ pub struct GuardRailsConfigResponse {
     pub max_depth: u32,
     /// Maximum intermediate cardinality.
     pub max_cardinality: usize,
-    /// Memory limit per query in bytes.
-    pub memory_limit_bytes: usize,
     /// Query timeout in milliseconds.
     pub timeout_ms: u64,
     /// Rate limit: max queries per second per client.

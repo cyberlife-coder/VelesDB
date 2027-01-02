@@ -48,6 +48,8 @@
 //! - OpenAPI JSON: `GET /api-docs/openapi.json`
 
 pub mod auth;
+mod body_refusals_addon;
+pub mod client_address;
 pub mod config;
 pub mod connections;
 mod cors;
@@ -63,8 +65,10 @@ pub mod runtime;
 mod security_addon;
 pub mod serve;
 pub mod tls;
+pub mod transport_args;
 mod types;
 
+use body_refusals_addon::BodyRefusalsAddon;
 use in_use_addon::InUseAddon;
 use security_addon::SecurityAddon;
 use std::sync::atomic::AtomicBool;
@@ -124,7 +128,7 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
     security(
         ("bearer_auth" = [])
     ),
-    modifiers(&SecurityAddon, &InUseAddon),
+    modifiers(&SecurityAddon, &InUseAddon, &BodyRefusalsAddon),
     servers(
         (url = "/v1", description = "Local server, versioned API (the unversioned routes are deprecated)")
     ),
@@ -217,7 +221,6 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
             TextSearchRequest,
             HybridSearchRequest,
             MultiQuerySearchRequest,
-            MultiQuerySearchRequestWithWeights,
             SearchResponse,
             BatchSearchResponse,
             SearchResultResponse,

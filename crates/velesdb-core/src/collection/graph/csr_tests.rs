@@ -14,10 +14,10 @@
     clippy::module_name_repetitions
 )]
 
+use super::breadth_first::{bfs_traverse, bfs_traverse_csr};
 use super::csr_snapshot::SnapshotBuilder;
 use super::edge::{EdgeStore, GraphEdge};
-use super::traversal::{bfs_traverse, TraversalConfig};
-use super::traversal_csr::bfs_traverse_csr;
+use super::traversal::TraversalConfig;
 use std::collections::HashSet;
 
 // =============================================================================
@@ -690,8 +690,8 @@ fn test_label_filter_selective() {
 /// BFS with predicate pushdown produces same results as post-hoc filtering.
 #[test]
 fn test_bfs_filtered_vs_post_filter() {
+    use super::breadth_first::bfs_traverse_csr_filtered;
     use super::csr_snapshot::{LabelFilter, NoFilter};
-    use super::traversal_csr::bfs_traverse_csr_filtered;
     use rustc_hash::FxHashSet;
 
     // Build a graph: 1 -KNOWS-> 2 -LIKES-> 3 -KNOWS-> 4

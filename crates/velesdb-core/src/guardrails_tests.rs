@@ -26,14 +26,6 @@ fn test_query_context_cardinality_check() {
 }
 
 #[test]
-fn test_query_context_memory_check() {
-    let ctx = QueryContext::new(QueryLimits::default().with_memory_limit(1000));
-    assert!(ctx.check_memory(500).is_ok());
-    assert!(ctx.check_memory(400).is_ok());
-    assert!(ctx.check_memory(200).is_err());
-}
-
-#[test]
 fn test_rate_limiter() {
     let limiter = RateLimiter::new(2);
     assert!(limiter.check("client1").is_ok());
