@@ -160,8 +160,9 @@ impl SparseInvertedIndex {
     }
 
     /// Leaves each document of `docs` with exactly the postings of its
-    /// vector, under one hold of the mutable segment.
-    fn upsert(&self, docs: &BTreeMap<u64, Cow<'_, SparseVector>>) {
+    /// vector, under one hold of the mutable segment: [`Self::insert_batch_chunk`]
+    /// for vectors already in their normal form.
+    pub(crate) fn upsert(&self, docs: &BTreeMap<u64, Cow<'_, SparseVector>>) {
         if docs.is_empty() {
             return;
         }
@@ -224,9 +225,15 @@ impl SparseInvertedIndex {
     /// point was actually present, preventing underflow on double-delete or
     /// delete of a non-existent ID.
     pub fn delete(&self, point_id: u64) {
+        self.delete_all(&[point_id]);
+    }
+
+    /// [`Self::delete`] of each of `point_ids`, visiting a term's list once
+    /// for all of them.
+    pub(crate) fn delete_all(&self, point_ids: &[u64]) {
         // Lock ordering: mutable before frozen (position 9 in canonical order).
         let mut seg = self.mutable.write();
-        let retired = self.retire_locked(&mut seg, &FxHashSet::from_iter([point_id]));
+        let retired = self.retire_locked(&mut seg, &point_ids.iter().copied().collect());
         drop(seg);
         if retired > 0 {
             self.doc_count.fetch_sub(retired, Ordering::Relaxed);

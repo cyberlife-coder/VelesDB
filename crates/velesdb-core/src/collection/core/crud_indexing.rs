@@ -9,7 +9,6 @@ use crate::error::Result;
 use crate::index::sparse::persistence::BatchAppends;
 use crate::point::Point;
 use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 impl Collection {
@@ -349,43 +348,6 @@ impl Collection {
         )
     }
 
-    /// Appends `(name, point_id, sparse_vector)` triples to the per-index
-    /// sparse WAL under WAL-before-apply semantics, as part of `batch`.
-    ///
-    /// Consecutive entries sharing an index name ride one append — one
-    /// `open` and one fsync per run. Callers yield entries grouped by name
-    /// (e.g. `apply_sparse_batch_bulk`), so a batch touching K index names
-    /// pays exactly K barriers. Mixed-name callers degrade gracefully to
-    /// one barrier per run boundary. `run` grows to the longest same-name
-    /// run, and holds borrows rather than clones.
-    ///
-    /// Issue #450 Phase 3.1.
-    pub(super) fn append_sparse_wal_entries<'a, I>(
-        &self,
-        batch: &mut BatchAppends<'_>,
-        entries: I,
-    ) -> Result<()>
-    where
-        I: IntoIterator<Item = (&'a str, u64, &'a crate::index::sparse::SparseVector)>,
-    {
-        let mut run_name: Option<&'a str> = None;
-        let mut run: Vec<(u64, &'a crate::index::sparse::SparseVector)> = Vec::new();
-        for (name, point_id, sv) in entries {
-            if run_name != Some(name) {
-                if let Some(prev) = run_name.take() {
-                    batch.upserts(&self.sparse_wal_path(prev), &run)?;
-                    run.clear();
-                }
-                run_name = Some(name);
-            }
-            run.push((point_id, sv));
-        }
-        if let Some(prev) = run_name {
-            batch.upserts(&self.sparse_wal_path(prev), &run)?;
-        }
-        Ok(())
-    }
-
     /// The WAL of the sparse index `name`.
     pub(super) fn sparse_wal_path(&self, name: &str) -> std::path::PathBuf {
         crate::index::sparse::persistence::wal_path_for_name(&self.storage.path, name)
@@ -399,49 +361,6 @@ impl Collection {
     /// exclusively by the caller.
     pub(super) fn sparse_wal_batch(&self) -> BatchAppends<'_> {
         BatchAppends::through(self.query.sparse_wal.lock())
-    }
-
-    /// Replaces the sparse vectors of the upserted points, WAL-before-apply.
-    ///
-    /// Upsert replaces a point, and its sparse vectors with it: each point
-    /// ends up with exactly the sparse vectors of its **last** occurrence in
-    /// the batch, and leaves every sparse index that version does not name —
-    /// a point upserted without sparse vectors leaves them all, as a point
-    /// upserted without a payload loses its payload.
-    // The comment below is the contract: WAL append and in-memory apply stay
-    // indivisible with respect to compaction, which takes this lock through
-    // its reset.
-    #[expect(clippy::significant_drop_tightening)]
-    pub(super) fn apply_sparse_batch_upsert<'p>(
-        &self,
-        points: impl Iterator<Item = &'p Point>,
-    ) -> Result<()> {
-        let latest = latest_versions(points);
-        let stored = sparse_entries(&latest)?;
-        // Keep WAL append and in-memory apply indivisible with respect to
-        // compaction, which takes this lock exclusively through the reset.
-        let mut indexes = self.query.sparse_indexes.write();
-        let dropped = dropped_sparse_entries(&indexes, &latest);
-        self.sparse_wal_batch().all_or_none(|batch| {
-            for (name, ids) in &dropped {
-                batch.deletes(&self.sparse_wal_path(name), ids)?;
-            }
-            self.append_sparse_wal_entries(
-                batch,
-                stored.iter().map(|(name, id, sv)| (*name, *id, &**sv)),
-            )
-        })?;
-        for (name, ids) in &dropped {
-            let index = indexes.entry(name.clone()).or_default();
-            for &id in ids {
-                index.delete(id);
-            }
-        }
-        for (name, point_id, sv) in &stored {
-            let index = indexes.entry((*name).to_owned()).or_default();
-            index.insert(*point_id, sv);
-        }
-        Ok(())
     }
 
     /// As [`Self::invalidate_stats_and_bump_generation`], after a write some
@@ -534,52 +453,6 @@ fn last_writes<'a>(writes: &[(u64, Option<&'a Value>)]) -> Vec<Option<&'a Value>
         .iter()
         .enumerate()
         .map(|(i, &(id, payload))| payload.filter(|_| last.get(&id) == Some(&i)))
-        .collect()
-}
-
-/// The last occurrence of each point id in `points`, ordered by id: the
-/// version an upsert batch leaves behind.
-fn latest_versions<'p>(points: impl Iterator<Item = &'p Point>) -> BTreeMap<u64, &'p Point> {
-    points.map(|point| (point.id, point)).collect()
-}
-
-/// `(index name, point id, vector)` for every sparse vector of `latest`, in
-/// its normal form, so the WAL and the index hold the same one.
-fn sparse_entries<'a>(latest: &BTreeMap<u64, &'a Point>) -> Result<Vec<SparseEntry<'a>>> {
-    let mut entries = Vec::new();
-    for &point in latest.values() {
-        for (name, sv) in point.sparse_vectors.iter().flatten() {
-            entries.push((name.as_str(), point.id, sv.normal_form()?));
-        }
-    }
-    Ok(entries)
-}
-
-/// One sparse vector to store: its index's name, its point's id, itself.
-type SparseEntry<'a> = (&'a str, u64, Cow<'a, crate::index::sparse::SparseVector>);
-
-/// Per existing sparse index, the points of `latest` it holds although
-/// their new version carries no vector for it.
-fn dropped_sparse_entries(
-    indexes: &BTreeMap<String, crate::index::sparse::SparseInvertedIndex>,
-    latest: &BTreeMap<u64, &Point>,
-) -> Vec<(String, Vec<u64>)> {
-    indexes
-        .iter()
-        .filter_map(|(name, idx)| {
-            let ids: Vec<u64> = latest
-                .values()
-                .filter(|point| {
-                    !point
-                        .sparse_vectors
-                        .as_ref()
-                        .is_some_and(|map| map.contains_key(name))
-                })
-                .map(|point| point.id)
-                .filter(|&id| idx.contains(id))
-                .collect();
-            (!ids.is_empty()).then(|| (name.clone(), ids))
-        })
         .collect()
 }
 

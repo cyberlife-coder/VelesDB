@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::rows::AbsentFields;
 use crate::collection::types::Collection;
 use crate::distance::DistanceMetric;
 use crate::index::sparse::SparseVector;
@@ -51,7 +52,10 @@ fn plant_legacy_row(collection: &Collection, id: u64, payload: &Value) {
     planted.expect("test: legacy payload");
     collection.apply_payload_histograms(&writes, &before);
     collection
-        .apply_sparse_batch_upsert([Point::sparse_only(id, sparse(10.0), None)].iter())
+        .write_row_sparse(
+            [Point::sparse_only(id, sparse(10.0), None)].iter(),
+            AbsentFields::Replace,
+        )
         .expect("test: legacy sparse vector");
 }
 

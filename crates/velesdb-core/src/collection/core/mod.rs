@@ -91,8 +91,11 @@ pub(crate) mod replaced_files;
 mod replaced_files_tests;
 pub(crate) mod row_changes;
 pub(crate) mod row_reads;
+mod row_sparse;
 #[cfg(all(test, feature = "persistence"))]
 mod row_sparse_span_tests;
+#[cfg(test)]
+mod row_sparse_tests;
 mod row_undo;
 #[cfg(all(test, feature = "persistence"))]
 mod row_undo_tests;

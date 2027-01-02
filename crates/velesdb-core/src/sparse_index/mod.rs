@@ -23,7 +23,7 @@ mod batch_tests;
 #[cfg(test)]
 mod documents_tests;
 #[cfg(test)]
-mod visits;
+pub(crate) mod visits;
 
 pub use inverted_index::SparseInvertedIndex;
 pub use search::{sparse_search, sparse_search_filtered};

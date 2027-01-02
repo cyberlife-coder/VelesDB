@@ -126,8 +126,7 @@ for start in range(0, len(all_vectors), CHUNK):
 - Vectors are already individually scattered as Python lists — the numpy
   conversion eats the gain. Use `upsert_bulk` instead.
 - Payloads are large and arrive as Python dicts — payload conversion dominates.
-  Consider `upsert_bulk_from_json` (pre-serialized payloads) or batch payload-free
-  inserts followed by a separate payload update step.
+  Insert the vectors without payloads, then write the payloads in a second step.
 - The collection is a graph: its rows are written by the graph rule (an
   embedding checked against the graph, labels against a strict schema, a row
   without a vector kept out of the vector store), which takes points, so core

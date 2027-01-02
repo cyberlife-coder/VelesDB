@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::rows::AbsentFields;
 use crate::collection::graph::{GraphEdge, GraphSchema};
 use crate::collection::types::Collection;
 use crate::index::sparse::SparseVector;
@@ -281,7 +282,7 @@ fn a_sparse_batch_one_wal_refuses_is_taken_back_off_the_others() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
     collection
-        .apply_sparse_batch_upsert([sparse_in(&["", "title"], 1)].iter())
+        .write_row_sparse([sparse_in(&["", "title"], 1)].iter(), AbsentFields::Replace)
         .expect("test: both indexes hold point 1");
     let (first, second) = (
         len(&collection.sparse_wal_path("")),
@@ -290,7 +291,7 @@ fn a_sparse_batch_one_wal_refuses_is_taken_back_off_the_others() {
 
     let fsync = fault::fail_fsync_after(SPARSE_WAL, 1);
     collection
-        .apply_sparse_batch_upsert([sparse_in(&["", "title"], 2)].iter())
+        .write_row_sparse([sparse_in(&["", "title"], 2)].iter(), AbsentFields::Replace)
         .expect_err("the second WAL refused");
     drop(fsync);
 
@@ -313,17 +314,17 @@ fn a_sparse_wal_that_could_not_be_cut_back_takes_vectors_again_after_a_flush() {
     let dir = tempfile::tempdir().expect("test: tempdir");
     let collection = vectors(dir.path());
     collection
-        .apply_sparse_batch_upsert([sparse_in(&[""], 1)].iter())
+        .write_row_sparse([sparse_in(&[""], 1)].iter(), AbsentFields::Replace)
         .expect("test: point 1");
 
     let rollbacks = fault::fail_rollbacks(SPARSE_WAL);
     let fsync = fault::fail_next_fsync(SPARSE_WAL);
     collection
-        .apply_sparse_batch_upsert([sparse_in(&[""], 2)].iter())
+        .write_row_sparse([sparse_in(&[""], 2)].iter(), AbsentFields::Replace)
         .expect_err("the append failed");
     drop(fsync);
     let refused = collection
-        .apply_sparse_batch_upsert([sparse_in(&[""], 2)].iter())
+        .write_row_sparse([sparse_in(&[""], 2)].iter(), AbsentFields::Replace)
         .expect_err("the file may hold the failed append");
     assert!(refused.to_string().contains("refuses appends"), "{refused}");
 
@@ -331,7 +332,7 @@ fn a_sparse_wal_that_could_not_be_cut_back_takes_vectors_again_after_a_flush() {
         .flush_full()
         .expect("test: the compaction replaces the WAL");
     collection
-        .apply_sparse_batch_upsert([sparse_in(&[""], 2)].iter())
+        .write_row_sparse([sparse_in(&[""], 2)].iter(), AbsentFields::Replace)
         .expect("a replaced WAL holds nothing of the failed append");
     drop(rollbacks);
     drop(collection);

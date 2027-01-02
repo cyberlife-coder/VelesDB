@@ -349,7 +349,7 @@ fit naturally:
 
 A collection's storage is opened with `DurabilityMode::Fsync`: no collection
 or `VelesConfig` setting lowers it. Every write call syncs its WAL before it
-returns, once per storage per call, so the cost is per call, not per point:
+returns, once per storage per call (each named sparse index has its own WAL), so the cost is per call, not per point:
 `upsert_bulk` and `upsert_bulk_from_raw` write a whole batch for the price of
 one sync.
 

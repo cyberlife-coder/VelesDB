@@ -9,7 +9,7 @@ pub(super) fn count() {
 }
 
 /// The lists visited by `run`.
-pub(super) fn of(run: impl FnOnce()) -> usize {
+pub(crate) fn of(run: impl FnOnce()) -> usize {
     let before = LISTS.get();
     run();
     LISTS.get() - before

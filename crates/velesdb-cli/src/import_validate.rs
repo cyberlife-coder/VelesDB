@@ -4,12 +4,14 @@
 //! once to prove every record (or refuse fast), conflicts are resolved, and
 //! `--dry-run` gets its numbers without touching the collection.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use velesdb_core::api_types::SparseVectorsInput;
+use velesdb_core::sparse_index::SparseVector;
 use velesdb_core::{Database, Point};
 
 use super::{ImportConfig, ImportError, ImportStats, OnConflict, MAX_REPORTED_ERRORS};
@@ -192,13 +194,22 @@ pub(super) fn csv_point(
     if let Some(reason) = check_dimension(vector.len(), seen_dim, configured_dim) {
         return Err(reason);
     }
-    let sparse = columns.sparse.map(|index| record[index].trim());
-    let sparse = sparse
-        .filter(|cell| !cell.is_empty())
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|e| format!("invalid {SPARSE_COLUMN}: {e}"))?;
+    let sparse = columns.sparse.map_or("", |index| record[index].trim());
+    let sparse = csv_sparse(sparse).map_err(|e| format!("invalid {SPARSE_COLUMN}: {e}"))?;
     Ok(Point::with_sparse(id, vector, None, sparse))
+}
+
+/// The sparse vectors a cell holds, read as the `sparse_vectors` of a JSONL
+/// point is.
+fn csv_sparse(cell: &str) -> std::result::Result<Option<BTreeMap<String, SparseVector>>, String> {
+    if cell.is_empty() {
+        return Ok(None);
+    }
+    SparseVectorsInput {
+        sparse_vector: None,
+        sparse_vectors: serde_json::from_str(cell).map_err(|e| e.to_string())?,
+    }
+    .into_named_of_any_size()
 }
 
 /// Fetches the subset of `ids` already stored in `collection`, in 1000-id

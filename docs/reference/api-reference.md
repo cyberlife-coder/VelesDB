@@ -386,6 +386,8 @@ Insert or update points (upsert).
 | points[].id | integer | Yes | Unique point ID |
 | points[].vector | array[float] | Yes | Vector embedding |
 | points[].payload | object | No | JSON metadata |
+| points[].sparse_vector | object | No | Sparse vector of the default index: `{"indices": [42], "values": [0.5]}` or `{"42": 0.5}` |
+| points[].sparse_vectors | object | No | Sparse vectors by index name, each in either form. `""` is the default index, and wins over `sparse_vector` |
 
 **Example:**
 ```json

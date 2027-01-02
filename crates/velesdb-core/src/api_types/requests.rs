@@ -123,7 +123,10 @@ pub struct CreateCollectionRequest {
 /// - **Dict format** (Qdrant-compatible): `{"42": 0.5, "1337": 1.2}`
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "a sparse vector is two arrays, `indices` and `values`, or an object of weights by term"
+)]
 #[non_exhaustive]
 pub enum SparseVectorInput {
     /// Canonical parallel-array format with explicit indices and values.
@@ -216,7 +219,17 @@ impl SparseVectorsInput {
         self.named(SparseVectorInput::into_sparse_vector)
     }
 
-    /// [`Self::into_named`], each vector made by `convert`.
+    /// [`Self::into_named`] without the size limit of a request, for a point
+    /// read from a file: an export may hold more than one may send.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of one of them, after the name of its index.
+    pub fn into_named_of_any_size(self) -> Result<Option<BTreeMap<String, SparseVector>>, String> {
+        self.named(SparseVectorInput::into_sparse_vector_of_any_size)
+    }
+
+    /// The vectors by index name, each made by `convert`.
     pub(crate) fn named(
         self,
         convert: fn(SparseVectorInput) -> Result<SparseVector, String>,

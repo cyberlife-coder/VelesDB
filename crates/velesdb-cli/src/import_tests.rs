@@ -741,3 +741,41 @@ fn test_dry_run_reports_without_writing() {
         1
     );
 }
+
+/// A cell of the `sparse_vectors` column reads as the same field of a JSONL
+/// point: in both forms, and `null` as none.
+#[test]
+fn the_sparse_vectors_of_a_csv_read_as_those_of_a_jsonl() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path().join("db")).unwrap();
+    for (at, cell) in [
+        r#"{"":{"42":0.5}}"#,
+        r#"{"t":{"indices":[42],"values":[0.5]}}"#,
+        "null",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let csv = dir.path().join("points.csv");
+        let quoted = cell.replace('"', "\"\"");
+        let text = format!("id,vector,sparse_vectors\n1,\"[1,0]\",\"{quoted}\"\n");
+        std::fs::write(&csv, text).unwrap();
+        let jsonl = dir.path().join("points.jsonl");
+        let text = format!("{{\"id\":1,\"vector\":[1,0],\"sparse_vectors\":{cell}}}\n");
+        std::fs::write(&jsonl, text).unwrap();
+
+        let read = [(csv, true), (jsonl, false)].map(|(file, is_csv)| {
+            let config = ImportConfig {
+                collection: format!("c{at}{is_csv}"),
+                show_progress: false,
+                ..Default::default()
+            };
+            let import = if is_csv { import_csv } else { import_jsonl };
+            assert_eq!(import(&db, &file, &config).unwrap().imported, 1, "{cell}");
+            let stored = db.get_vector_collection(&config.collection).unwrap();
+            stored.get(&[1]).remove(0).unwrap().sparse_vectors
+        });
+        assert_eq!(read[0], read[1], "{cell}");
+        assert_eq!(read[0].is_some(), cell != "null", "{cell}");
+    }
+}

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING: a point that is read has its sparse vectors** (core, REST server,
   Python, TypeScript SDK, Tauri, mobile, CLI, WASM, 2027-01-02). A read by id and
-  a scroll left them out. An upsert replaces the whole point, so one that was
+  a scroll left them out. `upsert` replaces the whole point, so one that was
   read, changed and upserted lost them, with no error. Both reads now return
   them, in the form an upsert takes: `sparse_vectors`, by index name, `""` for
   the default index (`sparseVector` and `sparseVectors` in the TypeScript SDK).
@@ -27,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upsert replaces the point** (2027-01-02). `upsert` replaced the whole point,
   while `upsert_bulk` kept the payload and the sparse vectors a point did not
   carry. REST's `POST /collections/{name}/points` and `/points/stream`, the
-  TypeScript SDK on top of them, `data import`, `data stream-insert` and
-  `velesdb-migrate` write through the second: the same point sent twice, the
+  TypeScript SDK on top of them, `data import` and `velesdb-migrate` write
+  through the second: the same point sent twice, the
   second time without its payload, was not the same row by REST and by Python's
   `upsert`. Both now leave the same row. `upsert_bulk_from_raw`, and
   `POST /points/raw`, `.bin` imports and Python's `upsert_bulk_numpy` on top of
@@ -43,10 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A point is read the same way everywhere** (core, REST server, TypeScript SDK,
   CLI, Tauri, 2027-01-02). `POST /collections/{name}/points` took a sparse vector
   in two forms, two arrays or weights by term, and took `sparse_vector` and
-  `sparse_vectors` together. `/points/stream`, `data import` and
-  `data stream-insert` took the arrays alone, counted the other form as a
-  malformed line, and dropped `sparse_vector` when both fields were there. One
-  reader in core serves them all, and `serde_json` reading a `Point`. An id
+  `sparse_vectors` together. `/points/stream` took the arrays alone, counted the
+  other form as a malformed line, and dropped `sparse_vector` when both fields
+  were there; `data import` and `data stream-insert` stored no sparse vector at
+  all. One reader in core serves them all, and `serde_json` reading a `Point`.
+  Like `/points`, `/points/stream` now refuses more than 65,536 terms in one
+  vector. An id
   written as a string of digits is read there too, so the TypeScript SDK's
   `streamUpsertPoints` sends ids above 2^53 where it refused them.
 
@@ -4719,9 +4721,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An `upsert` of points with several named sparse vectors syncs each log once**
+  (core, every surface over it, 2027-01-02). It synced once per point and per
+  name: 1,000 points with two names made 2,006 syncs.
+
 - **A sparse vector sent with a point is stored, whatever the call** (REST
   server, Python, CLI, Tauri, 2027-01-02). `POST .../stream/insert`, Python's
-  `upsert_bulk`, `velesdb data import` and `data upsert`, and Tauri's `upsert`
+  `upsert_bulk`, `velesdb data import` and `data stream-insert`, and Tauri's `upsert`
   dropped it without an error. They store it. Python reads `sparse_vectors`
   beside `sparse_vector`, in a point and as a column of `upsert_from_dataframe`,
   which stored either one as a payload field. In a scroll read as a DataFrame, a

@@ -479,9 +479,7 @@ impl Collection {
                 .try_for_each(|name| batch.deletes(&self.sparse_wal_path(name), ids))
         })?;
         for idx in indexes.values() {
-            for &id in ids {
-                idx.delete(id);
-            }
+            idx.delete_all(ids);
         }
         Ok(())
     }

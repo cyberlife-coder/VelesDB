@@ -999,11 +999,8 @@ fn only_scalar_properties_are_range_indexed() {
 }
 
 // -------------------------------------------------------------------------
-// Bulk upserts: a point without a payload leaves the stored payload alone
+// What the graph's indexes hold after a bulk upsert
 // -------------------------------------------------------------------------
-//
-// Both bulk paths store nothing for such a point, so every index derived
-// from the payload must also be left as it is.
 
 fn bio_node(age: i64) -> serde_json::Value {
     serde_json::json!({ "_labels": ["P"], "age": age, "bio": "zebra crossing" })

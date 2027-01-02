@@ -62,3 +62,12 @@ fn sparse_parallel_rejects_non_finite_value() {
         "expected finite error, got: {err}"
     );
 }
+
+/// A sparse vector in neither form is refused by naming the two.
+#[test]
+fn a_sparse_vector_in_neither_form_is_told_the_two() {
+    let refused = serde_json::from_str::<SparseVectorInput>(r#"{"indices": [1]}"#);
+    let error = refused.expect_err("test: no values").to_string();
+    assert!(error.contains("`indices` and `values`"), "{error}");
+    assert!(error.contains("weights by term"), "{error}");
+}

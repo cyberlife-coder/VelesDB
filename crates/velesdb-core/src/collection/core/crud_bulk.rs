@@ -20,8 +20,6 @@ use crate::error::Result;
 use crate::index::hnsw::direct_writer::DirectVectorWriter;
 use crate::point::Point;
 
-use std::collections::BTreeMap;
-
 impl Collection {
     /// Bulk insert optimized for high-throughput import.
     ///
@@ -275,53 +273,5 @@ impl Collection {
         super::write_hooks::after_row_write();
         self.apply_payload_histograms(writes, &old_payloads);
         Ok(self.finish_node_payloads(&written))
-    }
-
-    /// Collects sparse vectors grouped by index name for batch insert, each
-    /// in its normal form, so the WAL and the index hold the same one.
-    pub(super) fn collect_sparse_batch<'p>(
-        points: impl Iterator<Item = &'p Point>,
-    ) -> Result<BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>> {
-        let mut batch: BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>> =
-            BTreeMap::new();
-        for point in points {
-            if let Some(sv_map) = &point.sparse_vectors {
-                for (name, sv) in sv_map {
-                    let stored = sv.normal_form()?.into_owned();
-                    let docs = batch.entry(name.clone()).or_default();
-                    docs.push((point.id, stored));
-                }
-            }
-        }
-        Ok(batch)
-    }
-
-    /// Applies sparse batch with WAL-before-apply for bulk insert.
-    // Exclusive across WAL append and in-memory apply, so compaction cannot
-    // snapshot between the two and then discard the record (WAL-before-apply).
-    #[expect(clippy::significant_drop_tightening)]
-    pub(super) fn apply_sparse_batch_bulk(
-        &self,
-        sparse_batch: &BTreeMap<String, Vec<(u64, crate::index::sparse::SparseVector)>>,
-    ) -> Result<()> {
-        if sparse_batch.is_empty() {
-            return Ok(());
-        }
-        // Serialize WAL-before-apply with snapshot commit and WAL reset.
-        let mut indexes = self.query.sparse_indexes.write();
-        self.sparse_wal_batch().all_or_none(|batch| {
-            self.append_sparse_wal_entries(
-                batch,
-                sparse_batch.iter().flat_map(|(name, docs)| {
-                    docs.iter()
-                        .map(move |(point_id, sv)| (name.as_str(), *point_id, sv))
-                }),
-            )
-        })?;
-        for (name, docs) in sparse_batch {
-            let idx = indexes.entry(name.clone()).or_default();
-            idx.insert_batch_chunk(docs);
-        }
-        Ok(())
     }
 }

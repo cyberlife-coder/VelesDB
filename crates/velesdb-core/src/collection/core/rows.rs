@@ -57,12 +57,13 @@ impl Collection {
     /// The rows a metadata `filter` keeps — every row without one — by
     /// ascending id, for a reader: the rows a JOIN side reads, the same rows
     /// a SELECT with that filter sees. A row whose payload cannot be read is
-    /// filtered, and returned, as one without ([`Self::get`]).
+    /// filtered, and returned, as one without ([`Self::query_rows`]), and no row
+    /// carries its sparse vectors.
     ///
     /// Each candidate ([`Self::candidate_ids`]) is hydrated as a row and
     /// checked against the whole filter.
     pub(crate) fn rows_where(&self, filter: Option<&Filter>) -> Vec<Point> {
-        kept_by(filter, self.get(&self.candidate_ids(filter)))
+        kept_by(filter, self.query_rows(&self.candidate_ids(filter)))
     }
 
     /// The ids of the rows `filter` may keep: those it narrows its matches to
@@ -180,32 +181,6 @@ impl Collection {
             self.invalidate_stats_and_bump_generation();
         } else {
             self.invalidate_caches_and_bump_generation();
-        }
-    }
-
-    /// The sparse vectors of written rows, as `absent` says: each row left
-    /// with exactly the ones it carries, or those added, by name, to the
-    /// ones it stores. Every row write calls it last in the hold of its
-    /// stores ([`RowStores`](super::size::RowStores)), whichever its vector or
-    /// its payload went to: the kinds of collection cannot disagree on what a
-    /// write does to a row's sparse vectors, and no read finds a row between
-    /// its payload and its sparse vectors.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of one of the sparse WALs, with no sparse index changed.
-    ///
-    /// LOCK ORDER: payload_storage(3, held by the caller) →
-    /// sparse_indexes(9) → sparse_wal(9a).
-    pub(super) fn write_row_sparse<'p>(
-        &self,
-        rows: impl Iterator<Item = &'p Point>,
-        absent: AbsentFields,
-    ) -> Result<()> {
-        if absent.keeps_sparse() {
-            self.apply_sparse_batch_bulk(&Self::collect_sparse_batch(rows)?)
-        } else {
-            self.apply_sparse_batch_upsert(rows)
         }
     }
 }
