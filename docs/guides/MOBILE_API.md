@@ -157,9 +157,9 @@ binding (`Database::execute_handle_read`):
 
 | Method | Description |
 |--------|-------------|
-| `upsert(point)` | Inserts or updates one point |
+| `upsert(point)` | Inserts or updates one point, its `sparseVectors` included. It replaces the whole point; one that was read has all it stores |
 | `upsertBatch(points)` | Batch insert/update — the path to use for bulk loading |
-| `upsertWithSparse(point, sparseVector)` | Inserts a point together with its sparse vector |
+| `upsertWithSparse(point, sparseVector)` | `upsert` of `point` with `sparseVector` in the default index |
 | `delete(id)` | Deletes a point |
 | `enableStreaming(config)` | Enables streaming ingestion; defaults `bufferSize=10000`, `batchSize=128`, `flushIntervalMs=50`. Calling it again replaces the runtime |
 | `streamInsert(points)` | Queues a batch on the streaming channel; returns the count queued. Fails when streaming was never enabled or the buffer is full |
@@ -416,7 +416,7 @@ Used by the `multiQuerySearch*` methods.
 
 | Type | Fields |
 |------|--------|
-| `VelesPoint` | `id: UInt64`, `vector: [Float]`, `payload: String?` (JSON string) |
+| `VelesPoint` | `id: UInt64`, `vector: [Float]`, `payload: String?` (JSON string), `sparseVectors: [String: VelesSparseVector]?` (by index name, `""` the default one; `nil` by default) |
 | `SearchResult` | `id: UInt64`, `score: Float` |
 | `SemanticResult` | `id: UInt64`, `score: Float`, `content: String` |
 | `VelesSparseVector` | `indices: [UInt32]`, `values: [Float]` (parallel arrays) |

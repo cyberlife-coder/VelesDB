@@ -75,8 +75,22 @@ export interface CreateMetadataCollectionRequest {
   name: string;
 }
 
-/** A metadata-only point to insert (no vector). */
-export interface MetadataPointInput {
+/** A sparse vector: `{ "<dimIndex>": weight, ... }`, at most 65,536 entries. */
+export type SparseVector = Record<string, number>;
+
+/** The sparse vectors of a point to write. */
+export interface SparseVectorsInput {
+  /** The vector of the default sparse index. */
+  sparseVector?: SparseVector;
+  /** Vectors by index name, as a read returns them (`""` is the default index). */
+  sparseVectors?: Record<string, SparseVector>;
+}
+
+/**
+ * A metadata-only point to insert (no vector). On a vector collection, where
+ * this writes payloads only, a sparse vector is refused (`VELES-014`).
+ */
+export interface MetadataPointInput extends SparseVectorsInput {
   /** Unique point identifier. */
   id: string | number;
   /** Payload with metadata. */
@@ -105,8 +119,11 @@ export interface CollectionInfo {
   storageMode: string;
 }
 
-/** A point (vector with metadata) to insert. */
-export interface PointInput {
+/**
+ * A point (vector with metadata) to insert. It replaces the whole point: the
+ * sparse vectors it does not carry are removed.
+ */
+export interface PointInput extends SparseVectorsInput {
   /** Unique point identifier. */
   id: string | number;
   /** Vector data (must match collection dimension). */
@@ -268,6 +285,11 @@ export interface PointOutput {
   vector: number[];
   /** Point payload, `null` for a point stored without one. */
   payload: Record<string, unknown> | null;
+  /**
+   * The sparse vectors the point stores, by index name (`""` is the default
+   * index); absent when it stores none.
+   */
+  sparseVectors?: Record<string, SparseVector>;
 }
 
 /** Search result item. */
@@ -1681,7 +1703,7 @@ export interface SparseSearchRequest {
    * Sparse vector as `{ "<dimIndex>": weight, ... }`: at most 65,536 entries,
    * finite weights, or the call is refused (VELES-009), as REST refuses it.
    */
-  sparseVector: Record<string, number>;
+  sparseVector: SparseVector;
   /** Number of results to return. Default: 10. */
   topK?: number;
   /** Optional named sparse index to query. */
@@ -1698,18 +1720,9 @@ export interface HybridSparseSearchRequest {
    * Sparse vector as `{ "<dimIndex>": weight, ... }`: at most 65,536 entries,
    * finite weights, or the call is refused (VELES-009), as REST refuses it.
    */
-  sparseVector: Record<string, number>;
+  sparseVector: SparseVector;
   /** Number of results to return. Default: 10. */
   topK?: number;
-}
-
-/** A {@link PointInput} carrying an optional sparse vector. */
-export interface SparsePointInput extends PointInput {
-  /**
-   * Optional sparse vector as `{ "<dimIndex>": weight, ... }`: at most 65,536
-   * entries, finite weights, or the upsert is refused (VELES-009).
-   */
-  sparseVector?: Record<string, number>;
 }
 
 /** Request to upsert points with optional sparse vectors. */
@@ -1717,7 +1730,7 @@ export interface SparseUpsertRequest {
   /** Target collection name. */
   collection: string;
   /** Points to insert or update. */
-  points: SparsePointInput[];
+  points: PointInput[];
 }
 
 /**
@@ -1752,7 +1765,7 @@ export function hybridSparseSearch(request: HybridSparseSearchRequest): Promise<
 }
 
 /**
- * Upserts points with optional sparse vectors for hybrid retrieval.
+ * Upserts points with their sparse vectors: another name of {@link upsert}.
  *
  * @param request - Points to insert or update
  * @returns Number of points written

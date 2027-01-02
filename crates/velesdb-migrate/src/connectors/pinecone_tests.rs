@@ -147,33 +147,17 @@ fn test_pinecone_vector_without_sparse() {
 }
 
 #[test]
-fn test_pinecone_sparse_extraction_in_point() {
-    let v = PineconeVector {
-        id: "vec-3".to_string(),
-        values: vec![1.0, 2.0, 3.0],
-        metadata: None,
-        sparse_values: Some(PineconeSparseValues {
-            indices: vec![2, 7],
-            values: vec![0.9, 0.1],
-        }),
+fn a_sparse_vector_goes_to_the_default_index() {
+    let point = |sparse: serde_json::Value| {
+        let vector = serde_json::json!({"id": "v", "values": [1.0], "sparseValues": sparse});
+        pinecone_vec_to_point(serde_json::from_value(vector).expect("test: a vector"))
     };
+    let point_of = point(serde_json::json!({"indices": [2, 7], "values": [0.5, 0.25]}));
+    assert_eq!(point_of.sparse_vectors.len(), 1);
+    assert_eq!(point_of.sparse_vectors[""].indices, vec![2, 7]);
+    assert_eq!(point_of.sparse_vectors[""].values, vec![0.5, 0.25]);
 
-    let sparse = v.sparse_values.and_then(|sv| {
-        if crate::connectors::common::is_valid_sparse_vector(&sv.indices, &sv.values) {
-            Some(sv.indices.into_iter().zip(sv.values).collect::<Vec<_>>())
-        } else {
-            None
-        }
-    });
-
-    let point = ExtractedPoint {
-        id: v.id,
-        vector: v.values,
-        payload: v.metadata.unwrap_or_default(),
-        sparse_vector: sparse,
-    };
-
-    assert_eq!(point.id, "vec-3");
-    let sv = point.sparse_vector.expect("should have sparse vector");
-    assert_eq!(sv, vec![(2, 0.9), (7, 0.1)]);
+    let empty = point(serde_json::json!({"indices": [], "values": []}));
+    assert!(empty.sparse_vectors.is_empty());
+    assert!(point(serde_json::Value::Null).sparse_vectors.is_empty());
 }

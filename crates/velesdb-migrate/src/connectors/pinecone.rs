@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use tracing::{debug, info};
 
 use super::common::{check_response, create_http_client, normalise_metric};
-use super::{ExtractedBatch, ExtractedPoint, SourceConnector, SourceSchema};
+use super::{ExtractedBatch, ExtractedPoint, SourceConnector, SourceSchema, SourceSparseVector};
 use crate::config::PineconeConfig;
 use crate::error::{Error, Result};
 
@@ -125,18 +125,13 @@ impl PineconeConnector {
 
 /// Converts a Pinecone vector response into an `ExtractedPoint`.
 fn pinecone_vec_to_point(v: PineconeVector) -> ExtractedPoint {
-    let sparse = v.sparse_values.and_then(|sv| {
-        if crate::connectors::common::is_valid_sparse_vector(&sv.indices, &sv.values) {
-            Some(sv.indices.into_iter().zip(sv.values).collect())
-        } else {
-            None
-        }
-    });
+    let named = v.sparse_values.filter(|it| !it.is_empty());
+    let sparse_vectors = named.map(|it| (String::new(), it)).into_iter().collect();
     ExtractedPoint {
         id: v.id,
         vector: v.values,
         payload: v.metadata.unwrap_or_default(),
-        sparse_vector: sparse,
+        sparse_vectors,
     }
 }
 
@@ -181,20 +176,13 @@ struct FetchResponse {
     vectors: HashMap<String, PineconeVector>,
 }
 
-/// Pinecone sparse vector format from REST API.
-#[derive(Debug, Deserialize)]
-struct PineconeSparseValues {
-    indices: Vec<u32>,
-    values: Vec<f32>,
-}
-
 #[derive(Debug, Deserialize)]
 struct PineconeVector {
     id: String,
     values: Vec<f32>,
     metadata: Option<HashMap<String, serde_json::Value>>,
     #[serde(rename = "sparseValues", default)]
-    sparse_values: Option<PineconeSparseValues>,
+    sparse_values: Option<SourceSparseVector>,
 }
 
 #[async_trait]

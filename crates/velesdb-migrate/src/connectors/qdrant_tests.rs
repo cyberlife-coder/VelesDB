@@ -43,18 +43,6 @@ fn test_qdrant_point_id_display() {
 }
 
 #[test]
-fn test_qdrant_vector_into_dense() {
-    let single = QdrantVector::Single(vec![0.1, 0.2, 0.3]);
-    assert_eq!(single.into_dense(), vec![0.1, 0.2, 0.3]);
-
-    let named = QdrantVector::Named(HashMap::from([(
-        "default".to_string(),
-        QdrantNamedVectorValue::Dense(vec![0.4, 0.5, 0.6]),
-    )]));
-    assert_eq!(named.into_dense(), vec![0.4, 0.5, 0.6]);
-}
-
-#[test]
 fn test_scroll_request_serialization() {
     let req = ScrollRequest {
         limit: 100,
@@ -68,71 +56,54 @@ fn test_scroll_request_serialization() {
     assert!(!json.contains("offset")); // Skip serializing None
 }
 
-#[test]
-fn test_qdrant_sparse_vector_deserialization() {
-    let json = r#"{"indices":[10,45],"values":[0.5,0.3]}"#;
-    let sv: QdrantSparseVector = serde_json::from_str(json).unwrap();
-    assert_eq!(sv.indices, vec![10, 45]);
-    assert_eq!(sv.values, vec![0.5, 0.3]);
+/// A point's vectors, as Qdrant sends them, and what they split into.
+fn split(json: serde_json::Value) -> (Vec<f32>, BTreeMap<String, SourceSparseVector>) {
+    let vector: QdrantVector = serde_json::from_value(json).expect("test: a vector");
+    vector.split()
 }
 
 #[test]
-fn test_qdrant_named_vector_with_sparse() {
-    let named = QdrantVector::Named(HashMap::from([
-        (
-            "dense".to_string(),
-            QdrantNamedVectorValue::Dense(vec![0.1, 0.2]),
-        ),
-        (
-            "sparse".to_string(),
-            QdrantNamedVectorValue::Sparse(QdrantSparseVector {
-                indices: vec![3, 7, 42],
-                values: vec![0.9, 0.1, 0.5],
-            }),
-        ),
-    ]));
-
-    let sparse = named.extract_sparse();
-    assert!(sparse.is_some());
-    let pairs = sparse.unwrap();
-    assert_eq!(pairs.len(), 3);
-    assert_eq!(pairs[0].0, 3);
-    assert!((pairs[0].1 - 0.9).abs() < f32::EPSILON);
+fn an_unnamed_vector_is_the_embedding() {
+    let (dense, sparse) = split(serde_json::json!([0.1, 0.2]));
+    assert_eq!(dense, vec![0.1, 0.2]);
+    assert!(sparse.is_empty());
 }
 
 #[test]
-fn test_qdrant_single_vector_no_sparse() {
-    let single = QdrantVector::Single(vec![1.0, 2.0, 3.0]);
-    assert!(single.extract_sparse().is_none());
+fn every_named_sparse_vector_keeps_its_name() {
+    let (dense, sparse) = split(serde_json::json!({
+        "text": [0.1, 0.2],
+        "body": {"indices": [45, 10], "values": [0.5, 0.25]},
+        "title": {"indices": [3], "values": [1.0]},
+        "unused": {"indices": [], "values": []},
+    }));
+    assert_eq!(dense, vec![0.1, 0.2]);
+    let names: Vec<&str> = sparse.keys().map(String::as_str).collect();
+    assert_eq!(names, ["body", "title"]);
+    assert_eq!(sparse["body"].indices, vec![45, 10]);
+    assert_eq!(sparse["body"].values, vec![0.5, 0.25]);
 }
 
+/// Arrays that do not pair reach the preparation of the point, which refuses
+/// it by its id.
 #[test]
-fn test_qdrant_sparse_mismatched_lengths() {
-    let named = QdrantVector::Named(HashMap::from([(
-        "bad_sparse".to_string(),
-        QdrantNamedVectorValue::Sparse(QdrantSparseVector {
-            indices: vec![1, 2, 3],
-            values: vec![0.5, 0.3],
-        }),
-    )]));
-
-    assert!(named.extract_sparse().is_none());
+fn an_unpaired_sparse_vector_is_not_dropped() {
+    let unpaired = serde_json::json!({"indices": [1, 2, 3], "values": [0.5]});
+    let (_, sparse) = split(serde_json::json!({"text": [0.1], "bad": unpaired}));
+    assert_eq!(sparse["bad"].indices.len(), 3);
+    assert_eq!(sparse["bad"].values.len(), 1);
 }
 
+/// The first by name, whatever the order of the answer: two points must not
+/// take their embeddings from two different vectors.
 #[test]
-fn test_qdrant_sparse_only_into_dense_is_empty() {
-    let json = r#"{"sparse":{"indices":[1,2],"values":[0.5,0.3]}}"#;
-
-    let map: HashMap<String, QdrantNamedVectorValue> =
-        serde_json::from_str(json).expect("valid JSON");
-    let v = QdrantVector::Named(map);
-    assert!(v.extract_sparse().is_some());
-
-    // `into_dense` consumes, so test separately
-    let map2: HashMap<String, QdrantNamedVectorValue> =
-        serde_json::from_str(json).expect("valid JSON");
-    let v2 = QdrantVector::Named(map2);
-    assert!(v2.into_dense().is_empty());
+fn of_several_dense_vectors_the_first_by_name_is_the_embedding() {
+    for _ in 0..8 {
+        let (dense, _) = split(serde_json::json!({"b": [2.0], "a": [1.0], "c": [3.0]}));
+        assert_eq!(dense, vec![1.0]);
+    }
+    let sparse_only = serde_json::json!({"s": {"indices": [1], "values": [0.5]}});
+    assert!(split(sparse_only).0.is_empty());
 }
 
 #[test]

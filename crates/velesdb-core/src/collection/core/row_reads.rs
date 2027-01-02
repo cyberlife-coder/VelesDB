@@ -148,24 +148,24 @@ impl Collection {
     /// invisible on every read surface. Internal maintenance paths that must
     /// see them (snapshots, PQ training) use `get_raw` and its kin.
     ///
+    /// Each point carries all it stores, its sparse vectors included: to
+    /// upsert it again changes nothing. (A search hit or a row of a query
+    /// carries no sparse vector.)
+    ///
     /// A point whose payload is there and cannot be read is returned without
     /// one. To write back what a read returned, use [`Self::try_get`].
     #[must_use]
     pub fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        live(self.readable_rows(ids, self.row_universe()))
+        let held = HeldRows::of(self, self.row_universe());
+        live(readable(|payload_of| held.read_whole(ids, payload_of)))
     }
 
     /// Retrieves points by their IDs **without** the TTL-expiry filter: the
-    /// ones with a vector, or on a metadata collection with a payload.
+    /// ones with a vector, or on a metadata collection with a payload. Their
+    /// sparse vectors are left out.
     #[must_use]
     pub(crate) fn get_raw(&self, ids: &[u64]) -> Vec<Option<Point>> {
-        self.readable_rows(ids, self.raw_universe())
-    }
-
-    /// [`Self::rows_by`] for a reader with no error to give: a payload that
-    /// cannot be read reads as none.
-    fn readable_rows(&self, ids: &[u64], rows: RowUniverse) -> Vec<Option<Point>> {
-        let held = HeldRows::of(self, rows);
+        let held = HeldRows::of(self, self.raw_universe());
         readable(|payload_of| held.read(ids, payload_of))
     }
 
@@ -252,14 +252,14 @@ impl Collection {
         }
     }
 
-    /// The rows [`HeldRows::read`] reads, or the first error of a payload.
+    /// The rows [`HeldRows::read_whole`] reads, or the first error of a payload.
     fn rows_by<E>(
         &self,
         ids: &[u64],
         rows: RowUniverse,
         payload_of: impl Fn(&LogPayloadStorage, u64) -> std::result::Result<Option<Value>, E>,
     ) -> std::result::Result<Vec<Option<Point>>, E> {
-        HeldRows::of(self, rows).read(ids, payload_of)
+        HeldRows::of(self, rows).read_whole(ids, payload_of)
     }
 }
 

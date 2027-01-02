@@ -71,7 +71,7 @@ fn refuse(
     store.store_batch(&batch).expect("test: accepted here");
     let written = start..store.log_place();
     between(store);
-    store.put_back(&before, &[written])
+    store.put_back(&before, &written)
 }
 
 const BEHIND: fn(&mut LogPayloadStorage) =

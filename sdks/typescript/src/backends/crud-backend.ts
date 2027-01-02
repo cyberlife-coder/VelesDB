@@ -10,7 +10,6 @@ import type {
   CollectionConfig,
   Collection,
   VectorDocument,
-  SparseVector,
 } from '../types';
 import { ValidationError, ConnectionError, VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
@@ -19,11 +18,11 @@ import {
   returnNullOnNotFound,
   isAddressedResourceAbsent,
   collectionPath,
-  toNumberArray,
   safeJsonParse,
 } from './shared';
 import { PointNotFoundError } from '../errors';
 import { parsePointId } from './point-id';
+import { pointFromWire, pointToWire, type PointAnswer } from './point-wire';
 import { answerOf, arrayField, booleanField, countField, notAnAnswer } from './response-fields';
 
 /** Minimal transport interface for CRUD operations. */
@@ -47,14 +46,6 @@ export interface RawBulkTransport {
 const RAW_BULK_HEADER_LEN = 16;
 const RAW_BULK_MAGIC = [0x56, 0x52, 0x42, 0x31]; // "VRB1"
 const RAW_BULK_ID_WIDTH = 8; // u64
-
-export function sparseVectorToRestFormat(sv: SparseVector): Record<string, number> {
-  const result: Record<string, number> = {};
-  for (const [k, v] of Object.entries(sv)) {
-    result[String(k)] = v;
-  }
-  return result;
-}
 
 /**
  * Convert a TypeScript `DeferredIndexerOptions` into the snake_case JSON
@@ -219,31 +210,9 @@ export async function listCollections(
   return collections.filter((c): c is Collection => c !== null);
 }
 
-/**
- * Build the `PointRequest` wire body of one document.
- *
- * `sparseVector` and `sparseVectors` must both reach the wire: the server
- * accepts `sparse_vector` (default index) and `sparse_vectors` (named map) on
- * upsert, and dropping either silently produced an empty sparse index and
- * degraded hybrid search (the streaming backend always forwarded it).
- */
+/** The `PointRequest` body of one document. */
 function docToPointWire(doc: VectorDocument): Record<string, unknown> {
-  const point: Record<string, unknown> = {
-    id: parsePointId(doc.id),
-    vector: toNumberArray(doc.vector),
-    payload: doc.payload,
-  };
-  if (doc.sparseVector) {
-    point.sparse_vector = sparseVectorToRestFormat(doc.sparseVector);
-  }
-  if (doc.sparseVectors) {
-    const named: Record<string, Record<string, number>> = {};
-    for (const [indexName, sv] of Object.entries(doc.sparseVectors)) {
-      named[indexName] = sparseVectorToRestFormat(sv);
-    }
-    point.sparse_vectors = named;
-  }
-  return point;
+  return pointToWire(parsePointId(doc.id), doc);
 }
 
 export async function upsert(
@@ -316,7 +285,7 @@ export async function get(
   id: string | number
 ): Promise<VectorDocument | null> {
   const restId = parsePointId(id);
-  const response = await transport.requestJson<VectorDocument>(
+  const response = await transport.requestJson<PointAnswer>(
     'GET',
     `${collectionPath(collection)}/points/${encodeURIComponent(String(restId))}`
   );
@@ -325,10 +294,8 @@ export async function get(
   if (isAddressedResourceAbsent(response, PointNotFoundError)) {
     return null;
   }
-  return answerOf<VectorDocument>(response.data, `point ${String(id)} of collection '${collection}'`, {
-    id: 'id',
-    vector: 'list',
-  });
+  const what = `point ${String(id)} of collection '${collection}'`;
+  return pointFromWire(answerOf<PointAnswer>(response.data, what, { id: 'id', vector: 'list' }));
 }
 
 export async function isEmpty(

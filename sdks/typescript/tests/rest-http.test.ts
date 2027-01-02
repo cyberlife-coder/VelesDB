@@ -388,7 +388,6 @@ describe('transport adapter factories', () => {
       message: undefined,
     });
     expect(typeof transport.parseRestPointId).toBe('function');
-    expect(typeof transport.sparseVectorToRestFormat).toBe('function');
   });
 
   it('buildAgentMemoryTransport wires searchVectors through the supplied searchFn', async () => {

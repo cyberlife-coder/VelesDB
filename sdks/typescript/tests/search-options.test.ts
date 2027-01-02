@@ -159,9 +159,8 @@ describe('client refuses REST-only options on a non-REST backend', () => {
     await expect(
       db.upsertBatch('c', [{ id: 1, vector: [0.1], sparseVectors: { keywords: { 1: 1 } } }])
     ).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
-    // The single-point /stream/insert DTO has no sparse field at all.
     await expect(
-      db.streamInsert('c', [{ id: 1, vector: [0.1], sparseVector: { 1: 1 } }])
+      db.streamInsert('c', [{ id: 1, vector: [0.1], sparseVectors: { k: { 1: 1 } } }])
     ).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
     await expect(
       db.streamUpsertPoints('c', [{ id: 1, vector: [0.1], sparseVectors: { k: { 1: 1 } } }])

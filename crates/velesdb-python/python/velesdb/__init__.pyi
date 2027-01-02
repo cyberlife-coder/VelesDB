@@ -458,7 +458,11 @@ class Collection:
         """Insert or update vectors in the collection.
 
         Each point dict must have 'id' (int) and 'vector' (list[float]) keys.
-        Optional keys: 'payload' (dict), 'sparse_vector' (dict[int, float]).
+        Optional keys: 'payload' (dict); 'sparse_vector', one vector
+        (dict[int, float] or a one-row scipy matrix) for the default index, or
+        vectors by index name; 'sparse_vectors', vectors by index name, as
+        ``get`` and ``scroll`` return them. An upsert replaces the whole
+        point: the sparse vectors it does not name are removed.
 
         Args:
             points_or_id: List of point dicts
@@ -489,7 +493,9 @@ class Collection:
         Each point dict must have 'id' (int) and 'payload' (dict) keys. On a
         vector collection, whose rows are its vectors, this replaces the
         payloads of points it stores, and raises ``ValueError`` (VELES-016)
-        before writing anything when an id stores no vector.
+        before writing anything when an id stores no vector. There it also
+        raises (VELES-014) for a point that carries a sparse vector, and keeps
+        the ones stored; on a metadata collection it stores them.
 
         Args:
             points: List of point dicts
@@ -873,7 +879,9 @@ class Collection:
             ids: List of integer point IDs
 
         Returns:
-            List of point dicts (or None for missing IDs), same order as input
+            List of point dicts (or None for missing IDs), same order as
+            input. A point that stores sparse vectors has them under
+            'sparse_vectors', by index name.
         """
         ...
 

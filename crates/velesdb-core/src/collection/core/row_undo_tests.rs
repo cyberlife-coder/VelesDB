@@ -175,7 +175,6 @@ fn a_write_one_log_refuses_is_nowhere() {
                 continue;
             }
             for sync in [true, false] {
-                let generation = collection.write_generation();
                 let fault = if sync {
                     fault::fail_next_fsync(log)
                 } else {
@@ -185,11 +184,6 @@ fn a_write_one_log_refuses_is_nowhere() {
                 drop(fault);
                 let when = format!("{what} refused by the {log}");
                 assert_eq!(answers(collection), before, "{when}");
-                // A store's refusal is undone before a read can see it; what a
-                // read saw before a sparse log's is no longer what is stored.
-                if log == SPARSE_WAL {
-                    assert!(collection.write_generation() > generation, "{when}");
-                }
                 let (_copy, opened) = reopened(collection);
                 assert_eq!(answers(&opened), before, "{when}, reopened");
             }
@@ -221,41 +215,6 @@ fn a_write_the_bm25_wal_refuses_is_stored_and_found() {
     });
 }
 
-/// Another row was written to the payload log behind the refused write's:
-/// the refused write cannot be cut off it, and is undone behind the other
-/// row, which stays.
-#[test]
-fn a_refused_write_with_another_behind_it_is_undone_and_the_other_kept() {
-    let kind = &KINDS[0];
-    let dir = tempfile::tempdir().expect("test: tempdir");
-    let collection = (kind.create)(dir.path());
-    collection
-        .upsert(rows(kind, &[1, 2], "before"))
-        .expect("test: the rows before");
-    let expected = {
-        let (_copy, twin) = reopened(&collection);
-        twin.upsert(rows(kind, &[9], "aside")).expect("test: aside");
-        answers(&twin)
-    };
-
-    let other = collection.clone();
-    let fault = fault::fail_next_fsync(SPARSE_WAL);
-    let aside = super::write_hooks::pause_after_row_stores(move || {
-        std::thread::spawn(move || other.upsert(rows(&KINDS[0], &[9], "aside")))
-            .join()
-            .expect("test: join")
-            .expect("test: the other row");
-    });
-    collection
-        .upsert(rows(kind, &[1, 2, 3], "after"))
-        .expect_err("test: refused");
-    drop((aside, fault));
-
-    assert_eq!(answers(&collection), expected);
-    let (_copy, opened) = reopened(&collection);
-    assert_eq!(answers(&opened), expected, "reopened");
-}
-
 /// A bulk write of raw rows, which carries no sparse vectors, by the same
 /// rule.
 #[test]
@@ -282,18 +241,13 @@ fn a_raw_bulk_write_one_log_refuses_is_nowhere() {
 /// The logs a row write reaches before the sparse one.
 const STORES: &[&str] = &[VECTOR_WAL, PAYLOAD_WAL];
 
-/// Writes `batch`, which the sparse WAL refuses: `meanwhile` runs once the
-/// vectors and payloads are stored, and from then on every append of their
-/// logs is refused, for as long as what this returns lives.
-fn refused_and_then_full(
-    collection: &Collection,
-    batch: Vec<Point>,
-    meanwhile: impl FnOnce(&Collection) + 'static,
-) -> impl Sized {
+/// Writes `batch`, which the sparse WAL refuses: once the vectors and
+/// payloads are stored, every append of their logs is refused, for as long as
+/// what this returns lives.
+fn refused_and_then_full(collection: &Collection, batch: Vec<Point>) -> impl Sized {
     let full = Rc::new(RefCell::new(None));
-    let (to_fill, other) = (Rc::clone(&full), collection.clone());
+    let to_fill = Rc::clone(&full);
     let stored = fault::run_once_at(SPARSE_WAL, fault::At::LengthRead, move || {
-        meanwhile(&other);
         *to_fill.borrow_mut() = Some(fault::refuse_appends(STORES));
     });
     let fault = fault::fail_next_fsync(SPARSE_WAL);
@@ -324,7 +278,7 @@ fn a_write_refused_on_a_disk_that_stays_full_is_nowhere() {
         let dir = tempfile::tempdir().expect("test: tempdir");
         let (collection, before) = two_rows(dir.path());
         let batch = rows(&KINDS[0], ids, "after");
-        let full = refused_and_then_full(&collection, batch, |_| {});
+        let full = refused_and_then_full(&collection, batch);
         assert_eq!(answers(&collection), before, "{ids:?}: live");
         let (_copy, killed) = reopened(&collection);
         assert_eq!(answers(&killed), before, "{ids:?}: killed");
@@ -338,99 +292,6 @@ fn a_write_refused_on_a_disk_that_stays_full_is_nowhere() {
         drop(collection);
         let closed = Collection::open(dir.path().to_path_buf()).expect("test: reopen");
         assert_eq!(answers(&closed), after, "{ids:?}: closed");
-    }
-}
-
-/// What a row of a refused write shows of itself.
-const AFTER: &str = "String(\"after\")";
-
-/// Stores the vector of row 9 — no row counts it — as another write does behind one that is
-/// going to be refused.
-fn store_aside(collection: &Collection) {
-    let mut store = collection.storage.vector_storage.write();
-    store.store(9, &[9.0, 9.0]).expect("test: aside");
-}
-
-/// Another write is behind the refused one, so nothing can be cut, and the
-/// disk is full, so nothing can be written behind it: what is owed is
-/// written before anything else, by whatever comes first — a write, one that
-/// is refused in its turn, a flush, the close.
-#[test]
-fn what_a_full_disk_leaves_of_a_refused_write_is_undone_once_there_is_room() {
-    type Then = fn(Collection);
-    let write: Then = |collection| {
-        let mut store = collection.storage.vector_storage.write();
-        store.store(9, &[9.0, 9.0]).expect("test: room again");
-        drop(store);
-        std::mem::forget(collection);
-    };
-    let flush: Then = |collection| {
-        collection.flush().expect("test: room again");
-        std::mem::forget(collection);
-    };
-    // Taken back in its turn, and with it nothing that was owed.
-    let refused: Then = |collection| {
-        let fault = fault::fail_next_fsync(SPARSE_WAL);
-        let batch = rows(&KINDS[0], &[1, 4], "after");
-        collection.upsert(batch).expect_err("test: refused");
-        drop(fault);
-        std::mem::forget(collection);
-    };
-    let ways = [
-        ("write", write),
-        ("flush", flush),
-        ("refused", refused),
-        ("close", drop),
-    ];
-    for (what, then) in ways {
-        for ids in BATCHES {
-            let dir = tempfile::tempdir().expect("test: tempdir");
-            let (collection, _) = two_rows(dir.path());
-            let batch = rows(&KINDS[0], ids, "after");
-            let full = refused_and_then_full(&collection, batch, store_aside);
-            let live = answers(&collection);
-            assert!(!live.concat().contains(AFTER), "{what}, {ids:?}: {live:?}");
-            collection
-                .upsert(rows(&KINDS[0], &[4], "after"))
-                .expect_err("test: still full");
-            drop(full);
-            then(collection);
-            let (_copy, opened) = opened_copy(dir.path());
-            assert_eq!(answers(&opened)[1..], live[1..], "{what}, {ids:?}");
-        }
-    }
-}
-
-/// `vectors.idx`, written while the write was stored, names the vector it
-/// inserted; a compaction meanwhile empties the log, and what is written
-/// since can end where the refused write did. Neither is taken for a log
-/// whose last record is the refused write's.
-#[test]
-fn a_refused_write_is_not_cut_off_a_log_something_else_counts_on() {
-    let index: fn(&Collection) = |collection| {
-        let store = collection.storage.vector_storage.read();
-        store.flush_index().expect("test: vectors.idx");
-    };
-    let compact: fn(&Collection) = |collection| {
-        let mut store = collection.storage.vector_storage.write();
-        store.store(9, &[1.0, 0.0]).expect("test: a gap");
-        store.delete(9).expect("test: a gap");
-        assert!(store.compact().expect("test: compacted") > 0);
-        for id in [1, 2, 9] {
-            store.store(id, &[1.0, 0.0]).expect("test: behind it");
-        }
-    };
-    for (what, meanwhile) in [("index", index), ("compaction", compact)] {
-        let dir = tempfile::tempdir().expect("test: tempdir");
-        let (collection, _) = two_rows(dir.path());
-        let batch = rows(&KINDS[0], &[3], "after");
-        let full = refused_and_then_full(&collection, batch, meanwhile);
-        drop(full);
-        collection.flush().expect("test: room again");
-        let live = answers(&collection);
-        assert!(!live.concat().contains(AFTER), "{what}: {live:?}");
-        let (_copy, opened) = reopened(&collection);
-        assert_eq!(answers(&opened)[1..], live[1..], "{what}: reopened");
     }
 }
 

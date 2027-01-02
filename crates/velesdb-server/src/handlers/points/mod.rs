@@ -23,7 +23,7 @@ use axum::{
 use std::sync::Arc;
 
 use crate::types::{
-    ErrorResponse, ScrollPoint, ScrollRequest, ScrollResponse, SparseVectorInput,
+    ErrorResponse, PointRequest, ScrollPoint, ScrollRequest, ScrollResponse, SparseVectorInput,
     UpsertPointsRequest,
 };
 use crate::AppState;
@@ -175,15 +175,15 @@ pub(super) fn upsert_result_to_response(
 
 /// Convert an `UpsertPointsRequest` into a `Vec<Point>`, merging sparse inputs.
 fn build_points_from_request(req: UpsertPointsRequest) -> Result<Vec<Point>, String> {
-    req.points
-        .into_iter()
-        .map(|p| {
-            let sparse = convert_sparse_inputs(p.sparse_vector, p.sparse_vectors)?;
-            let mut point = Point::new(p.id, p.vector, p.payload);
-            point.sparse_vectors = sparse;
-            Ok(point)
-        })
-        .collect()
+    req.points.into_iter().map(point_from_request).collect()
+}
+
+/// The point a request writes, its sparse inputs merged.
+fn point_from_request(req: PointRequest) -> Result<Point, String> {
+    let sparse = convert_sparse_inputs(req.sparse_vector, req.sparse_vectors)?;
+    let mut point = Point::new(req.id, req.vector, req.payload);
+    point.sparse_vectors = sparse;
+    Ok(point)
 }
 
 /// Get a point by ID.
@@ -196,7 +196,7 @@ fn build_points_from_request(req: UpsertPointsRequest) -> Result<Vec<Point>, Str
         ("id" = String, Path, description = "Point ID (u64 as a string; precision-safe above 2^53-1)", pattern = "^[0-9]+$")
     ),
     responses(
-        (status = 200, description = "Point found", body = Object),
+        (status = 200, description = "Point found", body = ScrollPoint),
         (status = 400, description = "A read the access gate denied with a client error (its own code)", body = ErrorResponse),
         (status = 404, description = "Point or collection not found, or the point is outside the access gate's scope", body = ErrorResponse),
         (status = 500, description = "An engine fault, or a read the access gate denied with an engine error (its own code)", body = ErrorResponse)
@@ -224,14 +224,7 @@ pub async fn get_point(
     };
 
     match point {
-        // ID as a string for JS precision-safety above 2^53-1, consistent with
-        // every other read surface (search/scroll/relations, see `serde_id`).
-        Some(point) => Json(serde_json::json!({
-            "id": point.id.to_string(),
-            "vector": point.vector,
-            "payload": point.payload
-        }))
-        .into_response(),
+        Some(point) => Json(ScrollPoint::from(point)).into_response(),
         // PR #586 Devin fix: emit `VELES-003 PointNotFound` via
         // `auto_core_error_response` so typed-error clients surface
         // `PointNotFoundError` instead of a generic fallback.
@@ -379,18 +372,9 @@ fn parse_scroll_filter(
 
 /// Convert a core `ScrollBatch` into an HTTP JSON response.
 fn build_scroll_response(batch: velesdb_core::ScrollBatch) -> axum::response::Response {
-    let points: Vec<ScrollPoint> = batch
-        .points
-        .into_iter()
-        .map(|p| ScrollPoint {
-            id: p.id,
-            vector: p.vector,
-            payload: p.payload,
-        })
-        .collect();
     Json(ScrollResponse {
         next_cursor: batch.next_cursor,
-        points,
+        points: batch.points.into_iter().map(ScrollPoint::from).collect(),
     })
     .into_response()
 }

@@ -150,6 +150,12 @@ impl SparseIndex {
         .collect()
     }
 
+    /// The vector of `doc_id`, as it was inserted; `None` where the index
+    /// holds no such document.
+    pub(crate) fn vector_of(&self, doc_id: u64) -> Option<SparseVector> {
+        self.inner.vector_of(doc_id)
+    }
+
     /// The index as per-document sparse vectors, ids ascending: what
     /// [`Self::insert`] rebuilds it from (the store's persistence writes it).
     pub(crate) fn documents(&self) -> Vec<(u64, Vec<(u32, f32)>)> {

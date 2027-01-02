@@ -283,6 +283,7 @@ fn test_collection_upsert_and_search() {
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: None,
+        sparse_vectors: None,
     };
     col.upsert(point).unwrap();
 
@@ -315,6 +316,7 @@ fn test_collection_batch_search_cuts_each_query_to_its_top_k() {
             id,
             vector: vector.to_vec(),
             payload: Some(r#"{"k":"v"}"#.to_string()),
+            sparse_vectors: None,
         })
         .collect(),
     )
@@ -371,11 +373,13 @@ fn test_collection_search_with_quality() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -419,16 +423,19 @@ fn test_collection_upsert_batch() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 3,
             vector: vec![0.0, 0.0, 1.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ];
 
@@ -454,6 +461,7 @@ fn test_collection_delete() {
         id: 42,
         vector: vec![1.0, 1.0, 1.0, 1.0],
         payload: None,
+        sparse_vectors: None,
     })
     .unwrap();
 
@@ -481,6 +489,7 @@ fn test_collection_compact_storage() {
             id,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         })
         .unwrap();
     }
@@ -655,6 +664,7 @@ fn test_collection_with_json_payload() {
         id: 1,
         vector: vec![0.5, 0.5, 0.5, 0.5],
         payload: Some(r#"{"title": "Hello", "category": "test"}"#.to_string()),
+        sparse_vectors: None,
     };
 
     col.upsert(point).unwrap();
@@ -696,6 +706,7 @@ fn test_all_five_metrics() {
             id: 1,
             vector: vec![1.0, 0.0, 1.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         })
         .unwrap();
         assert_eq!(
@@ -739,6 +750,7 @@ fn test_untrained_storage_modes_full_upsert_flow() {
             id: 1,
             vector: vec![0.1; 128],
             payload: None,
+            sparse_vectors: None,
         })
         .unwrap();
         assert_eq!(
@@ -858,6 +870,7 @@ fn test_sparse_leaves_return_their_hits_without_payload() {
                 id,
                 vector: vector.to_vec(),
                 payload: Some(format!(r#"{{"category":"{category}"}}"#)),
+                sparse_vectors: None,
             },
             VelesSparseVector {
                 indices: vec![index],
@@ -990,16 +1003,19 @@ fn test_multi_query_search_basic() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 3,
             vector: vec![0.0, 0.0, 1.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1039,11 +1055,13 @@ fn test_multi_query_search_all_strategies() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1112,16 +1130,19 @@ fn test_multi_query_search_ids_matches_core() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: Some("{\"k\":1}".to_string()),
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: Some("{\"k\":2}".to_string()),
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 3,
             vector: vec![0.0, 0.0, 1.0, 0.0],
             payload: Some("{\"k\":3}".to_string()),
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1201,11 +1222,13 @@ fn test_collection_diagnostics_with_data() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1324,6 +1347,7 @@ fn test_get_by_id_existing() {
         id: 42,
         vector: vec![1.0, 2.0, 3.0, 4.0],
         payload: Some(r#"{"name": "test"}"#.to_string()),
+        sparse_vectors: None,
     })
     .unwrap();
 
@@ -1368,16 +1392,19 @@ fn test_get_multiple_ids() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 3,
             vector: vec![0.0, 0.0, 1.0, 0.0],
             payload: None,
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1405,11 +1432,13 @@ fn test_collection_flush_and_all_ids() {
             id: 9,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: Some(r#"{"v":1}"#.to_string()),
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 4,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: Some(r#"{"v":2}"#.to_string()),
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1506,11 +1535,13 @@ fn test_collection_analyze_and_get_stats() {
             id: 1,
             vector: vec![1.0, 0.0, 0.0, 0.0],
             payload: Some(r#"{"category":"a"}"#.to_string()),
+            sparse_vectors: None,
         },
         VelesPoint {
             id: 2,
             vector: vec![0.0, 1.0, 0.0, 0.0],
             payload: Some(r#"{"category":"b"}"#.to_string()),
+            sparse_vectors: None,
         },
     ])
     .unwrap();
@@ -1552,11 +1583,13 @@ fn test_streaming_enable_and_insert_roundtrip() {
                 id: 1,
                 vector: vec![1.0, 0.0, 0.0, 0.0],
                 payload: Some(r#"{"k":"v"}"#.to_string()),
+                sparse_vectors: None,
             },
             VelesPoint {
                 id: 2,
                 vector: vec![0.0, 1.0, 0.0, 0.0],
                 payload: None,
+                sparse_vectors: None,
             },
         ])
         .unwrap();
@@ -1610,6 +1643,7 @@ fn seed_gated_db(
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: Some(r#"{"cat":"a"}"#.to_string()),
+        sparse_vectors: None,
     })
     .unwrap();
     db
@@ -1742,6 +1776,7 @@ fn test_open_without_observer_reads_unchanged() {
         id: 7,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: None,
+        sparse_vectors: None,
     })
     .unwrap();
 
@@ -1902,6 +1937,7 @@ fn test_open_with_observer_and_config_toml_wires_both() {
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: None,
+        sparse_vectors: None,
     })
     .unwrap();
     let err = col

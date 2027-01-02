@@ -47,6 +47,11 @@ let point = Point::with_sparse(
 collection.upsert(vec![point])?;
 ```
 
+`get` and `scroll_batch` return the sparse vectors a point stores, so one that
+was read can be changed and upserted as it is. `upsert` states what the whole
+point is: the sparse vectors it does not carry are removed. A search hit and a
+row of a query carry none: `write_back` stores such a row and keeps them.
+
 ## Sparse-only search (DAAT MaxScore)
 
 The sparse engine uses a DAAT (Document-At-A-Time) MaxScore algorithm for fast

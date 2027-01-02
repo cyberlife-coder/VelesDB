@@ -145,8 +145,9 @@ impl VectorStore {
             .insert_with_payload(id, vector, payload)
     }
 
-    /// Gets a vector by ID. Returns `{id, vector, payload}` (`id` a decimal
-    /// string) or null.
+    /// Gets a point by ID. Returns `{id, vector, payload}` (`id` a decimal
+    /// string) or null. A point with a sparse vector has it under
+    /// `sparse_vectors[""]`, as `{indices, values}`.
     #[wasm_bindgen]
     pub fn get(&self, id: u64) -> Result<JsValue, JsValue> {
         self.state.borrow().get(id)

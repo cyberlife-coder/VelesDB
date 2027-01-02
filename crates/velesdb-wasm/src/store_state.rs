@@ -135,7 +135,7 @@ impl StoreState {
         Ok(())
     }
 
-    /// Gets a vector by ID. Returns {id, vector, payload} or null.
+    /// Gets a point by ID. Returns {id, vector, payload, sparse_vectors?} or null.
     pub fn get(&self, id: u64) -> Result<JsValue, JsValue> {
         store_get::get_by_id(self, id)
     }

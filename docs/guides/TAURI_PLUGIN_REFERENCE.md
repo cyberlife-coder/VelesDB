@@ -63,6 +63,13 @@ points, `get_points` / `delete_points` `ids`, the `scroll_collection`
 `cursor`, the agent-memory `id` / `eventId` / `procedureId`) is a decimal
 string or a number.
 
+A point to write takes its sparse vectors under `sparseVector` (the default
+index) or `sparseVectors` (by index name). `get_points` and
+`scroll_collection` return them under `sparseVectors`, so a point that was
+read can be upserted as it is. `upsert` replaces the whole point: the sparse
+vectors it does not carry are removed. `upsert_metadata` on a vector
+collection writes payloads only, and refuses them (`VELES-014`).
+
 ## Search
 
 | Command | Description |
@@ -77,7 +84,7 @@ string or a number.
 | `read_query` | Execute a VelesQL statement that changes nothing (SELECT, MATCH, SELECT EDGES, SHOW, DESCRIBE, EXPLAIN); any other is refused with VELES-010 before it runs |
 | `sparse_search` | Sparse-only search (inverted index) |
 | `hybrid_sparse_search` | Hybrid dense + sparse search |
-| `sparse_upsert` | Insert points carrying a sparse vector |
+| `sparse_upsert` | Another name of `upsert`, which stores the sparse vectors of its points too |
 | `train_pq` | Train product quantization on a collection |
 
 ## Knowledge graph

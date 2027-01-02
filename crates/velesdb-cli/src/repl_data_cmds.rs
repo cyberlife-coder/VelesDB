@@ -118,7 +118,7 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
             let total = all_ids.len();
             println!("Exporting {} records from {}...", total, name.green());
 
-            let records = export_points(&all_ids, |batch| col.get(batch), true);
+            let records = export_points(&all_ids, |batch| col.get(batch));
             match finish_export(&records, &filename) {
                 Ok(()) => {}
                 Err(msg) => return CommandResult::Error(msg),
@@ -133,7 +133,7 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
                 name.green()
             );
 
-            let records = export_points(&all_ids, |batch| col.get(batch), false);
+            let records = export_points(&all_ids, |batch| col.get(batch));
             match finish_export(&records, &filename) {
                 Ok(()) => {}
                 Err(msg) => return CommandResult::Error(msg),
@@ -154,32 +154,14 @@ pub(crate) fn cmd_export(db: &Database, parts: &[&str]) -> CommandResult {
 // ============================================================================
 
 /// Exports points in batches, building a JSON record for each.
-///
-/// `include_vector` controls whether the vector field is included (true for
-/// Vector collections, false for Metadata).
-fn export_points<F>(all_ids: &[u64], get_batch: F, include_vector: bool) -> Vec<serde_json::Value>
+fn export_points<F>(all_ids: &[u64], get_batch: F) -> Vec<serde_json::Value>
 where
     F: Fn(&[u64]) -> Vec<Option<velesdb_core::Point>>,
 {
-    let batch_size = 1000;
-    let mut records = Vec::new();
-
-    for batch in all_ids.chunks(batch_size) {
-        let points = get_batch(batch);
-        for point in points.into_iter().flatten() {
-            let vector = if include_vector {
-                Some(point.vector.as_slice())
-            } else {
-                None
-            };
-            records.push(helpers::point_to_export_record(
-                point.id,
-                vector,
-                &point.payload,
-            ));
-        }
-    }
-    records
+    let points = all_ids.chunks(1000).flat_map(get_batch).flatten();
+    points
+        .map(|point| helpers::point_to_export_record(&point, true))
+        .collect()
 }
 
 /// Serializes records and writes them, printing a success message.

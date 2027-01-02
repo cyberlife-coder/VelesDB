@@ -2,11 +2,11 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tracing::{debug, info, warn};
 
 use super::common::{check_response, create_http_client, normalise_metric};
-use super::{ExtractedBatch, ExtractedPoint, SourceConnector, SourceSchema};
+use super::{ExtractedBatch, ExtractedPoint, SourceConnector, SourceSchema, SourceSparseVector};
 use crate::config::QdrantConfig;
 use crate::error::Result;
 use crate::redact::redact_url;
@@ -173,75 +173,44 @@ impl std::fmt::Display for QdrantPointId {
     }
 }
 
-/// Qdrant sparse vector format from REST API.
-#[derive(Debug, Deserialize)]
-struct QdrantSparseVector {
-    indices: Vec<u32>,
-    values: Vec<f32>,
-}
-
 /// A named vector entry can be dense (array) or sparse (object with indices/values).
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum QdrantNamedVectorValue {
     Dense(Vec<f32>),
-    Sparse(QdrantSparseVector),
+    Sparse(SourceSparseVector),
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum QdrantVector {
     Single(Vec<f32>),
-    Named(HashMap<String, QdrantNamedVectorValue>),
+    Named(BTreeMap<String, QdrantNamedVectorValue>),
 }
 
 impl QdrantVector {
-    /// Extract the first sparse vector from a Named map, if present.
-    ///
-    /// Returns `None` for `Single` vectors, or if no valid sparse entry exists.
-    /// A sparse entry is valid only when `indices` and `values` have equal,
-    /// non-zero lengths.
-    fn extract_sparse(&self) -> Option<Vec<(u32, f32)>> {
-        match self {
-            Self::Single(_) => None,
-            Self::Named(map) => {
-                for value in map.values() {
-                    if let QdrantNamedVectorValue::Sparse(sv) = value {
-                        if crate::connectors::common::is_valid_sparse_vector(
-                            &sv.indices,
-                            &sv.values,
-                        ) {
-                            return Some(
-                                sv.indices
-                                    .iter()
-                                    .copied()
-                                    .zip(sv.values.iter().copied())
-                                    .collect(),
-                            );
-                        }
-                    }
+    /// The dense embedding and the sparse vectors, by name. Of several named
+    /// dense vectors the first by name is the embedding, the same for every
+    /// point; empty when there is none.
+    fn split(self) -> (Vec<f32>, BTreeMap<String, SourceSparseVector>) {
+        let named = match self {
+            Self::Single(vector) => return (vector, BTreeMap::new()),
+            Self::Named(named) => named,
+        };
+        let mut dense = None;
+        let mut sparse = BTreeMap::new();
+        for (name, value) in named {
+            match value {
+                QdrantNamedVectorValue::Dense(vector) => {
+                    dense.get_or_insert(vector);
                 }
-                None
+                QdrantNamedVectorValue::Sparse(vector) if vector.is_empty() => {}
+                QdrantNamedVectorValue::Sparse(vector) => {
+                    sparse.insert(name, vector);
+                }
             }
         }
-    }
-
-    /// Consume the vector and return the first dense embedding.
-    ///
-    /// For `Named` maps, sparse entries are skipped. Returns an empty vec
-    /// if no dense vector is found.
-    fn into_dense(self) -> Vec<f32> {
-        match self {
-            Self::Single(v) => v,
-            Self::Named(map) => {
-                for (_, value) in map {
-                    if let QdrantNamedVectorValue::Dense(v) = value {
-                        return v;
-                    }
-                }
-                Vec::new()
-            }
-        }
+        (dense.unwrap_or_default(), sparse)
     }
 }
 
@@ -322,8 +291,7 @@ impl SourceConnector for QdrantConnector {
             .points
             .into_iter()
             .filter_map(|p| {
-                let sparse = p.vector.extract_sparse();
-                let dense = p.vector.into_dense();
+                let (dense, sparse_vectors) = p.vector.split();
                 if dense.is_empty() {
                     warn!(
                         point_id = %p.id,
@@ -336,7 +304,7 @@ impl SourceConnector for QdrantConnector {
                     id: p.id.to_string(),
                     vector: dense,
                     payload: p.payload.unwrap_or_default(),
-                    sparse_vector: sparse,
+                    sparse_vectors,
                 })
             })
             .collect();

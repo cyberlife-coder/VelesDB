@@ -336,8 +336,8 @@ describe('RestBackend', () => {
           method: 'POST',
           body: JSON.stringify({
             points: [
-              { id: 1, vector: [1.0, 0.0] },
-              { id: 2, vector: [0.0, 1.0] },
+              { id: 1, vector: [1.0, 0.0], payload: null },
+              { id: 2, vector: [0.0, 1.0], payload: null },
             ],
           }),
         })
@@ -365,7 +365,7 @@ describe('RestBackend', () => {
             points: [{
               id: 7,
               vector: [1.0, 0.0],
-              payload: undefined,
+              payload: null,
               sparse_vector: { '42': 0.5 },
               sparse_vectors: { title_bm25: { '1337': 1.2 } },
             }],
@@ -423,8 +423,8 @@ describe('RestBackend', () => {
           method: 'POST',
           body: JSON.stringify({
             points: [
-              { id: 1, vector: [1.0, 0.0], sparse_vector: { '7': 2.0 } },
-              { id: 2, vector: [0.0, 1.0] },
+              { id: 1, vector: [1.0, 0.0], payload: null, sparse_vector: { '7': 2.0 } },
+              { id: 2, vector: [0.0, 1.0], payload: null },
             ],
           }),
         })

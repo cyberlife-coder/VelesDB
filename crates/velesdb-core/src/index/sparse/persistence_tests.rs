@@ -114,6 +114,10 @@ fn test_compaction_round_trip() {
     let index2 = loaded.unwrap();
 
     assert_eq!(index2.doc_count(), 500);
+    for id in [0, 5, 499] {
+        assert!(index2.vector_of(id).is_some());
+        assert_eq!(index2.vector_of(id), index1.vector_of(id), "document {id}");
+    }
 
     // Verify search results match for a sample term
     let p1 = index1.get_all_postings(5);

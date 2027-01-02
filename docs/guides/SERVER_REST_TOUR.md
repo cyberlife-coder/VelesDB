@@ -269,7 +269,8 @@ A sparse index exists once an upsert has written to it. A point carries its
 sparse vector beside the dense one: in `sparse_vector` (the default index), in
 `sparse_vectors` (a map of named indexes), or in both. Each accepts the
 parallel-array form shown here or the Qdrant-compatible dict form
-`{"42": 0.5, "1337": 1.2}`.
+`{"42": 0.5, "1337": 1.2}`. `GET .../points/{id}` and `.../points/scroll`
+return them in `sparse_vectors`, the default index under `""`.
 
 ```bash
 # Write the default sparse index and one named `splade`

@@ -584,8 +584,7 @@ impl Collection {
         let storing = vector.map(|_| self.storage.storing.begin(ids.iter().copied()));
         let sparse = || self.changes_sparse(std::iter::empty(), absent);
         let stored = self.write_rows_whole(ids, sparse, |stores| {
-            let stored = self.store_over(stores, vector, decide)?;
-            self.write_row_sparse(stored.points.iter(), absent)?;
+            let stored = self.store_over(stores, vector, absent, decide)?;
             self.apply_payload_text(
                 &payload_writes(&stored.points),
                 &stored.old_payloads,
@@ -609,23 +608,39 @@ impl Collection {
     }
 
     /// The stores' half of [`Self::write_over`]: the payloads alone, or both
-    /// stores in one hold.
+    /// stores in one hold, and the sparse vectors under it.
     fn store_over(
         &self,
         stores: &RowStores<'_>,
         vector: Option<&[f32]>,
+        absent: AbsentFields,
         decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
     ) -> Result<StoredOver> {
-        let Some(vector) = vector else {
-            return stores
-                .payloads(|_, payloads| self.store_replaced(decide(payloads)?, &[], payloads));
-        };
+        if let Some(vector) = vector {
+            return self.store_over_with_vector(stores, vector, absent, decide);
+        }
+        stores.payloads(|_, payloads| {
+            let written = self.store_replaced(decide(payloads)?, &[], payloads)?;
+            self.write_row_sparse(written.points.iter(), absent)?;
+            Ok(written)
+        })
+    }
+
+    /// [`Self::store_over`] of a statement that assigns the vector.
+    fn store_over_with_vector(
+        &self,
+        stores: &RowStores<'_>,
+        vector: &[f32],
+        absent: AbsentFields,
+        decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
+    ) -> Result<StoredOver> {
         stores.both(|vectors, payloads| {
             let written = self.store_replaced(decide(payloads)?, vector, payloads)?;
             #[cfg(test)]
             super::write_hooks::between_row_stores();
             let rows = written.points.iter().map(|point| (point.id, vector));
             vectors.store_rows(&rows.collect::<Vec<_>>())?;
+            self.write_row_sparse(written.points.iter(), absent)?;
             Ok(written)
         })
     }

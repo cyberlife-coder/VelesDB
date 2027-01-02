@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tracing::{debug, info};
 
 use super::common::{check_response, create_http_client, normalise_metric};
@@ -404,7 +404,7 @@ impl SourceConnector for WeaviateConnector {
                 id,
                 vector,
                 payload: obj.properties,
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
         }
 

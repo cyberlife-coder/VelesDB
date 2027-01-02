@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::collection::core::write_hooks::{pause_after_delete_stores, pause_after_row_write};
@@ -190,18 +189,9 @@ pub(super) fn sparse_row(id: u64, at: f32) -> Point {
     Point::with_sparse(id, vec![at, 0.0], None, Some(sparse))
 }
 
-/// Writes the row 1 at 9 and has its sparse WAL refuse it; `meanwhile` runs
-/// between the two.
-pub(super) fn write_refused(collection: &Collection, meanwhile: impl FnOnce() + 'static) {
-    let stored = fault::run_once_at(SPARSE_WAL, fault::At::LengthRead, meanwhile);
-    let refusal = fault::fail_next_fsync(SPARSE_WAL);
-    collection
-        .upsert_bulk(&[sparse_row(1, 9.0)])
-        .expect_err("test: the sparse WAL refuses");
-    drop((stored, refusal));
-}
-
-/// A write ends while another of its row is stored, which is then refused.
+/// A write ends after another of its row was refused by its sparse log,
+/// once the stores had accepted it: as long as that one may be refused, no
+/// read finds what it stored.
 #[test]
 fn the_index_keeps_no_vector_of_a_refused_write() {
     for how in EVERY_INDEXING {
@@ -209,45 +199,25 @@ fn the_index_keeps_no_vector_of_a_refused_write() {
         let collection = indexing(&dir, how);
         collection.upsert_bulk(&rows(2..50)).expect("test: rows");
         collection.flush().expect("test: flush");
-        let (is_stored, stored) = mpsc::channel();
-        let (answer, answered) = mpsc::channel::<()>();
         let other = collection.clone();
-        let (started, refused) = mpsc::channel();
         let paused = pause_after_row_write(move || {
-            let write = std::thread::spawn(move || {
-                write_refused(&other, move || {
-                    is_stored.send(()).expect("test: stored");
-                    answered.recv().expect("test: answer");
-                });
+            let stores = other.clone();
+            let look = fault::run_once_at(SPARSE_WAL, fault::At::LengthRead, move || {
+                let hidden = stores.storage.vector_storage.try_read().is_none()
+                    && stores.storage.payload_storage.try_read().is_none();
+                assert!(hidden, "a read finds a write that may still be refused");
             });
-            started.send(write).expect("test: thread");
-            stored.recv().expect("test: stored");
+            let refusal = fault::fail_next_fsync(SPARSE_WAL);
+            other
+                .upsert_bulk(&[sparse_row(1, 9.0)])
+                .expect_err("test: the sparse WAL refuses");
+            drop((look, refusal));
         });
         collection.upsert_bulk(&[row(1, 0.5)]).expect("test: write");
         drop(paused);
-        answer.send(()).expect("test: answer");
-        let refused = refused.recv().expect("test: thread");
-        refused.join().expect("test: refused write");
 
         assert_first_and_index(&collection, (1, 0.5), &format!("{how:?}"));
     }
-}
-
-/// A merge of the deferred rows indexes the vector of a write then refused.
-#[test]
-fn a_merge_beside_a_refused_write_leaves_the_vector_stored() {
-    let dir = tempfile::tempdir().expect("test: directory");
-    let collection = indexing(&dir, Indexing::Deferred(2));
-    collection.upsert_bulk(&[row(1, 1.0)]).expect("test: row");
-    let other = collection.clone();
-    write_refused(&collection, move || {
-        let merge = std::thread::spawn(move || {
-            other.upsert_bulk(&[row(2, 2.0)]).expect("test: merge");
-        });
-        merge.join().expect("test: merge");
-    });
-
-    assert_first_and_index(&collection, (1, 1.0), "merged");
 }
 
 /// A row deleted, then stored again before the delete returned.

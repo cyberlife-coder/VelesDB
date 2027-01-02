@@ -559,14 +559,15 @@ index's own locks.
 
 A row write and a delete each change the sparse vectors of their ids last,
 under the node locks (1c) of those ids. A row write — of a vector row, a
-bulk write, a metadata row or a graph node, embedded or not — holds them
-from its stores through its sparse change (`Collection::write_rows_whole`):
-`text_wal(1a) → node_locks(1c) → vector_storage(2) → payload_storage(3), both
-released → sparse_indexes(9) → sparse_wal(9a)`. A delete
-removes the sparse vectors under them and its storage write guards
-(`delete_from_sparse_indexes`): `text_wal(1a) → node_locks(1c) →
-vector_storage(2) → payload_storage(3) → sparse_indexes(9) →
-sparse_wal(9a)`. So any two of these operations on one id land wholly one
+bulk write, a metadata row or a graph node, embedded or not — makes it in
+the hold of the stores it writes its rows under (`Collection::write_rows_whole`),
+and a delete in the hold it removes them under (`delete_from_sparse_indexes`):
+`text_wal(1a) → node_locks(1c) → vector_storage(2) → payload_storage(3) →
+sparse_indexes(9) → sparse_wal(9a)`. A write that changes no sparse vector
+takes neither of the last two. So a read by id or by scroll, which takes
+`sparse_indexes` (9) under its read guards of the stores, finds a row with the
+sparse vectors written with its payload, and waits for the sparse logs' sync
+as for the two others'. And any two of these operations on one id land wholly one
 before the other: a delete never takes the sparse vectors of a point stored
 again after it, a write never leaves sparse vectors on a row a delete
 removed after it, and of two writes the row keeps the payload and the
@@ -946,23 +947,19 @@ behind it.
 **A row write is whole or not there.** The payload log, the vector log and
 the sparse logs each take their part of a row write in one append, or refuse
 it. Refused by one of them, the write is taken back from those that accepted
-it, under the node locks it still holds, before its error returns
+it, under the storage guards it was made under, before its error returns
 (`Collection::write_rows_whole`, `collection/core/row_undo.rs`): an error
 means that no read finds any row of the batch, nor a later open, and `Ok`
 that every search finds all of them. The records are cut off the log they
-are last in; where another write's are behind them, or a consumer of the log
-is registered and may have read them, what undoes them is appended. Whether
+are last in; where a consumer of the log is registered and may have read
+them, what undoes them is appended. Whether
 one is registered is asked, and the cut made, under the registry's own lock
 (`storage::log_readers`), a leaf taken under the log's: a consumer registers
 before the cut or after it. A disk that refuses that too leaves a log that owes it: the log
 writes it, or makes its cut, before it accepts anything more, at a flush and
 when it is closed (`storage::append_log`), and only a stop or a power cut
 before that can show a part of the failed write at the next open. What is
-owed is therefore before every later write of these ids. A write one of the
-two stores refuses is taken back under the guards it was made under: no read
-sees any of it. One that a sparse log refuses comes later: a read running
-meanwhile may see its rows, as it may see those of a write not yet
-acknowledged. The BM25 WAL refuses no write: the texts
+owed is therefore before every later write of these ids. The BM25 WAL refuses no write: the texts
 are in the payload log, and an open indexes the ones the WAL does not hold.
 
 **What a row write is after a crash.** No record spans the logs. An

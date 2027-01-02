@@ -13,7 +13,9 @@
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{App, Manager};
 
-use tauri_plugin_velesdb::commands::{create_collection, get_edges, query, upsert};
+use tauri_plugin_velesdb::commands::{
+    create_collection, get_edges, get_points, query, upsert, upsert_metadata,
+};
 use tauri_plugin_velesdb::commands_graph::create_graph_collection;
 use tauri_plugin_velesdb::commands_sparse::{hybrid_sparse_search, sparse_search, sparse_upsert};
 use tauri_plugin_velesdb::types::{CollectionInfo, QueryResponse, TrainPqRequest};
@@ -338,6 +340,46 @@ fn hybrid_sparse_search_refuses_a_vector_past_the_nnz_cap() {
         })),
     ));
     assert_too_large(hybrid, "hybrid_sparse_search");
+}
+
+/// A point `get_points` or `scroll_collection` returns has the sparse vectors
+/// it stores, in the form `upsert` takes: sent back, it is unchanged. And a
+/// sparse vector sent to a payload write is refused, not dropped.
+#[test]
+fn a_point_read_and_upserted_again_keeps_its_sparse_vectors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = mock_app(dir.path());
+    seed_docs(&app);
+    let sent = serde_json::json!({
+        "id": 9, "vector": [1.0, 0.0], "payload": {"t": "a"},
+        "sparseVector": {"7": 1.5},
+        "sparseVectors": {"title": {"indices": [3, 9], "values": [0.5, 2.0]}}
+    });
+    let upsert_points = |point: &serde_json::Value| {
+        let request = req(serde_json::json!({"collection": "docs", "points": [point]}));
+        run(upsert(app.handle().clone(), app.state(), request))
+    };
+    let read = || {
+        let request = req(serde_json::json!({"collection": "docs", "ids": [9]}));
+        let points = run(get_points(app.handle().clone(), app.state(), request));
+        serde_json::to_value(&points.expect("get_points")[0]).expect("json")
+    };
+    upsert_points(&sent).expect("upsert");
+    let stored = read();
+    assert_eq!(
+        stored["sparseVectors"],
+        serde_json::json!({"": {"7": 1.5}, "title": {"3": 0.5, "9": 2.0}})
+    );
+    upsert_points(&stored).expect("what was read is a point to upsert");
+    assert_eq!(read(), stored);
+
+    let request = req(serde_json::json!({
+        "collection": "docs",
+        "points": [{"id": 9, "payload": {"t": "b"}, "sparseVector": {"7": 1.0}}]
+    }));
+    let refused = run(upsert_metadata(app.handle().clone(), app.state(), request));
+    assert_eq!(refused.expect_err("a sparse vector").code, "VELES-014");
+    assert_eq!(read(), stored);
 }
 
 #[test]

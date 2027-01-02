@@ -269,8 +269,8 @@ class VelesDBDocumentStore(CollectionAdminMixin):
 
         Each comes back with its content, meta, ``blob`` and ``embedding``
         (as Haystack's own stores return it here). Its ``sparse_embedding``
-        comes back only from a binding that returns sparse vectors, which
-        no ``velesdb`` release does yet: ``None`` until then.
+        comes back from velesdb 9.0.0; 8.2.0 returns no sparse vector, and
+        a document read from it has ``None``.
 
         *filters* must follow the standard Haystack 2.x filter dict shape
         (see https://docs.haystack.deepset.ai/docs/metadata-filtering).

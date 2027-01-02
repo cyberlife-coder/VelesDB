@@ -86,13 +86,6 @@ where
     Ok(())
 }
 
-/// Serializes one point to the shared export record shape
-/// (`id`, `vector` when included, `payload` when present).
-fn record_of(point: &Point, include_vectors: bool) -> serde_json::Value {
-    let vector = include_vectors.then_some(point.vector.as_slice());
-    helpers::point_to_export_record(point.id, vector, &point.payload)
-}
-
 /// Writes one element of a pretty JSON array, after its opening bracket or the
 /// comma that parts it from the one before.
 fn write_element<W: Write>(out: &mut W, first: bool, record: &serde_json::Value) -> Result<()> {
@@ -107,7 +100,8 @@ fn write_element<W: Write>(out: &mut W, first: bool, record: &serde_json::Value)
 fn write_json<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let mut count = 0usize;
     for_each_point(scan, |point| {
-        write_element(&mut out, count == 0, &record_of(point, include_vectors))?;
+        let record = helpers::point_to_export_record(point, include_vectors);
+        write_element(&mut out, count == 0, &record)?;
         count += 1;
         Ok(())
     })?;
@@ -123,7 +117,8 @@ fn write_json<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> R
 fn write_jsonl<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
     let mut count = 0usize;
     for_each_point(scan, |point| {
-        serde_json::to_writer(&mut out, &record_of(point, include_vectors))?;
+        let record = helpers::point_to_export_record(point, include_vectors);
+        serde_json::to_writer(&mut out, &record)?;
         writeln!(out)?;
         count += 1;
         Ok(())
@@ -131,16 +126,44 @@ fn write_jsonl<W: Write>(mut out: W, scan: &Scan<'_>, include_vectors: bool) -> 
     .map(|()| count)
 }
 
-/// Collects the union of top-level payload object keys as CSV columns.
-fn payload_columns(scan: &Scan<'_>) -> Result<Vec<String>> {
+/// The columns of a CSV export.
+struct CsvColumns {
+    vector: bool,
+    /// Whether a point of the export stores a sparse vector.
+    sparse: bool,
+    /// The union of the payloads' top-level keys.
+    payload: Vec<String>,
+}
+
+impl CsvColumns {
+    fn header(&self) -> impl Iterator<Item = &str> {
+        let given = |given: bool, name: &'static str| given.then_some(name);
+        let structural = [
+            Some("id"),
+            given(self.vector, "vector"),
+            given(self.sparse, helpers::SPARSE_COLUMN),
+        ];
+        let payload = self.payload.iter().map(String::as_str);
+        structural.into_iter().flatten().chain(payload)
+    }
+}
+
+/// Reads the scan once for the columns its points fill.
+fn csv_columns(scan: &Scan<'_>, include_vectors: bool) -> Result<CsvColumns> {
     let mut keys = BTreeSet::new();
+    let mut sparse = false;
     for_each_point(scan, |point| {
+        sparse |= point.sparse_vectors.is_some();
         if let Some(map) = point.payload.as_ref().and_then(|p| p.as_object()) {
             keys.extend(map.keys().cloned());
         }
         Ok(())
     })?;
-    Ok(keys.into_iter().collect())
+    Ok(CsvColumns {
+        vector: include_vectors,
+        sparse: include_vectors && sparse,
+        payload: keys.into_iter().collect(),
+    })
 }
 
 /// Renders one payload value as a CSV cell: scalars inline, nested values
@@ -157,32 +180,32 @@ fn csv_cell(payload: &Point, key: &str) -> String {
 }
 
 /// The CSV cells of one point, in the header's order.
-fn csv_row(point: &Point, columns: &[String], include_vectors: bool) -> Result<Vec<String>> {
+fn csv_row(point: &Point, columns: &CsvColumns) -> Result<Vec<String>> {
     let mut row = vec![point.id.to_string()];
-    if include_vectors {
+    if columns.vector {
         row.push(serde_json::to_string(&point.vector)?);
     }
-    row.extend(columns.iter().map(|key| csv_cell(point, key)));
+    if columns.sparse {
+        let vectors = point.sparse_vectors.as_ref();
+        row.push(vectors.map_or_else(|| Ok(String::new()), serde_json::to_string)?);
+    }
+    row.extend(columns.payload.iter().map(|key| csv_cell(point, key)));
     Ok(row)
 }
 
-/// Streams records as CSV: `id`, `vector` (JSON array) when included, then one
-/// column per payload key. `data import` reads this layout back — the
-/// `vector` JSON array and remaining columns re-enter the payload.
+/// Streams records as CSV: `id`, `vector` (JSON array) when included,
+/// `sparse_vectors` (JSON object by index name) when a point stores one, then
+/// one column per payload key. `data import` reads this layout back, the
+/// remaining columns as the payload.
 fn write_csv<W: Write>(out: W, scan: &Scan<'_>, include_vectors: bool) -> Result<usize> {
-    let columns = payload_columns(scan)?;
+    let columns = csv_columns(scan, include_vectors)?;
     let mut writer = csv::Writer::from_writer(out);
 
-    let mut header: Vec<String> = vec!["id".to_string()];
-    if include_vectors {
-        header.push("vector".to_string());
-    }
-    header.extend(columns.iter().cloned());
-    writer.write_record(&header)?;
+    writer.write_record(columns.header())?;
 
     let mut count = 0usize;
     for_each_point(scan, |point| {
-        writer.write_record(csv_row(point, &columns, include_vectors)?)?;
+        writer.write_record(csv_row(point, &columns)?)?;
         count += 1;
         Ok(())
     })?;

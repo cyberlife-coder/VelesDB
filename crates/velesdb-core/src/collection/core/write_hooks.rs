@@ -16,8 +16,8 @@
 //! - [`pause_between_row_stores`]: a row write — an upsert, bulk or not —
 //!   once its payloads are stored and before its vectors are, both stores'
 //!   guards held: no read or write may see that moment (`RowStores::both`).
-//! - [`pause_after_row_stores`]: the same write once it released those
-//!   guards, before its sparse vectors: a log may still refuse it.
+//! - [`pause_after_row_stores`]: the same write once it stored its sparse
+//!   vectors too and released those guards, before its BM25 change.
 //! - [`pause_after_row_write`]: a row write — an upsert, bulk or not — once
 //!   it released its storage guards and before the work that follows them:
 //!   the window a reader must find every index derived from the payloads
@@ -137,11 +137,12 @@ pub(crate) fn between_row_stores() {
 }
 
 /// Runs `pause` in the next row write on this thread, once it stored its
-/// rows and released their guards, before it stores its sparse vectors.
+/// rows, sparse vectors included, and released their guards, before its BM25
+/// change.
 pub(crate) fn pause_after_row_stores(pause: impl FnOnce() + 'static) -> Armed {
     arm(
         &AFTER_ROW_STORES,
-        "a row write between its rows and its sparse vectors",
+        "a row write between its rows and its BM25 change",
         pause,
     )
 }

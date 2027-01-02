@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -196,7 +196,7 @@ impl SourceConnector for JsonFileConnector {
                 id: self.extract_id(item, start + idx),
                 vector: self.parse_vector(item)?,
                 payload: self.extract_payload(item),
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
         }
 

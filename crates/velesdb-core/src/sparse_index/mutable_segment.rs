@@ -1,166 +1,100 @@
 //! Mutable (write-optimized) segment of the sparse inverted index.
-//!
-//! Extracted from `inverted_index.rs` to reduce NLOC below the 500 threshold.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::documents::Documents;
 use super::types::{PostingEntry, SparseVector};
 
 /// The mutable (write-optimized) segment of the inverted index.
+#[derive(Default)]
 pub(super) struct MutableSegment {
+    /// The documents of each term, ascending. No list is empty.
     pub(super) postings: FxHashMap<u32, Vec<PostingEntry>>,
-    pub(super) max_weights: FxHashMap<u32, f32>,
-    /// Set of all doc IDs currently held in this segment.
-    pub(super) doc_set: FxHashSet<u64>,
-    pub(super) doc_count: usize,
+    /// The vector of each document the segment holds: the same pairs as
+    /// `postings`, by document.
+    pub(super) docs: Documents,
 }
 
 impl MutableSegment {
-    pub(super) fn new() -> Self {
-        Self {
-            postings: FxHashMap::default(),
-            max_weights: FxHashMap::default(),
-            doc_set: FxHashSet::default(),
-            doc_count: 0,
-        }
-    }
-
-    /// Adds `vector`'s postings for `point_id`, overwriting the weight of a
-    /// term it already had. Terms it had and `vector` lacks are kept: the
-    /// replace semantics live one level up, in `SparseInvertedIndex::insert`,
-    /// which retires the document from every segment first.
+    /// Adds documents the segment does not hold, ids ascending, each once.
     ///
-    /// Returns `true` if this is a new document.
-    pub(super) fn insert(&mut self, point_id: u64, vector: &SparseVector) -> bool {
-        let is_new = self.doc_set.insert(point_id);
-
-        for (&term_id, &weight) in vector.indices.iter().zip(vector.values.iter()) {
-            let entries = self.postings.entry(term_id).or_default();
-
-            let entry = PostingEntry {
-                doc_id: point_id,
-                weight,
-            };
-
-            match entries.binary_search_by_key(&point_id, |e| e.doc_id) {
-                Ok(pos) => entries[pos] = entry,
-                Err(pos) => entries.insert(pos, entry),
-            }
-
-            let abs_weight = weight.abs();
-            let max_w = self.max_weights.entry(term_id).or_insert(0.0);
-            if abs_weight > *max_w {
-                *max_w = abs_weight;
+    /// A document past the last one of a list is appended to it. The others
+    /// are put in their place once per list, whatever their number.
+    pub(super) fn insert_all<'v>(&mut self, docs: impl Iterator<Item = (u64, &'v SparseVector)>) {
+        // Where the documents to put in their place start, per term.
+        let mut misplaced: FxHashMap<u32, usize> = FxHashMap::default();
+        for (doc_id, vector) in docs {
+            self.docs.insert(doc_id, vector);
+            for (&term_id, &weight) in vector.indices.iter().zip(&vector.values) {
+                let entries = self.postings.entry(term_id).or_default();
+                if entries.last().is_some_and(|last| last.doc_id > doc_id) {
+                    misplaced.entry(term_id).or_insert(entries.len());
+                }
+                entries.push(PostingEntry { doc_id, weight });
             }
         }
-
-        if is_new {
-            self.doc_count += 1;
+        for (term_id, from) in misplaced {
+            if let Some(entries) = self.postings.get_mut(&term_id) {
+                put_in_place(entries, from);
+            }
         }
-
-        is_new
     }
 
-    pub(super) fn merge_batch_postings(
-        entries: &mut Vec<PostingEntry>,
-        mut updates: Vec<PostingEntry>,
-    ) {
-        if updates.is_empty() {
-            return;
-        }
-
-        updates.sort_by_key(|entry| entry.doc_id);
-
-        let mut deduped_rev = Vec::with_capacity(updates.len());
-        for entry in updates.into_iter().rev() {
-            if deduped_rev
-                .last()
-                .is_none_or(|last: &PostingEntry| last.doc_id != entry.doc_id)
-            {
-                deduped_rev.push(entry);
-            }
-        }
-        deduped_rev.reverse();
-
-        let existing = std::mem::take(entries);
-        let mut merged = Vec::with_capacity(existing.len() + deduped_rev.len());
-        let mut existing_iter = existing.into_iter().peekable();
-        let mut updates_iter = deduped_rev.into_iter().peekable();
-
-        while let (Some(existing_entry), Some(update_entry)) =
-            (existing_iter.peek(), updates_iter.peek())
-        {
-            match existing_entry.doc_id.cmp(&update_entry.doc_id) {
-                std::cmp::Ordering::Less => {
-                    merged.push(*existing_entry);
-                    existing_iter.next();
-                }
-                std::cmp::Ordering::Greater => {
-                    merged.push(*update_entry);
-                    updates_iter.next();
-                }
-                std::cmp::Ordering::Equal => {
-                    merged.push(*update_entry);
-                    existing_iter.next();
-                    updates_iter.next();
-                }
-            }
-        }
-
-        merged.extend(existing_iter);
-        merged.extend(updates_iter);
-        *entries = merged;
-    }
-
-    /// Removes every document of `ids` the segment holds, in one pass over
-    /// the posting lists, and returns the ones it held.
-    ///
-    /// Membership is `doc_set`, so a held document is found without a scan.
+    /// Removes the documents of `ids` the segment holds, and returns them.
+    /// Only the lists of their own terms are visited.
     pub(super) fn delete_many(&mut self, ids: &FxHashSet<u64>) -> FxHashSet<u64> {
-        let held: FxHashSet<u64> = ids
-            .iter()
-            .copied()
-            .filter(|id| self.doc_set.remove(id))
-            .collect();
-        if !held.is_empty() {
-            self.doc_count -= held.len();
-            self.remove_postings(|doc_id| held.contains(&doc_id));
+        let mut held = FxHashSet::default();
+        let mut removed: Vec<(u32, u64)> = Vec::new();
+        for &id in ids {
+            if let Some(terms) = self.docs.remove(id) {
+                held.insert(id);
+                removed.extend(terms.iter().map(|&(term_id, _)| (term_id, id)));
+            }
+        }
+        removed.sort_unstable();
+        for of_term in removed.chunk_by(|a, b| a.0 == b.0) {
+            self.remove_from_list(of_term);
         }
         held
     }
 
-    /// Drops the postings of every doomed document, then the posting lists
-    /// left empty, and recomputes `max_weights` for the terms that lost an
-    /// entry (the removed one may have carried the term's maximum).
-    fn remove_postings(&mut self, doomed: impl Fn(u64) -> bool) {
-        let mut recalc_terms: Vec<u32> = Vec::new();
-        let mut empty_terms: Vec<u32> = Vec::new();
-
-        for (&term_id, entries) in &mut self.postings {
-            let before = entries.len();
-            entries.retain(|e| !doomed(e.doc_id));
-            if entries.len() < before {
-                if entries.is_empty() {
-                    empty_terms.push(term_id);
-                } else {
-                    recalc_terms.push(term_id);
-                }
+    /// Removes documents from the list of one term: `removed` holds that term
+    /// with each of them, ascending.
+    fn remove_from_list(&mut self, removed: &[(u32, u64)]) {
+        #[cfg(test)]
+        super::visits::count();
+        let Some(&(term_id, first)) = removed.first() else {
+            return;
+        };
+        let Some(entries) = self.postings.get_mut(&term_id) else {
+            return;
+        };
+        let mut gone = removed.iter().peekable();
+        let before = entries.partition_point(|entry| entry.doc_id < first);
+        let mut kept = before;
+        for at in before..entries.len() {
+            let entry = entries[at];
+            if gone.next_if(|&&(_, id)| id == entry.doc_id).is_none() {
+                entries[kept] = entry;
+                kept += 1;
             }
         }
-
-        for term_id in &empty_terms {
-            self.postings.remove(term_id);
-            self.max_weights.remove(term_id);
+        entries.truncate(kept);
+        if entries.is_empty() {
+            self.postings.remove(&term_id);
         }
+    }
+}
 
-        for term_id in recalc_terms {
-            if let Some(entries) = self.postings.get(&term_id) {
-                let max_w = entries
-                    .iter()
-                    .map(|e| e.weight.abs())
-                    .fold(0.0_f32, f32::max);
-                self.max_weights.insert(term_id, max_w);
-            }
-        }
+/// Sorts `entries`, whose first `from` are in order, by document. One entry
+/// out of place, as the replacement of one document leaves, is moved.
+fn put_in_place(entries: &mut [PostingEntry], from: usize) {
+    if from + 1 == entries.len() {
+        let moved = entries[from].doc_id;
+        let place = entries[..from].partition_point(|entry| entry.doc_id < moved);
+        entries[place..].rotate_right(1);
+    } else {
+        // A stable sort merges the runs already in order.
+        entries.sort_by_key(|entry| entry.doc_id);
     }
 }

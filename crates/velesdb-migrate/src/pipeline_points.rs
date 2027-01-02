@@ -21,7 +21,10 @@
 //! FNV-1a and the Python integrations' SHA-256 in
 //! `docs/reference/KNOWN_LIMITATIONS.md` #12.
 
+use std::collections::BTreeMap;
+
 use tracing::warn;
+use velesdb_core::sparse_index::SparseVector;
 
 use crate::connectors::ExtractedPoint;
 use crate::error::{Error, Result};
@@ -149,21 +152,23 @@ fn build_point(point: ExtractedPoint) -> Result<velesdb_core::Point> {
         ))
     };
 
-    let sparse_vectors = point.sparse_vector.map(|pairs| {
-        let sv = velesdb_core::sparse_index::SparseVector::new(pairs);
-        let mut map = std::collections::BTreeMap::new();
-        map.insert(
-            velesdb_core::index::sparse::DEFAULT_SPARSE_INDEX_NAME.to_string(),
-            sv,
-        );
-        map
-    });
+    let mut sparse_vectors = BTreeMap::new();
+    for (name, source) in point.sparse_vectors {
+        let vector = SparseVector::try_from_parallel(&source.indices, &source.values);
+        let vector = vector.map_err(|error| {
+            Error::Transformation(format!(
+                "Point '{}', sparse vector '{name}': {error}",
+                point.id
+            ))
+        })?;
+        sparse_vectors.insert(name, vector);
+    }
 
     Ok(velesdb_core::Point::with_sparse(
         stable_point_id(&point.id),
         point.vector,
         payload,
-        sparse_vectors,
+        (!sparse_vectors.is_empty()).then_some(sparse_vectors),
     ))
 }
 

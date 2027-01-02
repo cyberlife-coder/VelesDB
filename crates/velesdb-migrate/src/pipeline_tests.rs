@@ -282,7 +282,7 @@ fn scripted_page(ids: &[&str], next: Option<u64>) -> crate::connectors::Extracte
                 id: (*id).to_string(),
                 vector: vec![0.1, 0.2],
                 payload: std::collections::HashMap::new(),
-                sparse_vector: None,
+                sparse_vectors: std::collections::BTreeMap::new(),
             })
             .collect(),
         next_offset: next.map(serde_json::Value::from),
@@ -318,6 +318,40 @@ fn scripted_pipeline(
     let mut pipeline = crate::Pipeline::new(config).expect("test: create pipeline");
     pipeline.connector = Box::new(ScriptedConnector::new(pages));
     pipeline
+}
+
+/// A point whose sparse vector does not pair its terms with their weights is
+/// refused by its id and the vector's name: its sparse vector used to be
+/// dropped, and the point loaded without it.
+#[test]
+fn a_point_with_an_unpaired_sparse_vector_is_refused_by_name() {
+    let mut points = scripted_page(&["good", "bad"], None).points;
+    let vector = |indices: &[u32]| crate::connectors::SourceSparseVector {
+        indices: indices.to_vec(),
+        values: vec![0.5],
+    };
+    points[0]
+        .sparse_vectors
+        .insert("title".to_string(), vector(&[3]));
+    points[1]
+        .sparse_vectors
+        .insert("title".to_string(), vector(&[3, 4]));
+    let prepare = |lenient, stats: &mut MigrationStats| {
+        crate::pipeline_points::prepare_points(points.clone(), 1, lenient, stats)
+    };
+
+    let mut stats = MigrationStats::default();
+    let refused = prepare(false, &mut stats).expect_err("an unpaired vector");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("'bad'") && refused.contains("'title'"),
+        "{refused}"
+    );
+
+    let kept = prepare(true, &mut stats).expect("the other point");
+    assert_eq!((kept.len(), stats.failed), (1, 1));
+    let named = kept[0].sparse_vectors.as_ref().expect("its sparse vector");
+    assert_eq!(named["title"].indices, vec![3]);
 }
 
 /// An empty page that still has more behind it (e.g. a Qdrant page of only

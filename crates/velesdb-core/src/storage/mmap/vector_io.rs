@@ -197,7 +197,7 @@ impl MmapStorage {
     pub(crate) fn put_back(
         &mut self,
         before: &[(u64, Option<Vec<f32>>)],
-        written: &[Range<LogPlace>],
+        written: &Range<LogPlace>,
     ) -> io::Result<()> {
         let held: Vec<(u64, &[f32])> = before
             .iter()
@@ -228,7 +228,7 @@ impl MmapStorage {
         &self,
         held: &[(u64, &[f32])],
         new: &[u64],
-        written: &[Range<LogPlace>],
+        written: &Range<LogPlace>,
     ) -> io::Result<()> {
         if self.durability == DurabilityMode::None {
             return Ok(());

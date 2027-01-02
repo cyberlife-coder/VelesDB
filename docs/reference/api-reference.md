@@ -475,6 +475,9 @@ Get a single point by ID.
 }
 ```
 
+A point that stores sparse vectors has them in `sparse_vectors`, by index name
+(`""` for the default index), each as `{"indices": [...], "values": [...]}`.
+
 ### DELETE /collections/:name/points/:id
 
 Delete a point by ID.
@@ -530,7 +533,9 @@ Cursor-based pagination over all points of a collection (ascending ID order).
 }
 ```
 
-`next_cursor` is `null` once iteration is complete. Point IDs (including the
+A point that stores sparse vectors has them in `sparse_vectors`, by index name
+(`""` for the default index), each as `{"indices": [...], "values": [...]}`: the
+form an upsert takes. `next_cursor` is `null` once iteration is complete. Point IDs (including the
 cursor) are serialized as strings (see the Point ID encoding note in
 [Search](#search)).
 
@@ -581,7 +586,11 @@ Insert a **single** point through the bounded streaming-ingestion channel.
 }
 ```
 
-**Status codes:** `202` accepted into the buffer; `404` collection not found;
+`sparse_vector` and `sparse_vectors` are read as an upsert reads them, and
+stored with the point.
+
+**Status codes:** `202` accepted into the buffer; `400` the point is refused, as
+an upsert refuses it; `404` collection not found;
 `409` streaming not configured for the collection; `429` buffer full (with
 `Retry-After: 1`); `503` drain task has exited.
 
@@ -615,13 +624,13 @@ later, e.g. by the agent-memory `auto_expire` sweep), not at expiry time.
 
 ## Search
 
-> **Point ID encoding.** Search, `search/ids`, and `scroll` responses serialize
+> **Point ID encoding.** Search, `search/ids`, `scroll` and `GET .../points/:id`
+> responses serialize
 > point IDs as JSON **strings** (`"id": "1"`). A `u64` ID above
 > `Number.MAX_SAFE_INTEGER` (2^53 − 1) would silently lose precision when parsed
 > as a JavaScript number, so these payload-bearing result sets quote the ID.
-> Other endpoints — `GET /collections/:name/points/:id`, point insert, and the
-> VelesQL `POST /query` projected rows — return the ID in its native **integer**
-> form. Both string and number are accepted on input.
+> The projected rows of VelesQL `POST /query` return the ID in its native
+> **integer** form. Both string and number are accepted on input.
 
 ### POST /collections/:name/search
 

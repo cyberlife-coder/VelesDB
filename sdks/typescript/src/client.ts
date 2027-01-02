@@ -80,7 +80,6 @@ import {
   refuseRestOnlyOptions,
   refuseUnsupportedBatchFields,
   refuseNamedSparseOnDocs,
-  refuseSparseOnStreamInsert,
 } from './client/validation';
 import * as searchMethods from './client/search-methods';
 import * as graphMethods from './client/graph-methods';
@@ -364,7 +363,7 @@ export class VelesDB {
 
   async streamInsert(collection: string, docs: VectorDocument[]): Promise<void> {
     this.ensureInitialized();
-    refuseSparseOnStreamInsert(docs);
+    refuseNamedSparseOnDocs(docs, this.backend.capabilities().namedSparseIndexes, this.config.backend);
     return searchMethods.streamInsert(this.backend, collection, docs);
   }
 

@@ -2892,7 +2892,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ScrollPoint"
                 }
               }
             }
@@ -4330,7 +4330,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StreamInsertRequest"
+                "$ref": "#/components/schemas/PointRequest"
               }
             }
           },
@@ -4341,7 +4341,7 @@
             "description": "Point accepted into streaming buffer"
           },
           "400": {
-            "description": "A point the collection refuses: wrong dimension (VELES-004), a non-finite component (VELES-005) or a vector on a metadata-only collection (VELES-014); nothing is queued",
+            "description": "A point the collection refuses: wrong dimension (VELES-004), a non-finite component (VELES-005), a malformed sparse vector or a vector on a metadata-only collection (VELES-014); nothing is queued",
             "content": {
               "application/json": {
                 "schema": {
@@ -6770,7 +6770,7 @@
       },
       "PointRequest": {
         "type": "object",
-        "description": "A point in an upsert request.",
+        "description": "A point to write: one of an upsert request, or the body of the streaming\ninsert endpoint.",
         "required": [
           "id",
           "vector"
@@ -7069,7 +7069,7 @@
       },
       "ScrollPoint": {
         "type": "object",
-        "description": "A single point in a scroll response.",
+        "description": "A stored point, as the scroll endpoint and the read of one point return it.",
         "required": [
           "id",
           "vector"
@@ -7081,6 +7081,19 @@
           },
           "payload": {
             "description": "Optional payload."
+          },
+          "sparse_vectors": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The sparse vectors the point stores, by index name (`\"\"` for the\ndefault one). Left out when it stores none. An upsert takes this field\nas it is.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SparseVector"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "vector": {
             "type": "array",
@@ -7319,6 +7332,33 @@
           }
         }
       },
+      "SparseVector": {
+        "type": "object",
+        "description": "A sparse vector represented as sorted parallel arrays of indices and values.\n\nInvariants maintained at construction:\n- `indices` is sorted in ascending order with no duplicates.\n- Every corresponding `values` entry is nonzero.\n- `indices.len() == values.len()`.\n\n`SparseVector::new` and `try_from_parallel` establish them, and\ndeserialization runs `try_from_parallel`: unpaired arrays and non-finite\nweights are refused, unsorted or repeated indices and zero weights are\nnormalized as `new` normalizes them. The fields stay public, so a value\nbuilt field by field may break them: a collection stores it, and searches\nwith it, in that same form, and refuses what `try_from_parallel` refuses.",
+        "required": [
+          "indices",
+          "values"
+        ],
+        "properties": {
+          "indices": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Sorted unique dimension indices (ascending)."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Weights corresponding to each index. Never zero."
+          }
+        }
+      },
       "SparseVectorInput": {
         "oneOf": [
           {
@@ -7387,41 +7427,6 @@
             "type": "integer",
             "description": "Total nodes returned.",
             "minimum": 0
-          }
-        }
-      },
-      "StreamInsertRequest": {
-        "type": "object",
-        "description": "Request body for the streaming insert endpoint (single point).",
-        "required": [
-          "id",
-          "vector"
-        ],
-        "properties": {
-          "id": {
-            "oneOf": [
-              {
-                "type": "integer",
-                "format": "int64",
-                "minimum": 0
-              },
-              {
-                "type": "string",
-                "pattern": "^[0-9]+$"
-              }
-            ],
-            "description": "Point ID. Accepts a JSON integer (native form) or a string; use a string for u64 values above 2^53-1 to avoid JavaScript precision loss."
-          },
-          "payload": {
-            "description": "Optional JSON payload (metadata)."
-          },
-          "vector": {
-            "type": "array",
-            "items": {
-              "type": "number",
-              "format": "float"
-            },
-            "description": "Dense vector data."
           }
         }
       },

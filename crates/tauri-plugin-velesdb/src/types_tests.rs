@@ -11,7 +11,6 @@ use super::{
     MetadataPointInput, PointInput, PointOutput, ProceduralDeleteRequest, ProceduralLearnRequest,
     ProceduralMatchResult, ProceduralReinforceRequest, ScrollRequest, ScrollResponse,
     SemanticDeleteRequest, SemanticQueryResult, SemanticStoreRequest, SemanticStoreWithTtlRequest,
-    SparsePointInput,
 };
 
 /// 2^53 + 1: the first integer a JavaScript number cannot hold.
@@ -33,6 +32,7 @@ fn every_output_writes_its_point_id_as_a_decimal_string() {
         id: BIG,
         vector: vec![],
         payload: None,
+        sparse_vectors: None,
     });
     assert_eq!(point["id"], BIG_STR, "get / scroll points");
     let hybrid = to_json(&HybridResult {
@@ -111,8 +111,6 @@ fn every_input_reads_a_point_id_as_a_string_or_a_number() {
         assert_eq!(point.id, BIG);
         let metadata: MetadataPointInput = read(json!({"id": id, "payload": {}}));
         assert_eq!(metadata.id, BIG);
-        let sparse: SparsePointInput = read(json!({"id": id, "vector": [1.0], "payload": null}));
-        assert_eq!(sparse.id, BIG);
         let get: GetPointsRequest = read(json!({"collection": "c", "ids": [id, 2]}));
         assert_eq!(get.ids, vec![BIG, 2]);
         let delete: DeletePointsRequest = read(json!({"collection": "c", "ids": [id]}));

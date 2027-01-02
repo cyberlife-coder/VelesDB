@@ -210,7 +210,7 @@ pub use handlers::metrics::{health_metrics, prometheus_metrics};
             CollectionResponse,
             UpsertPointsRequest,
             PointRequest,
-            StreamInsertRequest,
+            velesdb_core::index::sparse::SparseVector,
             EnableStreamingRequest,
             SearchRequest,
             BatchSearchRequest,

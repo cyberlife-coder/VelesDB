@@ -24,6 +24,7 @@ use crate::types::{
 use crate::types::{EnableStreamingRequest, StreamInsertRequest};
 pub use batch::*;
 use tauri::{command, AppHandle, Runtime, State};
+use velesdb_core::Point;
 
 /// The HNSW parameters the request pins; core resolves the rest (`[hnsw]`,
 /// then the auto-tuning for the collection's dimension) and validates them.
@@ -154,38 +155,37 @@ pub async fn get_collection<R: Runtime>(
         .map_err(CommandError::from)
 }
 
-/// Looks up the collection, builds points via `build` and inserts them via
+/// Looks up the collection, reads the points of a request and writes them by
 /// `insert`. The `collection-updated` event comes from core, through the
 /// plugin's observer, like every other write's.
-///
-/// Shared skeleton of [`upsert`] and [`upsert_metadata`]: only the per-point
-/// construction and the core insert method differ between callers.
-async fn upsert_points<B, I>(
+pub(crate) async fn upsert_points<P>(
     state: &State<'_, VelesDbState>,
     collection: String,
-    build: B,
-    insert: I,
+    points: Vec<P>,
+    insert: fn(&velesdb_core::VectorCollection, Vec<Point>) -> velesdb_core::Result<()>,
 ) -> std::result::Result<usize, CommandError>
 where
-    B: FnOnce() -> Vec<velesdb_core::Point> + Send + 'static,
-    I: FnOnce(
-            &velesdb_core::VectorCollection,
-            Vec<velesdb_core::Point>,
-        ) -> crate::error::Result<()>
-        + Send
-        + 'static,
+    P: Send + 'static,
+    Point: TryFrom<P, Error = crate::error::Error>,
 {
     state
         .run_db(move |db| {
             let coll = require_collection(&db, &collection)?;
-
-            let points = build();
+            let points = core_points(points)?;
             let count = points.len();
             insert(&coll, points)?;
             Ok(count)
         })
         .await
         .map_err(CommandError::from)
+}
+
+/// The points of a request, or the refusal of the first that is none.
+fn core_points<P>(points: Vec<P>) -> crate::error::Result<Vec<Point>>
+where
+    Point: TryFrom<P, Error = crate::error::Error>,
+{
+    points.into_iter().map(Point::try_from).collect()
 }
 
 /// Upserts points into a collection.
@@ -195,20 +195,8 @@ pub async fn upsert<R: Runtime>(
     state: State<'_, VelesDbState>,
     request: UpsertRequest,
 ) -> std::result::Result<usize, CommandError> {
-    let collection_name = request.collection.clone();
-    upsert_points(
-        &state,
-        collection_name,
-        move || {
-            request
-                .points
-                .into_iter()
-                .map(|p| velesdb_core::Point::new(p.id, p.vector, p.payload))
-                .collect()
-        },
-        |coll, points| coll.upsert(points).map_err(crate::error::Error::Database),
-    )
-    .await
+    let write = |coll: &velesdb_core::VectorCollection, points| coll.upsert(points);
+    upsert_points(&state, request.collection, request.points, write).await
 }
 
 /// Upserts metadata-only points into a collection.
@@ -218,25 +206,8 @@ pub async fn upsert_metadata<R: Runtime>(
     state: State<'_, VelesDbState>,
     request: UpsertMetadataRequest,
 ) -> std::result::Result<usize, CommandError> {
-    let collection_name = request.collection.clone();
-    upsert_points(
-        &state,
-        collection_name,
-        move || {
-            request
-                .points
-                .into_iter()
-                .map(|p| {
-                    velesdb_core::Point::new(p.id, p.vector.unwrap_or_default(), Some(p.payload))
-                })
-                .collect()
-        },
-        |coll, points| {
-            coll.upsert_metadata(points)
-                .map_err(crate::error::Error::Database)
-        },
-    )
-    .await
+    let write = |coll: &velesdb_core::VectorCollection, points| coll.upsert_metadata(points);
+    upsert_points(&state, request.collection, request.points, write).await
 }
 
 /// Gets points by their IDs.
@@ -264,11 +235,7 @@ pub async fn get_points<R: Runtime>(
                             .as_ref()
                             .is_none_or(|f| f.matches_point(p.id, p.payload.as_ref()))
                     })
-                    .map(|p| PointOutput {
-                        id: p.id,
-                        vector: p.vector,
-                        payload: p.payload,
-                    })
+                    .map(PointOutput::from)
                 })
                 .collect())
         })
@@ -613,15 +580,7 @@ pub async fn scroll_collection<R: Runtime>(
             let batch_size = db.config().search.scroll_batch_size(request.batch_size);
             let batch = coll.scroll_batch(request.cursor, batch_size, parsed_filter.as_ref())?;
             Ok(ScrollResponse {
-                points: batch
-                    .points
-                    .into_iter()
-                    .map(|p| PointOutput {
-                        id: p.id,
-                        vector: p.vector,
-                        payload: p.payload,
-                    })
-                    .collect(),
+                points: batch.points.into_iter().map(PointOutput::from).collect(),
                 next_cursor: batch.next_cursor,
             })
         })
@@ -737,11 +696,7 @@ pub async fn stream_insert<R: Runtime>(
         .run_db(move |db| {
             let coll = require_collection(&db, &request.collection)?;
 
-            let points: Vec<_> = request
-                .points
-                .into_iter()
-                .map(|p| velesdb_core::Point::new(p.id, p.vector, p.payload))
-                .collect();
+            let points = core_points(request.points)?;
             // One batch, checked before anything is queued: a point an upsert
             // would refuse fails the call with core's code instead of being
             // dropped later by the drain.

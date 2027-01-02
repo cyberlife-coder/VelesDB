@@ -351,6 +351,17 @@ results = collection.search_request(velesdb.SearchOptions(
 ))
 ```
 
+`get()` and `scroll()` return the sparse vectors a point stores under
+`sparse_vectors`, by index name (`""` is the default index), and `upsert()`
+takes that key as well. Upserting a point replaces all of it: the sparse
+vectors it does not carry are removed.
+
+```python
+point = collection.get([3])[0]
+point["payload"]["reviewed"] = True
+collection.upsert([point])      # its vectors, dense and sparse, are unchanged
+```
+
 Sparse vectors also work with scipy sparse objects:
 
 ```python

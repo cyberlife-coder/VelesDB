@@ -205,13 +205,7 @@ fn print_point_json(points: Vec<Option<velesdb_core::Point>>, format: &str) -> R
         .into_iter()
         .flatten()
         .next()
-        .map_or(serde_json::Value::Null, |point| {
-            serde_json::json!({
-                "id": point.id,
-                "vector": point.vector,
-                "payload": point.payload
-            })
-        });
+        .map_or(serde_json::Value::Null, |point| serde_json::json!(point));
     crate::output::print_machine(&output, format)
 }
 
@@ -223,6 +217,9 @@ fn print_point_table(points: Vec<Option<velesdb_core::Point>>, id: u64) {
         println!("  Vector: [{} dimensions]", point.vector.len());
         if let Some(payload) = &point.payload {
             println!("  Payload: {payload}");
+        }
+        for (name, vector) in point.sparse_vectors.iter().flatten() {
+            println!("  Sparse vector '{name}': {} weights", vector.indices.len());
         }
     } else {
         println!("{} Point with ID {} not found", "\u{274c}".red(), id);
@@ -321,13 +318,7 @@ pub fn handle_scroll(
 /// Prints scroll results as a machine format (suitable for piping).
 fn print_scroll_json(batch: &velesdb_core::ScrollBatch, format: &str) -> Result<()> {
     let output = serde_json::json!({
-        "points": batch.points.iter().map(|p| {
-            serde_json::json!({
-                "id": p.id,
-                "vector": p.vector,
-                "payload": p.payload
-            })
-        }).collect::<Vec<_>>(),
+        "points": batch.points,
         "nextCursor": batch.next_cursor
     });
     crate::output::print_machine(&output, format)
@@ -364,7 +355,8 @@ fn print_scroll_table(batch: &velesdb_core::ScrollBatch, collection: &str) {
 /// Handles the `stream-insert` subcommand: reads JSONL from stdin and upserts in micro-batches.
 ///
 /// Each line must be a JSON object with `id` (number), `vector` (array of numbers),
-/// and optional `payload` (object). Example:
+/// and optional `payload` (object) and `sparse_vectors` (object by index name).
+/// Example:
 /// ```json
 /// {"id": 1, "vector": [0.1, 0.2, 0.3], "payload": {"title": "Doc 1"}}
 /// ```
@@ -440,36 +432,11 @@ fn format_error_count(count: usize) -> String {
     }
 }
 
-/// Parses a single JSONL line into a [`velesdb_core::Point`].
+/// Parses a single JSONL line into a [`velesdb_core::Point`], by the reader
+/// of every point record (`data import`, the server's NDJSON stream).
 ///
-/// Expected format: `{"id": <u64>, "vector": [<f32>, ...], "payload": {...}}`
+/// Expected format: `{"id": <u64>, "vector": [<f32>, ...], "payload": {...},
+/// "sparse_vectors": {"<index>": {"indices": [...], "values": [...]}}}`
 fn parse_point_json(json_str: &str) -> Result<velesdb_core::Point> {
-    let v: serde_json::Value =
-        serde_json::from_str(json_str).map_err(|e| anyhow::anyhow!("JSON parse error: {e}"))?;
-
-    let id = v
-        .get("id")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'id' field"))?;
-
-    let vector = parse_vector_array(&v)?;
-    let payload = v.get("payload").cloned();
-
-    Ok(velesdb_core::Point::new(id, vector, payload))
-}
-
-/// Extracts the `"vector"` field from a JSON value as `Vec<f32>`.
-fn parse_vector_array(v: &serde_json::Value) -> Result<Vec<f32>> {
-    let arr = v
-        .get("vector")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'vector' field"))?;
-
-    arr.iter()
-        .map(|n| {
-            n.as_f64()
-                .map(|f| f as f32)
-                .ok_or_else(|| anyhow::anyhow!("Non-numeric value in vector"))
-        })
-        .collect()
+    serde_json::from_str(json_str).map_err(|e| anyhow::anyhow!("JSON parse error: {e}"))
 }

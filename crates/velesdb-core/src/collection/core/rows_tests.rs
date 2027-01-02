@@ -7,6 +7,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::collection::graph::{GraphSchema, NodeType};
+use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::Collection;
 use crate::distance::DistanceMetric;
 use crate::filter::{Condition, Filter};
@@ -702,16 +703,40 @@ fn rows_with_sparse() -> Vec<(&'static str, TempDir, Collection)> {
         .collect()
 }
 
-/// A read returns no sparse vectors, so a row read and upserted again
-/// loses them — an upsert says what the point is. `write_back` is the write
-/// of a row that was read: it replaces the vector and the payload and leaves
-/// the sparse vectors the row did not carry, on every kind of collection and
-/// across a reopen.
+/// A row read by id or by scroll is the whole row: upserted again, it changes
+/// nothing, on every kind of collection and across a reopen.
 #[test]
-fn write_back_keeps_the_sparse_vectors_a_read_does_not_return() {
+fn a_row_read_and_upserted_again_keeps_all_it_stored() {
+    for (kind, dir, collection) in rows_with_sparse() {
+        let whole = |collection: &Collection| {
+            let row = collection.get(&[1]).remove(0).expect("test: row 1");
+            (row.vector, row.payload, row.sparse_vectors)
+        };
+        let before = whole(&collection);
+        assert_eq!(before.2, Some(sparse("kw", 7)), "{kind}: read by id");
+        let scrolled = collection.scroll_batch(None, 10, None).expect("test");
+        let read = collection.try_get(&[1]).expect("test: read");
+        for rows in [scrolled.points, read.into_iter().flatten().collect()] {
+            assert_eq!(rows.len(), 1, "{kind}");
+            collection.upsert(rows).expect("test: upsert");
+            assert_eq!(whole(&collection), before, "{kind}");
+            assert_eq!(sparse_ids(&collection, "kw", 7), vec![1], "{kind}");
+        }
+        collection.flush().expect("test: flush");
+        drop(collection);
+        let reopened = Collection::open(PathBuf::from(dir.path())).expect("test: reopen");
+        assert_eq!(whole(&reopened), before, "{kind}: reopened");
+    }
+}
+
+/// A search hit carries no sparse vector. `write_back` is the write of such a
+/// row: it replaces the vector and the payload and leaves the sparse vectors
+/// the row did not carry, where an upsert drops them.
+#[test]
+fn write_back_keeps_the_sparse_vectors_a_row_does_not_carry() {
     for (kind, dir, collection) in rows_with_sparse() {
         let mut row = collection.get(&[1]).remove(0).expect("test: row 1");
-        assert!(row.sparse_vectors.is_none(), "{kind}: a read returns none");
+        row.sparse_vectors = None;
         row.payload = Some(json!({"n": 2}));
         collection
             .write_back([row.clone()])
@@ -730,9 +755,39 @@ fn write_back_keeps_the_sparse_vectors_a_read_does_not_return() {
         reopened.upsert([row]).expect("test: upsert");
         assert!(
             sparse_ids(&reopened, "kw", 7).is_empty(),
-            "{kind}: an upsert without sparse vectors still drops them"
+            "{kind}: an upsert without sparse vectors drops them"
         );
     }
+}
+
+/// On a vector collection `upsert_metadata` writes payloads only: a sparse
+/// vector is refused as a dense one is, not dropped without a word, and the
+/// ones stored stay.
+#[test]
+fn a_payload_write_refuses_a_sparse_vector_and_keeps_the_stored_ones() {
+    let rows = rows_with_sparse();
+    let (_, _dir, collection) = rows
+        .into_iter()
+        .find(|(_, _, collection)| collection.row_universe() == RowUniverse::Vectors)
+        .expect("test: a vector collection");
+    let payload = || Some(json!({"n": 2}));
+    let refused = collection.upsert_metadata([Point::with_sparse(
+        1,
+        vec![],
+        payload(),
+        Some(sparse("kw", 9)),
+    )]);
+    assert!(
+        matches!(refused, Err(crate::Error::VectorNotAllowed(_))),
+        "{refused:?}"
+    );
+
+    collection
+        .upsert_metadata([Point::new(1, vec![], payload())])
+        .expect("test: payload");
+    let row = collection.get(&[1]).remove(0).expect("test: row 1");
+    assert_eq!(row.payload, payload());
+    assert_eq!(row.sparse_vectors, Some(sparse("kw", 7)));
 }
 
 /// `write_back` writes the sparse vectors a row does carry, by name, next

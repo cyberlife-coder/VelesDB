@@ -92,6 +92,8 @@ export interface WasmPoint {
   id: WasmPointId;
   vector: number[] | Float32Array;
   payload?: Record<string, unknown> | null;
+  /** By index name, as REST returns them; a binding before 9.0.0 has none. */
+  sparse_vectors?: Record<string, { indices: number[]; values: number[] }>;
 }
 
 // ---------------------------------------------------------------------------

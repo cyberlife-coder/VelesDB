@@ -7,6 +7,8 @@
 //! lasts, the row it names still has the value it is indexed by. An order an
 //! index gives is true of the rows only if both are read in one hold.
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::ops::Range;
 
 use serde_json::Value;
@@ -14,9 +16,12 @@ use serde_json::Value;
 use super::row_reads::{live, readable};
 use crate::collection::search::query::row_universe::RowUniverse;
 use crate::collection::types::Collection;
+use crate::expiry::{is_expired, now_unix_secs};
+use crate::filter::Filter;
 use crate::lock_audit::ReadGuard;
 use crate::point::Point;
-use crate::storage::{LogPayloadStorage, MmapStorage, VectorStorage};
+use crate::sparse_index::SparseVector;
+use crate::storage::{LogPayloadStorage, MmapStorage, PayloadStorage, VectorStorage};
 
 /// The stores of a collection, held for one read. No other read guard of
 /// them may be asked for meanwhile: a writer queued between the two would
@@ -55,13 +60,80 @@ impl<'c> HeldRows<'c> {
         }
     }
 
-    /// The live rows of `ids`, as [`Collection::get`] returns them.
+    /// The live rows of `ids`, as a SELECT returns them: without their
+    /// sparse vectors.
     pub(crate) fn get(&self, ids: &[u64]) -> Vec<Option<Point>> {
         live(readable(|payload_of| self.read(ids, payload_of)))
     }
 
+    /// The first `limit` live rows of `ids` that `filter` keeps, whole.
+    pub(super) fn first_whole(
+        &self,
+        ids: &[u64],
+        limit: usize,
+        filter: Option<&Filter>,
+    ) -> Vec<Point> {
+        let now_secs = now_unix_secs();
+        // A payload that cannot be read is none, as for `Collection::get`.
+        let payload_of = |payloads: &LogPayloadStorage, id| -> Result<_, Infallible> {
+            Ok(payloads.retrieve(id).ok().flatten())
+        };
+        let is_kept = |point: &Point| {
+            let payload = point.payload.as_ref();
+            !is_expired(payload, now_secs)
+                && filter.is_none_or(|f| f.matches_point(point.id, payload))
+        };
+        // Grows with the rows found, not with `limit`: it is the caller's,
+        // and `usize::MAX` would abort the process.
+        let mut rows: Vec<Point> = ids
+            .iter()
+            .filter_map(|&id| {
+                let Ok(row) = self.row(id, payload_of);
+                row
+            })
+            .filter(is_kept)
+            .take(limit)
+            .collect();
+        self.add_sparse(rows.iter_mut());
+        rows
+    }
+
+    /// Reads `ids` whole: [`Self::read`], and the sparse vectors each row
+    /// stores. A write changes a row's sparse vectors under the guards held
+    /// here, so they are those stored with its payload and its vector.
+    ///
+    /// LOCK ORDER: as [`Self::add_sparse`].
+    pub(super) fn read_whole<E>(
+        &self,
+        ids: &[u64],
+        payload_of: impl Fn(&LogPayloadStorage, u64) -> Result<Option<Value>, E>,
+    ) -> Result<Vec<Option<Point>>, E> {
+        let mut rows = self.read::<E, Result<Vec<_>, E>>(ids, payload_of)?;
+        self.add_sparse(rows.iter_mut().flatten());
+        Ok(rows)
+    }
+
+    /// Gives each of `rows` the sparse vectors it stores, by name; none where
+    /// it stores none.
+    ///
+    /// LOCK ORDER: under the guards held, sparse_indexes(9), read, released.
+    fn add_sparse<'p>(&self, rows: impl Iterator<Item = &'p mut Point>) {
+        let indexes = self.collection.query.sparse_indexes.read();
+        if indexes.is_empty() {
+            return;
+        }
+        for point in rows {
+            let stored: BTreeMap<String, SparseVector> = indexes
+                .iter()
+                .filter_map(|(name, index)| Some((name.clone(), index.vector_of(point.id)?)))
+                .collect();
+            point.sparse_vectors = (!stored.is_empty()).then_some(stored);
+        }
+        drop(indexes);
+    }
+
     /// Reads `ids`, each payload by `payload_of`; `None` for an id that is no
-    /// row.
+    /// row. The sparse vectors are left out: [`Self::read_whole`] has them.
     pub(super) fn read<E, C: FromIterator<Result<Option<Point>, E>>>(
         &self,
         ids: &[u64],

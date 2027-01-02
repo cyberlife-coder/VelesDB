@@ -149,3 +149,92 @@ async fn test_rest_stream_insert_refuses_a_wrong_dimension_with_cores_code() {
     let body: Value = serde_json::from_slice(&body).expect("test: json");
     assert_eq!(body["code"], "VELES-004", "{body}");
 }
+
+/// The point `id` as `GET` returns it, or the status that refuses it.
+async fn get_point(app: &axum::Router, id: u64) -> Result<Value, StatusCode> {
+    let uri = format!("/collections/{COLLECTION}/points/{id}");
+    let request = Request::builder().uri(uri).body(Body::empty());
+    let resp = app
+        .clone()
+        .oneshot(request.expect("test: build request"))
+        .await
+        .expect("test: request");
+    if resp.status() != StatusCode::OK {
+        return Err(resp.status());
+    }
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+    Ok(serde_json::from_slice(&body.expect("test: body")).expect("test: json"))
+}
+
+/// A point read by id or by scroll has the sparse vectors it stores, in the
+/// form an upsert takes: sent back as it was read, it is unchanged.
+#[tokio::test]
+async fn a_point_read_and_upserted_again_keeps_its_sparse_vectors() {
+    let temp = TempDir::new().expect("test: temp dir");
+    let app = create_test_app(&temp);
+    create_collection(&app).await;
+    let points = format!("/collections/{COLLECTION}/points");
+    let sent = json!({"points": [
+        {"id": 1, "vector": [0.5, 0.5, 0.5, 0.5], "payload": {"t": "a"},
+         "sparse_vector": {"7": 1.5}, "sparse_vectors": {"title": {"3": 0.5, "9": 2.0}}},
+        {"id": 2, "vector": [0.5, 0.5, 0.5, 0.5]},
+    ]});
+    let wrote = post(&app, &points, sent).await;
+    assert_eq!(wrote.status(), StatusCode::OK, "test setup: upsert");
+
+    let read = get_point(&app, 1).await.expect("test: point 1");
+    let stored = json!({
+        "": {"indices": [7], "values": [1.5]},
+        "title": {"indices": [3, 9], "values": [0.5, 2.0]},
+    });
+    assert_eq!(read["sparse_vectors"], stored, "{read}");
+    let bare = get_point(&app, 2).await.expect("test: point 2");
+    assert!(bare.get("sparse_vectors").is_none(), "{bare}");
+
+    let scrolled = post(&app, &format!("{points}/scroll"), json!({})).await;
+    let body = axum::body::to_bytes(scrolled.into_body(), usize::MAX).await;
+    let page: Value = serde_json::from_slice(&body.expect("test: body")).expect("test: json");
+    assert_eq!(page["points"], json!([read, bare]));
+
+    let again = post(&app, &points, json!({"points": page["points"]})).await;
+    assert_eq!(
+        again.status(),
+        StatusCode::OK,
+        "what was read is a point to upsert"
+    );
+    assert_eq!(get_point(&app, 1).await, Ok(read));
+}
+
+/// The streaming insert stores the sparse vectors of its point, which it
+/// used to drop, and refuses a malformed one before anything is queued.
+#[tokio::test]
+async fn a_streamed_point_keeps_its_sparse_vectors() {
+    let temp = TempDir::new().expect("test: temp dir");
+    let app = create_test_app(&temp);
+    create_collection(&app).await;
+    let enable = format!("/collections/{COLLECTION}/stream/enable");
+    let enabled = post(&app, &enable, json!({"flush_interval_ms": 5})).await;
+    assert_eq!(enabled.status(), StatusCode::OK, "test setup: enable");
+
+    let insert = format!("/collections/{COLLECTION}/stream/insert");
+    let point = |id: u64, sparse: Value| json!({"id": id, "vector": [0.5, 0.5, 0.5, 0.5], "sparse_vectors": {"title": sparse}});
+    let unpaired = json!({"indices": [1, 2], "values": [0.5]});
+    let refused = post(&app, &insert, point(2, unpaired)).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+
+    let accepted = post(&app, &insert, point(1, json!({"3": 0.5}))).await;
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    let read = async {
+        loop {
+            match get_point(&app, 1).await {
+                Ok(read) => break read,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+            }
+        }
+    };
+    let read = tokio::time::timeout(std::time::Duration::from_secs(30), read).await;
+    let read = read.expect("test: the drain stores the point");
+    let stored = json!({"title": {"indices": [3], "values": [0.5]}});
+    assert_eq!(read["sparse_vectors"], stored, "{read}");
+    assert_eq!(get_point(&app, 2).await, Err(StatusCode::NOT_FOUND));
+}

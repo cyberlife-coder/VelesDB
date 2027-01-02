@@ -43,6 +43,7 @@ fn analyze_is_gated_like_get_stats() {
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: Some(r#"{"cat":"a"}"#.to_string()),
+        sparse_vectors: None,
     })
     .expect("upsert is a write, not a gated read");
 

@@ -47,6 +47,7 @@ import { WASM_CAPABILITIES } from '../capabilities';
 import { ConnectionError, NotFoundError, VelesDBError } from '../types';
 import type { WasmModule, CollectionData, WasmVectorStore } from './wasm-types';
 import { requireWasmFieldsListed, requireWasmValueListed } from './wasm-capability-guards';
+import { sparseFromWire } from './point-wire';
 import { validateSparse, writeSparse } from './wasm-sparse';
 import { validateCollectionName } from './shared';
 
@@ -446,6 +447,7 @@ export class WasmBackend implements IVelesDBBackend {
       id: String(point.id),
       vector: Array.isArray(point.vector) ? point.vector : Array.from(point.vector),
       payload,
+      ...sparseFromWire(point.sparse_vectors),
     };
   }
 

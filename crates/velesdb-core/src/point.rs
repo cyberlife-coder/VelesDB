@@ -30,6 +30,9 @@ pub struct Point {
     ///
     /// Keys are sparse vector names (e.g., `""` for default, `"title"`, `"body"`).
     /// Enables multi-model support (BGE-M3, SPLADE title+body).
+    ///
+    /// A point read by id or by scroll carries the ones it stores; a search
+    /// hit and a row of a query carry none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sparse_vectors: Option<BTreeMap<String, SparseVector>>,
 }

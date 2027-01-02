@@ -8,7 +8,7 @@ fn test_transform_point_no_mapping() {
         id: "1".to_string(),
         vector: vec![0.1, 0.2],
         payload: HashMap::from([("title".to_string(), serde_json::json!("Test"))]),
-        sparse_vector: None,
+        sparse_vectors: std::collections::BTreeMap::new(),
     };
 
     let result = transformer.transform_point(point);
@@ -24,7 +24,7 @@ fn test_transform_point_with_mapping() {
         id: "1".to_string(),
         vector: vec![0.1, 0.2],
         payload: HashMap::from([("old_name".to_string(), serde_json::json!("Test"))]),
-        sparse_vector: None,
+        sparse_vectors: std::collections::BTreeMap::new(),
     };
 
     let result = transformer.transform_point(point);
@@ -41,13 +41,13 @@ fn test_transform_batch() {
             id: "1".to_string(),
             vector: vec![0.1],
             payload: HashMap::new(),
-            sparse_vector: None,
+            sparse_vectors: std::collections::BTreeMap::new(),
         },
         ExtractedPoint {
             id: "2".to_string(),
             vector: vec![0.2],
             payload: HashMap::new(),
-            sparse_vector: None,
+            sparse_vectors: std::collections::BTreeMap::new(),
         },
     ];
 

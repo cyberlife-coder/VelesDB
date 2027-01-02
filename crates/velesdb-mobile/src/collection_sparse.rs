@@ -245,31 +245,21 @@ impl VelesCollection {
         )?
     }
 
-    /// Inserts or updates a point with an associated sparse vector.
+    /// Inserts or updates a point with `sparse_vector` in the default sparse
+    /// index, beside the ones the point names itself.
     ///
     /// # Arguments
     ///
-    /// * `point` - The point to upsert (dense vector + payload)
+    /// * `point` - The point to upsert
     /// * `sparse_vector` - Sparse vector to associate with this point
     pub fn upsert_with_sparse(
         &self,
-        point: VelesPoint,
+        mut point: VelesPoint,
         sparse_vector: VelesSparseVector,
     ) -> Result<(), VelesError> {
-        let payload = point
-            .payload
-            .map(|s| serde_json::from_str(&s))
-            .transpose()
-            .map_err(|e| VelesError::database(format!("Invalid JSON payload: {e}")))?;
-
-        let core_sv = Self::to_core_sparse_vector(&sparse_vector)?;
-        let mut sparse_map = std::collections::BTreeMap::new();
-        sparse_map.insert(String::new(), core_sv);
-
-        let core_point =
-            velesdb_core::Point::with_sparse(point.id, point.vector, payload, Some(sparse_map));
-        self.inner.upsert(vec![core_point])?;
-        Ok(())
+        let named = point.sparse_vectors.get_or_insert_default();
+        named.insert(String::new(), sparse_vector);
+        self.upsert(point)
     }
 }
 

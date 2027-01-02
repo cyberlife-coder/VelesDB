@@ -418,7 +418,7 @@ await db.streamInsert('docs', largeDocumentArray);
 
 #### `db.streamInsert(collection, documents)`
 
-Insert documents with server backpressure support. Sends documents sequentially, respecting 429 rate limits. Throws `BackpressureError` if the server pushes back. The single-point `/stream/insert` DTO has no sparse field, so documents carrying `sparseVector`/`sparseVectors` are refused with `NOT_SUPPORTED` — use `upsert()`/`upsertBatch()` or `streamUpsertPoints()` for sparse data.
+Insert documents with server backpressure support. Sends documents sequentially, respecting 429 rate limits. Throws `BackpressureError` if the server pushes back. Sparse vectors are stored with the document, as `upsert()` stores them.
 
 ```typescript
 await db.streamInsert('docs', largeDocumentArray);
@@ -426,7 +426,7 @@ await db.streamInsert('docs', largeDocumentArray);
 
 #### `db.get(collection, id)`
 
-Get a document by ID. Returns `null` if not found. A missing collection throws on both backends (`CollectionNotFoundError` on REST).
+Get a document by ID. Returns `null` if not found. A missing collection throws on both backends (`CollectionNotFoundError` on REST). A document with sparse vectors has the one of the default index under `sparseVector` and the named ones under `sparseVectors`, the keys `upsert()` reads; `scroll()` returns them the same way.
 
 #### `db.delete(collection, id)`
 

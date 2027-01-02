@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use super::storing_tests::{
-    copy_files, differences, indexing, opened_after_a_stop, row, rows, sparse_row, write_refused,
-    Indexing, EVERY_INDEXING, SPARSE_WAL,
+    copy_files, differences, indexing, opened_after_a_stop, row, rows, sparse_row, Indexing,
+    SPARSE_WAL,
 };
-use crate::collection::core::write_hooks::{pause_after_row_stores, pause_after_row_write};
+use crate::collection::core::write_hooks::pause_after_row_write;
 use crate::collection::search::pending::merge_hooks;
 use crate::collection::types::Collection;
 use crate::index::hnsw::persistence::save_window;
@@ -53,45 +53,6 @@ fn assert_right_after_a_stop(collection: &Collection, case: &str) {
     assert_eq!(differences(collection), Vec::<String>::new(), "{case}");
     let wrong = wrong_after_a_stop(collection);
     assert_eq!(wrong, Vec::<String>::new(), "{case}, after a stop");
-}
-
-/// Another write's merge indexes the row of a write not refused yet, and the
-/// index is saved: the refusal takes the row off the log.
-#[test]
-fn a_save_beside_a_refused_write_leaves_its_row_on_the_vector_stored() {
-    let dir = tempfile::tempdir().expect("test: directory");
-    drop(saved(&dir, Indexing::AtOnce));
-    // The open emptied the log: nothing names the row but its next write.
-    let collection = Collection::open(dir.path().join("c")).expect("test: open");
-    let other = collection.clone();
-    write_refused(&collection, move || {
-        elsewhere(move || {
-            other.index_current(&[1]);
-            other.save_hnsw().expect("test: save");
-        });
-    });
-
-    assert_right_after_a_stop(&collection, "refused");
-}
-
-/// The same once a compaction emptied the log.
-#[test]
-fn a_compaction_beside_a_refused_write_leaves_its_row_on_the_vector_stored() {
-    for how in EVERY_INDEXING {
-        let dir = tempfile::tempdir().expect("test: directory");
-        let collection = saved(&dir, how);
-        let (compacting, saving) = (collection.clone(), collection.clone());
-        let named = pause_after_row_stores(move || elsewhere(move || compact(&compacting)));
-        write_refused(&collection, move || {
-            elsewhere(move || {
-                saving.index_current(&[1]);
-                saving.save_hnsw().expect("test: save");
-            });
-        });
-        drop(named);
-
-        assert_right_after_a_stop(&collection, &format!("{how:?}"));
-    }
 }
 
 /// Two writes of a row; the index is saved once the older one indexed its

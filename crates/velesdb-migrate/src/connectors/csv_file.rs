@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -292,7 +292,7 @@ impl SourceConnector for CsvFileConnector {
                 id: self.extract_id(record, start + idx),
                 vector: self.parse_vector(record)?,
                 payload: self.extract_payload(record),
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
         }
 

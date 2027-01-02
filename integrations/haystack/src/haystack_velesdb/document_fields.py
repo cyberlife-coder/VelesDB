@@ -99,13 +99,13 @@ def sparse_embedding_of(doc: Document) -> Optional[Dict[int, float]]:
 def sparse_embedding_from_point(point: Dict[str, Any]) -> Optional[Any]:
     """The ``SparseEmbedding`` of a fetched, scrolled or found *point*, if it has one.
 
-    The default sparse index's vector, as a write sends it: a flat
-    ``{index: value}`` under ``sparse_vector``. ``None`` when the point
-    carries none — what every ``velesdb`` binding returns today — or only
-    named indexes, which are not a ``Document`` field.
+    A point names its sparse vectors under ``sparse_vectors``, by index
+    name; the default index's (``""``) is the ``Document`` field. ``None``
+    when the point has none there: velesdb 8.2.0 returns none at all, and a
+    search hit carries none on any version.
     """
-    sparse = point.get("sparse_vector")
-    if not isinstance(sparse, dict) or not sparse or any(isinstance(key, str) for key in sparse):
+    sparse = (point.get("sparse_vectors") or {}).get("")
+    if not sparse:
         return None
     from haystack.dataclasses import SparseEmbedding  # pylint: disable=import-outside-toplevel
 

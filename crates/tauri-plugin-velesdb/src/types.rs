@@ -30,8 +30,12 @@
 //! - **`PointOutput`** — no direct core response equivalent.
 //! - **Graph types** (`EdgeOutput`, `TraversalOutput`, etc.) — Tauri-specific wrappers.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
-use velesdb_core::api_types::serde_id;
+use velesdb_core::api_types::{serde_id, SparseVectorInput};
+use velesdb_core::sparse_index::SparseVector;
+use velesdb_core::Point;
 
 // Re-export shared defaults from core for use in serde attributes.
 pub use velesdb_core::api_types::{
@@ -135,6 +139,10 @@ pub struct MetadataPointInput {
     pub vector: Option<Vec<f32>>,
     /// Payload (JSON object).
     pub payload: serde_json::Value,
+    /// The sparse vectors of the point, which core stores or refuses as it
+    /// does the vector.
+    #[serde(flatten)]
+    pub sparse: SparseVectorsInput,
 }
 
 /// Request to upsert metadata-only points.
@@ -158,6 +166,68 @@ pub struct PointInput {
     pub vector: Vec<f32>,
     /// Optional payload (JSON object).
     pub payload: Option<serde_json::Value>,
+    /// The sparse vectors of the point.
+    #[serde(flatten)]
+    pub sparse: SparseVectorsInput,
+}
+
+/// The sparse vectors a point to write carries, each as
+/// `{ "<dimIndex>": weight }` or `{ "indices": [...], "values": [...] }`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SparseVectorsInput {
+    /// The one of the default index.
+    #[serde(default)]
+    pub sparse_vector: Option<SparseVectorInput>,
+    /// Several, by index name (`""` for the default one, which wins over
+    /// `sparse_vector`): the form a read returns.
+    #[serde(default)]
+    pub sparse_vectors: Option<BTreeMap<String, SparseVectorInput>>,
+}
+
+impl SparseVectorsInput {
+    /// The vectors by index name; `None` when there is none.
+    fn into_named(self) -> crate::error::Result<Option<BTreeMap<String, SparseVector>>> {
+        let default = self.sparse_vector.map(|vector| (String::new(), vector));
+        let given = default
+            .into_iter()
+            .chain(self.sparse_vectors.into_iter().flatten());
+        let mut named = BTreeMap::new();
+        for (name, vector) in given {
+            let vector = vector.into_sparse_vector();
+            named.insert(name, vector.map_err(crate::error::Error::InvalidConfig)?);
+        }
+        Ok((!named.is_empty()).then_some(named))
+    }
+}
+
+impl TryFrom<PointInput> for Point {
+    type Error = crate::error::Error;
+
+    fn try_from(input: PointInput) -> crate::error::Result<Self> {
+        let sparse = input.sparse.into_named()?;
+        Ok(Self::with_sparse(
+            input.id,
+            input.vector,
+            input.payload,
+            sparse,
+        ))
+    }
+}
+
+impl TryFrom<MetadataPointInput> for Point {
+    type Error = crate::error::Error;
+
+    fn try_from(input: MetadataPointInput) -> crate::error::Result<Self> {
+        let sparse = input.sparse.into_named()?;
+        let vector = input.vector.unwrap_or_default();
+        Ok(Self::with_sparse(
+            input.id,
+            vector,
+            Some(input.payload),
+            sparse,
+        ))
+    }
 }
 
 /// Request to upsert points.
@@ -347,22 +417,6 @@ pub struct HybridSparseSearchRequest {
     pub top_k: usize,
 }
 
-/// A point input with optional sparse vector.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SparsePointInput {
-    /// Point ID.
-    #[serde(deserialize_with = "serde_id::deserialize_id_from_string_or_number")]
-    pub id: u64,
-    /// Dense vector data.
-    pub vector: Vec<f32>,
-    /// Optional payload (JSON object).
-    pub payload: Option<serde_json::Value>,
-    /// Optional sparse vector.
-    #[serde(default)]
-    pub sparse_vector: Option<std::collections::HashMap<String, f32>>,
-}
-
 /// Request to upsert points with optional sparse vectors.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,7 +424,7 @@ pub struct SparseUpsertRequest {
     /// Collection name.
     pub collection: String,
     /// Points to upsert.
-    pub points: Vec<SparsePointInput>,
+    pub points: Vec<PointInput>,
 }
 
 /// Request to train a Product Quantizer.
@@ -511,6 +565,26 @@ pub struct PointOutput {
     pub vector: Vec<f32>,
     /// Point payload.
     pub payload: Option<serde_json::Value>,
+    /// The sparse vectors the point stores, by index name, each as
+    /// `{ "<dimIndex>": weight }`. Absent when it stores none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sparse_vectors: Option<BTreeMap<String, BTreeMap<u32, f32>>>,
+}
+
+impl From<Point> for PointOutput {
+    fn from(point: Point) -> Self {
+        let weights =
+            |vector: SparseVector| vector.indices.into_iter().zip(vector.values).collect();
+        Self {
+            id: point.id,
+            vector: point.vector,
+            payload: point.payload,
+            sparse_vectors: point.sparse_vectors.map(|named| {
+                let named = named.into_iter();
+                named.map(|(name, it)| (name, weights(it))).collect()
+            }),
+        }
+    }
 }
 
 /// Response for search operations (Tauri IPC).

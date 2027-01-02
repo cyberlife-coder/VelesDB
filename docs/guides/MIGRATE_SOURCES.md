@@ -112,8 +112,9 @@ options:
 ```
 
 Supported: numeric and UUID point IDs, single and named vectors, all payload
-types, scroll pagination. Named sparse vectors are extracted (see the sparse
-matrix below). A point that carries **only** a sparse vector is rejected — the
+types, scroll pagination. A sparse vector keeps its name: it is stored in the
+index of that name. Of several named dense vectors, the first by name is the
+embedding, and the others are not migrated. A point that carries **only** a sparse vector is rejected — the
 pipeline requires a dense vector per point.
 
 `payload_fields` parses but the Qdrant connector never reads it: the scroll
@@ -355,9 +356,12 @@ destination **only** where the source API exposes them:
 
 | Source | Sparse extraction |
 |---|---|
-| Qdrant (named sparse vectors) | Yes |
-| Pinecone (`sparseValues`) | Yes |
+| Qdrant (named sparse vectors) | Yes, each to the index of its name |
+| Pinecone (`sparseValues`) | Yes, to the default index |
 | Supabase, Weaviate, Milvus, ChromaDB, Elasticsearch, Redis, JSON, CSV | No |
+
+A sparse vector with more terms than weights, or the reverse, refuses its point
+by id, as an embedding of the wrong dimension does.
 
 If your source stores sparse vectors and is not on the "Yes" list, those sparse
 vectors are dropped silently; dense vectors and payloads still migrate. Export

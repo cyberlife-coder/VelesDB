@@ -328,7 +328,7 @@ fn a_payload_log_writes_what_it_owes_before_anything_else() {
         store.store(3, &payload(3)).expect("test: behind it");
 
         let full = fault::refuse_appends(&[PAYLOAD_LOG]);
-        store.put_back(&before, &[written]).expect_err("test: full");
+        store.put_back(&before, &written).expect_err("test: full");
         store.store(4, &payload(4)).expect_err("test: still full");
         drop(full);
         let after = [1, 3].map(|id| (id, payload(id))).to_vec();
@@ -353,8 +353,7 @@ fn to_take_back(dir: &Path) -> (MmapStorage, impl Fn(&mut MmapStorage) -> io::Re
         .expect("test: accepted here");
     let written = start..store.log_place();
     let before = [(2, Some(vector(2))), (3, None)];
-    let put_back =
-        move |store: &mut MmapStorage| store.put_back(&before, std::slice::from_ref(&written));
+    let put_back = move |store: &mut MmapStorage| store.put_back(&before, &written);
     (store, put_back)
 }
 

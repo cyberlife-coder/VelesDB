@@ -1,11 +1,15 @@
 //! Canonical response DTOs for the `VelesDB` API.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
 use super::{scroll_fields, serde_id};
+use crate::point::Point;
+use crate::sparse_index::SparseVector;
 
 // Re-export EXPLAIN-related types for backward compatibility.
 pub use super::responses_explain::*;
@@ -383,7 +387,7 @@ pub struct ScrollResponse {
     pub next_cursor: Option<u64>,
 }
 
-/// A single point in a scroll response.
+/// A stored point, as the scroll endpoint and the read of one point return it.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ScrollPoint {
@@ -398,6 +402,22 @@ pub struct ScrollPoint {
     pub vector: Vec<f32>,
     /// Optional payload.
     pub payload: Option<serde_json::Value>,
+    /// The sparse vectors the point stores, by index name (`""` for the
+    /// default one). Left out when it stores none. An upsert takes this field
+    /// as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparse_vectors: Option<BTreeMap<String, SparseVector>>,
+}
+
+impl From<Point> for ScrollPoint {
+    fn from(point: Point) -> Self {
+        Self {
+            id: point.id,
+            vector: point.vector,
+            payload: point.payload,
+            sparse_vectors: point.sparse_vectors,
+        }
+    }
 }
 
 // ============================================================================

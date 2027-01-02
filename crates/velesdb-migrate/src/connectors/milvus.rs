@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tracing::{debug, info, warn};
 
 use super::common::{
@@ -275,7 +275,7 @@ impl SourceConnector for MilvusConnector {
                 id,
                 vector,
                 payload: row,
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
         }
 

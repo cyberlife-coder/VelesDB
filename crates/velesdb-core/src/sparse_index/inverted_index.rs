@@ -3,19 +3,20 @@
 //! Implements a mutable + frozen segment architecture for concurrent
 //! sparse vector insert, delete, and read operations.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::documents::Documents;
 use super::merge::merge_sorted_runs;
 use super::mutable_segment::MutableSegment;
 use super::types::{PostingEntry, SparseVector};
 
 /// Number of documents in a mutable segment before it freezes.
 pub const FREEZE_THRESHOLD: usize = 10_000;
-
-// MutableSegment is in mutable_segment.rs
 
 /// A frozen (read-optimized) segment. The `f32` in the tuple is `max_weight`.
 ///
@@ -26,8 +27,7 @@ pub const FREEZE_THRESHOLD: usize = 10_000;
 /// a k-way merge over the per-segment runs) and by
 /// `linear_scan_search` and
 /// `maxscore_search` (which assume sorted cursors). [`MutableSegment`]
-/// enforces the invariant via binary-search insert in `insert` and the
-/// merge-join in `merge_batch_postings`; `freeze_inner` moves the
+/// puts every document in its place (`insert_all`); `freeze_inner` moves the
 /// already-sorted posting lists into the frozen segment as-is. The
 /// persistence layer must preserve it when loading from disk — see the
 /// debug assertion in [`Self::new`].
@@ -42,44 +42,28 @@ pub(crate) struct FrozenSegment {
     pub(crate) postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>,
     /// Tombstone set: doc IDs that have been logically deleted.
     tombstones: FxHashSet<u64>,
-    /// Every doc ID this segment was built with, tombstoned or not: the O(1)
-    /// membership test `contains_live` needs on every insert.
-    doc_ids: FxHashSet<u64>,
-    /// Number of documents originally in this segment (used by persistence layer).
-    pub(crate) doc_count: usize,
+    /// The vector of each live document: one tombstoned is taken out, and
+    /// only its postings stay.
+    docs: Documents,
 }
 
 impl FrozenSegment {
-    /// Creates a new frozen segment from postings alone: its documents are
-    /// the ids the postings name, and its count is how many there are. The
-    /// index holds a document iff some posting list names it, so the count
-    /// needs no second source — a snapshot's recorded count can only
-    /// disagree with it.
-    ///
-    /// In debug builds, asserts the "sorted ascending by `doc_id`" invariant
-    /// documented on the struct. The check runs only under
-    /// `debug_assertions`, so release builds pay no cost. Persistence
-    /// layers that synthesise `FrozenSegment` values therefore exercise
-    /// the assertion during local / CI test runs before shipping a release
-    /// binary that relies on the invariant.
+    /// A segment built from postings alone: its documents are the ids the
+    /// postings name. The index holds a document iff some posting list names
+    /// it, so their count needs no second source — a snapshot's recorded
+    /// count can only disagree with it.
     #[cfg(feature = "persistence")]
     pub(crate) fn new(postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>) -> Self {
-        let doc_ids: FxHashSet<u64> = postings
-            .values()
-            .flat_map(|(entries, _)| entries.iter().map(|e| e.doc_id))
-            .collect();
-        let doc_count = doc_ids.len();
-        Self::with_doc_ids(postings, doc_ids, doc_count)
+        let docs = Documents::of_postings(&postings);
+        Self::holding(postings, docs)
     }
 
     /// [`Self::new`] for a caller that already has the segment's documents:
-    /// the freeze path, whose `doc_set` equals the ids its postings name
-    /// (`SparseInvertedIndex::insert` holds no document with an empty vector).
-    fn with_doc_ids(
-        postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>,
-        doc_ids: FxHashSet<u64>,
-        doc_count: usize,
-    ) -> Self {
+    /// the freeze path.
+    ///
+    /// A debug build asserts the "sorted ascending by `doc_id`" invariant
+    /// documented on the struct, whichever path built the postings.
+    fn holding(postings: FxHashMap<u32, (Vec<PostingEntry>, f32)>, docs: Documents) -> Self {
         debug_assert!(
             postings
                 .iter()
@@ -89,14 +73,17 @@ impl FrozenSegment {
         Self {
             postings,
             tombstones: FxHashSet::default(),
-            doc_ids,
-            doc_count,
+            docs,
         }
     }
 
-    /// Returns `true` if `point_id` is live (held and not tombstoned) here.
-    fn contains_live(&self, point_id: u64) -> bool {
-        self.doc_ids.contains(&point_id) && !self.tombstones.contains(&point_id)
+    /// Tombstones `point_id` if it is live here; whether it was.
+    fn retire(&mut self, point_id: u64) -> bool {
+        let live = self.docs.remove(point_id).is_some();
+        if live {
+            self.tombstones.insert(point_id);
+        }
+        live
     }
 }
 
@@ -128,7 +115,7 @@ impl SparseInvertedIndex {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            mutable: RwLock::new(MutableSegment::new()),
+            mutable: RwLock::new(MutableSegment::default()),
             frozen: RwLock::new(Vec::new()),
             doc_count: AtomicU64::new(0),
         }
@@ -151,22 +138,7 @@ impl SparseInvertedIndex {
     /// If the mutable segment reaches [`FREEZE_THRESHOLD`] documents,
     /// it is automatically frozen into an immutable segment.
     pub fn insert(&self, point_id: u64, vector: &SparseVector) {
-        let mut seg = self.mutable.write();
-        let retired = self.retire_locked(&mut seg, &FxHashSet::from_iter([point_id]));
-        if vector.is_empty() {
-            if retired > 0 {
-                self.doc_count.fetch_sub(retired, Ordering::Relaxed);
-            }
-            return;
-        }
-        seg.insert(point_id, vector);
-        if retired == 0 {
-            self.doc_count.fetch_add(1, Ordering::Relaxed);
-        }
-
-        if seg.doc_count >= FREEZE_THRESHOLD {
-            self.freeze_inner(&mut seg);
-        }
+        self.upsert(&BTreeMap::from([(point_id, normalized(vector))]));
     }
 
     /// Upserts a batch of sparse vectors while acquiring the mutable lock once.
@@ -180,35 +152,33 @@ impl SparseInvertedIndex {
     /// exactly the postings of its **last** entry in the batch, and a last
     /// entry with an empty vector only retires the document.
     pub fn insert_batch_chunk(&self, docs: &[(u64, SparseVector)]) {
+        let mut latest = BTreeMap::new();
+        for (id, vector) in docs {
+            latest.insert(*id, normalized(vector));
+        }
+        self.upsert(&latest);
+    }
+
+    /// Leaves each document of `docs` with exactly the postings of its
+    /// vector, under one hold of the mutable segment.
+    fn upsert(&self, docs: &BTreeMap<u64, Cow<'_, SparseVector>>) {
         if docs.is_empty() {
             return;
         }
-
-        let mut last: FxHashMap<u64, &SparseVector> = FxHashMap::default();
-        for (point_id, vector) in docs {
-            last.insert(*point_id, vector);
-        }
-        let ids: FxHashSet<u64> = last.keys().copied().collect();
-        let held_ids: FxHashSet<u64> = last
-            .iter()
-            .filter(|(_, vector)| !vector.is_empty())
-            .map(|(&id, _)| id)
-            .collect();
-        let (batch_postings, batch_max_weights) = Self::build_batch_buffers(&last);
+        let ids: FxHashSet<u64> = docs.keys().copied().collect();
+        let held = || docs.iter().filter(|(_, vector)| !vector.is_empty());
 
         let mut seg = self.mutable.write();
         let retired = self.retire_locked(&mut seg, &ids);
-        let added = Self::merge_doc_ids(&mut seg, held_ids);
-        // Every id was retired above, so each `added` id is newly held.
+        seg.insert_all(held().map(|(&id, vector)| (id, &**vector)));
+        // Every id was retired above, so each one held is newly held.
+        let added = held().count() as u64;
         if added > retired {
             self.doc_count.fetch_add(added - retired, Ordering::Relaxed);
         } else if retired > added {
             self.doc_count.fetch_sub(retired - added, Ordering::Relaxed);
         }
-
-        Self::merge_batch_into_segment(&mut seg, batch_postings, &batch_max_weights);
-
-        if seg.doc_count >= FREEZE_THRESHOLD {
+        if seg.docs.len() >= FREEZE_THRESHOLD {
             self.freeze_inner(&mut seg);
         }
     }
@@ -222,8 +192,7 @@ impl SparseInvertedIndex {
         let mut frozen_vec = self.frozen.write();
         for frozen_seg in frozen_vec.iter_mut() {
             for &id in ids {
-                if frozen_seg.contains_live(id) {
-                    frozen_seg.tombstones.insert(id);
+                if frozen_seg.retire(id) {
                     held.insert(id);
                 }
             }
@@ -232,82 +201,20 @@ impl SparseInvertedIndex {
         held.len() as u64
     }
 
-    /// Pre-computes posting entries and max weights from a deduplicated batch.
-    fn build_batch_buffers(
-        docs: &FxHashMap<u64, &SparseVector>,
-    ) -> (FxHashMap<u32, Vec<PostingEntry>>, FxHashMap<u32, f32>) {
-        let mut batch_postings: FxHashMap<u32, Vec<PostingEntry>> = FxHashMap::default();
-        let mut batch_max_weights: FxHashMap<u32, f32> = FxHashMap::default();
-
-        for (&point_id, vector) in docs {
-            for (&term_id, &weight) in vector.indices.iter().zip(vector.values.iter()) {
-                batch_postings
-                    .entry(term_id)
-                    .or_default()
-                    .push(PostingEntry {
-                        doc_id: point_id,
-                        weight,
-                    });
-                let abs_weight = weight.abs();
-                let max_weight = batch_max_weights.entry(term_id).or_insert(0.0);
-                if abs_weight > *max_weight {
-                    *max_weight = abs_weight;
-                }
-            }
-        }
-
-        (batch_postings, batch_max_weights)
-    }
-
-    /// Merges batch doc IDs into the mutable segment, returning the count of new docs.
-    fn merge_doc_ids(seg: &mut MutableSegment, batch_doc_ids: FxHashSet<u64>) -> u64 {
-        let mut new_docs = 0_u64;
-        for point_id in batch_doc_ids {
-            if seg.doc_set.insert(point_id) {
-                seg.doc_count += 1;
-                new_docs += 1;
-            }
-        }
-        new_docs
-    }
-
-    /// Merges batch postings and max weights into the mutable segment.
-    fn merge_batch_into_segment(
-        seg: &mut MutableSegment,
-        batch_postings: FxHashMap<u32, Vec<PostingEntry>>,
-        batch_max_weights: &FxHashMap<u32, f32>,
-    ) {
-        for (term_id, updates) in batch_postings {
-            let entries = seg.postings.entry(term_id).or_default();
-            MutableSegment::merge_batch_postings(entries, updates);
-
-            if let Some(&abs_weight) = batch_max_weights.get(&term_id) {
-                let max_weight = seg.max_weights.entry(term_id).or_insert(0.0);
-                if abs_weight > *max_weight {
-                    *max_weight = abs_weight;
-                }
-            }
-        }
-    }
-
     /// Freezes the current mutable segment (must be called with write lock held).
     fn freeze_inner(&self, seg: &mut MutableSegment) {
-        let old = std::mem::replace(seg, MutableSegment::new());
-
-        // Convert MutableSegment -> FrozenSegment
-        let mut frozen_postings = FxHashMap::default();
-        for (term_id, entries) in old.postings {
-            let max_w = old.max_weights.get(&term_id).copied().unwrap_or(0.0);
-            frozen_postings.insert(term_id, (entries, max_w));
-        }
-
-        // `with_doc_ids` carries the debug_assert on the sorted-by-doc_id
-        // invariant, so it fires for freeze-path segments too, not only for
-        // those synthesised by the persistence layer.
-        let frozen_seg = FrozenSegment::with_doc_ids(frozen_postings, old.doc_set, old.doc_count);
-
-        let mut frozen_vec = self.frozen.write();
-        frozen_vec.push(frozen_seg);
+        let old = std::mem::take(seg);
+        let postings = old
+            .postings
+            .into_iter()
+            .map(|(term_id, entries)| {
+                let max_weight = max_weight(&entries);
+                (term_id, (entries, max_weight))
+            })
+            .collect();
+        self.frozen
+            .write()
+            .push(FrozenSegment::holding(postings, old.docs));
     }
 
     /// Deletes a point from the index.
@@ -331,14 +238,31 @@ impl SparseInvertedIndex {
     pub fn contains(&self, point_id: u64) -> bool {
         // Lock ordering: mutable before frozen (position 9 in canonical order).
         let seg = self.mutable.read();
-        if seg.doc_set.contains(&point_id) {
+        if seg.docs.contains(point_id) {
             return true;
         }
         let frozen_vec = self.frozen.read();
-        let live = frozen_vec.iter().any(|f| f.contains_live(point_id));
+        let live = frozen_vec.iter().any(|f| f.docs.contains(point_id));
         drop(frozen_vec);
         drop(seg);
         live
+    }
+
+    /// The vector of the live document `point_id`, as it was inserted in its
+    /// normal form (`SparseVector::new`); `None` where the index holds no such
+    /// document. One lookup per segment, whatever the number of postings.
+    #[must_use]
+    pub fn vector_of(&self, point_id: u64) -> Option<SparseVector> {
+        // Lock ordering: mutable before frozen (position 9 in canonical order).
+        let seg = self.mutable.read();
+        if let Some(vector) = seg.docs.vector_of(point_id) {
+            return Some(vector);
+        }
+        let frozen_vec = self.frozen.read();
+        let vector = frozen_vec.iter().find_map(|f| f.docs.vector_of(point_id));
+        drop(frozen_vec);
+        drop(seg);
+        vector
     }
 
     /// Returns the approximate document count in this index.
@@ -472,8 +396,8 @@ impl SparseInvertedIndex {
 
         {
             let seg = self.mutable.read();
-            if let Some(&w) = seg.max_weights.get(&term_id) {
-                max_w = max_w.max(w);
+            if let Some(entries) = seg.postings.get(&term_id) {
+                max_w = max_w.max(max_weight(entries));
             }
         }
 
@@ -511,9 +435,9 @@ impl SparseInvertedIndex {
     #[must_use]
     #[cfg(feature = "persistence")]
     pub(crate) fn from_frozen_segment(segment: FrozenSegment) -> Self {
-        let doc_count = segment.doc_count as u64;
+        let doc_count = segment.docs.len() as u64;
         Self {
-            mutable: RwLock::new(MutableSegment::new()),
+            mutable: RwLock::new(MutableSegment::default()),
             frozen: RwLock::new(vec![segment]),
             doc_count: AtomicU64::new(doc_count),
         }
@@ -592,10 +516,7 @@ impl SparseInvertedIndex {
                 continue;
             }
 
-            let max_w = entries
-                .iter()
-                .map(|e| e.weight.abs())
-                .fold(0.0_f32, f32::max);
+            let max_w = max_weight(&entries);
             result.insert(term_id, (entries, max_w));
         }
 
@@ -611,8 +532,28 @@ impl SparseInvertedIndex {
     /// Returns the mutable segment doc count (for testing).
     #[cfg(test)]
     fn mutable_doc_count(&self) -> usize {
-        self.mutable.read().doc_count
+        self.mutable.read().docs.len()
     }
+}
+
+/// The largest absolute weight of a posting list, zero for an empty one.
+fn max_weight(entries: &[PostingEntry]) -> f32 {
+    entries
+        .iter()
+        .map(|entry| entry.weight.abs())
+        .fold(0.0, f32::max)
+}
+
+/// `vector` in the form [`SparseVector::new`] gives: a value built field by
+/// field may not be in it, and a posting list names a document once.
+fn normalized(vector: &SparseVector) -> Cow<'_, SparseVector> {
+    if vector.is_normal() {
+        return Cow::Borrowed(vector);
+    }
+    let pairs = vector.indices.iter().copied();
+    Cow::Owned(SparseVector::new(
+        pairs.zip(vector.values.iter().copied()).collect(),
+    ))
 }
 
 #[cfg(test)]

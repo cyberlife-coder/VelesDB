@@ -3,11 +3,10 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
-use velesdb_core::{Point, QueryOperationKind};
+use velesdb_core::QueryOperationKind;
 
 use crate::collection_helpers::{
-    core_err, core_err_with_collection, dict_to_json_map, extract_point_id, extract_point_vector,
-    parse_payload, parse_point_dicts,
+    core_err, core_err_with_collection, dict_to_json_map, parse_payload_dicts, parse_point_dicts,
 };
 use crate::utils::reject_nan_vector;
 
@@ -54,30 +53,15 @@ impl Collection {
     /// Insert or update metadata-only points (no vectors). On a vector
     /// collection this replaces the payloads of stored points, and core
     /// refuses an id without a vector (`VELES-016`, `ValueError`) and a
-    /// point carrying a non-empty `vector` (`VELES-014`, `ValueError`):
-    /// `upsert` writes a vector.
+    /// point carrying a non-empty `vector` or a sparse vector (`VELES-014`,
+    /// `ValueError`): `upsert` writes vectors.
     #[pyo3(signature = (points))]
     fn upsert_metadata(
         &self,
         py: Python<'_>,
         points: Vec<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<usize> {
-        let mut core_points = Vec::with_capacity(points.len());
-
-        for (index, point_dict) in points.iter().enumerate() {
-            let id = extract_point_id(py, point_dict, index)?;
-            let payload = parse_payload(py, point_dict.get("payload"))?.ok_or_else(|| {
-                PyValueError::new_err(format!(
-                    "Point at index {index} must have 'payload' field (metadata-only collection)"
-                ))
-            })?;
-            // A `vector` is handed to core, which refuses it (`VELES-014`):
-            // this write stores payloads only, and dropping the vector here
-            // would store the payload without a word about it.
-            let vector = extract_point_vector(py, point_dict)?;
-            core_points.push(Point::new(id, vector, Some(payload)));
-        }
-
+        let core_points = parse_payload_dicts(py, &points)?;
         let count = core_points.len();
         py.detach(|| self.inner.upsert_metadata(core_points).map_err(core_err))?;
 
@@ -91,15 +75,7 @@ impl Collection {
         py: Python<'_>,
         points: Vec<HashMap<String, Py<PyAny>>>,
     ) -> PyResult<usize> {
-        let mut core_points = Vec::with_capacity(points.len());
-
-        for (index, point_dict) in points.iter().enumerate() {
-            let id = extract_point_id(py, point_dict, index)?;
-            let vector = extract_point_vector(py, point_dict)?;
-            let payload = parse_payload(py, point_dict.get("payload"))?;
-            core_points.push(Point::new(id, vector, payload));
-        }
-
+        let core_points = parse_point_dicts(py, &points)?;
         let name = self.name.clone();
         let inserted = py.detach(|| {
             self.inner
@@ -262,6 +238,9 @@ impl Collection {
     }
 
     /// Get points by their IDs.
+    ///
+    /// A point that stores sparse vectors has them under `sparse_vectors`, by
+    /// index name.
     ///
     /// Raises:
     ///     PermissionError: If the read gate denies the read.

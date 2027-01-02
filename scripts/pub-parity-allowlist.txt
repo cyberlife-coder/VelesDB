@@ -192,3 +192,10 @@ crates/velesdb-core/src/agent/ttl.rs struct TtlEntry
 # Moved to velesdb-core/src/expiry.rs, which a build without `persistence`
 # has, and re-exported from `collection` by `pub use`: the path is unchanged.
 crates/velesdb-core/src/collection/expiry.rs const EXPIRES_AT_KEY
+
+# Folded into PointRequest, which the streaming insert takes as an upsert does,
+# sparse vectors included: breaking, in the CHANGELOG.
+crates/velesdb-core/src/api_types/requests.rs struct StreamInsertRequest
+# Folded into PointInput, which has the sparse vectors: a Rust type of the
+# plugin that only its own commands read.
+crates/tauri-plugin-velesdb/src/types.rs struct SparsePointInput

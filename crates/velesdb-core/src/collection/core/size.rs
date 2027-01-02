@@ -58,7 +58,6 @@
 //! `size_tests.rs` drives every write path of every kind of collection and
 //! compares the count with a recount.
 
-use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 
 use rustc_hash::FxHashSet;
@@ -230,8 +229,8 @@ pub(super) type HasVector<'a> = &'a dyn Fn(u64) -> bool;
 /// and its payload per id, or a payload alone — as
 /// [`Collection::write_rows_whole`] hands them over. It holds `text_wal` (1a)
 /// shared and then the node locks (1c) of the write's ids for as long as it
-/// lives: across the stores, the sparse vectors and the BM25 change, which
-/// therefore goes through [`RowStores::change_text_index`], never `text_wal`
+/// lives: across the stores — the sparse vectors with them, under the same
+/// guards — and the BM25 change, which therefore goes through [`RowStores::change_text_index`], never `text_wal`
 /// taken again. A delete takes the same two first
 /// (`Collection::delete_counted`) and removes the sparse vectors under them,
 /// so it lands wholly before or wholly after the write, and so does another
@@ -244,7 +243,7 @@ pub(crate) struct RowStores<'c> {
     rows: RowUniverse,
     /// The ids the write stores, each once.
     ids: Vec<u64>,
-    undo: RefCell<RowsUndo>,
+    undo: RowsUndo,
     text_wal: super::crud_indexing::TextWalShared<'c>,
     _nodes: Vec<MutexGuard<'c, ()>>,
 }
@@ -274,7 +273,7 @@ impl<'c> RowStores<'c> {
         Ok(Self {
             collection,
             rows,
-            undo: RefCell::new(RowsUndo::of(collection, &ids, sparse())?),
+            undo: RowsUndo::of(collection, &ids, sparse())?,
             ids,
             text_wal,
             _nodes: nodes,
@@ -286,9 +285,7 @@ impl<'c> RowStores<'c> {
     ///
     /// # Errors
     ///
-    /// `write`'s. What it stored, if anything, is taken back with the rest
-    /// of the row write ([`Self::take_back`]): the payload log refuses the one
-    /// append of `write` whole.
+    /// `write`'s, once what it stored is taken back.
     pub(crate) fn payloads<T>(
         &self,
         write: impl FnOnce(HasVector<'_>, &mut LogPayloadStorage) -> Result<T>,
@@ -298,8 +295,10 @@ impl<'c> RowStores<'c> {
                 let start = payloads.log_place();
                 let written = write(has_vector, payloads);
                 let appended = start..payloads.log_place();
-                self.undo.borrow_mut().payloads_appended(appended);
-                written
+                written.inspect_err(|_| {
+                    self.undo
+                        .take_payloads_back(self.collection, payloads, appended);
+                })
             })
     }
 
@@ -325,32 +324,19 @@ impl<'c> RowStores<'c> {
                     let (revision, start) = (vectors.changes().revision(), vectors.log_place());
                     let payloads_start = payloads.log_place();
                     let written = write(vectors, payloads);
-                    let mut undo = self.undo.borrow_mut();
-                    undo.payloads_appended(payloads_start..payloads.log_place());
-                    if vectors.changes().revision() != revision {
-                        undo.vectors_appended(start..vectors.log_place());
-                    }
-                    written.inspect_err(|_| undo.take_back(self.collection, vectors, payloads))
+                    written.inspect_err(|_| {
+                        if vectors.changes().revision() != revision {
+                            self.undo
+                                .take_vectors_back(vectors, start..vectors.log_place());
+                        }
+                        let appended = payloads_start..payloads.log_place();
+                        self.undo
+                            .take_payloads_back(self.collection, payloads, appended);
+                    })
                 });
         #[cfg(test)]
         super::write_hooks::after_row_stores();
         written
-    }
-
-    /// Takes back what the stores accepted of a write refused after them,
-    /// and returns the ids it had stored, or `None` when they hold nothing
-    /// of it.
-    pub(super) fn take_back(self) -> Option<Vec<u64>> {
-        if self.undo.borrow().is_empty() {
-            return None;
-        }
-        self.collection
-            .write_both_locked(self.rows, &self.ids, |vectors, payloads| {
-                self.undo
-                    .borrow_mut()
-                    .take_back(self.collection, vectors, payloads);
-            });
-        Some(self.ids)
     }
 
     /// Applies the write's BM25 change under the `text_wal` guard this holds

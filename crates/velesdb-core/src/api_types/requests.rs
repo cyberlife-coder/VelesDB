@@ -250,7 +250,8 @@ pub struct UpsertPointsRequest {
     pub points: Vec<PointRequest>,
 }
 
-/// A point in an upsert request.
+/// A point to write: one of an upsert request, or the body of the streaming
+/// insert endpoint.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct PointRequest {
@@ -268,21 +269,6 @@ pub struct PointRequest {
     /// Named sparse vectors map.
     #[serde(default)]
     pub sparse_vectors: Option<BTreeMap<String, SparseVectorInput>>,
-}
-
-/// Request body for the streaming insert endpoint (single point).
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct StreamInsertRequest {
-    /// Point ID.
-    #[serde(deserialize_with = "serde_id::deserialize_id_from_string_or_number")]
-    #[cfg_attr(feature = "openapi", schema(schema_with = serde_id::id_input_schema))]
-    pub id: u64,
-    /// Dense vector data.
-    pub vector: Vec<f32>,
-    /// Optional JSON payload (metadata).
-    #[serde(default)]
-    pub payload: Option<serde_json::Value>,
 }
 
 /// Request body for the enable-streaming endpoint.

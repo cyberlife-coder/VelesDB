@@ -378,8 +378,10 @@ Each line must be a valid JSON object:
 | `id` | `u64` | yes | Unique point identifier |
 | `vector` | `[f32]` | yes | Dense vector (must match the collection dimension) |
 | `payload` | JSON object | no | Arbitrary JSON metadata |
+| `sparse_vector` | sparse vector | no | For the default index: `{"42": 0.5}` or `{"indices": [42], "values": [0.5]}` |
+| `sparse_vectors` | JSON object | no | Sparse vectors by index name, `""` for the default index |
 
-Lines with mismatched vector dimensions are counted as errors and skipped.
+`data upsert` and `data stream-insert` read a point the same way. Lines with mismatched vector dimensions are counted as errors and skipped.
 
 ### VRB1 binary format for `data import` (`.bin` / `.vrb1`, since 2026-06-14)
 
@@ -431,10 +433,12 @@ while the file captures the full stream.
 | `--where '<cond>'` | none | VelesQL filter condition on exported rows (metadata predicates only — vector search, `similarity()`, `MATCH`, `$params` and subqueries are refused) |
 | `--include-vectors [true\|false]` | `true` | Include vector data (`--include-vectors false` to omit) |
 
-Formats: `json` is a pretty-printed array of `{id, vector, payload}` records
-(byte-identical to previous releases), `jsonl` is one compact record per line,
-`csv` is `id`, a JSON-array `vector` column, then one column per payload key —
-re-importable via `data import file.csv`.
+Formats: `json` is a pretty-printed array of `{id, vector, payload}` records,
+`jsonl` is one compact record per line, `csv` is `id`, a JSON-array `vector`
+column, then one column per payload key. A record whose point stores sparse
+vectors has them in `sparse_vectors`, by index name; a CSV file has that column,
+as JSON, when a point of the export has some. `--include-vectors false` leaves
+them out with the dense ones. `data import` reads `jsonl` and `csv` files back.
 
 Export operates on **vector collections only**. Exporting a graph or metadata
 collection fails with

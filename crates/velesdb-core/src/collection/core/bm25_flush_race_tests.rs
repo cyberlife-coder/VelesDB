@@ -27,7 +27,7 @@ use crate::index::sparse::SparseVector;
 use crate::index::wal_framing::fault;
 use crate::point::Point;
 
-use super::write_hooks::{pause_after_row_stores, pause_after_text_wal, pause_before_text_wal};
+use super::write_hooks::{pause_after_text_wal, pause_before_text_wal};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -248,7 +248,7 @@ fn a_snapshot_waits_for_a_refused_write_to_leave_the_payload_log() {
 
     let (flushed_tx, flushed_rx) = mpsc::channel();
     let flusher = collection.clone();
-    let paused = pause_after_row_stores(move || {
+    let paused = fault::run_once_at("sparse WAL", fault::At::LengthRead, move || {
         let flusher = std::thread::spawn(move || flusher.flush_bm25_index());
         std::thread::sleep(Duration::from_millis(500));
         flushed_tx.send(flusher).expect("test: flushing");

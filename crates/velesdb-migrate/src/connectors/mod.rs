@@ -16,7 +16,7 @@ pub mod weaviate;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::error::Result;
 
@@ -29,11 +29,29 @@ pub struct ExtractedPoint {
     pub vector: Vec<f32>,
     /// Metadata/payload.
     pub payload: HashMap<String, serde_json::Value>,
-    /// Optional sparse vector (index, value) pairs for hybrid search.
-    /// Extracted from Qdrant (named sparse vectors) and Pinecone (sparseValues).
-    /// Other connectors set this to None.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sparse_vector: Option<Vec<(u32, f32)>>,
+    /// The sparse vectors of the point, by the name of the index they go to:
+    /// the source's own (Qdrant), or `""`, the default one (Pinecone, which
+    /// has one per point). The other connectors extract none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sparse_vectors: BTreeMap<String, SourceSparseVector>,
+}
+
+/// A sparse vector as a source sends it, not checked yet: a point whose
+/// arrays do not pair is refused when it is prepared, by its id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceSparseVector {
+    /// Term ids.
+    pub indices: Vec<u32>,
+    /// The weight of each.
+    pub values: Vec<f32>,
+}
+
+impl SourceSparseVector {
+    /// Whether the source sent no term and no weight: no vector.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.values.is_empty()
+    }
 }
 
 /// A batch of extracted points.

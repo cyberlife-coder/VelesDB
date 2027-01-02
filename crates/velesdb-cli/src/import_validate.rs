@@ -10,20 +10,10 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
-use velesdb_core::Database;
+use velesdb_core::{Database, Point};
 
 use super::{ImportConfig, ImportError, ImportStats, OnConflict, MAX_REPORTED_ERRORS};
-use crate::helpers::BatchImporter;
-
-/// JSON Lines record structure
-#[derive(Debug, Deserialize)]
-pub(super) struct JsonRecord {
-    pub(super) id: u64,
-    pub(super) vector: Vec<f32>,
-    #[serde(default)]
-    pub(super) payload: Option<serde_json::Value>,
-}
+use crate::helpers::{BatchImporter, SPARSE_COLUMN};
 
 /// What a full read of the input file proved before any write.
 #[derive(Default)]
@@ -72,7 +62,7 @@ pub(super) fn validate_jsonl(
     while reader.read_line(&mut line)? > 0 {
         out.records += 1;
         let ordinal = out.records;
-        match serde_json::from_str::<JsonRecord>(&line) {
+        match serde_json::from_str::<Point>(&line) {
             Ok(rec) => match check_dimension(rec.vector.len(), out.dimension, config.dimension) {
                 Some(reason) => {
                     out.error_count += 1;
@@ -116,30 +106,27 @@ pub(super) fn validate_csv(
     config: &ImportConfig,
     all_errors: bool,
 ) -> Result<Validation> {
-    let (mut reader, id_idx, vector_idx) = open_csv(path, config)?;
+    let (mut reader, columns) = open_csv(path, config)?;
     let mut out = Validation::default();
     for result in reader.records() {
         out.records += 1;
         let ordinal = out.records;
         match result {
-            Ok(record) => {
-                match csv_record_check(&record, id_idx, vector_idx, out.dimension, config.dimension)
-                {
-                    Ok((id, vector)) => {
-                        out.dimension.get_or_insert(vector.len());
-                        out.ids.push(id);
-                    }
-                    Err(reason) => {
-                        out.errors.push(ImportError {
-                            line: ordinal,
-                            reason,
-                        });
-                        if !all_errors {
-                            break;
-                        }
+            Ok(record) => match csv_point(&record, &columns, out.dimension, config.dimension) {
+                Ok(point) => {
+                    out.dimension.get_or_insert(point.vector.len());
+                    out.ids.push(point.id);
+                }
+                Err(reason) => {
+                    out.errors.push(ImportError {
+                        line: ordinal,
+                        reason,
+                    });
+                    if !all_errors {
+                        break;
                     }
                 }
-            }
+            },
             Err(e) => {
                 out.error_count += 1;
                 if out.errors.len() < MAX_REPORTED_ERRORS {
@@ -157,47 +144,61 @@ pub(super) fn validate_csv(
     Ok(out)
 }
 
-/// Opens a CSV reader and resolves the id/vector column indexes.
+/// The columns of a CSV file that are not payload, by index.
+pub(super) struct CsvColumns {
+    id: usize,
+    vector: usize,
+    /// The one `data export` writes the sparse vectors in.
+    sparse: Option<usize>,
+}
+
+/// Opens a CSV reader and resolves the columns that are not payload.
 pub(super) fn open_csv(
     path: &Path,
     config: &ImportConfig,
-) -> Result<(csv::Reader<BufReader<File>>, usize, usize)> {
+) -> Result<(csv::Reader<BufReader<File>>, CsvColumns)> {
     let file = File::open(path).context("Failed to open CSV file")?;
     let buffered = BufReader::with_capacity(128 * 1024, file);
     let mut reader = csv::Reader::from_reader(buffered);
     let headers = reader.headers()?.clone();
-    let id_idx = headers
+    let id = headers
         .iter()
         .position(|h| h == config.id_column)
         .context(format!("ID column '{}' not found", config.id_column))?;
-    let vector_idx = headers
+    let vector = headers
         .iter()
         .position(|h| h == config.vector_column)
         .context(format!(
             "Vector column '{}' not found",
             config.vector_column
         ))?;
-    Ok((reader, id_idx, vector_idx))
+    let sparse = headers.iter().position(|h| h == SPARSE_COLUMN);
+    Ok((reader, CsvColumns { id, vector, sparse }))
 }
 
-/// Validates one CSV record and returns its `(id, vector)` when usable, else
-/// the rejection reason. The returned vector is what the insert pass writes —
-/// it is parsed exactly once per record.
-pub(super) fn csv_record_check(
+/// The point of one CSV record, its payload left out
+/// ([`build_csv_payload`]), or the reason it is refused.
+pub(super) fn csv_point(
     record: &csv::StringRecord,
-    id_idx: usize,
-    vector_idx: usize,
+    columns: &CsvColumns,
     seen_dim: Option<usize>,
     configured_dim: Option<usize>,
-) -> std::result::Result<(u64, Vec<f32>), String> {
-    let id: u64 = record[id_idx]
+) -> std::result::Result<Point, String> {
+    let id: u64 = record[columns.id]
         .parse()
-        .map_err(|_| format!("invalid id '{}'", &record[id_idx]))?;
-    let vector = parse_vector(&record[vector_idx]).map_err(|e| format!("invalid vector: {e}"))?;
-    match check_dimension(vector.len(), seen_dim, configured_dim) {
-        Some(reason) => Err(reason),
-        None => Ok((id, vector)),
+        .map_err(|_| format!("invalid id '{}'", &record[columns.id]))?;
+    let vector =
+        parse_vector(&record[columns.vector]).map_err(|e| format!("invalid vector: {e}"))?;
+    if let Some(reason) = check_dimension(vector.len(), seen_dim, configured_dim) {
+        return Err(reason);
     }
+    let sparse = columns.sparse.map(|index| record[index].trim());
+    let sparse = sparse
+        .filter(|cell| !cell.is_empty())
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| format!("invalid {SPARSE_COLUMN}: {e}"))?;
+    Ok(Point::with_sparse(id, vector, None, sparse))
 }
 
 /// Fetches the subset of `ids` already stored in `collection`, in 1000-id
@@ -391,12 +392,11 @@ pub(super) fn filter_conflicting(
 pub(super) fn build_csv_payload(
     headers: &csv::StringRecord,
     record: &csv::StringRecord,
-    id_idx: usize,
-    vector_idx: usize,
+    columns: &CsvColumns,
 ) -> Option<serde_json::Value> {
     let mut payload = serde_json::Map::new();
     for (i, header) in headers.iter().enumerate() {
-        if i != id_idx && i != vector_idx {
+        if i != columns.id && i != columns.vector && Some(i) != columns.sparse {
             payload.insert(
                 header.to_string(),
                 serde_json::Value::String(record[i].to_string()),

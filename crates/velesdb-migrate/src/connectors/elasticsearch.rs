@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::connectors::common::{
     check_response, create_http_client, detect_fields_from_sample, extract_payload_from_object,
@@ -394,7 +394,7 @@ impl SourceConnector for ElasticsearchConnector {
                 id,
                 vector,
                 payload,
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
             last_sort = hit.sort.clone();
         }

@@ -62,10 +62,10 @@ impl Collection {
     /// [`Self::get`] or a query has none when its payload could not be read:
     /// written back, it loses the one it stores.
     ///
-    /// A read returns no sparse vectors, so upserting a row that was read
-    /// loses the ones it stores — an upsert states what the point is. This
-    /// is the write of a row whose vector or payload changed and nothing
-    /// else. Sparse vectors the row does carry are stored, by name, next to
+    /// A search hit and a row of a query carry no sparse vectors, so
+    /// upserting one loses those it stores — an upsert states what the point
+    /// is. This is the write of a row whose vector or payload changed and
+    /// nothing else. Sparse vectors the row does carry are stored, by name, next to
     /// the ones it does not name.
     ///
     /// What another write stored in the row since it was read is lost, and a
@@ -272,7 +272,8 @@ impl Collection {
     /// 1. Batch storage, whole or not at all ([`Self::write_rows_whole`]):
     ///    the payloads — `beside`'s, rows without a vector, too — then the
     ///    vectors (one fsync each), then the sparse vectors as `absent` says
-    ///    ([`Self::write_row_sparse`]), then the BM25 change — all under the
+    ///    ([`Self::write_row_sparse`]), in one hold of the store guards, then
+    ///    the BM25 change — all under the
     ///    node locks of the batch's ids, so a delete or another write of one
     ///    of them lands wholly before or after
     /// 2. The histograms ([`Self::apply_payload_histograms`]), then the
@@ -306,8 +307,9 @@ impl Collection {
         let storing = self.storage.storing.begin(points.iter().map(|p| p.id));
         // Phase 1.
         let (old_payloads, written) = self.write_rows_whole(&ids, sparse, |stores| {
-            let (old_payloads, written) = self.batch_store_all(stores, points, &nodes)?;
-            self.write_row_sparse(rows(), absent)?;
+            let (old_payloads, written) = self.batch_store_all(stores, points, &nodes, || {
+                self.write_row_sparse(rows(), absent)
+            })?;
             self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                 stores.change_text_index(adds, removes);
             });
@@ -341,9 +343,9 @@ impl Collection {
 
     /// Phase 1: stores the batch's payloads — the rows without a vector with
     /// the others' — then its vectors, in one hold of both stores
-    /// ([`RowStores::both`]), each paying one barrier. Of a repeated id only
-    /// the last occurrence is written. Returns the old payloads for phase 2,
-    /// and what `nodes` wrote.
+    /// ([`RowStores::both`]), each paying one barrier, and `sparse` under it.
+    /// Of a repeated id only the last occurrence is written. Returns the old
+    /// payloads for phase 2, and what `nodes` wrote.
     ///
     /// The two are written one after the other, on this thread: as the halves
     /// of a `rayon::join` they deadlocked the process under concurrent
@@ -354,6 +356,7 @@ impl Collection {
         stores: &RowStores<'_>,
         points: &[Point],
         nodes: &'n NodeRows<'_>,
+        sparse: impl FnOnce() -> Result<()>,
     ) -> Result<(Vec<Option<serde_json::Value>>, NodePayloads<'n>)> {
         let last = Self::build_dedup_map(points);
         stores.both(|vectors, payloads| {
@@ -362,6 +365,7 @@ impl Collection {
             #[cfg(test)]
             super::write_hooks::between_row_stores();
             vectors.store_rows(&last_vectors(points, &last))?;
+            sparse()?;
             Ok((old_payloads, written))
         })
     }
@@ -437,16 +441,16 @@ impl Collection {
     ///   deletes the stored payload, as `upsert` does — and refuses the whole
     ///   batch, before writing anything, when one id stores no vector: a
     ///   payload there would be no row of it. It writes payloads only, so a
-    ///   point carrying a dense vector is refused too, the whole batch before
-    ///   anything is written — `upsert` writes a vector. Sparse vectors are
-    ///   not written here.
+    ///   point carrying a vector, dense or sparse, is refused too, the whole
+    ///   batch before anything is written — `upsert` writes them. The sparse
+    ///   vectors stored stay as they are.
     ///
     /// # Errors
     ///
     /// [`Error::VectorRequired`](crate::Error::VectorRequired) on a vector
     /// collection when an id stores no vector, and
     /// [`Error::VectorNotAllowed`](crate::Error::VectorNotAllowed) when a
-    /// point carries a dense vector; the runtime limits'
+    /// point carries a vector, dense or sparse; the runtime limits'
     /// refusals; a vector or an invalid sparse vector on a metadata
     /// collection; a storage failure; or the refusal of [`Self::upsert`] on
     /// a graph.
@@ -499,11 +503,20 @@ impl Collection {
     /// row. Every write that may remove a vector takes those locks first, so
     /// that stays true while the payloads are stored. A refused write stored
     /// nothing. No vector guard is held while they are ([`RowStores::payloads`]):
-    /// a vector write or a search never waits for this write's store and sync. The histograms follow once the
-    /// locks are released.
+    /// a vector write or a search never waits for this write's store and sync.
+    /// The histograms follow once the locks are released.
     fn upsert_vector_row_payloads(&self, points: &[Point]) -> Result<(Report, ())> {
         let name = self.storage.config.read().name.clone();
-        if points.iter().any(|point| !point.vector.is_empty()) {
+        let has_sparse = |point: &Point| {
+            point
+                .sparse_vectors
+                .as_ref()
+                .is_some_and(|it| !it.is_empty())
+        };
+        if points
+            .iter()
+            .any(|it| !it.vector.is_empty() || has_sparse(it))
+        {
             return Err(crate::Error::VectorNotAllowed(name));
         }
         self.enforce_upsert_limits(points)?;

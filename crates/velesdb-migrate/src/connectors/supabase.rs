@@ -6,7 +6,7 @@
 //! Supabase returns from `vector` columns.
 
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use tracing::{debug, info, warn};
 
 use super::common::{
@@ -221,7 +221,7 @@ impl SourceConnector for SupabaseConnector {
                 id,
                 vector,
                 payload: row,
-                sparse_vector: None,
+                sparse_vectors: BTreeMap::new(),
             });
         }
 

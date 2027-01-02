@@ -271,7 +271,7 @@ A sparse vector is a plain object mapping a dimension index (as a string) to a
 weight.
 
 ```javascript
-await invoke('plugin:velesdb|sparse_upsert', {
+await invoke('plugin:velesdb|upsert', {
   request: {
     collection: 'documents',
     points: [{

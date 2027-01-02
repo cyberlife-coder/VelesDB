@@ -289,7 +289,8 @@ fn set_multimodel_fields(
 /// Convert a `Point` to a Python dict.
 ///
 /// Omits the `vector` field when empty (e.g., graph collections
-/// without embeddings) to avoid misleading empty arrays.
+/// without embeddings) to avoid misleading empty arrays, and the
+/// `sparse_vectors` field when the point stores none.
 pub fn point_to_dict(py: Python<'_>, point: &Point) -> PyResult<Py<PyAny>> {
     let dict = PyDict::new(py);
     dict.set_item(PyString::intern(py, "id"), point.id)?;
@@ -301,6 +302,7 @@ pub fn point_to_dict(py: Python<'_>, point: &Point) -> PyResult<Py<PyAny>> {
         PyString::intern(py, "payload"),
         payload_to_python(py, &point.payload)?,
     )?;
+    set_sparse_vectors(py, &dict, point)?;
     Ok(dict.into_any().unbind())
 }
 
@@ -404,42 +406,76 @@ pub fn parse_sparse_vector(py: Python<'_>, obj: &Py<PyAny>) -> PyResult<SparseVe
     ))
 }
 
-/// Parse the `sparse_vector` field from a point dict into named sparse vectors.
+/// The sparse vectors a point dict names, by index name.
 ///
-/// Accepts:
-/// - `dict[int, float]`: treated as the default (unnamed) sparse vector.
-/// - `dict[str, dict[int, float]]`: named sparse vectors.
+/// - `"sparse_vector"`: one vector, as [`parse_sparse_vector`] takes it, for
+///   the default index (`""`); or a dict of them by index name.
+/// - `"sparse_vectors"`: a dict of them by index name, the form a read
+///   returns. Its name wins where both give one.
 ///
-/// Returns `None` if the key is absent from the point dict.
+/// `None` for a point that has neither key, or `None` under it.
 pub fn parse_sparse_vectors_from_point(
     py: Python<'_>,
     point_dict: &HashMap<String, Py<PyAny>>,
 ) -> PyResult<Option<BTreeMap<String, SparseVector>>> {
-    let Some(obj) = point_dict.get("sparse_vector") else {
-        return Ok(None);
-    };
-
-    // Try as dict[int, float] -> default sparse vector (key "").
-    if let Ok(dict) = obj.extract::<HashMap<u32, f32>>(py) {
-        let sv = SparseVector::new(dict.into_iter().collect());
-        let mut map = BTreeMap::new();
-        map.insert(String::new(), sv);
-        return Ok(Some(map));
+    let given = |key: &str| point_dict.get(key).filter(|value| !value.is_none(py));
+    let mut vectors = BTreeMap::new();
+    if let Some(value) = given("sparse_vector") {
+        add_one_or_named(py, value, &mut vectors)?;
     }
+    if let Some(value) = given("sparse_vectors") {
+        let named = value.extract(py).map_err(|_| {
+            PyValueError::new_err("sparse_vectors must be a dict[str, dict[int, float]]")
+        })?;
+        add_named_sparse_vectors(py, named, &mut vectors)?;
+    }
+    Ok((!vectors.is_empty()).then_some(vectors))
+}
 
-    // Try as dict[str, dict[int, float]] -> named sparse vectors.
-    if let Ok(named) = obj.extract::<HashMap<String, Py<PyAny>>>(py) {
-        let mut map = BTreeMap::new();
-        for (name, inner_obj) in named {
-            let sv = parse_sparse_vector(py, &inner_obj)?;
-            map.insert(name, sv);
+/// Adds `value` to `vectors`: one vector for the default index, or each of a
+/// dict of them by index name.
+fn add_one_or_named(
+    py: Python<'_>,
+    value: &Py<PyAny>,
+    vectors: &mut BTreeMap<String, SparseVector>,
+) -> PyResult<()> {
+    match value.extract::<HashMap<String, Py<PyAny>>>(py) {
+        Ok(named) if !named.is_empty() => add_named_sparse_vectors(py, named, vectors),
+        _ => {
+            vectors.insert(String::new(), parse_sparse_vector(py, value)?);
+            Ok(())
         }
-        return Ok(Some(map));
     }
+}
 
-    Err(PyValueError::new_err(
-        "sparse_vector must be dict[int, float] or dict[str, dict[int, float]]",
-    ))
+/// Adds each vector of `named` to `vectors`, under its index name.
+fn add_named_sparse_vectors(
+    py: Python<'_>,
+    named: HashMap<String, Py<PyAny>>,
+    vectors: &mut BTreeMap<String, SparseVector>,
+) -> PyResult<()> {
+    for (name, value) in named {
+        vectors.insert(name, parse_sparse_vector(py, &value)?);
+    }
+    Ok(())
+}
+
+/// Sets the `sparse_vectors` of `dict` when `point` stores some: a dict of
+/// `dict[int, float]` by index name, the form
+/// [`parse_sparse_vectors_from_point`] reads back.
+fn set_sparse_vectors(py: Python<'_>, dict: &Bound<'_, PyDict>, point: &Point) -> PyResult<()> {
+    let Some(vectors) = &point.sparse_vectors else {
+        return Ok(());
+    };
+    let named = PyDict::new(py);
+    for (name, vector) in vectors {
+        let weights = PyDict::new(py);
+        for (term, weight) in vector.indices.iter().zip(&vector.values) {
+            weights.set_item(term, weight)?;
+        }
+        named.set_item(name, weights)?;
+    }
+    dict.set_item(PyString::intern(py, "sparse_vectors"), named)
 }
 
 // ---------------------------------------------------------------------------
@@ -495,10 +531,10 @@ pub fn extract_point_vector(
 /// Parse a list of point dicts into core `Point` values.
 ///
 /// Each dict must contain an `"id"` (u64) key, with optional `"vector"`
-/// (list/numpy; see [`extract_point_vector`]), `"payload"` (dict) and
-/// `"sparse_vector"` entries.
-///
-/// Shared by [`Collection::upsert`] and [`Collection::stream_insert`].
+/// (list/numpy; see [`extract_point_vector`]), `"payload"` (dict) and sparse
+/// vectors ([`parse_sparse_vectors_from_point`]). Every write that takes
+/// point dicts reads them here: core says what its kind of collection
+/// refuses.
 pub fn parse_point_dicts(
     py: Python<'_>,
     points: &[HashMap<String, Py<PyAny>>],
@@ -512,6 +548,21 @@ pub fn parse_point_dicts(
         result.push(Point::with_sparse(id, vector, payload, sparse_vectors));
     }
     Ok(result)
+}
+
+/// [`parse_point_dicts`] for a write of payload rows, where each dict must
+/// have a payload.
+pub fn parse_payload_dicts(
+    py: Python<'_>,
+    points: &[HashMap<String, Py<PyAny>>],
+) -> PyResult<Vec<Point>> {
+    let points = parse_point_dicts(py, points)?;
+    match points.iter().position(|point| point.payload.is_none()) {
+        None => Ok(points),
+        Some(index) => Err(PyValueError::new_err(format!(
+            "Point at index {index} must have 'payload' field (metadata-only collection)"
+        ))),
+    }
 }
 
 /// Parse an optional payload `Py<PyAny>` into a JSON value.

@@ -184,26 +184,22 @@ impl AppendLog {
         self.kept = self.end;
     }
 
-    /// Cuts `written`, the appends of one write in their order, off the end
-    /// of the log, and answers whether it could: `false`, with nothing cut,
-    /// when another record is behind one of them, something counts on them, or
-    /// a consumer of the log may have read them.
+    /// Cuts `written`, what one write appended, off the end of the log, and
+    /// answers whether it could: `false`, with nothing cut, when another
+    /// record is behind it, something counts on it, or a consumer of the log
+    /// may have read it.
     ///
     /// # Errors
     ///
     /// The I/O error of the cut: the log takes nothing more until it is made.
-    pub(super) fn cut_last(&mut self, written: &[Range<LogPlace>]) -> io::Result<bool> {
-        let mut start = self.place();
-        for append in written.iter().rev() {
-            if append.end != start {
-                return Ok(false);
-            }
-            start = append.start;
-        }
-        if start.at < self.kept {
+    pub(super) fn cut_last(&mut self, written: &Range<LogPlace>) -> io::Result<bool> {
+        if written.end != self.place() || written.start.at < self.kept {
             return Ok(false);
         }
-        match self.readers().unless_read(|| self.shorten(start.at)) {
+        match self
+            .readers()
+            .unless_read(|| self.shorten(written.start.at))
+        {
             Some(cut) => cut.map(|()| true),
             None => Ok(false),
         }

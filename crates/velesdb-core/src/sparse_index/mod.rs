@@ -3,6 +3,7 @@
 //! This module is always compiled (no persistence dependency).
 //! Persistence-related functionality is in `index::sparse::persistence`.
 
+mod documents;
 pub mod inverted_index;
 mod merge;
 /// Bench-only scoring-work counter (#2177): compiled out by default.
@@ -19,6 +20,10 @@ pub mod types;
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod documents_tests;
+#[cfg(test)]
+mod visits;
 
 pub use inverted_index::SparseInvertedIndex;
 pub use search::{sparse_search, sparse_search_filtered};

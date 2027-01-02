@@ -9,7 +9,7 @@ fn test_extracted_point_serialization() {
             ("title".to_string(), serde_json::json!("Test Document")),
             ("score".to_string(), serde_json::json!(0.95)),
         ]),
-        sparse_vector: None,
+        sparse_vectors: std::collections::BTreeMap::new(),
     };
 
     let json = serde_json::to_string(&point).unwrap();
@@ -43,7 +43,7 @@ fn page(points: usize, next_offset: Option<serde_json::Value>, has_more: bool) -
         id: "p".to_string(),
         vector: vec![0.0],
         payload: HashMap::new(),
-        sparse_vector: None,
+        sparse_vectors: std::collections::BTreeMap::new(),
     };
     ExtractedBatch {
         points: vec![point; points],

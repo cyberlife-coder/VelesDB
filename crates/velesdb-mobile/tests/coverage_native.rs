@@ -143,6 +143,7 @@ fn stream_insert_without_enable_returns_error() {
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: None,
+        sparse_vectors: None,
     }]);
 
     let err = result.expect_err("stream_insert without enable must fail");
@@ -173,6 +174,7 @@ fn upsert_with_invalid_json_payload_errors() {
         id: 1,
         vector: vec![1.0, 0.0, 0.0, 0.0],
         payload: Some("{not valid json".to_string()),
+        sparse_vectors: None,
     });
 
     let err = result.expect_err("invalid JSON payload must fail");

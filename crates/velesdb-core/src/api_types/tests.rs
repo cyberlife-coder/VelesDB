@@ -859,7 +859,7 @@ fn deserialize_stream_insert_request() {
         "vector": [0.1, 0.2, 0.3],
         "payload": {"source": "api"}
     });
-    let req: StreamInsertRequest = serde_json::from_value(input).unwrap();
+    let req: PointRequest = serde_json::from_value(input).unwrap();
     assert_eq!(req.id, 7);
     assert_eq!(req.vector, vec![0.1, 0.2, 0.3]);
     assert!(req.payload.is_some());
@@ -985,14 +985,14 @@ fn id_deserialization_point_request_from_number() {
     assert_eq!(req.id, 42);
 }
 
-/// `StreamInsertRequest` accepts string IDs.
+/// `PointRequest` accepts string IDs.
 #[test]
 fn id_deserialization_stream_insert_from_string() {
     let input = json!({
         "id": "18446744073709551615",
         "vector": [1.0, 2.0, 3.0]
     });
-    let req: StreamInsertRequest = serde_json::from_value(input).unwrap();
+    let req: PointRequest = serde_json::from_value(input).unwrap();
     assert_eq!(req.id, u64::MAX);
 }
 
@@ -1021,6 +1021,7 @@ fn scroll_point_id_serialized_as_string() {
         id: above_safe,
         vector: vec![0.1, 0.2],
         payload: None,
+        sparse_vectors: None,
     };
     let json = serde_json::to_value(&point).unwrap();
     assert_eq!(
@@ -1037,6 +1038,7 @@ fn scroll_point_small_id_serialized_as_string() {
         id: 42,
         vector: vec![1.0],
         payload: Some(json!({"key": "value"})),
+        sparse_vectors: None,
     };
     let json = serde_json::to_value(&point).unwrap();
     assert_eq!(json["id"], json!("42"));
@@ -1082,6 +1084,7 @@ fn scroll_response_cursor_round_trip_above_max_safe_integer() {
             id: 1,
             vector: vec![0.1],
             payload: None,
+            sparse_vectors: None,
         }],
         next_cursor: Some(above_safe),
     };

@@ -151,9 +151,11 @@ impl Collection {
         let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
         let sparse = || self.changes_sparse(rows.iter(), absent);
         let written = self.write_rows_whole(&ids, sparse, |stores| {
-            let written =
-                stores.payloads(|has_vector, storage| nodes.store(self, has_vector, storage))?;
-            self.write_row_sparse(rows.iter(), absent)?;
+            let written = stores.payloads(|has_vector, storage| {
+                let written = nodes.store(self, has_vector, storage)?;
+                self.write_row_sparse(rows.iter(), absent)?;
+                Ok(written)
+            })?;
             self.change_node_text(stores, &written);
             Ok(written)
         })?;
@@ -179,14 +181,18 @@ impl Collection {
 
     /// The sparse vectors of written rows, as `absent` says: each row left
     /// with exactly the ones it carries, or those added, by name, to the
-    /// ones it stores. Every row write ends here, under its node locks
-    /// ([`Self::write_rows_whole`]), whichever store its vector or its payload went
-    /// to, so the kinds of collection cannot disagree on what a write does
-    /// to a row's sparse vectors.
+    /// ones it stores. Every row write calls it last in the hold of its
+    /// stores ([`RowStores`](super::size::RowStores)), whichever its vector or
+    /// its payload went to: the kinds of collection cannot disagree on what a
+    /// write does to a row's sparse vectors, and no read finds a row between
+    /// its payload and its sparse vectors.
     ///
     /// # Errors
     ///
     /// The refusal of one of the sparse WALs, with no sparse index changed.
+    ///
+    /// LOCK ORDER: payload_storage(3, held by the caller) →
+    /// sparse_indexes(9) → sparse_wal(9a).
     pub(super) fn write_row_sparse<'p>(
         &self,
         rows: impl Iterator<Item = &'p Point>,
@@ -284,7 +290,7 @@ pub(super) enum AbsentFields {
     Keep,
     /// A row read from the collection and written back
     /// ([`Collection::write_back`]) is replaced as an upsert replaces it,
-    /// except for its sparse vectors: a read returns none, so the ones the
+    /// except for its sparse vectors: a search hit has none, so the ones the
     /// row does not carry are left as they are.
     KeepSparse,
 }

@@ -135,6 +135,50 @@ fn test_export_csv_round_trips_through_import() {
     assert_eq!(stats.errors, 0);
 }
 
+/// Every format `data import` reads gives back the rows that were exported,
+/// their sparse vectors included.
+#[test]
+fn an_export_imported_again_has_the_same_rows() {
+    let dir = tempdir().unwrap();
+    let (_db, col) = docs_collection(&dir);
+    let named = |name: &str, term| {
+        let vector = velesdb_core::sparse_index::SparseVector::new(vec![(term, 0.25), (90, 2.0)]);
+        Some(std::collections::BTreeMap::from([(
+            name.to_string(),
+            vector,
+        )]))
+    };
+    let payload = Some(serde_json::json!({"cat": "tech"}));
+    col.upsert(vec![
+        Point::with_sparse(4, vec![0.6, 0.8, 0.0], payload.clone(), named("", 7)),
+        Point::with_sparse(5, vec![0.0, 0.6, 0.8], payload, named("title", 8)),
+    ])
+    .unwrap();
+    col.delete(&[2]).unwrap();
+    let rows = |col: &VectorCollection| {
+        let points = col.scroll_batch(None, 100, None).unwrap().points;
+        serde_json::to_value(points).unwrap()
+    };
+
+    let config = crate::import::ImportConfig {
+        collection: "again".to_string(),
+        show_progress: false,
+        ..Default::default()
+    };
+    for format in [ExportFormatArg::Jsonl, ExportFormatArg::Csv] {
+        let file = dir.path().join(format!("{format:?}"));
+        export_collection(&col, &file, format, true, None, PAGE_SIZE).unwrap();
+        let db = Database::open(dir.path().join(format!("{format:?}-db"))).unwrap();
+        let stats = match format {
+            ExportFormatArg::Csv => crate::import::import_csv(&db, &file, &config),
+            _ => crate::import::import_jsonl(&db, &file, &config),
+        };
+        assert_eq!(stats.unwrap().imported, 4, "{format:?}");
+        let again = db.get_vector_collection("again").unwrap();
+        assert_eq!(rows(&again), rows(&col), "{format:?}");
+    }
+}
+
 #[test]
 fn test_export_where_filters_rows() {
     let dir = tempdir().unwrap();

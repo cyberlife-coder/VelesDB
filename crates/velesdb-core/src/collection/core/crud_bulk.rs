@@ -276,9 +276,9 @@ impl Collection {
                     #[cfg(test)]
                     super::write_hooks::between_row_stores();
                     vectors.store_rows(vector_refs)?;
+                    self.apply_sparse_batch_bulk(sparse_batch)?;
                     Ok((old_payloads, written))
                 })?;
-                self.apply_sparse_batch_bulk(sparse_batch)?;
                 self.apply_payload_text(&writes, &old_payloads, |adds, removes| {
                     stores.change_text_index(adds, removes);
                 });

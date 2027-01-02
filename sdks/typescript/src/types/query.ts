@@ -6,7 +6,7 @@
  */
 
 import type { FilterInput } from '../filter';
-import type { DistanceMetric, StorageMode } from './core';
+import type { DistanceMetric, SparseVector, StorageMode } from './core';
 
 // ============================================================================
 // Scroll Types
@@ -37,6 +37,10 @@ export interface ScrollResponse {
     id: string | number;
     vector?: number[];
     payload?: Record<string, unknown>;
+    /** The sparse vector stored under the default index, if any. */
+    sparseVector?: SparseVector;
+    /** The other sparse vectors stored, by index name, if any. */
+    sparseVectors?: Record<string, SparseVector>;
   }>;
   /** Cursor for next page, or null if no more results. */
   nextCursor: string | number | null;

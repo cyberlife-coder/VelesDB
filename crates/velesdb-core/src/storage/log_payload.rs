@@ -430,7 +430,7 @@ impl LogPayloadStorage {
     pub(crate) fn put_back(
         &mut self,
         before: &[(u64, Option<u64>)],
-        appended: &[Range<LogPlace>],
+        appended: &Range<LogPlace>,
     ) -> io::Result<()> {
         self.put_backs += 1;
         {

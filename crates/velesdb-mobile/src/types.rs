@@ -2,6 +2,8 @@
 //!
 //! Extracted from lib.rs to improve modularity.
 
+use std::collections::HashMap;
+
 use velesdb_core::DistanceMetric as CoreDistanceMetric;
 use velesdb_core::FusionStrategy as CoreFusionStrategy;
 
@@ -392,7 +394,7 @@ pub struct SearchResult {
     pub payload: Option<String>,
 }
 
-/// A point to insert into the database.
+/// A point to insert into the database, or read from it.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct VelesPoint {
     /// Unique identifier.
@@ -401,6 +403,29 @@ pub struct VelesPoint {
     pub vector: Vec<f32>,
     /// Optional JSON payload as string.
     pub payload: Option<String>,
+    /// The sparse vectors the point stores, by index name (`""` for the
+    /// default one). A read returns them all, `null` when there is none; an
+    /// upsert of a point without them drops the stored ones.
+    #[uniffi(default = None)]
+    pub sparse_vectors: Option<HashMap<String, VelesSparseVector>>,
+}
+
+impl From<velesdb_core::Point> for VelesPoint {
+    fn from(point: velesdb_core::Point) -> Self {
+        let sparse_vector = |vector: velesdb_core::sparse_index::SparseVector| VelesSparseVector {
+            indices: vector.indices,
+            values: vector.values,
+        };
+        Self {
+            id: point.id,
+            vector: point.vector,
+            payload: point.payload.map(|payload| payload.to_string()),
+            sparse_vectors: point.sparse_vectors.map(|named| {
+                let named = named.into_iter();
+                named.map(|(name, it)| (name, sparse_vector(it))).collect()
+            }),
+        }
+    }
 }
 
 /// Individual search request within a batch.

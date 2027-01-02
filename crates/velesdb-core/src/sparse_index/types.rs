@@ -19,13 +19,14 @@ pub const DEFAULT_SPARSE_INDEX_NAME: &str = "";
 /// - Every corresponding `values` entry is nonzero.
 /// - `indices.len() == values.len()`.
 ///
-/// [`Self::new`] and [`Self::try_from_parallel`] establish them, and
+/// `SparseVector::new` and `try_from_parallel` establish them, and
 /// deserialization runs `try_from_parallel`: unpaired arrays and non-finite
 /// weights are refused, unsorted or repeated indices and zero weights are
 /// normalized as `new` normalizes them. The fields stay public, so a value
 /// built field by field may break them: a collection stores it, and searches
 /// with it, in that same form, and refuses what `try_from_parallel` refuses.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SparseVector {
     /// Sorted unique dimension indices (ascending).
     pub indices: Vec<u32>,
@@ -139,7 +140,7 @@ impl SparseVector {
 
     /// Whether the invariants of the type hold: paired arrays, indices
     /// strictly ascending, no zero weight.
-    fn is_normal(&self) -> bool {
+    pub(super) fn is_normal(&self) -> bool {
         self.indices.len() == self.values.len()
             && self.indices.windows(2).all(|pair| pair[0] < pair[1])
             && self.values.iter().all(|&weight| weight != 0.0)

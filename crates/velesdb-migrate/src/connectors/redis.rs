@@ -5,7 +5,7 @@
 //! `redis` crate instead of HTTP. Supports both Redis Cloud and self-hosted.
 
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -403,7 +403,7 @@ pub fn parse_ft_search_response(
             id,
             vector,
             payload,
-            sparse_vector: None,
+            sparse_vectors: BTreeMap::new(),
         });
     }
 

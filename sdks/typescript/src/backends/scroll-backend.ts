@@ -9,6 +9,7 @@ import type { BaseTransport } from './shared';
 import { throwOnError, collectionPath } from './shared';
 import { normalizeFilter } from '../filter';
 import { parsePointId } from './point-id';
+import { pointFromWire, type PointAnswer } from './point-wire';
 import { answerOf } from './response-fields';
 
 /** Minimal transport interface for scroll operations. */
@@ -16,11 +17,7 @@ export type ScrollTransport = BaseTransport;
 
 /** Raw API response shape (snake_case). */
 interface ScrollApiResponse {
-  points: Array<{
-    id: string | number;
-    vector?: number[];
-    payload?: Record<string, unknown>;
-  }>;
+  points: PointAnswer[];
   next_cursor: string | number | null;
 }
 
@@ -65,7 +62,7 @@ export async function scroll(
     next_cursor: 'id or null',
   });
   return {
-    points: data.points,
+    points: data.points.map(pointFromWire),
     nextCursor: data.next_cursor,
   };
 }

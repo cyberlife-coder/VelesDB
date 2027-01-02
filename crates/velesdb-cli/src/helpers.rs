@@ -329,19 +329,23 @@ fn truncate_display_value(value: &serde_json::Value) -> serde_json::Value {
 // Export helpers (REPL commands)
 // ---------------------------------------------------------------------------
 
-/// Builds an export record from a point, optionally including the vector.
-pub fn point_to_export_record(
-    id: u64,
-    vector: Option<&[f32]>,
-    payload: &Option<serde_json::Value>,
-) -> serde_json::Value {
+/// The CSV column of a point's sparse vectors: a JSON object by index name.
+pub const SPARSE_COLUMN: &str = "sparse_vectors";
+
+/// The export record of a point: what it stores and nothing else. Its
+/// vectors, dense and sparse, are left out unless `include_vectors`.
+#[must_use]
+pub fn point_to_export_record(point: &Point, include_vectors: bool) -> serde_json::Value {
     let mut record = serde_json::Map::new();
-    record.insert("id".to_string(), serde_json::json!(id));
-    if let Some(v) = vector {
-        record.insert("vector".to_string(), serde_json::json!(v));
+    record.insert("id".to_string(), serde_json::json!(point.id));
+    if include_vectors && !point.vector.is_empty() {
+        record.insert("vector".to_string(), serde_json::json!(point.vector));
     }
-    if let Some(p) = payload {
-        record.insert("payload".to_string(), p.clone());
+    if let Some(payload) = &point.payload {
+        record.insert("payload".to_string(), payload.clone());
+    }
+    if let Some(vectors) = point.sparse_vectors.as_ref().filter(|_| include_vectors) {
+        record.insert("sparse_vectors".to_string(), serde_json::json!(vectors));
     }
     serde_json::Value::Object(record)
 }

@@ -2,18 +2,15 @@
 //! where a statement cannot show it: a place of the log used twice, and a
 //! payload refused once it is computed again.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
 use super::{RowSelection, READ_AT_ONCE};
 use crate::collection::core::row_reads::UnreadRow;
-use crate::collection::core::write_hooks::{pause_after_row_stores, pause_before_text_wal};
+use crate::collection::core::write_hooks::pause_before_text_wal;
 use crate::collection::types::Collection;
 use crate::error::Error;
-use crate::index::sparse::SparseVector;
-use crate::index::wal_framing::fault;
 use crate::storage::{LogPayloadStorage, PayloadStorage};
 use crate::{DistanceMetric, Point};
 
@@ -49,42 +46,13 @@ fn a_version_changes_with_each_write_and_when_one_is_taken_back() {
     let (first, place) = (payloads.version_of(1), payloads.positions(&[1]));
     assert!(first.is_stored());
     assert_eq!(first, payloads.version_of(1), "nothing was written");
-    let appended = [start..payloads.log_place()];
+    let appended = start..payloads.log_place();
     payloads.put_back(&before, &appended).expect("test: back");
     payloads.store(1, &json!({ "v": 2 })).expect("test: second");
 
     assert_eq!(payloads.positions(&[1]), place, "the place is used again");
     assert_ne!(payloads.version_of(1), first);
     assert_ne!(payloads.version_of(1), none);
-}
-
-/// A sparse log refuses a write once its row can be read; the next write
-/// lands where the refused one was.
-#[test]
-fn a_row_read_from_a_refused_write_is_not_taken_for_the_next_one() {
-    let (_dir, docs) = collection();
-    let seen = Arc::new(Mutex::new(None));
-    let reading = pause_after_row_stores({
-        let (docs, seen) = (Arc::clone(&docs), Arc::clone(&seen));
-        move || {
-            let read = elsewhere(&docs, |docs| docs.see_row(1).expect("test: read"));
-            *seen.lock().expect("test: lock") = read;
-        }
-    });
-    let refusal = fault::fail_next_fsync("sparse WAL");
-    let sparse = BTreeMap::from([(String::new(), SparseVector::new(vec![(7, 1.0)]))]);
-    let refused = Point::with_sparse(1, vec![1.0, 0.0], Some(json!({ "v": 1 })), Some(sparse));
-    assert!(docs.upsert([refused]).is_err());
-    drop((reading, refusal));
-    let next = Point::new(1, vec![1.0, 0.0], Some(json!({ "v": 2 })));
-    docs.upsert([next]).expect("test: the next write");
-
-    let seen = seen.lock().expect("test: lock").take();
-    let seen = seen.expect("test: the row was readable");
-    assert_eq!(seen.payload(), Some(&json!({ "v": 1 })));
-    let replaced = docs.replace_seen(seen, json!({ "v": 1, "late": true }));
-    assert!(!replaced.expect("test: nothing to refuse"));
-    assert_eq!(payload(&docs, 1), Some(json!({ "v": 2 })));
 }
 
 /// A payload is checked each time it is computed: what two writes add up to
@@ -193,7 +161,7 @@ fn a_version_taken_back_reads_what_its_id_holds_now() {
     assert_eq!(read(&payloads, kept), json!({ "v": 0 }));
 
     let refused = payloads.version_of(1);
-    let appended = [start..payloads.log_place()];
+    let appended = start..payloads.log_place();
     payloads.put_back(&before, &appended).expect("test: back");
     payloads.store(2, &json!({ "v": 2 })).expect("test: other");
     assert_eq!(read(&payloads, refused), json!({ "v": 0 }));

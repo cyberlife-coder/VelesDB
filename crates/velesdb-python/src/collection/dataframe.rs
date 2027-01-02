@@ -86,21 +86,9 @@ impl Collection {
 
         // Delegate to the appropriate upsert path based on collection type.
         // Metadata-only collections take their own path, which refuses a row
-        // without a payload, and construct Point::metadata_only(id, payload).
+        // without a payload.
         if metadata_only {
-            let mut core_points = Vec::with_capacity(points.len());
-            for (index, point_dict) in points.iter().enumerate() {
-                let id = crate::collection_helpers::extract_point_id(py, point_dict, index)?;
-                let payload =
-                    crate::collection_helpers::parse_payload(py, point_dict.get("payload"))?
-                        .ok_or_else(|| {
-                            pyo3::exceptions::PyValueError::new_err(format!(
-                                "Point at index {index} must have 'payload' field \
-                                 (metadata-only collection)"
-                            ))
-                        })?;
-                core_points.push(velesdb_core::Point::metadata_only(id, payload));
-            }
+            let core_points = crate::collection_helpers::parse_payload_dicts(py, &points)?;
             let count = core_points.len();
             py.detach(|| self.inner.upsert_metadata(core_points).map_err(core_err))?;
             Ok(count)

@@ -244,11 +244,7 @@ impl VelesCollection {
                     .as_ref()
                     .is_none_or(|f| f.matches_point(p.id, p.payload.as_ref()))
             })
-            .map(|p| VelesPoint {
-                id: p.id,
-                vector: p.vector,
-                payload: p.payload.map(|v| v.to_string()),
-            })
+            .map(VelesPoint::from)
             .collect())
     }
 
@@ -868,14 +864,26 @@ impl VelesCollection {
     }
 }
 
-/// Converts a [`VelesPoint`] into a core point, parsing the optional JSON payload.
-fn parse_point(p: VelesPoint) -> Result<velesdb_core::Point, VelesError> {
+/// Converts a [`VelesPoint`] into a core point, parsing the optional JSON
+/// payload and checking its sparse vectors.
+pub(crate) fn parse_point(p: VelesPoint) -> Result<velesdb_core::Point, VelesError> {
     let payload = p
         .payload
         .map(|s| serde_json::from_str(&s))
         .transpose()
         .map_err(|e| VelesError::database(format!("Invalid JSON payload: {e}")))?;
-    Ok(velesdb_core::Point::new(p.id, p.vector, payload))
+    let named = p.sparse_vectors.map(|named| {
+        let named = named.into_iter();
+        named
+            .map(|(name, vector)| Ok((name, VelesCollection::to_core_sparse_vector(&vector)?)))
+            .collect::<Result<_, VelesError>>()
+    });
+    Ok(velesdb_core::Point::with_sparse(
+        p.id,
+        p.vector,
+        payload,
+        named.transpose()?,
+    ))
 }
 
 // Sparse vector operations are in collection_sparse.rs

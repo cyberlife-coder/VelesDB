@@ -10,6 +10,7 @@ use crate::helpers::{
 use crate::state::VelesDbState;
 use crate::types::{
     HybridSparseSearchRequest, SearchResponse, SparseSearchRequest, SparseUpsertRequest,
+    UpsertRequest,
 };
 use tauri::{command, AppHandle, Runtime, State};
 
@@ -93,36 +94,13 @@ pub async fn hybrid_sparse_search<R: Runtime>(
     Ok(timed_search_response(results, start))
 }
 
-/// Upserts points with optional sparse vectors.
+/// Upserts points with their sparse vectors, as `upsert` does.
 #[command]
 pub async fn sparse_upsert<R: Runtime>(
-    _app: AppHandle<R>,
+    app: AppHandle<R>,
     state: State<'_, VelesDbState>,
     request: SparseUpsertRequest,
 ) -> std::result::Result<usize, CommandError> {
-    state
-        .run_db(move |db| {
-            let coll = require_collection(&db, &request.collection)?;
-
-            let mut points = Vec::with_capacity(request.points.len());
-            for p in request.points {
-                let sparse_map = if let Some(ref sv) = p.sparse_vector {
-                    let core_sv = parse_sparse_vector(sv)?;
-                    let mut map = std::collections::BTreeMap::new();
-                    map.insert(String::new(), core_sv);
-                    Some(map)
-                } else {
-                    None
-                };
-                points.push(velesdb_core::Point::with_sparse(
-                    p.id, p.vector, p.payload, sparse_map,
-                ));
-            }
-
-            let count = points.len();
-            coll.upsert(points)?;
-            Ok(count)
-        })
-        .await
-        .map_err(CommandError::from)
+    let SparseUpsertRequest { collection, points } = request;
+    crate::commands::upsert(app, state, UpsertRequest { collection, points }).await
 }

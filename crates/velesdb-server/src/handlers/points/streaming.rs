@@ -11,11 +11,12 @@ use futures::StreamExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::types::{EnableStreamingRequest, ErrorResponse, StreamInsertRequest};
+use crate::types::{EnableStreamingRequest, ErrorResponse, PointRequest};
 use crate::AppState;
 use velesdb_core::{BackpressureError, Point, VectorCollection, WriteOperation};
 
 use super::ndjson_lines::{LineSplitter, NdjsonLineLimit};
+use super::point_from_request;
 use crate::handlers::content_type::{Ndjson, RequireContentType};
 use crate::handlers::helpers::{
     auto_core_error_response, error_response, vector_collection_to_write,
@@ -253,10 +254,10 @@ fn should_flush(batch: &[Point], last_flush: Instant) -> bool {
     params(
         ("name" = String, Path, description = "Collection name")
     ),
-    request_body = StreamInsertRequest,
+    request_body = PointRequest,
     responses(
         (status = 202, description = "Point accepted into streaming buffer"),
-        (status = 400, description = "A point the collection refuses: wrong dimension (VELES-004), a non-finite component (VELES-005) or a vector on a metadata-only collection (VELES-014); nothing is queued", body = ErrorResponse),
+        (status = 400, description = "A point the collection refuses: wrong dimension (VELES-004), a non-finite component (VELES-005), a malformed sparse vector or a vector on a metadata-only collection (VELES-014); nothing is queued", body = ErrorResponse),
         (status = 403, response = crate::types::WriteRefused),
         (status = 429, description = "Streaming buffer full — retry after 1 second", body = ErrorResponse),
         (status = 503, description = "Streaming drain task has exited — collection must be reconfigured", body = ErrorResponse),
@@ -268,14 +269,17 @@ fn should_flush(batch: &[Point], last_flush: Instant) -> bool {
 pub async fn stream_insert(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
-    Json(req): Json<StreamInsertRequest>,
+    Json(req): Json<PointRequest>,
 ) -> impl IntoResponse {
     let collection = match vector_collection_to_write(&state, &name, WriteOperation::UPSERT).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
 
-    let point = Point::new(req.id, req.vector, req.payload);
+    let point = match point_from_request(req) {
+        Ok(point) => point,
+        Err(refusal) => return error_response(StatusCode::BAD_REQUEST, refusal),
+    };
     // Core checks a streamed point as an upsert: its own code and status.
     if let Err(err) = collection.validate_points_for_upsert(std::slice::from_ref(&point)) {
         return auto_core_error_response(&err);

@@ -83,7 +83,7 @@ impl Collection {
         self.write_node_payloads_as_rows(&deduped)?;
         // Bumps the write generation so any cached plan for this collection
         // is invalidated on the next query (CACHE-01). Once for the batch,
-        // not once per node. A refused write did it as it was taken back.
+        // not once per node.
         self.invalidate_stats_and_bump_generation();
         Ok((Report::Upserted(entries.len()), ()))
     }

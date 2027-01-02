@@ -166,20 +166,3 @@ export function refuseNamedSparseOnDocs(
     }
   }
 }
-
-/**
- * Refuse sparse vectors on the single-point streaming insert: the server's
- * `StreamInsertRequest` is `{id, vector, payload}` only, so a sparse field
- * would be silently dropped by serde. Use `upsert`/`upsertBatch` (or the
- * NDJSON `streamUpsertPoints`, whose `Point` accepts sparse fields).
- */
-export function refuseSparseOnStreamInsert(docs: VectorDocument[]): void {
-  for (const doc of docs) {
-    if (doc.sparseVector !== undefined || doc.sparseVectors !== undefined) {
-      throw new VelesDBError(
-        'sparse vectors are not accepted by the streaming insert endpoint; use upsert()/upsertBatch() or streamUpsertPoints()',
-        'NOT_SUPPORTED'
-      );
-    }
-  }
-}

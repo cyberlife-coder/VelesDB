@@ -492,11 +492,11 @@ async fn test_pipeline_qdrant_sparse_vectors_e2e() {
 
     // Point 1 was ingested with sparse indices [10, 45, 16]; a query on index 10
     // must match point 1 and not the dense-only point 2.
-    use velesdb_core::sparse_index::{SparseVector, DEFAULT_SPARSE_INDEX_NAME};
+    use velesdb_core::sparse_index::SparseVector;
     let sparse_query = SparseVector::new(vec![(10u32, 0.9f32)]);
     let results = collection
-        .sparse_search(&sparse_query, 2, DEFAULT_SPARSE_INDEX_NAME)
-        .expect("sparse search on default index");
+        .sparse_search(&sparse_query, 2, "sparse")
+        .expect("sparse search on the index of the vector's name");
     assert_eq!(
         results.len(),
         1,

@@ -25,7 +25,6 @@ export function buildTransport(
       if (typeof id === 'string') return Number(id);
       return id;
     },
-    sparseVectorToRestFormat: (sv: Record<number, number>) => sv,
     mapStatusToErrorCode: (status: number) => {
       const map: Record<number, string> = {
         400: 'BAD_REQUEST',

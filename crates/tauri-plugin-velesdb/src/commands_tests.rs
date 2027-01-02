@@ -362,6 +362,7 @@ fn test_point_output_serialize() {
         id: 1,
         vector: vec![0.1, 0.2, 0.3],
         payload: Some(serde_json::json!({"key": "value"})),
+        sparse_vectors: None,
     };
     let json = serde_json::to_string(&point).unwrap();
 
@@ -797,6 +798,7 @@ fn test_scroll_response_serialize() {
             id: 1,
             vector: vec![0.1, 0.2],
             payload: None,
+            sparse_vectors: None,
         }],
         next_cursor: Some(2),
     };

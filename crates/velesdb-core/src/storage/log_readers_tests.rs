@@ -24,9 +24,7 @@ fn write_and_take_back(store: &mut LogPayloadStorage, between: impl FnOnce()) {
     write(store, 2);
     between();
     let written = start..store.log_place();
-    store
-        .put_back(&before, &[written])
-        .expect("test: taken back");
+    store.put_back(&before, &written).expect("test: taken back");
 }
 
 fn read(cursor: &LogWalCursor, from: WalPosition) -> Vec<WalRecord> {

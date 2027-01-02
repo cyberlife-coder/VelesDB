@@ -103,6 +103,21 @@ fn get_carries_the_id_as_a_string() {
     assert!(crate::store_get::point_json(&store, 1).is_none());
 }
 
+/// A point read has the sparse vector it stores, in the form REST gives it.
+#[test]
+fn get_carries_the_sparse_vector() {
+    let mut store = store_with_big_point();
+    let read = |store: &StoreState| crate::store_get::point_json(store, BIG).expect("test: stored");
+    assert!(read(&store).get("sparse_vectors").is_none());
+
+    let index = store.sparse_index.get_or_insert_default();
+    index
+        .insert(BIG, &[9, 3], &[2.0, 0.5])
+        .expect("test: sparse");
+    let stored = json!({ "": { "indices": [3, 9], "values": [0.5, 2.0] } });
+    assert_eq!(read(&store)["sparse_vectors"], stored);
+}
+
 /// `SparseIndex.search`, `VectorStore.search_sparse` / `sparse_search`, and
 /// `hybrid_search_fuse`, which also takes the ids back in either form.
 #[test]

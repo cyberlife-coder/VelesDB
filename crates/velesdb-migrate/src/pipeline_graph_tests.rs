@@ -12,7 +12,7 @@ fn make_point(id: &str, payload: serde_json::Value) -> ExtractedPoint {
         id: id.to_string(),
         vector: vec![],
         payload: payload_map,
-        sparse_vector: None,
+        sparse_vectors: std::collections::BTreeMap::new(),
     }
 }
 

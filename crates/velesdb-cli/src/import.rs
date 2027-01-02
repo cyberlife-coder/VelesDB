@@ -149,7 +149,7 @@ pub fn import_jsonl(db: &Database, path: &Path, config: &ImportConfig) -> Result
     let mut ordinal = 0usize;
     while reader.read_line(&mut line)? > 0 {
         ordinal += 1;
-        match serde_json::from_str::<JsonRecord>(&line) {
+        match serde_json::from_str::<Point>(&line) {
             Ok(rec) if check_dimension(rec.vector.len(), Some(dimension), None).is_none() => {
                 if take_conflict(
                     rec.id,
@@ -158,7 +158,7 @@ pub fn import_jsonl(db: &Database, path: &Path, config: &ImportConfig) -> Result
                     &mut seen,
                     &mut skipped,
                 ) {
-                    importer.push(Point::new(rec.id, rec.vector, rec.payload))?;
+                    importer.push(rec)?;
                 }
             }
             Ok(_) => record_error(
@@ -229,7 +229,7 @@ pub fn import_csv(db: &Database, path: &Path, config: &ImportConfig) -> Result<I
     )?;
     let conflicts = resolve_conflicts(&collection, config, &validation.ids)?;
 
-    let (mut reader, id_idx, vector_idx) = open_csv(path, config)?;
+    let (mut reader, columns) = open_csv(path, config)?;
     let headers = reader.headers()?.clone();
     let total = validation.records;
     let progress = helpers::create_progress_bar(total, config.show_progress);
@@ -244,32 +244,29 @@ pub fn import_csv(db: &Database, path: &Path, config: &ImportConfig) -> Result<I
     for (idx, result) in reader.records().enumerate() {
         let ordinal = idx + 1;
         match result {
-            Ok(record) => {
-                match csv_record_check(&record, id_idx, vector_idx, Some(dimension), None) {
-                    Ok((id, vector)) => {
-                        if take_conflict(
-                            id,
-                            config.on_conflict,
-                            &conflicts,
-                            &mut seen,
-                            &mut skipped,
-                        ) {
-                            let payload_val =
-                                build_csv_payload(&headers, &record, id_idx, vector_idx);
-                            importer.push(Point::new(id, vector, payload_val))?;
-                        }
+            Ok(record) => match csv_point(&record, &columns, Some(dimension), None) {
+                Ok(mut point) => {
+                    if take_conflict(
+                        point.id,
+                        config.on_conflict,
+                        &conflicts,
+                        &mut seen,
+                        &mut skipped,
+                    ) {
+                        point.payload = build_csv_payload(&headers, &record, &columns);
+                        importer.push(point)?;
                     }
-                    Err(reason) => record_error(
-                        &mut details,
-                        &mut report,
-                        &mut importer,
-                        ImportError {
-                            line: ordinal,
-                            reason,
-                        },
-                    )?,
                 }
-            }
+                Err(reason) => record_error(
+                    &mut details,
+                    &mut report,
+                    &mut importer,
+                    ImportError {
+                        line: ordinal,
+                        reason,
+                    },
+                )?,
+            },
             Err(e) => record_error(
                 &mut details,
                 &mut report,

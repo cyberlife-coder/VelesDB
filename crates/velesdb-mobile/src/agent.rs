@@ -108,6 +108,7 @@ impl VelesSemanticMemory {
             id,
             vector: embedding,
             payload: Some(payload),
+            sparse_vectors: None,
         };
         self.collection.upsert(point)?;
         Ok(())

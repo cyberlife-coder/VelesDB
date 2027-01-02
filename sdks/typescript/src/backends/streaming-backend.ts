@@ -8,18 +8,17 @@
 import type {
   VectorDocument,
   PqTrainOptions,
-  SparseVector,
   RestPointId,
   StreamUpsertResponse,
   StreamingConfig,
 } from '../types';
+import { pointToWire } from './point-wire';
 import { answerOf } from './response-fields';
 import { BackpressureError, ConnectionError, ValidationError, VelesDBError } from '../types';
 import type { BaseTransport } from './shared';
 import {
   throwOnError,
   collectionPath,
-  toNumberArray,
   validateCollectionName,
   safeJsonParse,
 } from './shared';
@@ -31,7 +30,6 @@ export interface StreamingTransport extends BaseTransport {
   readonly timeout: number;
 
   parseRestPointId(id: string | number): RestPointId;
-  sparseVectorToRestFormat(sv: SparseVector): Record<string, number>;
   mapStatusToErrorCode(status: number): string;
   extractErrorPayload(data: unknown): { code?: string; message?: string };
 }
@@ -89,13 +87,6 @@ export async function trainPq(
  * 3. **202 Accepted** — the endpoint may return 202 (enqueued, not yet
  *    persisted) as a success code; requestJson treats only 2xx as success
  *    but does not special-case 202 vs 200 for streaming semantics.
- *
- * 4. **No sparse vector** — the server's `StreamInsertRequest` is
- *    `{id, vector, payload}` only, so a `sparse_vector` field sent here would
- *    be silently ignored (serde drops unknown fields). Sparse vectors must
- *    go through `upsert`/`upsertBatch` or the NDJSON `streamUpsertPoints`,
- *    whose `Point` deserialiser accepts them; this function therefore does
- *    not send the field at all rather than imply support the route lacks.
  */
 export async function streamInsert(
   transport: StreamingTransport,
@@ -103,14 +94,7 @@ export async function streamInsert(
   docs: VectorDocument[]
 ): Promise<void> {
   for (const doc of docs) {
-    const restId = transport.parseRestPointId(doc.id);
-    const vector = toNumberArray(doc.vector);
-
-    const body: Record<string, unknown> = {
-      id: restId,
-      vector,
-      payload: doc.payload ?? null,
-    };
+    const body = pointToWire(transport.parseRestPointId(doc.id), doc);
 
     const url = `${transport.baseUrl}${collectionPath(collection)}/stream/insert`;
     const headers: Record<string, string> = {
@@ -289,27 +273,7 @@ export async function streamUpsertPoints(
 
 /** One NDJSON line of `/points/stream`: the point as the server's `Point` reads it. */
 function toStreamUpsertLine(transport: StreamingTransport, doc: VectorDocument): string {
-  const point: Record<string, unknown> = {
-    id: requireSafeRangeId(transport.parseRestPointId(doc.id)),
-    vector: toNumberArray(doc.vector),
-    payload: doc.payload ?? null,
-  };
-
-  if (doc.sparseVector) {
-    point.sparse_vector = transport.sparseVectorToRestFormat(doc.sparseVector);
-  }
-  if (doc.sparseVectors) {
-    // The server-side `Point` deserialiser accepts `sparse_vectors`, so the
-    // named map goes through here too (unlike the single-point
-    // `/stream/insert`, whose DTO has no sparse field at all).
-    const named: Record<string, Record<string, number>> = {};
-    for (const [indexName, sv] of Object.entries(doc.sparseVectors)) {
-      named[indexName] = transport.sparseVectorToRestFormat(sv);
-    }
-    point.sparse_vectors = named;
-  }
-
-  return JSON.stringify(point);
+  return JSON.stringify(pointToWire(requireSafeRangeId(transport.parseRestPointId(doc.id)), doc));
 }
 
 /** The typed error for a refused stream upsert, or its counts read from the answer. */

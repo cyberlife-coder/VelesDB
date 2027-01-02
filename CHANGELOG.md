@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: a point that is read has its sparse vectors** (core, REST server,
+  Python, TypeScript SDK, Tauri, mobile, CLI, WASM, 2027-01-02). A read by id and
+  a scroll left them out. An upsert replaces the whole point, so one that was
+  read, changed and upserted lost them, with no error. Both reads now return
+  them, in the form an upsert takes: `sparse_vectors`, by index name, `""` for
+  the default index (`sparseVector` and `sparseVectors` in the TypeScript SDK).
+  A point that stores none is returned as before. A search hit and a row of a
+  query still carry none.
+  **What to change:** nothing to read a point. Where you upsert a point that was
+  read in order to remove its sparse vectors, remove the field first. In Rust,
+  `ScrollPoint` and mobile's `VelesPoint` have one more field (it defaults to
+  none in Swift and Kotlin), and `StreamInsertRequest` is replaced by
+  `PointRequest`.
+
+- **BREAKING (core, every binding): `upsert_metadata` on a vector collection
+  refuses a sparse vector** (2027-01-02). It writes payloads only, and dropped
+  it. It answers `VELES-014`, as for a dense one, and writes nothing.
+  **What to change:** send the point with `upsert`.
+
+- **BREAKING (migrate): a Qdrant sparse vector keeps its name** (2027-01-02). Of
+  several, one was taken at random and stored in the default index, and the
+  others were lost. Each is now stored in the index of its name. Of several named
+  dense vectors, the embedding is the first by name: two points could take
+  theirs from two different vectors. A sparse vector whose terms and weights do
+  not pair refuses its point, which was loaded without it. In Rust,
+  `ExtractedPoint::sparse_vector` is now `sparse_vectors`.
+  **What to change:** search the index by its name in Qdrant, where you searched
+  the default one.
+
 - **BREAKING: an agent memory has one TTL, stored with the entry** (core,
   Python, Tauri, 2027-01-02). `set_semantic_ttl`, `set_episodic_ttl` and
   `set_procedural_ttl` wrote a map held by one `AgentMemory`: a restart lost it,
@@ -1830,8 +1859,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metadata-only collection** (integrations, 2026-12-14). A store aimed at
   a collection made by `create_metadata_collection` wrote its rows through
   `upsert_metadata`; on velesdb 8.2.0 a document's embedding was dropped
-  there without a word (the current binding refuses a dense vector with
-  `VELES-014` and still drops a sparse one). After: `write_documents`,
+  there without a word (9.0.0 refuses it with `VELES-014`). After: `write_documents`,
   `write_documents_streaming` and `stream_insert` refuse, before anything
   is written, every document that carries an embedding, a
   `sparse_embedding` or a `sparse_vectors` entry, with a `ValueError`
@@ -1854,12 +1882,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing is written. `filter_documents` returns each document's
   `embedding`; `embedding_retrieval` and `VelesDBEmbeddingRetriever` take
   `return_embedding` (default `False`, as in Haystack's own stores). A
-  `sparse_embedding` is written and searched but not read back: no
-  `velesdb` binding (8.2.0 included) returns a sparse vector from `get`,
-  `scroll` or a search, so every read returns `sparse_embedding=None`. The
-  store reads it from a point that carries one
-  (`haystack_velesdb.document_fields.sparse_embedding_from_point`), so a
-  binding that returns it needs no change here. The
+  `sparse_embedding` is read back by `filter_documents`, and by a search
+  with `return_embedding`, from `velesdb` 9.0.0: 8.2.0 returns no sparse
+  vector, and a document read from it has `sparse_embedding=None`. The
   floor is `haystack-ai>=2.0.1`, the first whose `Document` has
   `sparse_embedding`.
   **What to change:** a `meta` key named `_blob` is now refused: rename it.
@@ -4667,6 +4692,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old bumper did, and that `bump_version.py` does today.
 
 ### Fixed
+
+- **A sparse vector sent with a point is stored, whatever the call** (REST
+  server, Python, CLI, Tauri, 2027-01-02). `POST .../stream/insert`, Python's
+  `upsert_bulk`, `upsert_metadata` and `upsert_dataframe`, `velesdb data import`
+  and `data upsert`, and Tauri's `upsert` dropped it without an error. They store
+  it. Python reads `sparse_vectors` beside `sparse_vector`.
+
+- **An export has the sparse vectors, and an import reads them back** (CLI,
+  Python, 2027-01-02). `velesdb data export` left them out of its three formats,
+  and a scroll as a DataFrame had no column for them.
+
+- **A read never finds a row with the sparse vectors of another write** (core,
+  2027-01-02). They were written after the row's stores were released: a read
+  could find the new payload with the old sparse vectors, or a row whose write
+  the sparse log then refused. All are written in one hold now.
+
+- **Replacing a point visits only the sparse terms it had** (core, 2027-01-02).
+  The index kept no list of them: a replacement or a delete looked in the
+  posting list of every term.
 
 - **Agent memory: what two views, or two threads, do at once no longer loses or
   doubles an entry** (core, 2027-01-02). `store_unique` never overwrites a fact

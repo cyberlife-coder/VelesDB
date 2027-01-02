@@ -31,6 +31,7 @@ fn docs_and_other() -> (TempDir, Arc<VelesDatabase>, Arc<VelesCollection>) {
                     id: *id,
                     vector: vec![1.0, 0.0],
                     payload: Some(format!(r#"{{"price": {price}}}"#)),
+                    sparse_vectors: None,
                 })
                 .expect("test: upsert");
         }
