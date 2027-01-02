@@ -36,6 +36,19 @@ impl Database {
     ) -> Result<Vec<SearchResult>> {
         self.authorize_write(WriteOperation::ALTER, &stmt.collection)?;
         let readable = self.readable_unscoped(&stmt.collection, decisions)?;
+        let (mut trained, vectors) = self.train_collection(stmt)?;
+        if readable {
+            trained["training_vectors"] = vectors.into();
+        }
+        Ok(train_result_response(trained))
+    }
+
+    /// Trains what the statement says, and returns what the quantizer is and
+    /// how many vectors it was trained on.
+    fn train_collection(
+        &self,
+        stmt: &crate::velesql::TrainStatement,
+    ) -> Result<(serde_json::Value, usize)> {
         let collection = self.resolve_train_collection(stmt)?;
         // The codebook, the quantizer and the config are written by path:
         // held for the whole training, the collection's directory is its own.
@@ -45,11 +58,8 @@ impl Database {
         Self::check_already_trained(&collection, params.force)?;
         let vectors = Self::extract_training_vectors(&collection, params.sample_limit)?;
         let count = vectors.len();
-        let mut trained = Self::train(&collection, vectors, &params, dim)?;
-        if readable {
-            trained["training_vectors"] = count.into();
-        }
-        Ok(train_result_response(trained))
+        let trained = Self::train(&collection, vectors, &params, dim)?;
+        Ok((trained, count))
     }
 
     /// Trains the quantizer the statement names on `vectors`, and returns what
