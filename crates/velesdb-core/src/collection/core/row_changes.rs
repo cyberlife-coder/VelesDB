@@ -45,7 +45,7 @@ use crate::collection::write_telemetry::Report;
 use crate::error::{Error, Result};
 use crate::filter::Filter;
 use crate::point::Point;
-use crate::storage::{LogPayloadStorage, PayloadStorage, PayloadVersion};
+use crate::storage::{LogPayloadStorage, PayloadStorage, PayloadVersion, StoredPayload};
 
 /// Whether a selection keeps the row of this id, by the payload it holds.
 type Keeps<'a> = dyn Fn(u64, Option<&Value>) -> bool + 'a;
@@ -164,13 +164,14 @@ impl<'c> Selecting<'c> {
     /// write guard, so the rows listed in one hold are those some write left
     /// stored. Their payloads are read after it, [`READ_AT_ONCE`] per hold:
     /// the log still has them, whatever is written in between. They are
-    /// judged with no lock.
+    /// decoded and judged with no lock.
     ///
     /// LOCK ORDER: payload_storage(3), read, released; several times.
     fn read(&self) -> Result<Vec<SeenRow>> {
         let mut seen = Vec::new();
         for listed in self.listed().chunks(READ_AT_ONCE) {
-            for (&(id, version), payload) in listed.iter().zip(self.payloads_of(listed)) {
+            for (&(id, version), stored) in listed.iter().zip(self.stored(listed)) {
+                let payload = stored.and_then(|stored| stored.map(|it| it.decoded()).transpose());
                 seen.extend(self.judged(id, version, payload)?);
             }
         }
@@ -190,12 +191,11 @@ impl<'c> Selecting<'c> {
             .collect()
     }
 
-    /// The payload of each of `listed`.
-    fn payloads_of(&self, listed: &[(u64, PayloadVersion)]) -> Vec<io::Result<Option<Value>>> {
+    /// The payload of each of `listed`, not decoded yet.
+    fn stored(&self, listed: &[(u64, PayloadVersion)]) -> Vec<io::Result<Option<StoredPayload>>> {
         let payloads = self.collection.storage.payload_storage.read();
-        let payload =
-            |&(id, version): &(u64, PayloadVersion)| payloads.retrieve_version(id, version);
-        listed.iter().map(payload).collect()
+        let stored = |&(id, version): &(u64, PayloadVersion)| payloads.stored_version(id, version);
+        listed.iter().map(stored).collect()
     }
 
     /// Row `id` as it is now, when it is one of the selection's.

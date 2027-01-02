@@ -95,6 +95,7 @@ pub(crate) use change_log::ChangeLog;
 pub use guard::VectorSliceGuard;
 pub(crate) use log_payload::PayloadVersion;
 pub use log_payload::{DurabilityMode, LogPayloadStorage};
+pub(crate) use log_payload_io::StoredPayload;
 pub use metrics::{LatencyStats, StorageMetrics};
 pub(crate) use mmap::HeldVectorIds;
 pub use mmap::MmapStorage;

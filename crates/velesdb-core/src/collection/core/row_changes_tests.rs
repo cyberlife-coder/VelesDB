@@ -186,13 +186,15 @@ fn a_version_taken_back_reads_what_its_id_holds_now() {
     let (kept, before) = (payloads.version_of(1), payloads.positions(&[1]));
     let start = payloads.log_place();
     payloads.store(1, &json!({ "v": 1 })).expect("test: first");
-    let old = payloads.retrieve_version(1, kept);
-    assert_eq!(old.expect("test: read"), Some(json!({ "v": 0 })));
+    let read = |payloads: &LogPayloadStorage, version| {
+        let stored = payloads.stored_version(1, version).expect("test: read");
+        stored.expect("test: stored").decoded().expect("test: JSON")
+    };
+    assert_eq!(read(&payloads, kept), json!({ "v": 0 }));
 
     let refused = payloads.version_of(1);
     let appended = [start..payloads.log_place()];
     payloads.put_back(&before, &appended).expect("test: back");
     payloads.store(2, &json!({ "v": 2 })).expect("test: other");
-    let now = payloads.retrieve_version(1, refused);
-    assert_eq!(now.expect("test: read"), Some(json!({ "v": 0 })));
+    assert_eq!(read(&payloads, refused), json!({ "v": 0 }));
 }

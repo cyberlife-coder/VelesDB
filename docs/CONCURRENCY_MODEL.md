@@ -904,7 +904,7 @@ starts to match after the selection began is not written: the statement ran
 before that change. The selection lists its rows, each with its version, in one
 hold of the payload store's read guard, then reads their payloads 256 per hold,
 at the place the version names: the log still has them whatever was written
-since. So a write waits for 256 payloads to be read, not for the whole
+since. They are decoded and judged with no lock. So a write waits for 256 payloads to be read, not for the whole
 collection, and the rows are all seen as they were when the statement began
 (`a_selection_reads_its_rows_as_they_were_when_it_began`). One exception: when a
 refused write is taken back meanwhile, the payloads not read yet are read as
