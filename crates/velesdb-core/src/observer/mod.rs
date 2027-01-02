@@ -159,9 +159,12 @@ pub trait DatabaseObserver: Send + Sync {
     /// [`GraphTraversal`](QueryOperationKind::GraphTraversal) beside the
     /// read of its rows. An
     /// `INSERT` or an `UPSERT` asks whether it may return the rows it wrote,
-    /// a `TRUNCATE` whether it may return its count: a denial withholds that
-    /// answer, the statement runs. The
-    /// consultation contract is **once per `(collection, operation)` per
+    /// a `TRUNCATE` or a `TRAIN QUANTIZER` whether it may return its count: a
+    /// denial withholds that answer, the statement runs.
+    /// [`Database::reads_every_row`](crate::Database::reads_every_row) asks the
+    /// same for the REST routes that rebuild an index or vacuum a collection.
+    ///
+    /// The consultation contract is **once per `(collection, operation)` per
     /// statement** (issue #2588): however a statement fans out internally —
     /// a self-JOIN, a set operation over one collection, a repeated
     /// `@collection`, a subquery on the outer collection, or the plan read an
