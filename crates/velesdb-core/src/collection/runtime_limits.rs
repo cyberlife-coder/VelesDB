@@ -1,7 +1,11 @@
 //! The limits a `Database` pushes into each of its collections from the
 //! live configuration, and the checks a collection runs against them.
 
+use rustc_hash::FxHashSet;
+
+use super::search::query::row_universe::RowUniverse;
 use super::types::Collection;
+use crate::error::{Error, GuardRailKind, Result};
 
 /// Runtime guard-rail limits threaded into a `Collection` from the live
 /// [`VelesConfig::limits`](crate::config::LimitsConfig).
@@ -98,79 +102,108 @@ impl Collection {
     }
 
     /// Enforces the runtime ingest limits at the cold upsert boundary
-    /// (parity item E): the O(1) `max_vectors_per_collection` cap once for
-    /// the whole batch, then `max_payload_size` per point.
+    /// (parity item E): the `max_vectors_per_collection` cap once for the
+    /// whole batch ([`Self::enforce_vector_count`]), then `max_payload_size`
+    /// per point.
     ///
     /// Shared by [`Self::upsert`](crate::collection::Collection) and
     /// `upsert_bulk` so both ingest paths apply identical limits with
     /// no duplicated logic. Runs before any storage lock or WAL write, so a
     /// violation rejects the batch without leaving partial state.
     ///
-    /// # Cap is a conservative pre-count
-    ///
-    /// `max_vectors_per_collection` is checked as the stored count
-    /// ([`Self::enforce_vector_count`]) `+ points.len()`,
-    /// treating every incoming point as net-new. Because upsert dedups by id,
-    /// re-supplying ids already present (a pure in-place update) does **not**
-    /// grow the stored count, yet still counts toward the projection here.
-    /// A collection exactly at the cap may therefore reject an update batch
-    /// that would have left the count unchanged. This O(1) approximation is
-    /// intentional: counting true net-new ids would require a storage read
-    /// pass on the hot ingest boundary. Raise the cap to update at the limit.
-    ///
     /// # Errors
     ///
-    /// Returns [`Error::GuardRail`](crate::error::Error::GuardRail) when the
-    /// batch would push the collection past `max_vectors_per_collection`, or
-    /// when any point's serialized payload exceeds `max_payload_size`, and
-    /// [`Error::SchemaValidation`](crate::error::Error::SchemaValidation) when
-    /// a payload nests deeper than
+    /// Returns [`Error::GuardRail`] when the batch would push the collection
+    /// past `max_vectors_per_collection`, or when any point's serialized
+    /// payload exceeds `max_payload_size`, and [`Error::SchemaValidation`]
+    /// when a payload nests deeper than
     /// [`MAX_VALUE_DEPTH`](crate::validation::MAX_VALUE_DEPTH).
     pub(crate) fn enforce_upsert_limits(
         &self,
         points: &[crate::point::Point],
     ) -> crate::error::Result<()> {
-        let limits = self.runtime_limits();
-        self.enforce_vector_count(points.len(), limits.max_vectors_per_collection)?;
+        self.enforce_vector_count(points.iter().map(|point| point.id))?;
+        self.enforce_payload_sizes(points)
+    }
+
+    /// `max_payload_size`, for each of `points`.
+    ///
+    /// # Errors
+    ///
+    /// Those of a payload in [`Self::enforce_upsert_limits`].
+    pub(crate) fn enforce_payload_sizes(
+        &self,
+        points: &[crate::point::Point],
+    ) -> crate::error::Result<()> {
+        let most = self.runtime_limits().max_payload_size;
         for point in points {
             if let Some(payload) = point.payload.as_ref() {
-                Self::enforce_payload_limits(point.id, payload, limits.max_payload_size)?;
+                Self::enforce_payload_limits(point.id, payload, most)?;
             }
         }
         Ok(())
     }
 
-    /// Projects the post-batch collection size against the vector cap: the
-    /// vectors it stores — a metadata collection's rows, which store none —
-    /// so a graph's nodes without an embedding do not count against it.
+    /// Refuses a write of the rows `ids` that would take the collection past
+    /// `max_vectors_per_collection`: the vectors it stores, or the rows of a
+    /// metadata collection, which stores none; so a graph's nodes without an
+    /// embedding do not count. A row that is there already takes no room.
     ///
-    /// Shared by the `Point`-based [`Self::enforce_upsert_limits`] and the
-    /// slice-based raw bulk path so both apply the identical conservative
-    /// pre-count (see the doc note on `enforce_upsert_limits`).
+    /// The stored ones and `ids` are added up first. Each id is looked up only
+    /// when that is over the cap, so a write far from it pays for no look.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::GuardRail`] of kind [`GuardRailKind::Capacity`].
+    ///
+    /// LOCK ORDER: payload_storage(3), read, for a metadata collection's
+    /// look-ups; the caller holds no lock.
     pub(crate) fn enforce_vector_count(
         &self,
-        incoming: usize,
-        cap: usize,
-    ) -> crate::error::Result<()> {
-        let rows = self.row_universe();
-        let current =
-            if rows == crate::collection::search::query::row_universe::RowUniverse::Payloads {
-                self.len()
-            } else {
-                self.vector_count()
-            };
-        let projected = current.saturating_add(incoming);
-        if projected > cap {
-            return Err(crate::error::Error::GuardRail {
-                kind: crate::error::GuardRailKind::Capacity,
-                message: format!(
-                    "upsert would raise collection size to {projected}, exceeding \
+        ids: impl Iterator<Item = u64> + Clone,
+    ) -> Result<()> {
+        let cap = self.runtime_limits().max_vectors_per_collection;
+        let of_payloads = self.row_universe() == RowUniverse::Payloads;
+        let stored = if of_payloads {
+            self.len()
+        } else {
+            self.vector_count()
+        };
+        if stored.saturating_add(ids.clone().count()) <= cap {
+            return Ok(());
+        }
+        let new: FxHashSet<u64> = if of_payloads {
+            let payloads = self.storage.payload_storage.read();
+            ids.filter(|&id| !payloads.holds(id)).collect()
+        } else {
+            let vectors = &self.storage.held_vector_ids;
+            ids.filter(|&id| !vectors.contains(id)).collect()
+        };
+        if new.is_empty() {
+            return Ok(());
+        }
+        self.enforce_size(stored.saturating_add(new.len()))
+    }
+
+    /// Refuses a collection of `size` vectors, or rows
+    /// ([`Self::enforce_vector_count`]), when it is past the cap.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::enforce_vector_count`].
+    pub(crate) fn enforce_size(&self, size: usize) -> Result<()> {
+        let cap = self.runtime_limits().max_vectors_per_collection;
+        if size <= cap {
+            return Ok(());
+        }
+        Err(Error::GuardRail {
+            kind: GuardRailKind::Capacity,
+            message: format!(
+                "upsert would raise collection size to {size}, exceeding \
                  max_vectors_per_collection cap of {cap}; raise \
                  `limits.max_vectors_per_collection` in VelesConfig"
-                ),
-            });
-        }
-        Ok(())
+            ),
+        })
     }
 
     /// Rejects a JSON payload that nests deeper than

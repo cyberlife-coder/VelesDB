@@ -914,12 +914,15 @@ read before the locks.
 then the removal of the event. `Database::event_moves` (`agent/moves.rs`) keeps
 a snapshot or a restore from seeing one without the other, for every
 `AgentMemory` over the database. A consolidation holds it for read around the
-two writes of one event. A snapshot holds it for write while it reads the facts
-and the events, so consolidations wait for that read, and nothing else does. A
-restore takes it for write to be counted and lets it go: an event does not move
-while one is counted. It is taken with no other lock held, before every lock of
-a write, and no code of a caller runs under it: the read gate is asked before,
-and the observer told after.
+two writes of one event. A snapshot holds it for write while it reads the three
+memories, so consolidations and other snapshots wait for that read, and nothing
+else does. A restore takes it for write to say that it is under way, and lets it
+go: an event does not move then, and a snapshot or another restore is refused
+(`AgentMemoryError::RestoreUnderWay`). It does not wait, because a restore is
+long, uses the thread pools, and tells the observer: a thread of a pool, or the
+observer, could be waiting for itself. The lock is taken with no other one held,
+before every lock of a write, and no code of a caller runs under it: the read
+gate is asked before, and the observer told after.
 
 A reinforcement strategy is the caller's code, which must not run under a
 lock: it runs with none held, and when the row changed meanwhile nothing is

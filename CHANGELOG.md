@@ -4681,7 +4681,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python, 2027-01-02). The three subsystems are read and checked before the
   first is written, and the restored entries written before the others are
   removed: each subsystem was emptied first. A disk that fails midway may leave
-  both; loading the snapshot again finishes.
+  both; loading the snapshot again finishes. A snapshot or a second restore
+  asked meanwhile, from any view of the memory, is refused
+  (`AgentMemoryError::RestoreUnderWay`, a `RuntimeError` in Python): try again
+  once the restore has ended.
+
+- **A write of rows that are stored already is accepted at
+  `max_vectors_per_collection`** (core, every surface over it, 2027-01-02). They
+  were counted as new: a collection at its cap refused an update of its own rows,
+  and one batch in which an id comes twice counted it twice.
 
 - **Agent memory: a filtered search finds every match** (core, 2027-01-02).
   `query_filtered` looked among a bounded number of neighbours and returned

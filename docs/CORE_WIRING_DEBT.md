@@ -190,14 +190,13 @@ helper. Community-scope cleanup, not a feature.
   populated by `Database::push_runtime_limits` at every vector/graph/metadata
   registration and disk/startup open path) and enforced at the cold ingest/
   search boundary:
-  - `max_vectors_per_collection` — one O(1) `len() + batch > cap` check
+  - `max_vectors_per_collection` — one check of `stored + new ids > cap`, where
+    the ids are looked up only when `stored + batch` is over the cap
     (shared `enforce_vector_count` helper) on every ingest entry:
     `Collection::upsert` / `upsert_bulk` / `upsert_metadata` (Point
     paths) and `upsert_bulk_from_raw` (the zero-copy Python/REST bulk path),
-    before any storage lock or WAL write. It is a conservative pre-count: a
-    pure update batch re-supplying existing ids is counted as net-new, so a
-    collection exactly at the cap may reject an in-place update (raise the cap
-    to update at the limit). Vector-less graph node writes never touch
+    before any storage lock or WAL write.
+    Vector-less graph node writes never touch
     `config.point_count`, so this field does not apply to pure-graph node
     ingest.
   - `max_payload_size` — a per-point serialized-size check (shared

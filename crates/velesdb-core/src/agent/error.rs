@@ -36,6 +36,12 @@ pub enum AgentMemoryError {
     #[error("Snapshot error: {0}")]
     SnapshotError(String),
 
+    /// Returned when the memory is saved or restored while it is being
+    /// restored, by this view or another one. Nothing was read or written: try
+    /// again once that restore has ended.
+    #[error("The memory is being restored: try again once that has ended")]
+    RestoreUnderWay,
+
     /// Returned when an IO error occurs during snapshot persistence.
     #[error("IO error: {0}")]
     IoError(String),

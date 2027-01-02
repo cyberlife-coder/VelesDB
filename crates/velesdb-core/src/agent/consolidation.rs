@@ -122,11 +122,6 @@ fn move_event(
         Err(refused) => Err(refused),
     };
     // The first error is the one to report.
-    match take_back(facts, &fact) {
-        Ok(told) => {
-            untold.extend(told);
-            stays
-        }
-        Err(error) => stays.and(Err(error)),
-    }
+    let taken_back = take_back(facts, &fact, untold);
+    stays.and_then(|moved| taken_back.map(|()| moved))
 }

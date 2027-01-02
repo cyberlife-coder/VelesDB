@@ -176,6 +176,15 @@ fn test_agent_error_preserves_dimension_mismatch() {
 }
 
 #[test]
+fn a_memory_being_restored_is_an_error_to_try_again_after() {
+    let err: Error = velesdb_core::agent::AgentMemoryError::RestoreUnderWay.into();
+    let cmd_err: CommandError = err.into();
+    assert_eq!(cmd_err.code, "VELES-041");
+    assert!(cmd_err.recoverable);
+    assert!(cmd_err.message.contains("try again"), "{}", cmd_err.message);
+}
+
+#[test]
 fn test_agent_error_database_forwards_core_code() {
     // Arrange — DatabaseError must surface the core VELES-XXX code
     let core_err = velesdb_core::Error::CollectionExists("m".to_string());

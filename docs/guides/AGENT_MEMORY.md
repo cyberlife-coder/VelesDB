@@ -717,8 +717,8 @@ stats = memory.auto_expire()
 
 - Expired entries are **filtered from results** on every read surface: the native queries (query, recent, recall) and the `AgentMemory` VelesQL bridges (`query_semantic` / `query_episodic` / `query_procedural`)
 - `_veles_expires_at` is a **reserved system key**: `store_with_metadata` and `update_metadata` strip it from user metadata. A statement or a point write over the collection may set it to any number, `1700000000.5` included; a write that gives it another type is refused. A row where an earlier version stored one keeps it, and never expires, while its other fields change. A plain `expires_at` metadata field is ordinary business data — it is stored, filterable, and never interpreted as a TTL
-- `auto_expire()` **physically deletes** expired entries and returns per-subsystem counts. With an access policy, it asks it before the events are consolidated and before procedures are evicted, not for the expired entries, which no read returns: a refusal comes after they were deleted
-- Old episodic events can be **consolidated** into semantic memory (configurable via `EvictionConfig`); the migrated fact keeps the expiry of the event, and is stored under a **fresh** semantic id on collision, so consolidation never overwrites an existing semantic fact (see [Snapshots & Restore](#snapshots--restore))
+- `auto_expire()` **physically deletes** expired entries and returns per-subsystem counts. With an access policy, it asks it before it looks for old events, again for each event it reads, and before procedures are evicted, not for the expired entries, which no read returns: a refusal comes after they were deleted
+- Old episodic events can be **consolidated** into semantic memory (configurable via `EvictionConfig`); the migrated fact keeps the expiry of the event, and is stored under a **fresh** semantic id on collision, so consolidation never overwrites an existing semantic fact. A process that stops between the two writes, the fact and the removal of the event, leaves both, and the next cycle makes a second fact (see [Snapshots & Restore](#snapshots--restore))
 
 ---
 
@@ -731,6 +731,12 @@ replaces what the memory holds. The three subsystems are read and checked before
 anything is written, so a snapshot that is damaged, or of another dimension,
 changes nothing. A disk that fails while the entries are written may leave some
 of them beside the earlier ones: load the snapshot again to finish.
+
+While a snapshot is restored, another restore and a snapshot of the same memory
+are refused, whichever `AgentMemory` over the database asks:
+`AgentMemoryError::RestoreUnderWay` in Rust, `RuntimeError` in Python. Nothing
+was done; try again once the restore has ended. An entry that another thread
+deletes meanwhile, or that expires, is gone with its relations.
 
 ### Create & Restore (Rust API)
 
@@ -913,6 +919,8 @@ edges), not measured:
 - What another thread stores during a `snapshot` may be in it or not. An event
   that `auto_expire` is making a fact of is in it once, as one or the other; no
   event becomes a fact while a snapshot is restored
+- A `snapshot`, a `serialize` or a restore asked while the memory is being
+  restored is refused ([Snapshots & Restore](#snapshots--restore))
 - No deadlock risk (deterministic lock ordering)
 
 ```python

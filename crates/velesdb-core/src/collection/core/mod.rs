@@ -141,6 +141,7 @@ mod wal_fault_tests;
 mod wal_tail_tests;
 #[cfg(all(test, feature = "persistence"))]
 mod wal_zero_tail_tests;
+mod whole_rows;
 #[cfg(test)]
 pub(crate) mod write_hooks;
 

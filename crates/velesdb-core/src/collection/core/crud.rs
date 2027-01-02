@@ -191,10 +191,7 @@ impl Collection {
             .collect();
         self.validate_node_payload_batch(&payloads)?;
         let embedded = points.iter().filter(|point| !point.is_metadata_only());
-        self.enforce_vector_count(
-            embedded.clone().count(),
-            self.runtime_limits().max_vectors_per_collection,
-        )?;
+        self.enforce_vector_count(embedded.map(|point| point.id))?;
         self.with_write_target(|target| {
             points.iter().try_for_each(|point| {
                 if point.is_metadata_only() {
@@ -229,7 +226,14 @@ impl Collection {
     /// [`Error::InvalidVector`](crate::Error::InvalidVector) on a non-finite
     /// dense component or sparse weight.
     pub(super) fn validate_vector_upsert_batch(&self, points: &[Point]) -> Result<()> {
-        self.enforce_upsert_limits(points)?;
+        self.enforce_vector_count(points.iter().map(|point| point.id))?;
+        self.validate_vector_rows(points)
+    }
+
+    /// [`Self::validate_vector_upsert_batch`] but for the cap, which depends
+    /// on what the collection holds.
+    pub(super) fn validate_vector_rows(&self, points: &[Point]) -> Result<()> {
+        self.enforce_payload_sizes(points)?;
         self.with_write_target(|target| {
             points.iter().try_for_each(|point| {
                 target.check_required_write(point.dimension())?;

@@ -252,6 +252,10 @@ impl AgentMemory {
     ///
     /// Returns:
     ///     The version number of the created snapshot.
+    ///
+    /// Raises:
+    ///     RuntimeError: If the memory is being restored: try again once
+    ///         that has ended.
     fn snapshot(&self, py: Python<'_>) -> PyResult<u64> {
         py.detach(|| self.core.snapshot().map_err(to_py_err))
     }
@@ -260,11 +264,19 @@ impl AgentMemory {
     ///
     /// Returns:
     ///     The version number of the loaded snapshot.
+    ///
+    /// Raises:
+    ///     RuntimeError: If the memory is being restored already: try again once
+    ///         that has ended.
     fn load_latest_snapshot(&self, py: Python<'_>) -> PyResult<u64> {
         py.detach(|| self.core.load_latest_snapshot().map_err(to_py_err))
     }
 
     /// Loads a specific snapshot version, restoring all memory subsystems.
+    ///
+    /// Raises:
+    ///     RuntimeError: If the memory is being restored already: try again once
+    ///         that has ended.
     #[pyo3(signature = (version))]
     fn load_snapshot_version(&self, py: Python<'_>, version: u64) -> PyResult<()> {
         py.detach(|| self.core.load_snapshot_version(version).map_err(to_py_err))

@@ -288,8 +288,8 @@ impl AgentMemory {
 
     /// Creates a snapshot of the current memory state. An event that a
     /// consolidation is making a fact of, in this view or another, is in it
-    /// once, as the one or as the other; the consolidation waits for the facts
-    /// and the events to be read.
+    /// once, as the one or as the other; the consolidation waits for the three
+    /// memories to be read.
     ///
     /// # Returns
     ///
@@ -297,25 +297,26 @@ impl AgentMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when snapshot manager is not configured or snapshot persistence fails.
+    /// Returns an error when snapshot manager is not configured or snapshot
+    /// persistence fails, and `RestoreUnderWay` while this view or another one
+    /// restores the memory.
     pub fn snapshot(&self) -> Result<u64, AgentMemoryError> {
         let manager = self.require_snapshot_manager()?;
+        Ok(manager.create_versioned_snapshot(&self.whole_state()?)?)
+    }
 
-        let procedural = self.procedural.serialize()?;
+    /// The entries of the three memories, each event in it once.
+    fn whole_state(&self) -> Result<MemoryState, AgentMemoryError> {
         let facts = self.semantic.store.to_serialize()?;
         let events = self.episodic.store.to_serialize()?;
-        let (semantic, episodic) = {
-            let _still = self.episodic.store.moves().still();
-            (rows_of(&facts)?, rows_of(&events)?)
-        };
-        let state = MemoryState {
-            semantic,
-            episodic,
-            procedural,
+        let procedures = self.procedural.store.to_serialize()?;
+        let _still = self.episodic.store.moves().still()?;
+        Ok(MemoryState {
+            semantic: rows_of(&facts)?,
+            episodic: rows_of(&events)?,
+            procedural: rows_of(&procedures)?,
             ttl: Vec::new(),
-        };
-
-        Ok(manager.create_versioned_snapshot(&state)?)
+        })
     }
 
     /// Loads the most recent snapshot.
@@ -327,12 +328,15 @@ impl AgentMemory {
     /// A snapshot that cannot be read, or holds an entry its collection
     /// refuses, changes nothing. A disk that fails while the entries are
     /// written may leave some of them beside the earlier ones: loading the
-    /// snapshot again finishes.
+    /// snapshot again finishes. Of two restores at once, in two views, the
+    /// second is refused. An entry another view removes meanwhile is removed,
+    /// with its relations.
     ///
     /// # Errors
     ///
     /// Returns an error when snapshot manager is not configured, loading fails,
-    /// or state restoration fails.
+    /// or state restoration fails, and `RestoreUnderWay` while this view or
+    /// another one restores the memory.
     pub fn load_latest_snapshot(&self) -> Result<u64, AgentMemoryError> {
         let manager = self.require_snapshot_manager()?;
 
@@ -346,12 +350,15 @@ impl AgentMemory {
     /// A snapshot that cannot be read, or holds an entry its collection
     /// refuses, changes nothing. A disk that fails while the entries are
     /// written may leave some of them beside the earlier ones: loading the
-    /// snapshot again finishes.
+    /// snapshot again finishes. Of two restores at once, in two views, the
+    /// second is refused. An entry another view removes meanwhile is removed,
+    /// with its relations.
     ///
     /// # Errors
     ///
     /// Returns an error when snapshot manager is not configured, loading fails,
-    /// or state restoration fails.
+    /// or state restoration fails, and `RestoreUnderWay` while this view or
+    /// another one restores the memory.
     pub fn load_snapshot_version(&self, version: u64) -> Result<(), AgentMemoryError> {
         let manager = self.require_snapshot_manager()?;
 
@@ -435,7 +442,7 @@ impl AgentMemory {
                 .store
                 .section(&state.procedural, &procedures)?,
         ];
-        let _restoring = self.episodic.store.moves().restoring();
+        let _restoring = self.episodic.store.moves().restoring()?;
         sections.into_iter().flatten().try_for_each(Section::write)
     }
 }

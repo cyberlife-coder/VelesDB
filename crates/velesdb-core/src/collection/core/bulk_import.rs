@@ -127,7 +127,7 @@ impl Collection {
         payloads: Option<&[Option<serde_json::Value>]>,
     ) -> Result<()> {
         let limits = self.runtime_limits();
-        self.enforce_vector_count(ids.len(), limits.max_vectors_per_collection)?;
+        self.enforce_vector_count(ids.iter().copied())?;
         if let Some(ps) = payloads {
             for (i, opt) in ps.iter().enumerate() {
                 if let Some(payload) = opt {

@@ -156,6 +156,24 @@ impl Collection {
     /// nest too deep (see [`Self::add_edge`]); either fails the whole batch
     /// before anything is written.
     pub fn add_edges_batch(&self, edges: Vec<GraphEdge>) -> Result<usize> {
+        self.write_edges(edges, |_, _| true)
+    }
+
+    /// [`Self::add_edges_batch`], the edges with an end that is no stored node
+    /// left out: asked under the guards the others are written under, so a
+    /// node deleted meanwhile takes its edges and no other.
+    pub(crate) fn add_edges_between_nodes(&self, edges: Vec<GraphEdge>) -> Result<usize> {
+        self.write_edges(edges, |nodes, edge| {
+            nodes.contains(edge.source()) && nodes.contains(edge.target())
+        })
+    }
+
+    /// Writes those of `edges` that `admits` keeps, whole or not at all.
+    fn write_edges(
+        &self,
+        mut edges: Vec<GraphEdge>,
+        admits: impl Fn(&StoredNodes<'_>, &GraphEdge) -> bool,
+    ) -> Result<usize> {
         let _alive = self.alive()?;
         if edges.is_empty() {
             return Ok(0);
@@ -165,14 +183,11 @@ impl Collection {
         // Position 1, hoisted before the storage guards (see add_edge).
         let schema = self.non_schemaless_graph_schema();
 
-        // Positions 2 then 3, held for validating the ENTIRE batch through
-        // the end of the apply below — with the guards held for the whole
-        // batch, "an endpoint disappears mid-batch" is impossible by
-        // construction (see `validate_edge_endpoints_exist`'s concurrency
-        // guarantee), so no rollback is needed. A single violating edge
-        // still fails the whole batch with no partial write and no orphaned
-        // WAL entry.
+        // Positions 2 then 3, held until the batch is applied: no endpoint
+        // goes meanwhile (see `validate_edge_endpoints_exist`), and nothing is
+        // logged before the whole batch is valid.
         let nodes = self.stored_nodes();
+        edges.retain(|edge| admits(&nodes, edge));
         for edge in &edges {
             Self::validate_edge_referential_integrity(&nodes, schema.as_ref(), edge)?;
         }

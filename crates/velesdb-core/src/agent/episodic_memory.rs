@@ -341,7 +341,8 @@ impl EpisodicMemory {
     ///
     /// # Errors
     ///
-    /// Returns an error when the collection is unavailable or JSON encoding fails.
+    /// Returns an error when the collection is unavailable or JSON encoding
+    /// fails, and `RestoreUnderWay` while the memory is being restored.
     pub fn serialize(&self) -> Result<Vec<u8>, AgentMemoryError> {
         self.store.serialize()
     }
@@ -356,7 +357,8 @@ impl EpisodicMemory {
     /// # Errors
     ///
     /// Returns an error when JSON decoding fails, collection access fails, or
-    /// persistence operations fail.
+    /// persistence operations fail, and `RestoreUnderWay` while another call
+    /// restores the memory.
     pub fn deserialize(&self, data: &[u8]) -> Result<(), AgentMemoryError> {
         self.store.restore(data)
     }

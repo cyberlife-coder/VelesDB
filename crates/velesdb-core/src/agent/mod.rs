@@ -32,6 +32,8 @@
 //! ```
 
 mod consolidation;
+#[cfg(test)]
+mod crossing_restores_tests;
 mod episodic_memory;
 #[cfg(test)]
 mod episodic_memory_tests;

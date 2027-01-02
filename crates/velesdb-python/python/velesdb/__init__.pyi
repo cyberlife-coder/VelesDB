@@ -3115,6 +3115,10 @@ class AgentMemory:
 
         Returns:
             The version number of the created snapshot.
+
+        Raises:
+            RuntimeError: If the memory is being restored: try again once that
+                has ended.
         """
         ...
 
@@ -3123,11 +3127,20 @@ class AgentMemory:
 
         Returns:
             The version number of the loaded snapshot.
+
+        Raises:
+            RuntimeError: If the memory is being restored already: try again
+                once that has ended.
         """
         ...
 
     def load_snapshot_version(self, version: int) -> None:
-        """Load a specific snapshot version, restoring all subsystems."""
+        """Load a specific snapshot version, restoring all subsystems.
+
+        Raises:
+            RuntimeError: If the memory is being restored already: try again
+                once that has ended.
+        """
         ...
 
     def rollback(self, version: int) -> None:

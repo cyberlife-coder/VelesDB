@@ -27,6 +27,10 @@ pub enum Error {
         actual: usize,
     },
 
+    /// The agent memory is being restored: try again once that has ended.
+    #[error("{0}")]
+    MemoryInUse(String),
+
     /// Invalid configuration.
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
@@ -82,6 +86,7 @@ impl Error {
                 expected: *expected,
                 actual: *actual,
             },
+            Self::MemoryInUse(_) => Core::CollectionInUse(String::new()),
             Self::InvalidConfig(_) | Self::ConfigLoad { .. } => Core::Config(String::new()),
             Self::Serialization(_) => Core::Serialization(String::new()),
             Self::Io(io_err) => Core::Io(io_err.kind().into()),
@@ -143,6 +148,7 @@ impl From<velesdb_core::agent::AgentMemoryError> for Error {
                 Self::DimensionMismatch { expected, actual }
             }
             A::DatabaseError(core_err) => Self::Database(core_err),
+            A::RestoreUnderWay => Self::MemoryInUse(err.to_string()),
             A::IoError(msg) => Self::Io(std::io::Error::other(msg)),
             A::SnapshotError(msg) => Self::Serialization(msg),
             other => Self::Database(velesdb_core::Error::Internal(other.to_string())),

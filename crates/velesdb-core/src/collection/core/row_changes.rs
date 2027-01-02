@@ -132,6 +132,12 @@ impl SeenRow {
         self.payload.as_ref()
     }
 
+    /// Whether the row is the one `written` stored, and no later write's,
+    /// were that one the same to the letter.
+    pub(crate) fn is(&self, written: &WrittenRow) -> bool {
+        self.id == written.id && self.version.has_the_place_of(written.version)
+    }
+
     fn becomes(self, new: Value) -> Replaced {
         Replaced {
             id: self.id,
@@ -139,6 +145,13 @@ impl SeenRow {
             new,
         }
     }
+}
+
+/// A row a write stored, to tell it from what is stored under its id since
+/// ([`SeenRow::is`]).
+pub(crate) struct WrittenRow {
+    pub(crate) id: u64,
+    version: PayloadVersion,
 }
 
 /// How many payloads a selection reads in one hold of the payload store: what a
@@ -171,6 +184,7 @@ struct Replaced {
 struct StoredOver {
     points: Vec<Point>,
     old_payloads: Vec<Option<Value>>,
+    written: Vec<WrittenRow>,
 }
 
 impl<'c> Selecting<'c> {
@@ -361,8 +375,8 @@ impl Collection {
         if seen.is_empty() {
             return Ok(Vec::new());
         }
-        self.check_row_vector(change.vector, seen.len())?;
         let ids: Vec<u64> = seen.iter().map(|row| row.id).collect();
+        self.check_row_vector(change.vector, &ids)?;
         let rules = self.payload_rules();
         let changing = Changing {
             selecting,
@@ -370,11 +384,12 @@ impl Collection {
             rules,
         };
         let planned = changing.planned(seen)?;
-        self.run_write(|| {
+        let changed = self.run_write(|| {
             self.write_over(&ids, change.vector, AbsentFields::KeepSparse, |payloads| {
                 changing.settled(payloads, planned)
             })
-        })
+        })?;
+        Ok(changed.into_iter().map(|row| row.id).collect())
     }
 
     /// Sets `fields` in the payload of `row`, one row, which keeps its
@@ -465,7 +480,7 @@ impl Collection {
         vector: &[f32],
         payload: &dyn Fn(Option<&Value>) -> Value,
     ) -> Result<()> {
-        self.check_row_vector(Some(vector), 1)?;
+        self.check_row_vector(Some(vector), &[id])?;
         let (rules, universe) = (self.payload_rules(), self.row_universe());
         let upserted = self.run_write(|| {
             self.write_over(&[id], Some(vector), AbsentFields::Replace, |payloads| {
@@ -482,8 +497,8 @@ impl Collection {
     }
 
     /// Stores row `id` with `vector` and `payload` if nothing is stored under
-    /// that id, an expired row no sweep removed included, and says whether it
-    /// did. Asked and written under the same locks: of two calls made at once
+    /// that id, an expired row no sweep removed included; `None` when
+    /// something is. Asked and written under the same locks: of two calls made at once
     /// for one id, one stores its row. The observer is left for the caller to
     /// tell.
     ///
@@ -495,10 +510,10 @@ impl Collection {
         id: u64,
         vector: &[f32],
         payload: Value,
-    ) -> Result<(Untold, bool)> {
-        self.check_row_vector(Some(vector), 1)?;
+    ) -> Result<(Untold, Option<WrittenRow>)> {
+        self.check_row_vector(Some(vector), &[id])?;
         self.payload_rules().check(id, &payload)?;
-        let (untold, inserted) = self.run_untold(|| {
+        let (untold, mut inserted) = self.run_untold(|| {
             self.write_over(&[id], Some(vector), AbsentFields::Replace, |payloads| {
                 let taken = payloads.holds(id) || self.storage.held_vector_ids.contains(id);
                 let row = Replaced {
@@ -509,7 +524,7 @@ impl Collection {
                 Ok((!taken).then_some(row).into_iter().collect())
             })
         })?;
-        Ok((untold, !inserted.is_empty()))
+        Ok((untold, inserted.pop()))
     }
 
     /// Deletes the selected rows, as [`Self::delete`] deletes the ids it is
@@ -555,19 +570,19 @@ impl Collection {
     /// What a vector given to `rows` rows passes, as an upsert of it does:
     /// the dimension of the collection's vectors, or the refusal of one where
     /// none is stored; finite components; the cap on stored vectors.
-    fn check_row_vector(&self, vector: Option<&[f32]>, rows: usize) -> Result<()> {
+    fn check_row_vector(&self, vector: Option<&[f32]>, rows: &[u64]) -> Result<()> {
         let Some(vector) = vector else {
             return Ok(());
         };
         let config = self.config();
         config.vector_column().check_write(vector.len())?;
         crate::validation::validate_vector_is_finite(vector)?;
-        self.enforce_vector_count(rows, self.runtime_limits().max_vectors_per_collection)
+        self.enforce_vector_count(rows.iter().copied())
     }
 
     /// Writes the payloads `decide` gives, and `vector` with each when there
     /// is one, in one row write of `ids` ([`Self::write_rows_whole`]), and
-    /// returns the ids written. `decide` runs under the node locks of `ids`
+    /// returns the rows written. `decide` runs under the node locks of `ids`
     /// and the write guard of the payload store; the ids it gives are among
     /// `ids`, each once, with the payload the store holds for it.
     ///
@@ -578,7 +593,7 @@ impl Collection {
         vector: Option<&[f32]>,
         absent: AbsentFields,
         decide: impl FnOnce(&LogPayloadStorage) -> Result<Vec<Replaced>>,
-    ) -> Result<(Report, Vec<u64>)> {
+    ) -> Result<(Report, Vec<WrittenRow>)> {
         let storage_mode = self.storage.config.read().storage_mode;
         // Named until the index holds them, or a queue every search reads.
         let storing = vector.map(|_| self.storage.storing.begin(ids.iter().copied()));
@@ -598,13 +613,13 @@ impl Collection {
         let StoredOver {
             points,
             old_payloads,
-        } = &stored;
-        self.apply_payload_histograms(&payload_writes(points), old_payloads);
+            written,
+        } = stored;
+        self.apply_payload_histograms(&payload_writes(&points), &old_payloads);
         if let Some(storing) = storing {
-            self.index_written_vectors(points, storage_mode, storing);
+            self.index_written_vectors(&points, storage_mode, storing);
         }
         self.note_written_rows(true);
-        let written = points.iter().map(|point| point.id).collect();
         Ok((Report::Upserted(points.len()), written))
     }
 
@@ -651,7 +666,12 @@ impl Collection {
             .filter_map(|p| Some((p.id, p.payload.as_ref()?)));
         storage.write_rows(&entries.collect::<Vec<_>>(), &[])?;
         self.index_payload_writes(payload_writes(&points).into_iter(), &old_payloads);
+        let written = points.iter().map(|point| WrittenRow {
+            id: point.id,
+            version: storage.version_of(point.id),
+        });
         Ok(StoredOver {
+            written: written.collect(),
             points,
             old_payloads,
         })

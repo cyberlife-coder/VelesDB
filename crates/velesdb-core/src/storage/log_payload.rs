@@ -101,6 +101,13 @@ pub(crate) struct PayloadVersion {
 }
 
 impl PayloadVersion {
+    /// Whether the payload is at the place of `stored`, asked as a write that
+    /// was not taken back ended. That place stays its own, whatever is taken
+    /// back after it: only the end of the log is cut.
+    pub(crate) fn has_the_place_of(self, stored: Self) -> bool {
+        self.is_stored() && self.position == stored.position
+    }
+
     /// Whether the id held a payload.
     pub(crate) const fn is_stored(self) -> bool {
         self.position.is_some()

@@ -14,6 +14,7 @@ use crate::collection::write_hooks::{
     pause_after_delete_stores, pause_after_row_write, pause_before_text_wal,
 };
 use crate::index::wal_framing::fault::{fail_fsync_after, fail_next_fsync};
+use crate::observer::DatabaseObserver;
 use crate::storage::{PAYLOAD_LOG, VECTOR_LOG};
 use crate::{Database, Point};
 
@@ -252,6 +253,70 @@ fn a_fact_changed_since_it_was_made_is_not_taken_back() {
     assert_eq!(cycle.episodic_consolidated, 0);
     assert_eq!(facts(&memory), rows(&[(1, "edited")]));
     assert_eq!(events(&memory), rows(&[(1, "met twice")]));
+}
+
+/// The same text stored again is someone's fact, not the one made of the event.
+#[test]
+fn a_fact_stored_again_since_it_was_made_is_not_taken_back() {
+    let (_dir, db, memory) = fresh();
+    record(&memory, 1, "met");
+    let other = view(&db);
+    let crossing = pause_after_row_write(move || {
+        let write = move || {
+            let stored = other.semantic().store(1, "met", &[0.0, 1.0, 0.0, 0.0]);
+            stored.expect("test: a fact");
+            record(&other, 1, "met twice");
+        };
+        std::thread::spawn(write).join().expect("test: a write");
+    });
+    let cycle = memory.auto_expire().expect("test: a cycle");
+    drop(crossing);
+    assert_eq!(cycle.episodic_consolidated, 0);
+    assert_eq!(facts(&memory), rows(&[(1, "met")]));
+    assert_eq!(events(&memory), rows(&[(1, "met twice")]));
+}
+
+/// What it was told of, `+` for a write and `-` for a delete.
+#[derive(Default)]
+struct Told(parking_lot::Mutex<Vec<String>>);
+
+impl DatabaseObserver for Told {
+    fn on_upsert(&self, collection: &str, rows: usize) {
+        self.0.lock().push(format!("+{rows} {collection}"));
+    }
+
+    fn on_delete(&self, collection: &str, rows: usize) {
+        self.0.lock().push(format!("-{rows} {collection}"));
+    }
+}
+
+/// The fact goes, and its payload does not follow. The observer heard of the
+/// fact, never that it is gone.
+#[test]
+fn the_observer_hears_of_a_fact_half_taken_back() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let told = Arc::new(Told::default());
+    let observer = Arc::clone(&told) as Arc<dyn DatabaseObserver>;
+    let db = Database::open_with_observer(dir.path(), observer).expect("test: database");
+    let db = Arc::new(db);
+    let memory = view(&db);
+    record(&memory, 1, "met");
+    let other = view(&db);
+    let crossing = pause_after_row_write(move || {
+        let write = move || record(&other, 1, "met twice");
+        std::thread::spawn(write).join().expect("test: a write");
+    });
+    told.0.lock().clear();
+    // The fact's payload, then its removal's.
+    let fault = fail_fsync_after(PAYLOAD_LOG, 1);
+    let refused = memory.auto_expire();
+    drop((fault, crossing));
+    refused.expect_err("test: the disk failed");
+    assert_eq!(facts(&memory), []);
+    let facts_told: Vec<String> = told.0.lock().drain(..).collect();
+    let of_facts = facts_told.iter().filter(|it| it.contains("semantic"));
+    let signs: String = of_facts.map(|it| &it[..1]).collect();
+    assert_eq!(signs, "+-", "{facts_told:?}");
 }
 
 /// From before the fact is stored until the event is gone, the event is
